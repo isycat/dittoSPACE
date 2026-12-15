@@ -87,6 +87,13 @@ func ParseKey(s string) (ed25519.PrivateKey, error) {
 	return ed25519.NewKeyFromSeed(b), nil
 }
 
+// Forget drops the cached manifest so the next request reads the bucket.
+func (s *Server) Forget() {
+	s.mu.Lock()
+	s.cached = nil
+	s.mu.Unlock()
+}
+
 // PublicKey is the base64 public key the companion pins.
 func (s *Server) PublicKey() string {
 	return base64.StdEncoding.EncodeToString(s.Key.Public().(ed25519.PublicKey))

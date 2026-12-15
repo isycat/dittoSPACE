@@ -125,7 +125,7 @@ fun CoordinatorsScreen() {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
+                E("div", "dg codg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }) }
                 }

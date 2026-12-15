@@ -309,7 +309,7 @@ type Options struct {
 	Store          *store.Store
 	Items          items.Store
 	Firer          wake.Firer
-	WakeSecrets    wake.Secrets // fire tokens (Secret Manager); nil: wake tasks refused
+	WakeSecrets    wake.Secrets        // fire tokens (Secret Manager); nil: wake tasks refused
 	Firestore      *firestore.Client   // nil: chat off
 	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
 	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
@@ -453,6 +453,24 @@ func NewHandler(o Options) http.Handler {
 		}
 		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if o.Updates != nil {
+			// After release.sh publish: tell every paired PC to update now
+			// (pushed, so the companion never polls).
+			public.Handle("POST /admin/companion-release", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !authz.CheckOwnerKey(o.OwnerKey, r.Header.Get("X-DS-Owner-Key")) {
+					http.Error(w, "owner key required", http.StatusUnauthorized)
+					return
+				}
+				o.Updates.Forget()
+				n, err := ps.ControlAll(r.Context(), "update")
+				if err != nil {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, "{\"devices\":%d}\n", n)
+			}))
+		}
 		if cs != nil && owner != "" {
 			cs.Notify = toPC
 			ps.Actions.AckAnnouncement = func(ctx context.Context, id string) error {

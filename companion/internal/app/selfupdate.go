@@ -12,22 +12,23 @@ import (
 	"github.com/isycat/dittoSPACE/companion/internal/update"
 )
 
-// selfUpdateLoop checks for a newer signed release two minutes after start
-// and every six hours, and installs it with nothing to click.
+// selfUpdateLoop checks once, shortly after start, for a release published
+// while this PC was off. After that there is no timer: the server pushes an
+// "update" control when a release is published (updateNow).
 func (a *App) selfUpdateLoop(ctx context.Context) {
 	update.Cleanup(a.Exe)
-	t := time.NewTimer(2 * time.Minute) // let start-up settle first
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if _, err := a.checkUpdate(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
-			a.Log.Warn("self-update", "err", err)
-		}
-		t.Reset(6 * time.Hour)
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(30 * time.Second): // let start-up settle first
+	}
+	a.updateNow(ctx)
+}
+
+// updateNow checks for and installs a newer release with nothing to click.
+func (a *App) updateNow(ctx context.Context) {
+	if _, err := a.checkUpdate(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
+		a.Log.Warn("self-update", "err", err)
 	}
 }
 

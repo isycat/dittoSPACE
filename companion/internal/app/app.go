@@ -862,6 +862,8 @@ func (a *App) control(ctx context.Context, cmd string) error {
 		a.setPaused(false)
 	case "connect_apps", "rotate":
 		go a.connectApps(false)
+	case "update":
+		go a.updateNow(a.ctx)
 	default:
 		return fmt.Errorf("unknown control %q", cmd)
 	}

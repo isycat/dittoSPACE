@@ -33,6 +33,7 @@ type Doc struct {
 	ThreadOf int64
 	Text     string
 	HasLink  bool
+	Mentions []string // ids @mentioned (empty in docs indexed before 2026-12-15 18:00)
 }
 
 // Hit is one search result.
@@ -94,7 +95,7 @@ func (x *Index) Put(channel string, m *Message) {
 		return
 	}
 	x.addLocked(&Doc{Channel: channel, Seq: m.Seq, Author: m.Author, At: m.At, ThreadOf: m.ThreadOf, Text: m.Text,
-		HasLink: strings.Contains(m.Text, "http://") || strings.Contains(m.Text, "https://")})
+		HasLink: strings.Contains(m.Text, "http://") || strings.Contains(m.Text, "https://"), Mentions: m.Mentions})
 }
 
 func (x *Index) addLocked(d *Doc) {

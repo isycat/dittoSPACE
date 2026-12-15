@@ -107,7 +107,7 @@ fun DeliveriesScreen() {
     val d = DELIVERIES.firstOrNull { it.id == sel } ?: DELIVERIES.first()
     E("div", "detail dl", "--side:340px") {
         E("section", "card tight") {
-            E("div", "dg", "grid-template-columns:max-content minmax(130px,auto) minmax(160px,1fr) max-content max-content max-content max-content") {
+            E("div", "dg dlg", "grid-template-columns:max-content minmax(130px,auto) minmax(160px,1fr) max-content max-content max-content max-content") {
                 E("div", "h") { listOf("State", "To", "What", "Route", "Id", "Time", "").forEach { E("span") { T(it) } } }
                 rows.forEach { r ->
                     val (tone, icon, label) = statePill(r.state)

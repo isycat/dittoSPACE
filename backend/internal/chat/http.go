@@ -25,6 +25,8 @@ import (
 //	DELETE /api/chat/channels/{c}/messages/{seq}
 //	POST   /api/chat/channels/{c}/messages/{seq}/reactions {emoji, add}
 //	GET    /api/chat/search                            ?q= (Slack filters, see Search)
+//	GET    /api/chat/mentions                          messages that @mention me, newest first
+//	GET    /api/chat/threads                           threads I started or replied in
 //	GET    /api/announcements                          ?author=&limit=
 //	POST   /api/announcements                          {kind, text, item?, ack_required?, recipients[], groups[]}
 //	GET    /api/announcements/{id}                     announcement + delivery log
@@ -58,6 +60,8 @@ func (h *HTTP) Register(mux *http.ServeMux) {
 	r("DELETE /api/chat/channels/{c}/messages/{seq}", h.del)
 	r("POST /api/chat/channels/{c}/messages/{seq}/reactions", h.react)
 	r("GET /api/chat/search", h.search)
+	r("GET /api/chat/mentions", h.mentions)
+	r("GET /api/chat/threads", h.threads)
 	r("GET /api/announcements", h.announcements)
 	r("POST /api/announcements", h.announce)
 	r("GET /api/announcements/{id}", h.announcement)
@@ -341,6 +345,28 @@ func (h *HTTP) search(w http.ResponseWriter, r *http.Request, a Actor) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"hits": hits})
+}
+
+// mentions: GET /api/chat/mentions (Slack's Mentions view).
+func (h *HTTP) mentions(w http.ResponseWriter, r *http.Request, a Actor) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	hits, err := h.Chat.Mentions(r.Context(), a, limit)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"hits": hits})
+}
+
+// threads: GET /api/chat/threads (Slack's Threads view).
+func (h *HTTP) threads(w http.ResponseWriter, r *http.Request, a Actor) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	ts, err := h.Chat.Threads(r.Context(), a, limit)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"threads": ts})
 }
 
 // --- announcements ---

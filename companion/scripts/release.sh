@@ -38,6 +38,15 @@ publish)
   sed "s#PREFIX#$P#g" "$R/latest.json" > "$R/latest.publish.json"
   gcloud storage cp "$R/latest.publish.json" "gs://$B/${P}latest.json"
   echo "published build $BUILD to gs://$B/$P"
+  # Push "update now" to every paired PC (the companion never polls). The
+  # owner key goes from Secret Manager to curl over a pipe, never a file or argv.
+  if [ -n "${DSP_URL:-}" ]; then
+    gcloud secrets versions access latest --secret "${DSP_SECRET:-dittospace-secrets}" \
+      | sed -n 's/^owner_key:[[:space:]]*/X-DS-Owner-Key: /p' \
+      | curl -fsS -X POST -H @- "$DSP_URL/admin/companion-release" && echo "told paired PCs to update"
+  else
+    echo "set DSP_URL=<backend url> to tell paired PCs to update now"
+  fi
   ;;
 *) sed -n 2,14p "$0"; exit 2 ;;
 esac
