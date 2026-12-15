@@ -217,7 +217,10 @@ func (a *App) beginPairing() {
 		a.setErr("cannot pair: " + err.Error())
 		return
 	}
-	if err := a.discover(); err != nil {
+	if err := a.discover(); errors.Is(err, pairing.ErrNotReady) {
+		a.toast("dittoSPACE", err.Error()) // not this PC's fault: no error icon
+		return
+	} else if err != nil {
 		a.setErr("backend not reachable: " + err.Error())
 		return
 	}
@@ -378,9 +381,10 @@ func (a *App) discover() error {
 	return config.Save(a.CfgPath, a.cfg)
 }
 
-// DefaultBackend is set at build time with
+// DefaultBackend is the live backend (Cloud Run, project isycat). Override
+// at build time with
 // -ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://..."
-var DefaultBackend = ""
+var DefaultBackend = "https://dittospace-46479494854.europe-north1.run.app"
 
 // ---------------------------------------------------------------- connection
 

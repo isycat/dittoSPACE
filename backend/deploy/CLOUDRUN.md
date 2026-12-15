@@ -16,8 +16,9 @@ subscription, two Cloud Run services (backend and kill switch), one Artifact
 Registry repo (made by `--source` deploys), one budget. No billing rights for
 anyone new.
 
-Region `us-central1`: Cloud Storage's always-free tier only covers some US
-regions [V: https://cloud.google.com/storage/pricing#cloud-storage-always-free].
+Region `europe-north1` for everything (owner, 2026-12-15 12:25). Cloud
+Storage's always-free tier does not cover it (US regions only [V:
+https://cloud.google.com/storage/pricing]); the state object is a few KB.
 
 Git Bash on Windows, two fixes before anything else:
 - gcloud may pick up a system Python and fail at start. Point it at its bundled one:
@@ -30,9 +31,9 @@ Git Bash on Windows, two fixes before anything else:
 ```bash
 P=isycat
 export MSYS2_ARG_CONV_EXCL='/secrets;DS_SECRETS_FILE='   # Git Bash only; harmless elsewhere
-R=us-central1
+R=europe-north1
 SA=dittospace-run@$P.iam.gserviceaccount.com
-B=$P-dittospace-proof
+B=$P-dittospace
 gcloud config set project $P
 
 # 1. APIs
@@ -56,7 +57,7 @@ gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$S
 OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
 KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | tr -d '\r')
 { echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
-  | gcloud secrets create dittospace-secrets --replication-policy=automatic --data-file=-
+  | gcloud secrets create dittospace-secrets --replication-policy=user-managed --locations=europe-north1 --data-file=-
 unset OK KEY
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 

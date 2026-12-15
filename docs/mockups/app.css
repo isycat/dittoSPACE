@@ -510,3 +510,29 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 }
 @keyframes drawer { from { transform: translateX(-100%); } }
 .rhead { display: flex; align-items: center; }
+
+/* bracket bounce: the mark that becomes visible springs from the old gap to the new one */
+@keyframes bl-shut { 0% { transform: translateX(-3.2px); } 55% { transform: translateX(.6px); } 78% { transform: translateX(-1.5px); } 100% { transform: translateX(-1px); } }
+@keyframes br-shut { 0% { transform: translateX(3.2px); } 55% { transform: translateX(-.6px); } 78% { transform: translateX(1.5px); } 100% { transform: translateX(1px); } }
+@keyframes bl-wide { 0% { transform: translateX(-1px); } 55% { transform: translateX(-4.6px); } 78% { transform: translateX(-2.8px); } 100% { transform: translateX(-3.2px); } }
+@keyframes br-wide { 0% { transform: translateX(1px); } 55% { transform: translateX(4.6px); } 78% { transform: translateX(2.8px); } 100% { transform: translateX(3.2px); } }
+.toggled.rail-closed .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
+.toggled.rail-closed .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
+.toggled:not(.rail-closed) .rail button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+.toggled:not(.rail-closed) .rail button.mark.logo .br { animation: br-wide .6s ease-out; }
+.toggled.drawer .rail button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+.toggled.drawer .rail button.mark.logo .br { animation: br-wide .6s ease-out; }
+/* sidebar open/close: springy width, slide and staggered destinations */
+.app { transition: grid-template-columns .5s var(--spring); }
+.rail { transition: transform .5s var(--spring), opacity .25s, visibility 0s; }
+.app.rail-closed .rail { transform: translateX(-60px); opacity: 0; transition: transform .35s var(--std), opacity .2s, visibility 0s .35s; }
+.toggled:not(.rail-closed) .rail .dest, .toggled:not(.rail-closed) .rail .fab { animation: dest-in .55s var(--spring) both; }
+.toggled .rail .fab { animation-delay: .03s; }
+.toggled .rail .dest:nth-of-type(1) { animation-delay: .06s; } .toggled .rail .dest:nth-of-type(2) { animation-delay: .09s; }
+.toggled .rail .dest:nth-of-type(3) { animation-delay: .12s; } .toggled .rail .dest:nth-of-type(4) { animation-delay: .15s; }
+.toggled .rail .dest:nth-of-type(5) { animation-delay: .18s; } .toggled .rail .dest:nth-of-type(6) { animation-delay: .21s; }
+.toggled .rail .dest:nth-of-type(7) { animation-delay: .24s; }
+@keyframes dest-in { from { transform: translateX(-24px) scale(.85); opacity: 0; } }
+.toggled.rail-closed .top > button.mark.logo { animation: mark-in .55s var(--spring); }
+@keyframes mark-in { from { transform: translateX(40px) scale(.7); } }
+.page { transition: padding .5s var(--spring); }

@@ -3,6 +3,7 @@ package pairing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -87,6 +88,10 @@ func TestStaticToken(t *testing.T) {
 
 func TestDiscover(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/setup/companion/config" {
+			w.WriteHeader(503)
+			return
+		}
 		if r.URL.Path != "/companion/config" {
 			w.WriteHeader(404)
 			return
@@ -100,5 +105,8 @@ func TestDiscover(t *testing.T) {
 	}
 	if _, err := Discover(context.Background(), nil, srv.URL+"/nope"); err == nil {
 		t.Fatal("want error")
+	}
+	if _, err := Discover(context.Background(), nil, srv.URL+"/setup"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("503 should be ErrNotReady, got %v", err)
 	}
 }

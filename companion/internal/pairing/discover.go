@@ -19,6 +19,10 @@ type ClientConfig struct {
 	APIKey    string `json:"api_key"`
 }
 
+// ErrNotReady means the backend is up but its Firebase web app is not
+// registered yet (/companion/config answers 503). Not an error of this PC.
+var ErrNotReady = errors.New("dittoSPACE is still being set up; try pairing again later")
+
 // Discover fetches the client config from the backend.
 func Discover(ctx context.Context, hc *http.Client, backend string) (ClientConfig, error) {
 	if hc == nil {
@@ -34,6 +38,9 @@ func Discover(ctx context.Context, hc *http.Client, backend string) (ClientConfi
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return ClientConfig{}, ErrNotReady
+	}
 	if resp.StatusCode != http.StatusOK {
 		return ClientConfig{}, fmt.Errorf("pairing: /companion/config HTTP %d", resp.StatusCode)
 	}

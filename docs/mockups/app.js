@@ -56,7 +56,7 @@
     $$('[data-rail]').forEach(function (b) { b.setAttribute('aria-expanded', open); });
   }
   function railOpen() { return window.innerWidth < 600 ? shellEl.classList.contains('drawer') : !shellEl.classList.contains('rail-closed'); }
-  function railToggle() { railSet(!railOpen()); }
+  function railToggle() { shellEl.classList.remove('toggled'); void shellEl.offsetWidth; shellEl.classList.add('toggled'); railSet(!railOpen()); }
   try { if (localStorage.getItem('ds-rail') === '0' && window.innerWidth >= 600) railSet(false); } catch (e) {}
   doc.addEventListener('click', function (e) {
     if (e.target.closest('[data-rail]')) { railToggle(); return; }
