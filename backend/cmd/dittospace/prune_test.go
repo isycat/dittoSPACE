@@ -65,13 +65,13 @@ func TestMoveRenamedCoordinators(t *testing.T) {
 }
 
 func TestSetSubscriptionsYAML(t *testing.T) {
-	src := []byte("# Coordinators: comment kept.\neveryone_subscribes: [host]\ncoordinators:\n  - id: a\n    project: p\n    enabled: true\n  - id: b\n    project: q\n    subscriptions: [x]\n")
+	src := []byte("# Coordinators: comment kept.\ncoordinators:\n  - id: a\n    project: p\n    enabled: true\n  - id: b\n    project: q\n    subscriptions: [x]\n")
 	out, err := setSubscriptionsYAML(src, "a", []string{"m", "n"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(out)
-	if !strings.Contains(s, "# Coordinators: comment kept.") || !strings.Contains(s, "subscriptions: [m, n]") || !strings.Contains(s, "everyone_subscribes: [host]") || !strings.Contains(s, "subscriptions: [x]") {
+	if !strings.Contains(s, "# Coordinators: comment kept.") || !strings.Contains(s, "subscriptions: [m, n]") || !strings.Contains(s, "subscriptions: [x]") {
 		t.Fatalf("set:\n%s", s)
 	}
 	out, _ = setSubscriptionsYAML(out, "b", nil)

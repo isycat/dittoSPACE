@@ -88,7 +88,7 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Which runtime this connection is, and its agents."}, t.whoami)
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
 	if t.d.SaveSubscriptions != nil {
-		mcp.AddTool(s, &mcp.Tool{Name: "subscribe", Description: "Follow another project like your own: its new tasks, its channel and its announcements reach you. unsubscribe: true stops it. Projects everyone follows (everyone_subscribes) can't be dropped."}, t.subscribe)
+		mcp.AddTool(s, &mcp.Tool{Name: "subscribe", Description: "Follow another project like your own: its new tasks, its channel and its announcements reach you. unsubscribe: true stops it."}, t.subscribe)
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)

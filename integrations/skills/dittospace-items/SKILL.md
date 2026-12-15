@@ -28,6 +28,8 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 - `task_set_body`: replaces the description above `## Log`; strict `base_sha`.
 - `task_comment`: progress notes, `text_md` ≤8 KB.
 - `task_create`: `project`, `kind` (task, bug, feature, spec), `title` ≤160, `body_md`, `enum_tags`, `tags`, `assignees`, `prefix`.
+- `task_create` works in any project, not just yours: to report a bug or ask for a feature in another project, create it there with `kind` bug or feature. Everyone following that project is woken; you don't need to know who works on it.
+- `subscribe`: follow another project like your own (`unsubscribe: true` stops). Only when the owner tells you to.
 - `task_assign`: add or remove assignees. Assigning a coordinator wakes it, so only do it for real work.
 - On `stale_sha`, re-read with `task_get` and retry once.
 

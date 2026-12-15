@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 )
 
@@ -162,7 +163,7 @@ func Import(src []byte, o Options) (*Result, error) {
 	}
 
 	res := &Result{}
-	m.ranks = evenRanks(len(keep))
+	m.ranks = backlog.InitialRanks(len(keep))
 	for i, r := range keep {
 		out, back := m.mapRow(r, i)
 		res.Items = append(res.Items, out)
@@ -179,7 +180,7 @@ type mapper struct {
 	rep   *Report
 	ids   map[string]string // legacy id → dittoSPACE id
 	tree  *tree
-	ranks []string // evenRanks, file order
+	ranks []string // backlog.InitialRanks, file order
 }
 
 type section struct{ Heading, Text string }
@@ -893,29 +894,4 @@ func statusWord(raw string) string {
 		return s
 	}
 	return firstWord.FindString(strings.ToLower(strings.TrimSpace(raw)))
-}
-
-// evenRanks gives n ranks in file order in the backlog engine's rank alphabet
-// (0-9a-z, compared as plain strings), all the same width and evenly spaced,
-// so a later drag can put an item between any two with a short rank.
-// (backlog.InitialRanks steps towards "z" and reaches 100 characters by the
-// 600th item.)
-func evenRanks(n int) []string {
-	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-	width, space := 1, 36
-	for space < 8*(n+1) {
-		width++
-		space *= 36
-	}
-	out := make([]string, n)
-	for i := range out {
-		v := (i + 1) * space / (n + 1)
-		b := make([]byte, width)
-		for k := width - 1; k >= 0; k-- {
-			b[k] = digits[v%36]
-			v /= 36
-		}
-		out[i] = string(b)
-	}
-	return out
 }

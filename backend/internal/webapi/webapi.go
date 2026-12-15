@@ -553,10 +553,10 @@ func (a *API) subscriptions(w http.ResponseWriter, r *http.Request) {
 }
 
 // follows lists the projects a coordinator gets events for: its own, then
-// its subscriptions, then the ones everyone subscribes to.
+// its subscriptions.
 func (a *API) follows(ag config.Agent) []string {
 	out := []string{ag.Project}
-	for _, p := range append(slices.Clone(ag.Subscriptions), a.Config.EveryoneSubscribes...) {
+	for _, p := range ag.Subscriptions {
 		if p != "" && !slices.Contains(out, p) {
 			out = append(out, p)
 		}

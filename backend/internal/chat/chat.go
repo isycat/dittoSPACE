@@ -128,6 +128,8 @@ type Directory struct {
 	// Follows, when set, says whether a coordinator follows a project like its
 	// own (its project, a subscription, or one everyone subscribes to).
 	Follows func(agent, project string) bool
+	// Followers lists the enabled coordinators that follow a project (nil: none).
+	Followers func(project string) []string
 	// NameOf, when set, gives a member's current display name (profile name,
 	// then config name, then handle). Names is the config-only fallback.
 	NameOf func(id string) string
@@ -146,6 +148,15 @@ func DirectoryFrom(c *config.Config) Directory {
 		}
 	}
 	d.Follows = c.FollowsID
+	d.Followers = func(project string) []string {
+		var out []string
+		for _, a := range c.AgentList() {
+			if a.Enabled && c.Follows(a, project) {
+				out = append(out, a.ID)
+			}
+		}
+		return out
+	}
 	return d
 }
 
@@ -226,9 +237,12 @@ type Channel struct {
 	DirtyDays          []string   `firestore:"dirty_days,omitempty" json:"-"` // archived days changed since (edits, deletes, reactions)
 	Chunks             []ChunkRef `firestore:"chunks" json:"chunks"`          // message chunks, oldest first
 	Topic              string     `firestore:"topic,omitempty" json:"topic,omitempty"`
-	Pins               []int64    `firestore:"pins,omitempty" json:"pins,omitempty"`
-	CreatedBy          string     `firestore:"created_by" json:"created_by"`
-	CreatedAt          time.Time  `firestore:"created_at" json:"created_at"`
+	// WakeOn: "" or "all" = a member's plain message wakes the project's
+	// coordinators; "mentions" = only @mentions wake.
+	WakeOn    string    `firestore:"wake_on,omitempty" json:"wake_on,omitempty"`
+	Pins      []int64   `firestore:"pins,omitempty" json:"pins,omitempty"`
+	CreatedBy string    `firestore:"created_by" json:"created_by"`
+	CreatedAt time.Time `firestore:"created_at" json:"created_at"`
 }
 
 // Message is channels/{c}/msgs/{seq}.
@@ -299,17 +313,11 @@ func (s *Service) canRead(a Actor, c *Channel) bool {
 	return contains(c.Members, a.ID)
 }
 
-// canPost: members post anywhere they can read. Agents post in their own
-// project's channel, #general, channels they were added to, channels of
-// projects they participate in, and their DMs.
+// canPost: anyone posts where they can read. Channels are public, so a
+// coordinator can post in any project's channel (to raise a bug or request
+// there without knowing who works on it; owner, 2026-12-15), and in its DMs.
 func (s *Service) canPost(a Actor, c *Channel) bool {
-	if !s.canRead(a, c) {
-		return false
-	}
-	if a.Kind == KindMember || c.Kind != ChanChannel {
-		return true
-	}
-	return s.agentInChannel(a.ID, c)
+	return s.canRead(a, c)
 }
 
 func (s *Service) agentInChannel(agent string, c *Channel) bool {
@@ -554,4 +562,31 @@ func (d Directory) Resolve(word string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Channel wake settings (Channel.WakeOn).
+const (
+	WakeOnAll      = "all"
+	WakeOnMentions = "mentions"
+)
+
+// SetWakeOn sets whether a project channel's plain messages wake its
+// coordinators (members only).
+func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) error {
+	if a.Kind != KindMember {
+		return errf(ErrForbidden, "only members change wake settings")
+	}
+	if mode != WakeOnAll && mode != WakeOnMentions {
+		return errf(ErrInvalid, "wake_on must be all or mentions")
+	}
+	c, err := s.Channel(ctx, a, channel)
+	if err != nil {
+		return err
+	}
+	if c.Kind != ChanChannel {
+		return errf(ErrInvalid, "wake_on is for channels")
+	}
+	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "wake_on", Value: mode}})
+	s.forget(c.ID)
+	return err
 }

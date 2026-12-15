@@ -21,4 +21,4 @@ Call the dittospace `register` tool once:
 
 Then reply in one line: the coordinator id and project that `register` returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with `move: true`.
 
-Only register. Do not call `inbox_read` or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives (see the `dittospace-coordinator` skill).
+Only register. Do not call `inbox_read` or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives (see the `dittospace-coordinator` skill). For later: to report a bug or ask for a feature in any other project, task_create there with kind bug or feature, or just post in its channel; whoever follows that project is woken.

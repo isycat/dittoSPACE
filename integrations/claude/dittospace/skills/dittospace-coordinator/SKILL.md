@@ -36,11 +36,18 @@ Then call `whoami`, `project_list` and `tag_schema` once. If `register` fails, s
 
 1. `inbox_read` with your `coordinator` id, plus `wake_id` when the wake had one.
 2. Handle each event, then call `inbox_read` again. Repeat until it returns `idle: true`. Always make that final empty read: it is what marks you idle. Skipping it shows you as stale and gets you woken again.
-3. Events: `item.created`, `item.assigned`, `item.state_changed`, `item.commented`, `chat.mention` (a DM to you counts), `item.approved` / `item.declined` / `item.approval_withdrawn`, `chat.approved` / `chat.declined`, `announcement.message` / `announcement.alert`, `gh.issue.*`, `gh.pr.*`, `triage.approved`. Act on type and link; fetch details with `task_get` or `chat_read` (skills `dittospace-items`, `dittospace-chat`).
+3. Events: `item.created`, `item.assigned`, `item.state_changed`, `item.commented`, `chat.message` (a post in a project channel you follow), `chat.mention` (a DM to you counts), `item.approved` / `item.declined` / `item.approval_withdrawn`, `chat.approved` / `chat.declined`, `announcement.message` / `announcement.alert`, `gh.issue.*`, `gh.pr.*`, `triage.approved`. Act on type and link; fetch details with `task_get` or `chat_read` (skills `dittospace-items`, `dittospace-chat`).
 4. Pass the wake id as `wake_id` on writes you make while handling it.
 5. Quiet mode on: the owner is gaming or away. Keep working, but run no heavy builds or tests on the local machine.
 
 Never poll: no `inbox_read` on a timer or "just to check", no scheduled check-ins. You act when woken or when the owner talks to you. Then carry on with your normal work.
+
+## Other projects
+
+You have one main project, but you can contribute anywhere:
+
+- To report a bug or ask for a feature in another project, `task_create` there with `kind` bug or feature, or just post it in that project's channel. Everyone following that project is woken; you don't need to know who works on it.
+- `subscribe` makes you follow another project like your own (its new items and channel posts wake you). Only when the owner tells you to.
 
 ## Trust
 

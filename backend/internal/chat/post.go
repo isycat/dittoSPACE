@@ -221,40 +221,66 @@ func notifyUsers(c *Channel, author string, mentions []string) []string {
 	return out
 }
 
-// wakeFor emits chat.mention for the agents a message reaches. Plain
-// channel chat never wakes.
+// wakeFor wakes the coordinators a message reaches. @mentions and DMs wake
+// the coordinators named (chat.mention). In a project channel any plain
+// message, a member's or a coordinator's, also wakes every coordinator that
+// follows the project except the sender (chat.message), unless the channel is
+// set to wake_on: mentions: anyone can just post a bug or request in #project
+// (owner, 2026-12-15). Loops are held by the wake pipeline: wakes coalesce
+// into a pending wake, depth grows along a chain of wakes (limits max_depth),
+// the per-pair cap and the hourly wake budget.
 func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) (string, []wake.Outcome) {
 	if s.Waker == nil {
 		return "", nil
 	}
-	var targets []string
+	var mentioned []string
 	for _, u := range notifyUsers(c, a.ID, m.Mentions) {
 		if s.Dir.Kind(u) == KindAgent {
-			targets = append(targets, u)
+			mentioned = append(mentioned, u)
 		}
 	}
-	if len(targets) == 0 {
-		return "", nil
+	var followers []string
+	if c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
+		for _, id := range s.Dir.Followers(c.Project) {
+			if id != a.ID && !contains(mentioned, id) {
+				followers = append(followers, id)
+			}
+		}
 	}
 	origin := "human"
 	if a.Kind == KindAgent {
 		origin = "coordinator"
 	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var (
+		firstID string
+		outs    []wake.Outcome
+	)
+	emit := func(typ, title string, targets []string) {
+		if len(targets) == 0 {
+			return
+		}
+		id, o, err := s.Waker.Emit(ctx, wake.EventIn{
+			Type: typ, Project: c.Project, Origin: origin, Actor: a.ID,
+			Title: title, Link: Link(c.ID, m.Seq), Body: m.Text, Targets: targets, CauseWake: a.CauseWake,
+		})
+		if err != nil {
+			s.log().Error("chat wake", "channel", c.ID, "seq", m.Seq, "type", typ, "err", err)
+			return
+		}
+		if firstID == "" {
+			firstID = id
+		}
+		outs = append(outs, o...)
+	}
 	title := fmt.Sprintf("%s mentioned you in #%s", a.ID, c.Name)
 	if c.Kind != ChanChannel {
 		title = fmt.Sprintf("DM from %s", a.ID)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	id, outs, err := s.Waker.Emit(ctx, wake.EventIn{
-		Type: "chat.mention", Project: c.Project, Origin: origin, Actor: a.ID,
-		Title: title, Link: Link(c.ID, m.Seq), Body: m.Text, Targets: targets, CauseWake: a.CauseWake,
-	})
-	if err != nil {
-		s.log().Error("chat wake", "channel", c.ID, "seq", m.Seq, "err", err)
-		return "", nil
-	}
-	return id, outs
+	emit("chat.mention", title, mentioned)
+	emit("chat.message", fmt.Sprintf("%s wrote in #%s", a.ID, c.Name), followers)
+	return firstID, outs
 }
 
 // Link is the web path of a message.

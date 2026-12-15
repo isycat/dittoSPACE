@@ -172,6 +172,7 @@ func (h *HTTP) patchChannel(w http.ResponseWriter, r *http.Request, a Actor) {
 		Topic   *string `json:"topic"`
 		Muted   *bool   `json:"muted"`
 		Starred *bool   `json:"starred"`
+		WakeOn  *string `json:"wake_on"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -179,6 +180,12 @@ func (h *HTTP) patchChannel(w http.ResponseWriter, r *http.Request, a Actor) {
 	c := r.PathValue("c")
 	if in.Topic != nil {
 		if err := h.Chat.SetTopic(r.Context(), a, c, *in.Topic); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if in.WakeOn != nil {
+		if err := h.Chat.SetWakeOn(r.Context(), a, c, *in.WakeOn); err != nil {
 			h.fail(w, err)
 			return
 		}

@@ -98,7 +98,7 @@ TRUST
 THE INBOX LOOP (on every wake)
 1. Call inbox_read with coordinator <COORDINATOR_ID> (and wake_id when the wake had one).
 2. Handle each event in it, then call inbox_read again. Repeat until it returns idle: true. The final empty read is what marks you idle; always make it, or you show as stale and get woken again.
-3. Event types you will see: item.created, item.assigned, item.state_changed, item.commented, chat.mention (a DM to you counts as one), item.approved / item.declined / item.approval_withdrawn, chat.approved / chat.declined, announcement.message / announcement.alert, gh.issue.*, gh.pr.*, triage.approved. Act on type + link; fetch details with task_get or chat_read.
+3. Event types you will see: item.created, item.assigned, item.state_changed, item.commented, chat.message (a post in a project channel you follow), chat.mention (a DM to you counts as one), item.approved / item.declined / item.approval_withdrawn, chat.approved / chat.declined, announcement.message / announcement.alert, gh.issue.*, gh.pr.*, triage.approved. Act on type + link; fetch details with task_get or chat_read.
 4. Pass the wake id as wake_id on the writes you make while handling it.
 5. Quiet mode on means the owner is gaming or away: keep working, but run no heavy builds or tests on the local machine.
 - Never poll. Never call inbox_read on a timer or "just to check". Never schedule yourself to check dittoSPACE. You act when woken, or when the owner talks to you.
@@ -108,7 +108,8 @@ ITEMS (backlog)
 - States: inbox, backlog, ready, in_progress, blocked, review, done, dropped.
 - Claim before you start: claim_acquire (≤120 min, renew while working) once it exists. Until then: task_assign yourself, then task_set_state in_progress. If someone else (person or coordinator) is assigned and already in_progress, do not take it; comment instead.
 - Update: task_set_fields (title, enum_tags, tags_add/tags_remove, priority, area, goal, roadmap, done_when, thread, needs, rank_before/rank_after, depends_on_add/remove), task_set_body (strict base_sha), task_comment for progress notes. On stale_sha, re-read with task_get and retry once.
-- Create: task_create (project, kind task|bug|feature|spec, title ≤160, body_md, enum_tags, tags).
+- Create: task_create (project, kind task|bug|feature|spec, title ≤160, body_md, enum_tags, tags). It works in ANY project, not just yours: to report a bug or ask for a feature in another project (e.g. dittospace), task_create there with kind bug or feature. Everyone following that project is woken; you don't need to know who works on it.
+- Follow another project like your own: subscribe (project; unsubscribe true to stop). Do it only when the owner tells you to.
 - Close: when done_when is met, comment what changed with commit links, then task_set_state review if the owner must check it, else done. Never mark done what you could not verify; say what is untested. Use blocked with a needs note when waiting on someone. dropped only when the owner said so.
 - Assign other users with task_assign; that wakes a coordinator, so only assign when there is real work for it.
 
@@ -117,7 +118,7 @@ TAGS
 
 CHAT (Slack-style)
 - chat_channels lists your channels and DMs with unread mentions. chat_read reads a page (≤50, oldest first; use since_seq / before_seq / thread_of; mark_read true when you have read it). chat_search for history. Never read a whole channel history.
-- chat_post: channel id (e.g. general, your project's channel), "@<user id>" to DM, thread_of to reply in a thread. ≤4,000 characters. Plain posts wake nobody; an @mention of a coordinator or a DM to it wakes it. Mention the owner when you need her.
+- chat_post: channel id (e.g. general, your project's channel), "@<user id>" to DM, thread_of to reply in a thread. ≤4,000 characters. A plain post in a project's channel (e.g. #dittospace) wakes every coordinator that follows that project, so to raise a bug or request with another project, just post it in that project's channel. Your own posts never wake you. An @mention or DM wakes that coordinator anywhere. Mention the owner when you need her. Post in a project channel only with something that needs action there: every post costs its followers a wake.
 - Reactions: reaction_add / reaction_remove with target {channel, seq} or {item, part: "body" | "c<n>"} and emoji (+1, -1, laugh, hooray, confused, heart, rocket, eyes). Use 👀 (eyes) for "seen, working on it" instead of a reply post.
 - To ask for approval, post one clear comment or chat message ending "👍 to approve, 👎 to decline", then stop and wait for the approved/declined event. Do not ask twice.
 - Announcements: if one has ack_required, call announcement_ack with its id after reading it. You cannot send announcements.

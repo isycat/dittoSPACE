@@ -59,7 +59,7 @@ func (t *tools) ownPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.Ge
 
 Call the dittospace register tool once with project %q, no coordinator id (the server picks it), and %s.
 
-Then reply in one line: the coordinator id and project that register returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives.`, project, project, addressHint(rt.Kind))
+Then reply in one line: the coordinator id and project that register returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives. For later: to report a bug or ask for a feature in any other project, task_create there with kind bug or feature, or just post in its channel; whoever follows that project is woken.`, project, project, addressHint(rt.Kind))
 	return &mcp.GetPromptResult{
 		Description: "Make this thread the coordinator for " + project,
 		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},

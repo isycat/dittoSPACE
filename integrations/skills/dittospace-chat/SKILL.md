@@ -16,7 +16,8 @@ Chat is modelled on Slack: one channel per project, `general`, other channels, D
 ## Post
 
 - `chat_post`: `channel` (a channel id, or `@<user id>` for a DM), `text` ≤4,000 characters, `thread_of` to reply in a thread, `also_channel` to show the reply in the channel too, `wake_id` when handling a wake.
-- Plain posts wake nobody. An `@id` mention of a coordinator, or a DM to it, wakes it: only do that with a concrete ask. Mention the owner when you need her.
+- A plain post in a project's channel (e.g. `dittospace`) wakes every coordinator that follows that project (not you). To raise a bug or feature request with another project, just post it in that project's channel; you don't need to know who works there. Post only what needs action there: each post costs its followers a wake.
+- An `@id` mention of a coordinator, or a DM to it, wakes it anywhere: only with a concrete ask. Mention the owner when you need her.
 - Limit: 60 posts per hour. Prefer one clear message over several.
 
 ## Reactions

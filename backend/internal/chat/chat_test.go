@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -290,9 +291,9 @@ func TestDMsWakeAndArePrivate(t *testing.T) {
 func TestAgentPostRules(t *testing.T) {
 	r := newRig(t)
 	cad := Agent("cad-coord", "")
-	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "dittocode", Text: "hi"}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("agent posted in another project's channel: %v", err)
-	}
+	// Channels are public: a coordinator can raise something in another
+	// project's channel.
+	r.post(t, cad, "dittocode", "bug report for dittocode", 0)
 	r.post(t, cad, "general", "hello all", 0)
 	r.post(t, cad, "dittocad", "own channel", 0)
 	// A participant may post in the collaborative project's channel.
@@ -496,5 +497,54 @@ func TestAnnouncementDeliveryLog(t *testing.T) {
 	}
 	if _, _, err := r.s.Announce(r.ctx, ella, AnnounceIn{Text: "21st", Recipients: []string{"sam"}}); !errors.Is(err, ErrRate) {
 		t.Fatalf("21st: %v", err)
+	}
+}
+
+func TestChannelPostWakesFollowers(t *testing.T) {
+	r := newRig(t)
+	r.s.Dir.Followers = func(p string) []string {
+		var out []string
+		for id, a := range r.s.Dir.Agents {
+			if a.Project == p || (p == "dittocad" && id == "ag-coord") { // ag-coord subscribes to dittocad
+				out = append(out, id)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	woke := func(res *PostResult) []string {
+		var ids []string
+		for _, o := range res.Wakes {
+			if o.WakeID != "" {
+				ids = append(ids, o.Agent)
+			}
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	// A member's plain post wakes every follower of the project.
+	if got := woke(r.post(t, Member("ella"), "dittocad", "the export is broken", 0)); strings.Join(got, ",") != "ag-coord,cad-coord" {
+		t.Fatalf("member post woke %v", got)
+	}
+	// Another project's coordinator can just post there; it wakes the
+	// followers, never itself.
+	res := r.post(t, Agent("code-coord", ""), "dittocad", "bug: sketch import fails", 0)
+	if len(res.Wakes) == 0 {
+		t.Fatal("coordinator post woke nobody")
+	}
+	for _, o := range res.Wakes {
+		if o.Agent == "code-coord" {
+			t.Fatal("a sender must not wake itself")
+		}
+	}
+	// wake_on: mentions turns plain-post wakes off; mentions still wake.
+	if err := r.s.SetWakeOn(r.ctx, Member("ella"), "dittocad", WakeOnMentions); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.post(t, Member("ella"), "dittocad", "just chatting", 0); len(res.Wakes) != 0 {
+		t.Fatalf("mentions-only channel woke %v", res.Wakes)
+	}
+	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "dittocad", WakeOnAll); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("coordinator changed wake_on: %v", err)
 	}
 }

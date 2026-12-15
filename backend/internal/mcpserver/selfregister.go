@@ -147,5 +147,5 @@ func (t *tools) subscribe(ctx context.Context, req *mcp.CallToolRequest, in subs
 		return toolErr("invalid", err.Error()), nil, nil
 	}
 	return nil, map[string]any{"coordinator": n.ID, "subscriptions": nonNil(n.Subscriptions),
-		"everyone_subscribes": nonNil(t.d.Config.EveryoneSubscribes), "follows": p, "on": t.d.Config.Follows(n, p)}, nil
+		"follows": p, "on": t.d.Config.Follows(n, p)}, nil
 }
