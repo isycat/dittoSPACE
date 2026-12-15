@@ -31,7 +31,7 @@ func agent(id string, wph int) config.Agent {
 func newD(t *testing.T, now *time.Time, agents ...config.Agent) (*Dispatcher, *countFirer) {
 	st, _ := store.New("")
 	f := &countFirer{}
-	d := &Dispatcher{Store: st, Keys: nopKeys{}, Firer: f, Now: func() time.Time { return *now },
+	d := &Dispatcher{Store: st, Keys: nopKeys{}, Secrets: &MemSecrets{}, Firer: f, Now: func() time.Time { return *now },
 		Config: &config.Config{Agents: agents, Runtimes: []config.Runtime{{ID: "claude-1"}}, Limits: config.DefaultLimits()}}
 	for _, a := range agents {
 		if err := d.SetWakeTask(a.ID, "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
@@ -213,7 +213,7 @@ func TestRuntimeWakeTask(t *testing.T) {
 	now := time.Now()
 	st, _ := store.New("")
 	f := &countFirer{}
-	d := &Dispatcher{Store: st, Keys: nopKeys{}, Firer: f, Now: func() time.Time { return now },
+	d := &Dispatcher{Store: st, Keys: nopKeys{}, Secrets: &MemSecrets{}, Firer: f, Now: func() time.Time { return now },
 		Config: &config.Config{Agents: []config.Agent{agent("a", 12)}, Runtimes: []config.Runtime{{ID: "claude-1", Kind: "claude"}}, Limits: config.DefaultLimits()}}
 	if err := d.SetRuntimeWakeTask("claude-9", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err == nil {
 		t.Fatal("unknown runtime accepted")
@@ -241,5 +241,20 @@ func TestRegisterClaudeProject(t *testing.T) {
 	r, err := d.WakeRelay("a", "session_relay")
 	if err != nil || r.TargetProjectID != "chan_X" || r.TargetSessionID != "session_1" {
 		t.Fatalf("relay: %+v %v", r, err)
+	}
+}
+
+// Fire tokens never reach the state store: only a Secret Manager reference.
+func TestWakeTokenOnlyInSecrets(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 12))
+	d.Store.View(func(st *store.State) {
+		if wt := st.WakeTasks["a"]; wt == nil || wt.TokenEnc != "sm:coordinator:a" {
+			t.Fatalf("store holds %+v", wt)
+		}
+	})
+	d.Secrets = nil
+	if err := d.SetWakeTask("a", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err == nil {
+		t.Fatal("token accepted without Secret Manager")
 	}
 }

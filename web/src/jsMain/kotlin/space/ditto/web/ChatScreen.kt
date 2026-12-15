@@ -26,6 +26,9 @@ import space.ditto.web.ui.escapeHtml
 import kotlin.js.Date
 
 /** Chat UI state that outlives the screen: open channel, open thread, side pane. */
+/** Chat paths that are views, not channels. */
+val CHAT_VIEWS = setOf("threads", "mentions", "announcements")
+
 object ChatUi {
     var channel: String by mutableStateOf("examplecad")
     var thread: Long by mutableStateOf(0)
@@ -36,6 +39,8 @@ object ChatUi {
     var insert: Pair<String, String>? by mutableStateOf(null)
     /** A message to scroll to and flash once it renders (from a link /chat/{channel}/{seq}). */
     var focus: Long by mutableStateOf(0)
+    /** "threads", "mentions" or "announcements" (/chat/{view}) instead of a channel; null = the channel. */
+    var view: String? by mutableStateOf(null)
 }
 
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
@@ -58,8 +63,9 @@ fun ChatScreen(s: SessionState.Member) {
         kotlinx.browser.document.addEventListener("visibilitychange", l)
         onDispose { kotlinx.browser.document.removeEventListener("visibilitychange", l) }
     }
-    DisposableEffect(ch.id, shown) { src.viewing(if (shown) ch.id else null); onDispose { src.viewing(null) } }
-    androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown) { if (shown) src.markRead(ch.id) }
+    val view = ChatUi.view
+    DisposableEffect(ch.id, shown, view) { src.viewing(if (shown && view == null) ch.id else null); onDispose { src.viewing(null) } }
+    androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown, view) { if (shown && view == null) src.markRead(ch.id) }
 
     E("div", "pagehead chathead") {
         E("h1", "hide-c") { T("Chat") }
@@ -68,8 +74,8 @@ fun ChatScreen(s: SessionState.Member) {
     val coordIds = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } }
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
-        Rooms(chans, ch.id)
-        E("section", "thread") {
+        Rooms(chans, if (view == null) ch.id else "")
+        if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
                 E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
@@ -90,7 +96,7 @@ fun ChatScreen(s: SessionState.Member) {
             Stream(src, ch, me)
             SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
         }
-        if (ChatUi.side != null) E("aside", "people side") {
+        if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
         }
     } }
@@ -99,11 +105,11 @@ fun ChatScreen(s: SessionState.Member) {
 @Composable
 private fun Rooms(chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
-    fun open(id: String) { ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
+    fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
     E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
-        E("a", href = "/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
-        E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
-        E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
+        listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
+            E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
+        }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
         // #general always sits at the top); the rest keep their order.
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
@@ -450,7 +456,7 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
 }
 
 /** A project's display name from /api/projects (its id until that has loaded). */
-private fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
+internal fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
 
 /** \@all-coordinators (alias \@all-agents) and \@all-runtimes). */
 private val GROUP_MENTIONS = setOf("all-coordinators", "all-agents", "all-runtimes")

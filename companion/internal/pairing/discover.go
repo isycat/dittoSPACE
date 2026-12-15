@@ -19,6 +19,9 @@ type ClientConfig struct {
 	APIKey    string `json:"api_key"`
 	// Database is the Firestore database id. Empty means DefaultDatabase.
 	Database string `json:"database,omitempty"`
+	// UpdateKey is the base64 ed25519 key that signs companion releases;
+	// empty when the server has no self-update.
+	UpdateKey string `json:"update_key,omitempty"`
 }
 
 // DefaultDatabase is the Firestore database a dittoSPACE install uses when

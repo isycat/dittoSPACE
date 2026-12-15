@@ -140,7 +140,7 @@ func newRig(t *testing.T) *rig {
 	now := func() time.Time { return clock }
 	st, _ := store.New("")
 	f := &countFirer{}
-	d := &wake.Dispatcher{Store: st, Keys: nopKeys{}, Firer: f, Now: now,
+	d := &wake.Dispatcher{Store: st, Keys: nopKeys{}, Secrets: &wake.MemSecrets{}, Firer: f, Now: now,
 		Config: &config.Config{Agents: agents, Runtimes: []config.Runtime{{ID: "claude-1"}, {ID: "antigravity"}}, Limits: config.DefaultLimits()}}
 	for _, a := range agents {
 		if err := d.SetWakeTask(a.ID, "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {

@@ -43,11 +43,13 @@ type App struct {
 	// AfterUpdate is set when a self-update started this process: it waits
 	// for the old version to let go of the single-instance lock.
 	AfterUpdate bool
-	Version     string
-	Exe         string
-	CfgPath     string
-	Log         *slog.Logger
-	LogDir      string
+	// Replace asks a running companion to quit so this one takes over.
+	Replace bool
+	Version string
+	Exe     string
+	CfgPath string
+	Log     *slog.Logger
+	LogDir  string
 
 	cfg config.Config
 	os  platform.Platform
@@ -100,7 +102,10 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 // arguments (a dittospace:// URI when Windows starts us for the scheme).
 func (a *App) RunTray(args []string) error {
 	inst, err := a.os.Instance.Acquire()
-	for i := 0; a.AfterUpdate && errors.Is(err, platform.ErrRunning) && i < 60; i++ {
+	if a.Replace && errors.Is(err, platform.ErrRunning) {
+		_ = a.os.Instance.Handoff("quit") // the running one quits; we take over
+	}
+	for i := 0; (a.AfterUpdate || a.Replace) && errors.Is(err, platform.ErrRunning) && i < 60; i++ {
 		time.Sleep(250 * time.Millisecond) // the old version is still quitting
 		inst, err = a.os.Instance.Acquire()
 	}
@@ -188,17 +193,23 @@ func (a *App) start(ctx context.Context, args []string) {
 
 func (a *App) actions() tray.Actions {
 	return tray.Actions{
-		Pair:        a.beginPairing,
-		ConnectApps: func() { go a.connectApps(false) },
-		Opened:      func() { a.fetchCoordinators(a.ctx) },
-		OpenWeb:     func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
-		OpenLogs:    func() { _ = a.os.Desktop.Open(a.LogDir) },
-		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
-		Unpair:      a.unpair,
-		Quit:        a.quit,
-		QuietOff:    a.quietOff,
-		QuietOn:     func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
-		QuietFor:    func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
+		Pair:         a.beginPairing,
+		ConnectApps:  func() { go a.connectApps(false) },
+		Opened:       func() { a.fetchCoordinators(a.ctx) },
+		OpenWeb:      func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
+		OpenLogs:     func() { _ = a.os.Desktop.Open(a.LogDir) },
+		EditGames:    func() { _ = a.os.Desktop.Open(a.CfgPath) },
+		Unpair:       a.unpair,
+		Quit:         a.quit,
+		QuietOff:     a.quietOff,
+		CheckUpdates: func() { go a.checkUpdateNow() },
+		Restart: func() {
+			if err := a.restart("--after-update"); err != nil {
+				a.setErr("restart: " + err.Error())
+			}
+		},
+		QuietOn:  func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
+		QuietFor: func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
 		AutoSteam: func(on bool) {
 			a.cfg.Quiet.AutoSteam = on
 			_ = config.Save(a.CfgPath, a.cfg)
@@ -223,6 +234,13 @@ func (a *App) actions() tray.Actions {
 
 // handleLine processes a line from the pipe (second instance).
 func (a *App) handleLine(line string) {
+	if strings.TrimSpace(line) == "quit" {
+		// A newer copy (--replace) takes over. A plain line on the local
+		// pipe, never a dittospace:// link, which a web page could open.
+		a.Log.Info("handing over to a newer copy")
+		go a.quit()
+		return
+	}
 	// Route by the URI's host, not by a string prefix: Windows and browsers
 	// may hand the link over as dittospace://pair/?backend=... (with a slash).
 	if u, err := url.Parse(strings.TrimSpace(line)); err == nil && u.Scheme == pairing.Scheme {
@@ -844,6 +862,8 @@ func (a *App) control(ctx context.Context, cmd string) error {
 		a.setPaused(false)
 	case "connect_apps", "rotate":
 		go a.connectApps(false)
+	case "update":
+		go a.updateNow(a.ctx)
 	default:
 		return fmt.Errorf("unknown control %q", cmd)
 	}

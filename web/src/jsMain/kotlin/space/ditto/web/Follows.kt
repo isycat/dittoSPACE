@@ -30,15 +30,26 @@ object Follows {
         coords = CoordDir.load(); loaded = true
     }
 
+    private var channels: Map<String, String> = emptyMap()
+
+    /** The project channel that membership lives on (GET /api/chat/channels, read once). */
+    private suspend fun channelOf(project: String): String {
+        if (channels.isEmpty()) channels = (api("GET", "/api/chat/channels").channels as Array<dynamic>)
+            .filter { (it.project as String?)?.isNotEmpty() == true && (it.kind as String?) == "channel" }
+            .associate { (it.project as String).lowercase() to (it.id as String) }
+        return channels[project.lowercase()] ?: error("project ${projectName(project)} has no channel yet")
+    }
+
+    /** Join or leave a project channel for a coordinator: POST / DELETE /api/chat/channels/{c}/agents. */
     suspend fun set(coord: String, project: String, on: Boolean) {
-        val d = api("PUT", "/api/coordinators/$coord/subscriptions", json("project" to project, "on" to on))
-        val c = parseCoord(if (d.coordinator != null) d.coordinator else d)
-        if (c.id.isEmpty()) { refresh(); return }
-        coords = if (coords.any { it.id == c.id }) coords.map { if (it.id == c.id) c else it } else coords + c
+        val c = channelOf(project)
+        if (on) api("POST", "/api/chat/channels/$c/agents", json("agent" to coord))
+        else api("DELETE", "/api/chat/channels/$c/agents/$coord")
+        refresh()
     }
 
     fun projectName(id: String) = Projects.list.firstOrNull { it.id.equals(id, true) }?.name ?: id
-    fun followers(project: String) = coords.filter { !it.project.equals(project, true) && it.subscriptions.any { s -> s.equals(project, true) } }
+    fun followers(project: String) = coords.filter { !it.project.equals(project, true) && it.follows.any { s -> s.equals(project, true) } }
     fun owners(project: String) = coords.filter { it.project.equals(project, true) }
 }
 
@@ -51,24 +62,24 @@ fun FollowsEditor(coordId: String, mainProject: String, subs: List<String>, onCh
         if (busy) return
         busy = true
         scope.launch {
-            try { Follows.set(coordId, p, on); Ui.toast(if (on) "$coordId now follows ${Follows.projectName(p)}" else "$coordId no longer follows ${Follows.projectName(p)}"); onChanged() }
-            catch (e: Throwable) { Ui.toast("Couldn't change what $coordId follows: ${e.message}") }
+            try { Follows.set(coordId, p, on); Ui.toast(if (on) "$coordId joined ${Follows.projectName(p)}" else "$coordId left ${Follows.projectName(p)}"); onChanged() }
+            catch (e: Throwable) { Ui.toast("Couldn't change what $coordId joined: ${e.message}") }
             finally { busy = false }
         }
     }
     E("div", "follows row wrap") {
-        E("span", "chip fixed", title = "Its own project. Always followed.") { Icon("lock", "s"); T(Follows.projectName(mainProject)) }
+        E("span", "chip fixed", title = "Its own project. Always a member.") { Icon("lock", "s"); T(Follows.projectName(mainProject)) }
         subs.filter { !it.equals(mainProject, true) }.forEach { p ->
             E("span", "chip") {
                 T(Follows.projectName(p))
-                Button({ classes("x"); attr("title", "Stop following ${Follows.projectName(p)}"); attr("aria-label", "Stop following ${Follows.projectName(p)}"); onClick { change(p, false) } }) { Icon("close", "s") }
+                Button({ classes("x"); attr("title", "Leave ${Follows.projectName(p)}"); attr("aria-label", "Leave ${Follows.projectName(p)}"); onClick { change(p, false) } }) { Icon("close", "s") }
             }
         }
         val others = Projects.list.filter { pi -> !pi.hidden && !pi.id.equals(mainProject, true) && subs.none { it.equals(pi.id, true) } }
         if (others.isNotEmpty()) Button({
             classes("chip", "add"); attr("aria-haspopup", "menu")
             onClick { e -> openMenu(e.nativeEvent, others.map { pi -> MenuItem("add", pi.name) { change(pi.id, true) } }) }
-        }) { Icon("add", "s"); T("Follow a project") }
+        }) { Icon("add", "s"); T("Join a project") }
     }
 }
 
@@ -82,20 +93,21 @@ fun ProjectFollowers(project: String) {
     val owners = Follows.owners(project)
     val fans = Follows.followers(project)
     fun change(c: String, on: Boolean) = scope.launch {
-        try { Follows.set(c, project, on); Ui.toast(if (on) "$c now follows ${Follows.projectName(project)}" else "$c no longer follows ${Follows.projectName(project)}") }
-        catch (e: Throwable) { Ui.toast("Couldn't change followers: ${e.message}") }
+        try { Follows.set(c, project, on); Ui.toast(if (on) "$c joined ${Follows.projectName(project)}" else "$c left ${Follows.projectName(project)}") }
+        catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
     }
     E("div", "projfollow row wrap", attrs = mapOf("aria-label" to "Coordinators and followers")) {
+        if (owners.isEmpty()) E("span", "chip fixed", title = "No coordinator owns this project") { T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared, no owner" else "No coordinator") }
         owners.forEach { c -> E("span", "chip fixed", title = "${c.id} coordinates this project") { Avatar(c.id, "xs"); T(c.id) } }
         fans.forEach { c ->
-            E("span", "chip", title = "${c.id} follows this project") {
+            E("span", "chip", title = "${c.id} joined this project") {
                 Avatar(c.id, "xs"); T(c.id)
-                Button({ classes("x"); attr("title", "Stop ${c.id} following"); attr("aria-label", "Stop ${c.id} following"); onClick { change(c.id, false) } }) { Icon("close", "s") }
+                Button({ classes("x"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project"); onClick { change(c.id, false) } }) { Icon("close", "s") }
             }
         }
         val add = Follows.coords.filter { c -> c !in owners && c !in fans }
         if (add.isNotEmpty()) Button({
-            classes("chip", "add"); attr("aria-haspopup", "menu"); attr("title", "Make another coordinator follow this project")
+            classes("chip", "add"); attr("aria-haspopup", "menu"); attr("title", "Have another coordinator join this project")
             onClick { e -> openMenu(e.nativeEvent, add.map { c -> MenuItem("smart_toy", "${c.id} · ${Follows.projectName(c.project)}") { change(c.id, true) } }) }
         }) { Icon("add", "s"); T("Add coordinator") }
     }

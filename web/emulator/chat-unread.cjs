@@ -59,7 +59,7 @@ async function post(id, seq, text) {
     const s = [...a.querySelectorAll("span")].find((x) => x.textContent === n);
     return { bold: !!s?.classList.contains("unr"), count: a.querySelector(".bdg")?.textContent ?? "" };
   }, name);
-  const first = await p.evaluate(() => [...document.querySelectorAll("nav.rooms a[href^=\"/chat/\"]")].map((a) => a.getAttribute("href")).filter((h) => h !== "/chat")[0]);
+  const first = await p.evaluate(() => [...document.querySelectorAll("nav.rooms a[href^=\"/chat/\"]")].map((a) => a.getAttribute("href")).filter((h) => !["/chat/threads", "/chat/mentions", "/chat/announcements"].includes(h))[0]);
   check(first === "/chat/general", `#general is first in the channel list (${first})`);
   check(JSON.stringify(await badge("random")) === JSON.stringify({ bold: false, count: "" }), "all read at start");
   // 1. A message in another channel: bold + count, live.

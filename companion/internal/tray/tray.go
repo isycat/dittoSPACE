@@ -66,6 +66,7 @@ func (c Coordinator) state(paused bool) string {
 // Actions are called from menu clicks.
 type Actions struct {
 	Pair, ConnectApps, OpenWeb, OpenLogs, EditGames, Unpair, Quit func()
+	CheckUpdates, Restart                                         func()
 	// Opened runs each time the menu opens (fetch fresh data).
 	Opened               func()
 	QuietOff, QuietOn    func()
@@ -203,6 +204,8 @@ func (t *Tray) build(runtimes []Runtime) {
 	systray.AddSeparator()
 	click(systray.AddMenuItem("Open dittoSPACE", ""), t.a.OpenWeb)
 	click(systray.AddMenuItem("Open logs", ""), t.a.OpenLogs)
+	click(systray.AddMenuItem("Check for updates", ""), t.a.CheckUpdates)
+	click(systray.AddMenuItem("Restart", ""), t.a.Restart)
 	t.unpair = systray.AddMenuItem("Unpair…", "")
 	click(t.unpair, t.a.Unpair)
 	click(systray.AddMenuItem("Quit", ""), t.a.Quit)

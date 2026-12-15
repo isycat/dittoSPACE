@@ -55,7 +55,12 @@ private external fun encodeURIComponent(s: String): String
 private fun applyChatPath(p: String) {
     val parts = p.removePrefix("#").trim('/').split('/')
     if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
-    if (parts.firstOrNull() == "chat") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { ChatUi.channel = it; ChatUi.focus = parts.getOrNull(2)?.toLongOrNull() ?: 0 }
+    if (parts.firstOrNull() == "chat") {
+        val seg = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+        // /chat/threads, /chat/mentions and /chat/announcements are views, not channels.
+        ChatUi.view = seg?.takeIf { it in CHAT_VIEWS }
+        if (seg != null && ChatUi.view == null) { ChatUi.channel = seg; ChatUi.focus = parts.getOrNull(2)?.toLongOrNull() ?: 0 }
+    }
 }
 
 /** UI state that is not data: route, sidebar, overlays, keyboard focus. */
@@ -162,6 +167,7 @@ object Ui {
     fun closeOverlays(): Boolean {
         if (space.ditto.web.ui.PersonPop.at != null) { space.ditto.web.ui.PersonPop.at = null; return true }
         if (space.ditto.web.ui.AssignPick.req != null) { space.ditto.web.ui.AssignPick.req = null; return true }
+        if (WakeSetup.path != null) { WakeSetup.path = null; return true }
         val any = palette || keys || menu || drawer || newItem || rxPick != null || popMenu != null
         if (!any && Profile.open) { Profile.open = false; return true }
         if (!any && modalItem != null) { closeItem(); return true }

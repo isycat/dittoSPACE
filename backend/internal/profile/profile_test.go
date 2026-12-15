@@ -137,3 +137,15 @@ func TestProviderPhotos(t *testing.T) {
 		t.Fatalf("no GitHub linked must be refused: %d", code)
 	}
 }
+
+func TestLegacyProviderChoiceUsesGitHub(t *testing.T) {
+	m := config.Member{ID: "erin", GitHub: "octo"}
+	got := view(m, &store.Profile{Avatar: "provider", Photo: "https://lh3.googleusercontent.com/a/x"})
+	if url := got["avatar"].(map[string]any)["url"]; url != "https://github.com/octo.png" {
+		t.Fatalf("legacy provider avatar = %v, want the GitHub photo", url)
+	}
+	got = view(m, &store.Profile{Avatar: "provider", Photo: "https://lh3.googleusercontent.com/a/x", PhotoFrom: "google.com"})
+	if url := got["avatar"].(map[string]any)["url"]; url != "https://lh3.googleusercontent.com/a/x" {
+		t.Fatalf("chosen Google photo = %v", url)
+	}
+}

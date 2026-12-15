@@ -38,9 +38,13 @@ data class Coord(
     val useState: String? = null,
     /** Former ids (config aliases): old messages and mentions show this coordinator. */
     val aliases: List<String> = emptyList(),
+    /** Own project, then the project channels it joined (dev 4a90af8). */
+    val follows: List<String> = emptyList(),
 )
 
-data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int, val lastSeen: String? = null, val state: String? = null)
+data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int, val lastSeen: String? = null, val state: String? = null,
+    /** Claude runtimes: a relay routine (fire URL + token) is stored, so its coordinators can be woken. Null when the server doesn't say. */
+    val wakeReady: Boolean? = null)
 
 data class OpsEvent(val id: String, val type: String, val project: String, val item: String?, val actor: String, val title: String, val link: String?, val at: String)
 
@@ -70,11 +74,14 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases),
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
     )
 }
 
-fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), (r.signed_in ?: r.connected) == true, strs(r.coordinators), n(r.budget?.wakes_per_hour), so(r.last_seen), so(r.state))
+fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), (r.signed_in ?: r.connected) == true, strs(r.coordinators), n(r.budget?.wakes_per_hour), so(r.last_seen), so(r.state),
+    firstBool(r.wake_ready, r.wake_task_set)).also { rt -> WakeFallback.ready = if (rt.wakeReady == true) WakeFallback.ready + rt.id else WakeFallback.ready - rt.id }
+
+private fun firstBool(vararg vs: dynamic): Boolean? { for (v in vs) if (v != null && v != undefined) return v == true; return null }
 
 fun parseEvent(e: dynamic) = OpsEvent(s(e.id), s(e.type), s(e.project), so(e.item), s(e.actor), s(e.title), so(e.link), s(e.at))
 
@@ -105,3 +112,13 @@ fun hhmm(iso: String?): String = if (iso.isNullOrEmpty()) "" else clock(iso)
 
 /** Minutes since [iso], or null. */
 fun minsAgo(iso: String?): Int? = iso?.let { val t = Date.parse(it); if (t.isNaN()) null else ((Date.now() - t) / 60000).toInt() }
+
+/** A Claude coordinator is woken through its claude.ai routine; without one it can't be woken at all. */
+val Coord.needsWakeTask: Boolean get() = runtimeKind == "claude" && !wakeTaskSet && enabled && runtime !in WakeFallback.ready
+
+/** Claude runtimes with a fallback relay routine (Settings › Apps), from the last /api/runtimes read. */
+object WakeFallback { var ready: Set<String> by androidx.compose.runtime.mutableStateOf(emptySet()) }
+
+/** Status for display: a coordinator that can't be woken never shows as "Woken"). */
+fun Coord.statusShown(): Pair<String, String> =
+    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Can't be woken yet" else statusTone(status)

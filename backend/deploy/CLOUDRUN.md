@@ -140,15 +140,23 @@ OWNER_GOOGLE=$(gcloud config get-value account)
 #    Owner's numeric GitHub id (kept out of git) and the sign-in buttons to show (auth_providers in deploy.yaml):
 OWNER_GITHUB_ID=$(gh api user -q .id)
 AUTH_PROVIDERS=$(sed -n 's/^auth_providers:[[:space:]]*\([^#]*\).*/\1/p' "$DS_DEPLOY_FILE" | tr -d ' \r"' | tr ',' ';')   # ; because gcloud splits env vars on commas
+# Claude routine fire tokens: one secret, readable and appendable by the service only.
+gcloud secrets describe dittospace-wake-tokens >/dev/null 2>&1 || gcloud secrets create dittospace-wake-tokens --replication-policy=user-managed --locations=$R
+for role in roles/secretmanager.secretAccessor roles/secretmanager.secretVersionAdder; do
+  gcloud secrets add-iam-policy-binding dittospace-wake-tokens --member=serviceAccount:$SA --role=$role >/dev/null
+done
 # Use `run deploy --source` (stages in run-sources-<project>-$R). If you ever run `gcloud builds submit`
 # instead, pass `--region $R --gcs-source-staging-dir gs://run-sources-$P-$R/source`: its default is a US bucket (<project>_cloudbuild).
 gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB,DS_WAKE_SECRET=projects/$P/secrets/dittospace-wake-tokens
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
+# Redeploying an existing service: use --update-env-vars, never --set-env-vars. The list above is
+# only the first-deploy set; --set-env-vars would drop live settings added later
+# (DS_FIRESTORE_PROJECT, DS_DATA_REPO, DS_DATA_APP_ID, DS_CHAT_INDEX_GCS, DS_BUDGET, DS_UPDATE_GCS).
 # Give the kill switch admin rights on this one service only (not project-wide).
 gcloud run services add-iam-policy-binding dittospace --region $R --member=serviceAccount:$KSA --role=roles/run.admin
 # Check the path rewrite did not happen: both lines must show /secrets/ds.yaml exactly.
@@ -196,3 +204,21 @@ gcloud storage rm -r gs://$B
 gcloud iam service-accounts delete $SA
 gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # only if it held nothing else
 ```
+
+## Companion self-update
+
+The backend serves companion builds from a folder in the state bucket and signs
+the manifest with `update_key` (base64 32-byte ed25519 seed) from `dittospace-secrets`.
+The key never leaves Secret Manager. One-time setup (no temp files):
+```bash
+CUR=$(gcloud secrets versions access latest --secret dittospace-secrets) && grep -q '^owner_key:' <<<"$CUR" \
+  || { echo "could not read the secret; stopping"; unset CUR; false; } &&
+grep -q '^update_key:' <<<"$CUR" || printf '%s\nupdate_key: %s\n' "$CUR" "$(head -c32 /dev/urandom | base64 -w0)" \
+  | gcloud secrets versions add dittospace-secrets --data-file=-
+unset CUR
+gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/
+```
+Publish a build made with `companion/scripts/release.sh build`:
+`DSP_UPDATE_GCS=$B/companion-releases/ DSP_URL=$URL companion/scripts/release.sh publish`.
+That also tells every paired PC to update now (the companion has no update timer).
+Check: `curl -s $URL/companion/update/latest.json`.

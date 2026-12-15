@@ -24,6 +24,9 @@
 //	                (default google; add github once Firebase Auth has the GitHub provider)
 //	DS_FIRESTORE_PROJECT GCP project for Firestore (chat); DS_FIRESTORE_DB database (default dittospace)
 //	DS_CHAT_INDEX_GCS bucket/object of the chat search index (unset: chat search off)
+//	DS_UPDATE_GCS   bucket/prefix/ of companion releases (latest.json there);
+//	                with update_key in the secrets file it turns on
+//	                /companion/update (unset: no self-update)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
@@ -62,6 +65,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/profile"
 	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
+	"github.com/isycat/dittoSPACE/backend/internal/updates"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
@@ -99,6 +103,7 @@ func run(log *slog.Logger) error {
 	var dataAppID int64
 	var dataAppKey string
 	var dataHookSecret string
+	var updateKey string
 	var keys *authz.Keys
 	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
 		var sec struct {
@@ -107,6 +112,7 @@ func run(log *slog.Logger) error {
 			DataAppID      int64  `yaml:"data_app_id"`
 			DataAppKeyPEM  string `yaml:"data_app_key_pem"`
 			DataHookSecret string `yaml:"data_webhook_secret"`
+			UpdateKey      string `yaml:"update_key"` // base64 ed25519 seed signing companion releases
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -121,6 +127,7 @@ func run(log *slog.Logger) error {
 		owner = sec.OwnerKey
 		dataAppID, dataAppKey = sec.DataAppID, sec.DataAppKeyPEM
 		dataHookSecret = sec.DataHookSecret
+		updateKey = sec.UpdateKey
 	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
@@ -224,9 +231,33 @@ func run(log *slog.Logger) error {
 		}
 		signer = &pairing.IAMSigner{Email: os.Getenv("DS_SIGNER_EMAIL"), HTTP: hc}
 	}
+	var upd *updates.Server
+	if g := os.Getenv("DS_UPDATE_GCS"); g != "" && updateKey != "" {
+		b, err := store.ParseGCS(g)
+		if err != nil {
+			return err
+		}
+		k, err := updates.ParseKey(updateKey)
+		if err != nil {
+			return err
+		}
+		upd = &updates.Server{Bucket: b, Prefix: b.Object, Key: k, Log: log}
+	}
 	var chatSvc *chat.Service
-	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
+	// Claude routine fire tokens live only in Secret Manager (DS_WAKE_SECRET =
+	// projects/<p>/secrets/<name>), never in the state store.
+	var wakeSecrets wake.Secrets
+	if sec := os.Getenv("DS_WAKE_SECRET"); sec != "" {
+		hc, err := google.DefaultClient(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+		if err != nil {
+			return err
+		}
+		wakeSecrets = &wake.SecretManager{Secret: sec, HTTP: hc}
+	} else if os.Getenv("DS_CONFIG_DIR") != "" {
+		wakeSecrets = &wake.MemSecrets{} // local runs
+	}
+	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -278,6 +309,7 @@ type Options struct {
 	Store          *store.Store
 	Items          items.Store
 	Firer          wake.Firer
+	WakeSecrets    wake.Secrets        // fire tokens (Secret Manager); nil: wake tasks refused
 	Firestore      *firestore.Client   // nil: chat off
 	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
 	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
@@ -286,6 +318,7 @@ type Options struct {
 	Signer         pairing.Signer      // Firebase custom tokens for companion pairing; nil: no pairing routes
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
+	Updates        *updates.Server     // companion releases; nil: no /companion/update
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -301,7 +334,7 @@ func NewHandler(o Options) http.Handler {
 			return m.ID, m.Role, err
 		}
 	}
-	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Firer: o.Firer, Log: o.Log, Now: o.Now}
+	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Secrets: o.WakeSecrets, Firer: o.Firer, Log: o.Log, Now: o.Now}
 
 	var cs *chat.Service
 	if o.Firestore != nil {
@@ -364,6 +397,9 @@ func NewHandler(o Options) http.Handler {
 	public := http.NewServeMux()
 	az.Register(public)
 	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
+	if cs != nil {
+		public.Handle("POST /admin/announce", adminAnnounce(o.OwnerKey, o.Config, cs))
+	}
 
 	mux := http.NewServeMux()
 	webAPI(mux)
@@ -378,6 +414,14 @@ func NewHandler(o Options) http.Handler {
 				rt, ok := o.Config.Runtime(r.Runtime)
 				if !ok {
 					return "", fmt.Errorf("unknown runtime %q", r.Runtime)
+				}
+				if rt.Kind == "claude" {
+					// A new cloud session through the runtime's own relay routine (2402f3c).
+					res, err := wd.FireRuntime(ctx, r.Runtime, wake.NewSessionText(chat.SpawnPrompt(r)))
+					if err != nil {
+						return "", err
+					}
+					return res.SessionID, nil
 				}
 				kind := map[string]string{"codex-local": "codex", "codex": "codex", "antigravity": "antigravity"}[rt.Kind]
 				name := r.Project
@@ -409,6 +453,24 @@ func NewHandler(o Options) http.Handler {
 		}
 		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if o.Updates != nil {
+			// After release.sh publish: tell every paired PC to update now
+			// (pushed, so the companion never polls).
+			public.Handle("POST /admin/companion-release", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !authz.CheckOwnerKey(o.OwnerKey, r.Header.Get("X-DS-Owner-Key")) {
+					http.Error(w, "owner key required", http.StatusUnauthorized)
+					return
+				}
+				o.Updates.Forget()
+				n, err := ps.ControlAll(r.Context(), "update")
+				if err != nil {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, "{\"devices\":%d}\n", n)
+			}))
+		}
 		if cs != nil && owner != "" {
 			cs.Notify = toPC
 			ps.Actions.AckAnnouncement = func(ctx context.Context, id string) error {
@@ -517,8 +579,15 @@ func NewHandler(o Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key, "database": getenv("DS_FIRESTORE_DB", "dittospace")})
+		cfg := map[string]string{"project_id": pid, "api_key": key, "database": getenv("DS_FIRESTORE_DB", "dittospace")}
+		if o.Updates != nil {
+			cfg["update_key"] = o.Updates.PublicKey() // the companion pins it on first sight
+		}
+		_ = json.NewEncoder(w).Encode(cfg)
 	})))
+	if o.Updates != nil {
+		o.Updates.Register(mux, (&admin.Limiter{PerMinute: 30}).Wrap)
+	}
 	// Not /healthz: Google's front end intercepts that path on Cloud Run.
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
@@ -1001,4 +1070,44 @@ func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logg
 			log.Warn("chat: project channel", "project", p.ID, "err", err)
 		}
 	}
+}
+
+// adminAnnounce sends an announcement as the owner, authorised by the owner
+// key (headless use, e.g. from a script): {text, kind?, ack_required?,
+// recipients?, groups?}. Same as the web's POST /api/announcements.
+func adminAnnounce(ownerKey string, cfg *config.Config, cs *chat.Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authz.CheckOwnerKey(ownerKey, r.Header.Get("X-DS-Owner-Key")) {
+			http.Error(w, "owner key required", http.StatusUnauthorized)
+			return
+		}
+		owner := ""
+		for _, m := range cfg.Members {
+			if m.Role == "owner" {
+				owner = m.ID
+				break
+			}
+		}
+		var in struct {
+			Kind        string   `json:"kind"`
+			Text        string   `json:"text"`
+			AckRequired bool     `json:"ack_required"`
+			Recipients  []string `json:"recipients"`
+			Groups      []string `json:"groups"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || owner == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		ann, rc, err := cs.Announce(r.Context(), chat.Member(owner), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
+			AckRequired: in.AckRequired, Recipients: in.Recipients, Groups: in.Groups})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"announcement": ann, "receipts": rc})
+	})
 }

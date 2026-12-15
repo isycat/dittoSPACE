@@ -80,6 +80,8 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		popup.Row{ID: "apps", Icon: "computer", Label: "Apps", Right: "›", Sub: "apps"},
 		popup.Row{Kind: popup.Sep},
 		popup.Row{ID: "logs", Label: "Open logs"},
+		popup.Row{ID: "update", Label: "Check for updates", Right: v.Version},
+		popup.Row{ID: "restart", Label: "Restart"},
 	)
 	if v.Paired {
 		rows = append(rows, popup.Row{ID: "unpair", Label: "Unpair…"})
@@ -188,6 +190,10 @@ func (t *Tray) dispatch(id string) {
 		call(a.OpenWeb)
 	case "logs":
 		call(a.OpenLogs)
+	case "update":
+		call(a.CheckUpdates)
+	case "restart":
+		call(a.Restart)
 	case "unpair":
 		call(a.Unpair)
 	case "quit":

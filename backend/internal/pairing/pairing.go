@@ -655,7 +655,7 @@ var pageTmpl = serverpage.Page("pair", `{{template "head" .Title}}{{template "pc
 
 // ControlCmds are the commands the web may send to a paired PC (the
 // companion's control route).
-var ControlCmds = map[string]bool{"connect_apps": true, "quiet_on": true, "quiet_off": true, "pause": true, "resume": true}
+var ControlCmds = map[string]bool{"connect_apps": true, "quiet_on": true, "quiet_off": true, "pause": true, "resume": true, "update": true}
 
 // RegisterWeb adds the owner's routes for paired PCs, behind wrap (the
 // session check):
@@ -715,19 +715,12 @@ func (s *Service) sendControl(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "unknown_device")
 		return
 	}
-	id := "w_ctl_" + hashCode(fmt.Sprint(in.Device, s.now().UnixNano()))[:12]
-	if err := s.Store.MirrorDelivery(r.Context(), MirroredDelivery{WakeID: id, Route: "control", Device: in.Device, State: "pending",
-		Cmd: in.Cmd, Created: s.now().UTC()}); err != nil {
+	id, err := s.control(r.Context(), in.Device, in.Cmd)
+	if err != nil {
 		s.log().Error("control delivery", "err", err)
 		fail(w, 503, "unavailable")
 		return
 	}
-	s.mu.Lock()
-	if s.controls == nil {
-		s.controls = map[string]string{}
-	}
-	s.controls[id] = in.Device
-	s.mu.Unlock()
 	s.log().Info("control sent", "cmd", in.Cmd, "device", in.Device, "by", m.ID)
 	reply(w, 202, map[string]any{"wake_id": id, "device": in.Device, "cmd": in.Cmd})
 }
@@ -741,4 +734,33 @@ func (s *Service) takeControl(wakeID, device string) bool {
 	}
 	delete(s.controls, wakeID)
 	return true
+}
+
+// control queues one control command for a paired PC.
+func (s *Service) control(ctx context.Context, device, cmd string) (string, error) {
+	id := "w_ctl_" + hashCode(fmt.Sprint(device, cmd, s.now().UnixNano()))[:12]
+	if err := s.Store.MirrorDelivery(ctx, MirroredDelivery{WakeID: id, Route: "control", Device: device, State: "pending",
+		Cmd: cmd, Created: s.now().UTC()}); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	if s.controls == nil {
+		s.controls = map[string]string{}
+	}
+	s.controls[id] = device
+	s.mu.Unlock()
+	return id, nil
+}
+
+// ControlAll queues cmd for every paired PC (e.g. "update" after a release)
+// and returns how many it reached.
+func (s *Service) ControlAll(ctx context.Context, cmd string) (int, error) {
+	n := 0
+	for _, d := range s.pairedDevices() {
+		if _, err := s.control(ctx, d["id"], cmd); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }

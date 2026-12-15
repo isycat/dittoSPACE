@@ -7,7 +7,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 
 /** One project from GET /api/projects (config/projects.yaml). */
-data class ProjectInfo(val id: String, val name: String, val hidden: Boolean = false)
+data class ProjectInfo(val id: String, val name: String, val hidden: Boolean = false, val shared: Boolean = false)
 
 /** The project list for the switcher. Loaded once; the open project lives in [Config.project]. */
 object Projects {
@@ -24,7 +24,7 @@ object Projects {
                 val d = api("GET", "/api/projects")
                 list = (d.projects as Array<dynamic>).map { p ->
                     val id = ((p.id as String?) ?: (p.key as String?) ?: "").lowercase()
-                    ProjectInfo(id, (p.name as String?)?.ifBlank { null } ?: id, p.hidden == true || p.test == true)
+                    ProjectInfo(id, (p.name as String?)?.ifBlank { null } ?: id, p.hidden == true || p.test == true, p.shared == true)
                 }.filter { it.id.isNotEmpty() }
                 list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
             } catch (_: Throwable) { list = listOf(ProjectInfo(Config.project, Config.projectName)) }

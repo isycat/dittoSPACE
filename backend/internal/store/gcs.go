@@ -115,3 +115,29 @@ func (g *GCSPersister) Save(b []byte) error {
 	}
 	return nil
 }
+
+// Open streams another object of the same bucket (nil, nil for none).
+// The caller closes it.
+func (g *GCSPersister) Open(ctx context.Context, object string) (io.ReadCloser, error) {
+	tok, err := g.token()
+	if err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("https://storage.googleapis.com/storage/v1/b/%s/o/%s?alt=media", url.PathEscape(g.Bucket), url.PathEscape(object))
+	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	c := &http.Client{Timeout: 5 * time.Minute, Transport: g.client().Transport}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == 404 {
+		resp.Body.Close()
+		return nil, nil
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("gcs open %s: HTTP %d", object, resp.StatusCode)
+	}
+	return resp.Body, nil
+}
