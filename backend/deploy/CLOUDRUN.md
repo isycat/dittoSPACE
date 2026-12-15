@@ -1,21 +1,25 @@
 # Deploy the proof stub to Cloud Run
 
-Owner approved Cloud Run in her `isycat` GCP project (2026-12-15). Run from
+Owner approved Cloud Run in her existing `isycat` GCP project, with a USD 50
+monthly budget guard (2026-12-15). `isycat` also hosts her package repo
+(`isycat-repo`, Artifact Registry): the budget counts the whole project, and
+the hard stop at 100 % removes billing from all of `isycat`, package repo
+included. She chose this knowingly over a separate project. Run from
 `backend/` on a machine where `gcloud` is signed in as the owner. Git Bash
 syntax.
 
 What gets created (all in one project, all deletable): APIs enabled, two
 service accounts, one private bucket, one secret, one Pub/Sub topic and push
 subscription, two Cloud Run services (backend and kill switch), one Artifact
-Registry repo (made by `--source` deploys), one budget. One grant is outside
-the project: the kill switch's service account gets Billing Account
-Administrator on the billing account, as Google's guide does.
+Registry repo (made by `--source` deploys), one budget. No grant on the
+billing account: unlinking needs only Project Billing Manager + Browser on
+the project [V today: https://docs.cloud.google.com/billing/docs/how-to/modify-project].
 
 Region `us-central1`: Cloud Storage's always-free tier only covers some US
 regions [V: https://cloud.google.com/storage/pricing#cloud-storage-always-free].
 
 ```bash
-P=<project id>            # the isycat project
+P=isycat
 R=us-central1
 SA=dittospace-run@$P.iam.gserviceaccount.com
 B=$P-dittospace-proof
@@ -51,12 +55,13 @@ gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount
 #    [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
 BA=$(gcloud billing projects describe $P --format='value(billingAccountName)' | sed 's#billingAccounts/##')
 gcloud pubsub topics create dittospace-budget
-#    Kill-switch rights: update Cloud Run services in this project (and act as the
-#    backend's service account to do so), and unlink billing. Google's guide grants
-#    Billing Account Administrator on the billing account for the unlink.
+#    Kill-switch rights, all on this project only: update Cloud Run services (and act
+#    as the backend's service account to do so), and unlink billing
+#    (resourcemanager.projects.deleteBillingAssignment via Project Billing Manager).
 gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/run.developer --condition=None
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
-gcloud billing accounts add-iam-policy-binding $BA --member=serviceAccount:$KSA --role=roles/billing.admin
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/billing.projectManager --condition=None
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/browser --condition=None
 #    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
 gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
   --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
@@ -65,8 +70,8 @@ KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(
 gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
 gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
   --push-endpoint=$KURL --push-auth-service-account=$KSA --ack-deadline=60
-#    Budget USD 10 a month (spec Q14), e-mails at 10/50/90/100 %, and the topic.
-gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=10USD \
+#    Budget USD 50 a month (owner, 2026-12-15), e-mails at 10/50/90/100 %, and the topic.
+gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=50USD \
   --filter-projects=projects/$P \
   --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
   --notifications-rule-pubsub-topic=projects/$P/topics/dittospace-budget
@@ -111,7 +116,9 @@ extra grant (gcloud is expected to set it up when the topic is attached).
 Tear down everything:
 ```bash
 gcloud billing budgets delete <budget id> --billing-account=$BA   # gcloud billing budgets list --billing-account=$BA
-gcloud billing accounts remove-iam-policy-binding $BA --member=serviceAccount:$KSA --role=roles/billing.admin
+gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/billing.projectManager
+gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/browser
+gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/run.developer
 gcloud pubsub subscriptions delete dittospace-budget-push
 gcloud pubsub topics delete dittospace-budget
 gcloud run services delete dittospace-kill --region $R
@@ -120,5 +127,5 @@ gcloud run services delete dittospace --region $R
 gcloud secrets delete dittospace-secrets
 gcloud storage rm -r gs://$B
 gcloud iam service-accounts delete $SA
-gcloud artifacts repositories delete cloud-run-source-deploy --location $R
+gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # only if it held nothing else
 ```

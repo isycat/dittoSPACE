@@ -1,4 +1,4 @@
-# dittoSPACE: spec (draft 8, 2026-12-15)
+# dittoSPACE: spec (draft 9, 2026-12-15)
 
 Status: design only, for owner review. Nothing here is built. Source of truth for intent is `docs/plan.md`; owner rulings are at the top of `docs/plan-review-fable.md`. Where this spec adds detail the plan does not have, it says so, and anything that needs an owner decision is in [§13 Open questions](#13-open-questions) with a recommended default.
 
@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -672,7 +672,33 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 ## 6. Companion app
 
-Windows tray app, Go, one small exe, single instance, autostart (HKCU Run key). No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via its sidecar (plan).
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via its sidecar (plan).
+
+### 6.0 Platforms: Windows first, cross-platform ready
+
+Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be forced into Windows-only code; Linux is planned. Rules:
+- **Core is platform-free Go:** Firestore listener, acks and presence calls, pairing flow, wake routes (Codex app-server over stdio, Antigravity sidecar mode), quiet-mode logic (sources, cooldown, AFK rule), supervisor policy (keep-alive, backoff, heavy apps), config and logs. No `syscall`/`x/sys/windows` imports here.
+- **Every OS touchpoint is a small Go interface** with one implementation per OS in `*_windows.go` / `*_linux.go` files (build tags), plus a fake for tests:
+
+| Interface | Windows (v1) | Linux (later) [I: each to verify when built] |
+|---|---|---|
+| `Tray` (icon, menu, tooltip) | Shell notify icon | StatusNotifierItem over D-Bus (AppIndicator) |
+| `Notifier` (toasts) | Windows toast notifications | freedesktop Notifications over D-Bus |
+| `SecretStore` (refresh token) | DPAPI, user scope | Secret Service (libsecret / KWallet over D-Bus); fallback file mode 0600 |
+| `SingleInstance` + local IPC | named mutex + per-user named pipe | lock file + Unix socket in `$XDG_RUNTIME_DIR` (0600). Still no network port. |
+| `URIScheme` (`dittospace://`) | HKCU protocol key | `.desktop` file with `x-scheme-handler/dittospace` (xdg-mime) |
+| `Autostart` | HKCU Run key | `~/.config/autostart/*.desktop` or a systemd user unit |
+| `ProcessWatcher` / launcher | process-handle wait; `.lnk` targets; command line via WMI/NtQuery | `pidfd` wait; `.desktop` Exec lines; `/proc/<pid>/cmdline` |
+| `PowerEvents` (suspend/resume) | `WM_POWERBROADCAST` | logind `PrepareForSleep` signal (D-Bus) |
+| `GameDetector` (Steam) | `HKCU\Software\Valve\Steam\RunningAppID` + `RegNotifyChangeKeyValue` | Steam's `registry.vdf` RunningAppID watched with inotify |
+| `ForegroundWatcher` (manual game list) | `SetWinEventHook` | X11 `_NET_ACTIVE_WINDOW`; on Wayland not generally available, so the manual list falls back to process start/exit |
+| `IdleDetector` (AFK, lock, display off) | WTS session lock + console display state | logind `LockedHint`/`IdleHint`, screensaver D-Bus |
+| `Paths` | `%APPDATA%`, `%LOCALAPPDATA%` | `os.UserConfigDir` / `os.UserCacheDir` (XDG) |
+
+- File paths everywhere come from `Paths` (Go's `os.UserConfigDir`, `os.UserCacheDir`), never hard-coded `C:\` or `%APPDATA%` in core code. Runtime config locations (Codex config, Antigravity `~/.gemini/...`) are looked up per OS through the same layer.
+- CI builds and unit-tests both `GOOS=windows` and `GOOS=linux` from day one, even before the Linux implementations exist (stubs return "not supported" and the tray falls back to a log line), so Windows-only code cannot leak into core unnoticed.
+- The pairing custom-token claims, Firestore rules and backend routes are already OS-neutral; a Linux device pairs the same way.
+- Wording: "companion" (not "Windows companion") in UI, docs and binary names (`dittospace-companion` + `.exe` on Windows).
 
 ### 6.1 Processes
 

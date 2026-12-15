@@ -1,0 +1,11 @@
+# Dev allow-list for the emulator session stub. Same shape as config/members.yaml in the data repo (spec §2.4):
+# a member is matched by Google email or by GitHub numeric id / login.
+# The Auth emulator's fake sign-in page lets you type any email, so these addresses are placeholders.
+members:
+  - id: ella
+    role: owner
+    google: ella@example.com
+    github_id: "44198750"   # numeric GitHub id, as in providerData (spec §3.1)
+  - id: corin
+    role: member
+    google: corin@example.com

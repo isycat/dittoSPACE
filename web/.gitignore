@@ -1,0 +1,5 @@
+build/
+.gradle/
+.kotlin/
+emulator/node_modules/
+emulator/*.log

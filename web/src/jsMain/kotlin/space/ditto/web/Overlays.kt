@@ -1,0 +1,140 @@
+package space.ditto.web
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.dom.B
+import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
+import org.jetbrains.compose.web.dom.Input
+import org.jetbrains.compose.web.dom.Span
+import org.jetbrains.compose.web.dom.Text
+import space.ditto.web.ui.Icon
+import space.ditto.web.ui.Kbd
+import space.ditto.web.ui.StateIcon
+
+private data class Cmd(val group: String, val icon: String?, val label: String, val sub: String = "", val keys: List<String> = emptyList(), val itemState: String? = null, val itemId: String? = null, val run: () -> Unit)
+
+/**
+ * Ctrl+Space (or /) palette: actions and search in one ranked list (spec §11). Items are searched client-side
+ * from the board doc already loaded, so it costs no reads. Chat and body search (/api/search) come with the backend.
+ * Prefixes: `>` actions only, `#` items only.
+ */
+@Composable
+fun Palette(board: BoardState) {
+    if (!Ui.palette) return
+    var q by remember { mutableStateOf("") }
+    var sel by remember { mutableStateOf(0) }
+
+    val actions = buildList {
+        Hotkeys.item?.let { it ->
+            add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
+        }
+        add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
+        add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
+        add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
+        add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
+    }
+    val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()
+    val items = rows.map { r -> Cmd("Items", null, r.title, sub = Config.projectName, itemState = r.state, itemId = r.id) { Ui.go(Route.Item(r.id)) } }
+
+    val query = q.trim()
+    val (scope, needle) = when {
+        query.startsWith(">") -> "actions" to query.drop(1).trim()
+        query.startsWith("#") -> "items" to query.drop(1).trim()
+        else -> "all" to query
+    }
+    fun hit(c: Cmd): Boolean {
+        if (needle.isEmpty()) return true
+        val hay = "${c.itemId ?: ""} ${c.label} ${c.group}".lowercase()
+        return needle.lowercase().split(' ').filter { it.isNotEmpty() }.all { it in hay }
+    }
+    val shown = buildList {
+        if (scope != "items") addAll(actions.filter(::hit))
+        if (scope != "actions") addAll(items.filter(::hit).let { if (needle.isEmpty() && scope == "all") it.take(6) else it.take(30) })
+    }
+    if (sel > shown.lastIndex) sel = shown.lastIndex.coerceAtLeast(0)
+
+    fun run(c: Cmd) { Ui.palette = false; c.run() }
+
+    Div({ classes("cmdk"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "Search and commands"); onClick { if (it.target == it.currentTarget) Ui.palette = false } }) {
+        Div({ classes("cmdk-box") }) {
+            Div({ classes("cmdk-in") }) {
+                Icon("search")
+                Input(InputType.Text) {
+                    id("cmdk-q"); placeholder("Search or run a command"); attr("autocomplete", "off"); attr("spellcheck", "false")
+                    attr("aria-controls", "cmdk-list")
+                    value(q)
+                    onInput { q = it.value; sel = 0 }
+                    onKeyDown { e ->
+                        when (e.key) {
+                            "ArrowDown" -> { e.preventDefault(); if (shown.isNotEmpty()) sel = (sel + 1) % shown.size }
+                            "ArrowUp" -> { e.preventDefault(); if (shown.isNotEmpty()) sel = (sel - 1 + shown.size) % shown.size }
+                            "Enter" -> { e.preventDefault(); shown.getOrNull(sel)?.let { run(it) } }
+                        }
+                    }
+                    ref { el -> el.focus(); onDispose { } }
+                }
+                Kbd("Esc")
+                Button({ classes("ib", "only-c"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
+            }
+            Div({ classes("cmdk-list"); id("cmdk-list"); attr("role", "listbox") }) {
+                var last = ""
+                shown.forEachIndexed { i, c ->
+                    if (c.group != last) { last = c.group; Div({ classes("pgh") }) { Text(c.group) } }
+                    Div({
+                        classes("pr"); if (i == sel) classes("on"); attr("role", "option"); attr("aria-selected", (i == sel).toString())
+                        onClick { run(c) }
+                        onMouseMove { if (sel != i) sel = i }
+                    }) {
+                        Span({ classes("pi") }) { if (c.itemState != null) StateIcon(c.itemState) else Icon(c.icon ?: "bolt") }
+                        if (c.itemId != null) Span({ classes("key") }) { Text(c.itemId) }
+                        Span({ classes("pl") }) { Text(c.label) }
+                        if (c.sub.isNotEmpty()) Span({ classes("ps") }) { Text(c.sub) }
+                        if (c.keys.isNotEmpty()) Span({ classes("ph") }) { Kbd(*c.keys.toTypedArray()) }
+                    }
+                }
+                if (shown.isEmpty()) Div({ classes("cmdk-none") }) { Icon("search", "l"); Span { Text("Nothing found") } }
+            }
+            Div({ classes("cmdk-foot", "hide-c") }) {
+                Span { Kbd("↑", "↓"); Text("Choose") }
+                Span { Kbd("↵"); Text("Open") }
+                Span { Kbd(">"); Text("Actions") }
+                Span { Kbd("#"); Text("Items") }
+                Span({ classes("end") }) { Kbd("Ctrl", "Space") }
+            }
+        }
+    }
+}
+
+@Composable
+fun KeysSheet() {
+    if (!Ui.keys) return
+    Div({ classes("cmdk", "keys"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "Keyboard shortcuts"); onClick { if (it.target == it.currentTarget) Ui.keys = false } }) {
+        Div({ classes("cmdk-box") }) {
+            Div({ classes("cmdk-in") }) {
+                Icon("keyboard")
+                B({ style { property("font-size", "18px"); property("flex", "1") } }) { Text("Keyboard shortcuts") }
+                Button({ classes("ib"); attr("aria-label", "Close"); onClick { Ui.keys = false } }) { Icon("close") }
+            }
+            Div({ classes("cmdk-list", "keys-grid") }) {
+                Hotkeys.CHEAT.forEach { (group, entries) ->
+                    Div {
+                        Div({ classes("pgh") }) { Text(group) }
+                        entries.forEach { e ->
+                            Div({ classes("pr", "static") }) {
+                                Span({ classes("pl") }) { Text(e.label) }
+                                Span({ classes("ph") }) { Kbd(*e.keys.toTypedArray()) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
