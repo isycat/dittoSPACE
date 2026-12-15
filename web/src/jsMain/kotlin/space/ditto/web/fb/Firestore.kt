@@ -20,7 +20,7 @@ external interface FirestoreError {
     val message: String
 }
 
-external fun getFirestore(app: FirebaseApp = definedExternally): Firestore
+external fun getFirestore(app: FirebaseApp, databaseId: String): Firestore
 external fun connectFirestoreEmulator(db: Firestore, host: String, port: Int)
 external fun doc(db: Firestore, path: String, vararg pathSegments: String): DocumentReference
 external fun getDoc(ref: DocumentReference): Promise<DocumentSnapshot>

@@ -61,6 +61,25 @@ KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -no
 unset OK KEY
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 
+# 4b. Firebase (done on isycat 2026-12-15): Firestore database "dittospace", web app, Google
+#     sign-in, authorised domain, rules. Only the named database is used, never "(default)".
+gcloud services enable firestore.googleapis.com firebaserules.googleapis.com identitytoolkit.googleapis.com
+gcloud firestore databases create --database=dittospace --location=$R --type=firestore-native --delete-protection
+#     Web app "dittoSPACE" and Google sign-in: POST firebase.googleapis.com/v1alpha/firebase:provisionFirebaseApp,
+#     the call behind `firebase deploy --only auth` (firebase-tools 15.40.0); it makes the OAuth client itself.
+#     Authorised domains (Identity Toolkit admin v2 config): isycat.firebaseapp.com and the service's host.
+#     Rules: deploy/firestore.rules, released as cloud.firestore/dittospace (Firebase Rules API).
+#     GitHub sign-in is off: it needs a GitHub OAuth App (spec Q8). Then add "github" to Providers in main.go.
+#     The backend may only read users, set claims and create session cookies:
+gcloud iam roles create dittospaceSession --project $P --title "dittoSPACE session check" --stage GA \
+  --permissions firebaseauth.users.get,firebaseauth.users.update,firebaseauth.users.createSession
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$SA --role=projects/$P/roles/dittospaceSession --condition=None
+
+# 4c. Web bundle into the build context. Needed before every deploy from backend/, the kill
+#     switch included (same image); the image build stops if it is missing.
+(cd ../web && ./gradlew --no-daemon jsBrowserDistribution)
+rm -rf web-dist && cp -r ../web/build/dist/js/productionExecutable web-dist
+
 # 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).
 #    Budget → Pub/Sub topic → push to the kill-switch service:
 #    ≥ 50 % sets the backend's ingress to internal (soft stop, R24),
@@ -101,11 +120,14 @@ gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL
 #    request-based CPU, 512 MiB, 60 s timeout.
 N=$(gcloud projects describe $P --format='value(projectNumber)')
 URL=https://dittospace-$N.$R.run.app
+#    Public web API key (not a secret) and the owner's Google account (kept out of git):
+KEY=$(gcloud run services describe dittospace --region $R --format=yaml | grep -A1 DS_FIREBASE_API_KEY | sed -n 's/.*value: //p')   # first time: Firebase console, Project settings
+OWNER_GOOGLE=$(gcloud config get-value account)
 gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Give the kill switch admin rights on this one service only (not project-wide).
@@ -115,6 +137,8 @@ gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.
 
 # 7. Smoke test
 curl -s $URL/health
+curl -s $URL/ | grep -c '<title>dittoSPACE'                          # expect 1
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -d '{"idToken":"x"}' $URL/api/session   # expect 401
 curl -s $URL/.well-known/oauth-authorization-server | head -c 200; echo
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' $URL/mcp     # expect 401
 ```
@@ -125,9 +149,9 @@ hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --
 
 Budget notifications lag behind cost, so the cap is not guaranteed
 [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
-When the dittoSPACE Firestore database and image bucket exist, the hard stop
-must also set the database's rules to deny-all and remove public read on the
-image bucket (spec §10). Neither exists yet; the state bucket is private.
+**Gap:** the hard stop does not touch Firestore yet. Spec §10 wants it to set the
+database's rules to deny-all, and to remove public read on the image bucket once
+that exists. Until then, signed-in members can still read the database after a stop.
 Unverified [I]: that the budget service can publish to the topic without an
 extra grant (gcloud is expected to set it up when the topic is attached).
 

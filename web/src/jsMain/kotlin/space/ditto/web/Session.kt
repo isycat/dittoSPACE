@@ -32,6 +32,12 @@ import kotlin.js.json
 object Config {
     private val c: dynamic = window.asDynamic().DITTOSPACE_CONFIG
     val firebase: dynamic = c.firebase
+
+    /** Firestore database id. The emulator seed uses the default database. */
+    val database: String = (c.database as String?) ?: "(default)"
+
+    /** Sign-in providers that are enabled in Firebase Auth. */
+    val providers: List<String> = (c.providers as Array<String>?)?.toList() ?: listOf("google", "github")
     val authEmulator: String? = c.emulators?.auth as String?
     val firestoreEmulatorHost: String? = c.emulators?.firestoreHost as String?
     val firestoreEmulatorPort: Int = (c.emulators?.firestorePort as Number?)?.toInt() ?: 8080
@@ -66,7 +72,7 @@ object Session {
     init {
         val app = initializeApp(Config.firebase)
         auth = getAuth(app)
-        db = getFirestore(app)
+        db = getFirestore(app, Config.database)
         Config.authEmulator?.let {
             connectAuthEmulator(auth, it, json("disableWarnings" to true))
             // Emulator only: headless tests sign in without the popup, which needs apis.google.com.

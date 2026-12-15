@@ -15,6 +15,9 @@
 //	                (Cloud Run: the local disk is lost on scale to zero)
 //	DS_FIREBASE_PROJECT_ID, DS_FIREBASE_API_KEY
 //	                non-secret Firebase web config served at /companion/config
+//	                and, with DS_WEB_DIR, to the web app
+//	DS_WEB_DIR      built web bundle; unset serves no web app
+//	DS_OWNER_GOOGLE Google account of the owner, kept out of git (members.yaml)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
@@ -42,6 +45,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
 var version = "proof-stub-0.1"
@@ -97,6 +101,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if g := os.Getenv("DS_OWNER_GOOGLE"); g != "" {
+		for i := range cfg.Members {
+			if cfg.Members[i].Role == "owner" && cfg.Members[i].Google == "" {
+				cfg.Members[i].Google = g
+			}
+		}
+	}
 	stateDir := getenv("DS_STATE_DIR", ".dsstate")
 	if keys == nil {
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -116,8 +127,13 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	h := NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st,
+	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st,
 		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log})
+	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
+		if h, err = withWeb(h, dir, cfg, log); err != nil {
+			return err
+		}
+	}
 
 	srv := &http.Server{
 		Addr: ":" + getenv("PORT", "8080"), Handler: h,
@@ -178,6 +194,23 @@ func NewHandler(o Options) http.Handler {
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
 	return mux
+}
+
+// withWeb adds the web app and its sign-in check in front of the API routes.
+func withWeb(api http.Handler, dir string, cfg *config.Config, log *slog.Logger) (http.Handler, error) {
+	pid, key := os.Getenv("DS_FIREBASE_PROJECT_ID"), os.Getenv("DS_FIREBASE_API_KEY")
+	if pid == "" || key == "" {
+		return nil, errors.New("DS_WEB_DIR needs DS_FIREBASE_PROJECT_ID and DS_FIREBASE_API_KEY")
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", api)
+	mux.Handle("POST /api/session", (&admin.Limiter{PerMinute: 30}).Wrap(&webapp.Session{
+		Project: pid, APIKey: key, Members: cfg.Members, Token: killswitch.MetadataToken, Log: log}))
+	err := webapp.RegisterStatic(mux, dir, webapp.ClientConfig{
+		ProjectID: pid, APIKey: key, AuthDomain: pid + ".firebaseapp.com", Database: "dittospace",
+		Providers: []string{"google"}, Board: "sample", BoardName: "Sample project",
+	})
+	return mux, err
 }
 
 func isLocal(base string) bool {

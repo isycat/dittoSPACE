@@ -65,8 +65,8 @@ private fun SignIn(error: String?) {
         H1({ style { property("margin-bottom", "8px") } }) { Text("Sign in") }
         P({ classes("mut"); style { property("margin-bottom", "24px") } }) { Text("For members of the ditto projects.") }
         Div({ classes("col"); style { property("gap", "10px") } }) {
-            ProviderButton("google", "Continue with Google", G_SVG)
-            ProviderButton("github", "Continue with GitHub", GH_SVG)
+            if ("google" in Config.providers) ProviderButton("google", "Continue with Google", G_SVG)
+            if ("github" in Config.providers) ProviderButton("github", "Continue with GitHub", GH_SVG)
         }
         if (error != null) {
             Div({ classes("banner", "err"); style { property("margin-top", "20px") }; attr("role", "alert") }) {

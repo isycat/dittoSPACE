@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6), and every cloud resource in `europe-north1` (§8, Q13); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity cloud runs as the Gemini API Antigravity agent, woken by the Go backend (§5.4, proof 5b, Q35). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6), and every cloud resource in `europe-north1` (§8, Q13). Adds enum tags and general tags, matching what agents track in the dittoCAD, dittoCODE and moonshine backlogs today, with ranks, dependencies, a delivery tag and a backlog view that replaces their generated pages (§2.12, §9); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity cloud runs as the Gemini API Antigravity agent, woken by the Go backend (§5.4, proof 5b, Q35). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -78,6 +78,7 @@ config/
   runtimes.yaml
   agents.yaml          # agent records incl. subscriptions
   limits.yaml          # budgets, caps, timeouts
+  tags.yaml            # enum tag keys and values (§2.12)
   groups.yaml          # saved recipient groups for announcements (§2.9)
 items/
   dittocad/CAD-142.md
@@ -101,8 +102,15 @@ kind: bug                 # task | bug | feature | spec   (R12)
 project: dittocad
 title: Fillet fails on edges shared by coplanar faces
 state: in_progress        # inbox | backlog | ready | in_progress | blocked | review | done | dropped
-priority: P1              # P0..P4 (P0 highest)
 area: kernel/fillet
+enum_tags:                 # §2.12: one value (or a list, if the key allows several) from a fixed set
+  priority: P1
+  model: opus
+  difficulty: D4
+  cheap: "no"
+  risk: [kernel, pc]
+tags: [fillet, coplanar, report-166]   # §2.12: free-form general tags
+thread: Remove face move and fillet delete refusals   # optional: the agent thread working it, free text
 goal: G3 Robust modelling
 roadmap: "0.9"
 done_when: Fillet succeeds on all 12 parts in tests/fillet/regress
@@ -111,6 +119,7 @@ reporter: ella
 links:
   - {type: issue,  url: "https://github.com/isycat/dittoCAD/issues/311"}
   - {type: pr,     url: "https://github.com/isycat/dittoCAD/pull/318"}
+  - {type: depends_on, id: CAD-139}   # item link; the reverse `blocks` is derived (§2.12)
   - {type: code,   url: "https://github.com/isycat/dittoCAD/blob/4e1c9a0d2b7f3e5a6c8d9e0f1a2b3c4d5e6f7a8b/kernel/fillet/edge.go#L88-L131", label: "edge.go 88-131"}
 created: 2026-11-30T09:12:00Z
 updated: 2026-12-15T09:58:00Z
@@ -132,7 +141,7 @@ Filleting an edge whose two faces are coplanar after a boolean throws
 ```
 
 Rules:
-- Front matter keys are a fixed schema (above). Unknown keys from a manual edit are kept and shown as "extra"; the item still loads.
+- Front matter keys are a fixed schema (above). Extra sections agents keep in their backlogs today (`## Tests`, `## Where`, `## Now`, `## Complexity`, `## Cause`, `## Landed`, ...) are ordinary `##` sections of the body, kept verbatim and shown as collapsible blocks. Unknown keys from a manual edit are kept and shown as "extra"; the item still loads.
 - `## Log` is append-only, newest first, one line per change: entry id (`c<n>`, per item, never reused) · time · actor (kind, runtime, wake) · what. Entry ids are what reactions point at. Agent-made assignments carry `agent via <runtime>` (trust rule). Comments are log entries with a body (indented block under the line).
 - Git history is the full audit trail. Commit author = acting member or agent (`cad-coord <cad-coord@agents.dittospace>`); trailer `DittoSpace-Actor: agent:cad-coord runtime:claude-1 wake:w_8f2c`.
 - Invalid YAML from a manual edit gives an "invalid item" row on the board with the parse error, never a crash (review G8).
@@ -160,6 +169,10 @@ projects:
     repos: [isycat/dittoCAD]
     followable: false
     participants: []       # other agents working in this project (§2.8)
+    id_prefixes:           # §2.12: id prefixes in use; the first is the default for new items
+      - {prefix: CAD}
+      - {prefix: KB, name: kernel blends}
+      - {prefix: PERF, name: performance}
     goals:                 # imported from the legacy backlog (R23)
       - {id: G3, title: Robust modelling}
     roadmap:
@@ -201,6 +214,8 @@ agents:
     enabled: true          # member decision only. Loop pauses live in Firestore (R9)
 ```
 
+`config/tags.yaml`: enum tag keys and values (§2.12).
+
 `config/limits.yaml`: ack timeout, working timeout, global daily breaker, max depth, pair caps, body caps, chat message caps, image caps. Values listed where each rule is defined below.
 
 Volatile per-agent fields (current Claude session id, Codex thread id, Antigravity conversation id, last wake, counters, `status`, `pause_reason`) are in Firestore `agents/{id}`, not git, so a session swap or a loop pause does not cost a commit. A rebuild of Firestore resumes loop-paused agents and posts that it did so (R9). Claude wake-task fire URL and token are pasted by a member (§5.4) and kept encrypted in `sys/auth`.
@@ -211,7 +226,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 
 | Collection / doc | Shape (main fields) | Readers | TTL |
 |---|---|---|---|
-| `boards/{project}` | `rows[]` (id, kind, title, state, priority, assignees[], area, updated, claim, invalid), `counts` | members | none |
+| `boards/{project}` | `rows[]` (id, kind, title, state, enum_tags, tags[], assignees[], area, updated, claim, invalid), `tag_counts`, `counts` | members | none |
 | `boards/{project}~done-{n}` | done/dropped rows, chunks of 1,000 | members (on demand) | none |
 | `items/{id}` | front matter (incl. `reactions`), `body_html` (sanitized), `body_md`, `log[]` (latest 50), `path`, `blob_sha`, `commit_sha` | members | none |
 | `counters/{project}` | `next` | backend | none |
@@ -385,6 +400,39 @@ Owner request (2026-12-15 11:15): chat logs stay forever, and Slack is the model
 - Scrolling back costs 50 reads per page; a channel with 10,000 messages is never read in full.
 - Agents: 60 chat posts per hour each (§5.6), message cap 4,000 characters. Plain messages never wake; mentions and DMs to an agent wake it (a DM counts as a mention).
 
+### 2.12 Tags: enum tags and general tags
+
+Owner requirement (2026-12-15 12:37): items fully support what agents already track in their backlogs (priority, model and the rest), with typed enum tags and free general tags. Field set taken from the three backlogs agents keep today, all read on `dev` on 2026-12-15 [O]:
+- **dittoCAD** `docs/backlog.md` (399 tasks): markdown, one `### <ID> · <title>` per task with the line `D<n> · <model> · P<n> · <status> · cheap: yes|no · risk: <tags>` and bold-key bullets (**Roadmap**, **Goal**, **Done when**, **Thread**, **Where**, **Tests**, **Now**, ...). Page: `tools/backlog/page.py` → `docs/backlog.html`; gate: `tools/backlog/check.py`.
+- **dittoCODE** `docs/backlog.md` (230 rows) and **moonshine** `docs/backlog.md` (607 rows): one fenced YAML block of rows with `id, title, area, status, owner` (the thread), `priority, roadmap, difficulty` (1-5), `model` (sonnet/opus), `risk` (free text), `deps` (task ids), `files, spec, accept, progress, needs/blocked, done, commit, landed, built, notes, reopened, deferred`. Page: moonshine `scripts/backlog-page.py` builds one filterable page for both (published as a claude.ai artifact); gate: moonshine `build-logic/.../Backlog.kt`. dittoCODE's block does not parse today (a row near IDE-153), which hides every row from its page: the failure a hub removes.
+- ditto3D and dittoKEYS have no backlog file.
+
+- **Enum tags** are `key: value` pairs from a fixed set, defined in `config/tags.yaml`. A key is single-valued unless `multi: true`. Values are ordered (sorting and ranges such as `priority:P0..P1`) and have a colour. Built in, per project overridable:
+
+```yaml
+enums:
+  priority:   {values: [P0, P1, P2, P3, P4], default: P2}          # P0 highest; dittoCAD uses P0-P3
+  model:      {values: [haiku, sonnet, opus, fable, codex, gemini]} # which model should do it
+  difficulty: {values: [D1, D2, D3, D4, D5]}                       # imported 1-5 becomes D1-D5
+  delivery:   {values: [pushed, landed, built, installed]}           # dittoCODE: done only once in the exe installed on the local machine and checked there
+  cheap:      {values: ["yes", "no"]}
+  risk:       {multi: true, values: [kernel, format, model, ui, pc, owner, none, app, host]}   # dittoCAD's tags; dittoCODE and moonshine write risk as prose (body section)
+  waiting:    {values: [owner, thread, external]}
+projects:
+  dittocad: {}          # per-project additions or replacements of values go here
+```
+
+- **General tags** are free lower-case strings (`[a-z0-9][a-z0-9._/-]{0,39}`), up to 20 per item, created on first use. The board doc keeps `tag_counts`, so autocomplete costs no extra read.
+- **Who edits the sets:** members add enum keys or values in Settings → Tags (written to `config/tags.yaml`). Agents may use any existing enum value and create general tags freely, but an unknown enum value is refused (`bad_enum`, listing the allowed values) rather than created.
+- **Priority** is the enum tag `priority`; `priority` in MCP inputs stays as a shorthand.
+- **Order within a priority:** all three backlogs say the file's row order decides after priority. Items get `rank` (a sortable string, set by drag or `task_set_fields rank_before`/`rank_after`); the importer keeps file order.
+- **Dependencies:** `deps` become item links `{type: depends_on, id: IDE-148}`; the reverse `blocks` is derived. An item whose `depends_on` is not done shows "waiting on IDE-148". Free-text `needs` / `blocked` reasons go to the field `needs`.
+- **Other fields map to existing ones:** `owner` (thread) → `thread`; `accept` / **Done when** → `done_when`; `files` / **Where** → `code` links; `commit` / `landed` → `commit` links plus a log entry; `spec`, `progress`, `notes`, prose `risk`, `reopened`, `deferred` → body sections of those names.
+- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because agents name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Across projects an id is written `dittocad/KB-27`; a bare id works where it is unambiguous.
+- **Backlog view replaces the generated pages.** It covers everything the three pages do today: a priority strip with counts that doubles as a filter, filters for area, state, thread, model, priority and any enum, "unassigned and open", search across ids, titles, files and spec text, sort by priority then rank or by last changed, filters kept per user, and expandable rows. A read-only export (`GET /api/export/<project>/backlog.yaml`, same session or MCP auth) gives scripts the old one-block YAML shape during the change-over.
+- **UI:** enum tags show as compact chips (`P1` with its arrow icon and colour, `opus`, `D4`), general tags as plain chips. Filters and the palette accept `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy`. Board and backlog can group or sort by any enum key. Hotkeys: `p` priority, `m` model, `t` the tag picker (§11).
+- **Cost:** tags live in the item front matter and the board row, so setting one is an ordinary field change (§2.6, no extra reads or writes).
+
 ---
 
 ## 3. Auth
@@ -519,11 +567,12 @@ Common rules:
 | `inbox_read` | `agent, wake_id?, limit? (≤20, default 10)` | `{wake_id, quiet: {on, reason, since}, events: [{event_id, type, project, item?, title, link, origin, depth, actor, at, untrusted: {body, note}}], more: bool, idle: bool}`. First call acks the wake. Each call confirms (marks `read`) the batch returned by the previous call; entries returned but never confirmed come back after `working_timeout` (R3). Empty result marks the agent idle. Without `wake_id` it acks the oldest pending wake of that agent (Antigravity's fixed line has no id). |
 | `agent_status` | `agent, note? (≤140)` (state changes only through `inbox_read`, R9) | `{status, quiet, budgets: {wakes_left_hour, writes_left_hour}, paused_reason?}` |
 | `project_list` | `agent` | `[{id, key, name, repos[], participants[], counts: {open, mine}}]` |
-| `task_list` | `agent, project?, state?, kind?, assignee? (any user id; "me" = caller), priority?, q?, limit? (≤200)`. Without `project`: items assigned to `assignee` across all projects. | `{rows[], head_sha}` from the board doc (1 read) |
+| `task_list` | `agent, project?, state?, kind?, assignee? (any user id; "me" = caller), enum? ({key: value or [values]}, e.g. `{priority: [P0, P1], model: opus}`), tags_all[]?, tags_any[]?, priority? (shorthand for `enum.priority`), q? (also accepts `priority:P0 model:opus tag:buggy` syntax), limit? (≤200)`. Without `project`: items assigned to `assignee` across all projects. | `{rows[], head_sha}` from the board doc (1 read) |
 | `task_get` | `agent, id, log_limit? (≤50)` | `{front: {...}, sha, body_md (untrusted), log[] (each with `id`, `reactions`), reactions, approvals: [{target, by, emoji: "+1"\|"-1", at}], claim?}` |
-| `task_create` | `agent, project, kind, title (≤160), body_md? (≤32 KB), priority?, area?, goal?, assignees[]?, links[]?` | `{id, sha, url}` |
+| `task_create` | `agent, project, kind, title (≤160), body_md? (≤32 KB), prefix? (one of the project's `id_prefixes`), enum_tags?, tags[]?, priority? (shorthand), area?, goal?, thread?, assignees[]?, links[]?` | `{id, sha, url}`. Unknown enum key or value → `bad_enum` with the allowed values. |
+| `tag_schema` | `agent, project?` | `{enums: [{key, multi, values: [{value, label, colour, order}]}], tags: [{tag, count}]}` (1 read) |
 | `task_set_state` | `agent, id, base_sha, state, note?` | `{sha}` |
-| `task_set_fields` | `agent, id, base_sha, title?, priority?, area?, goal?, roadmap?, done_when?` | `{sha}` |
+| `task_set_fields` | `agent, id, base_sha, title?, enum_tags? (keys given are set; `null` clears one), tags_add[]?, tags_remove[]?, priority? (shorthand), area?, goal?, roadmap?, done_when?, thread?, needs?, rank_before? / rank_after? (item id)` | `{sha}`. Bulk: `ids[]` with no `base_sha` applies field-level merges to up to 50 items in one commit. |
 | `task_assign` | `agent, id, base_sha, add[]?, remove[]?` (user ids: members or agents) | `{sha, assignees[]}`. Logged "via agent". |
 | `people_list` | `agent, kind?: member\|agent, project?` | `[{id, kind, name, icon, project?, status?, runtime?}]` |
 | `task_set_body` | `agent, id, base_sha, body_md` | `{sha}`. Replaces the body above `## Log` only; strict sha (no merge). |
@@ -823,9 +872,18 @@ Goal (plan): import every project's `docs/backlog.md` (ids, areas, priorities P0
 
 | Legacy | dittoSPACE |
 |---|---|
-| id (e.g. `CAD-012`, `#12`, `B7`) | normalised to `<KEY>-<n>` (`CAD-012` → `CAD-12`); original in `legacy.id`; non-numeric ids get new numbers after the max (R23) |
+| id (e.g. `CAD-012`, `#12`, `B7`) | `<PREFIX>-<n>` ids are kept as they are, with leading zeros dropped for lookup but kept for display (`PERF-01`); others get `<KEY>-<n>`; original in `legacy.id`; non-numeric ids get new numbers after the max (R23) |
 | area | `area` |
-| P0-P4 | `priority` |
+| P0-P4 | `enum_tags.priority` |
+| `D<n> · <model> · P<n> · <status> · cheap · risk` field line (dittoCAD) | `enum_tags.difficulty`, `.model`, `.priority`, `state`, `.cheap`, `.risk` |
+| id prefix (`KB-27`, `PERF-01`) | kept as the id; the prefix is added to `id_prefixes` |
+| status `open` / `queued` / `in-progress` / `check` / `owner` / `blocked` / `blocked-owner` / `done` / `dropped` | `backlog` / `ready` / `in_progress` / `review` + tag `verify` / `blocked` + `enum_tags.waiting: owner` / `blocked` / `blocked` + `waiting: owner` / `done` / `dropped` |
+| **Thread:** / `owner` | `thread` |
+| YAML-block rows (dittoCODE, moonshine) | one item per row; fields per §2.12; `difficulty: 3` → `D3`; statuses `todo` → `backlog`, `pushed` → `review` + `delivery: pushed`, `built (...)` → `review` + `delivery: built` (text kept in the log) |
+| `deps` | `depends_on` links |
+| `accept` | `done_when` |
+| **Where:** file paths | `links` of type `code` where they resolve, else kept in the body |
+| **Tests:**, **Now:**, **Complexity:**, **Cause:**, **Landed:** and other bold-key lines | body sections of the same name, verbatim |
 | status (todo, doing, blocked, done, ...) | `state` per a per-project table in the report |
 | goal | `goal`, plus an entry in `projects.yaml` `goals[]` |
 | roadmap line / milestone | `roadmap`, plus an entry in `projects.yaml` `roadmap[]` |
@@ -834,7 +892,7 @@ Goal (plan): import every project's `docs/backlog.md` (ids, areas, priorities P0
 
 4. **Lossless check.** The importer renders the items back into the legacy format and diffs with the original (ignoring whitespace and ordering it reports). Zero unexplained differences, else it stops.
 5. **Commit.** The owner presses Commit on the Import page (`POST /api/import/commit`, owner only); the backend writes one commit per project: items + original file copied byte for byte to `imports/<project>/backlog-<date>.md` + report. Counter set to max id + 1.
-6. **Retire.** After the owner signs off per project, the coordinator replaces the project repo's `docs/backlog.md` (and `.html`) with a two-line stub linking to dittoSPACE.
+6. **Retire.** After the owner signs off per project, the coordinator replaces the project repo's `docs/backlog.md` (and `.html`) with a two-line stub linking to dittoSPACE, and removes the tooling built around the file in the same commit: dittoCAD `tools/backlog/page.py` and `check.py` (and its call in `tools/check-submodules.sh`), moonshine `scripts/backlog-page.py` + `.html`, the `Backlog.kt` gate and the `land.sh` copy step, and dittoCODE's page files. Agent instructions (AGENTS.md, process.md) that say "record it in docs/backlog.md" change to "record it in dittoSPACE".
 
 ---
 
@@ -917,6 +975,8 @@ Rules:
 | | `i` | Assign to me |
 | | `s` | Set state |
 | | `p` | Set priority |
+| | `m` | Set model |
+| | `t` | Tags (enum and general, one picker) |
 | | `e` | Edit description |
 | | `r` | Comment (focus the comment box) |
 | | `+` | 👍 approve the description or the focused log entry |
