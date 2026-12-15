@@ -89,7 +89,7 @@ fun ChatScreen(s: SessionState.Member) {
             SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
         }
         if (ChatUi.side != null) E("aside", "people side") {
-            if (ChatUi.side == "details") Details(ch) else ThreadPane(src, ch, me)
+            if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
         }
     } }
 }
@@ -373,7 +373,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
 }
 
 @Composable
-private fun Details(ch: ChatChannel) {
+private fun Details(src: ChatSource, ch: ChatChannel) {
     val people = LocalPeople.current
     E("div", "pane") {
         E("header", "ph") {
@@ -381,6 +381,15 @@ private fun Details(ch: ChatChannel) {
             E("button", "ib end", title = "Close", onClick = { ChatUi.side = null }) { Icon("close") }
         }
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
+            if (ch.project.isNotEmpty()) {
+                // Backend a868687: a plain message here wakes the coordinators following the project, unless set to mentions only.
+                E("div", "lab", "margin-bottom:6px") { T("Wake coordinators on") }
+                E("div", "seg sm", "margin-bottom:16px", attrs = mapOf("role" to "group", "aria-label" to "Wake coordinators on")) {
+                    listOf("all" to "Every message", "mentions" to "@mentions only").forEach { (v, label) ->
+                        E("button", attrs = mapOf("aria-pressed" to (ch.wakeOn == v).toString()), onClick = { if (ch.wakeOn != v) src.setWakeOn(ch.id, v) }) { T(label) }
+                    }
+                }
+            }
             if (ch.topic.isNotEmpty()) {
                 E("div", "lab", "margin-bottom:6px") { T("Topic") }
                 E("p", "small", "margin-bottom:16px") { T(ch.topic) }

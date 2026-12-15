@@ -180,7 +180,7 @@ func (e *env) checkConsistent(label string) {
 	want := map[string]map[string]bool{}
 	for path, sha := range files {
 		id, project, _ := itemPath(path)
-		d, ok := items[id]
+		d, ok := items[DocKey(project, id)]
 		if !ok || d.BlobSHA != sha {
 			e.t.Fatalf("%s: %s doc blob %q, git %q", label, id, d.BlobSHA, sha)
 		}

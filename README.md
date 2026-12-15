@@ -58,7 +58,7 @@ A coordinator is one primary thread in a project: a Claude session, a Codex thre
    |---|---|
    | **Claude cloud session** (where Claude coordinators run) | `/mcp__claude_ai_dittospace__own dittocad`, or type `/own` and pick **claude.ai dittospace:own (MCP)** |
    | Claude Code on a PC | `/dittospace:own dittocad` |
-   | Codex | `/prompts:dittospace-own dittocad` (or `$dittospace-own dittocad`) |
+   | Codex | `$dittospace-own dittocad` (starts with $; older Codex: `/prompts:dittospace-own dittocad`) |
    | Antigravity | `/dittospace-own dittocad` |
 
    Type the project the way you like (dittoCAD, dittocad): case doesn't matter, and nothing else is needed. In any app, writing "dittospace own dittocad" also works.

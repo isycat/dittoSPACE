@@ -74,7 +74,7 @@ func countStates(rows []BoardRow) map[string]int {
 type MemStore struct {
 	mu            sync.Mutex
 	HeadSHA       string
-	Items         map[string]ItemDoc
+	Items         map[string]ItemDoc // by DocKey
 	Boards        map[string][]BoardRow
 	PendingConfig []string
 	Writes        int
@@ -97,7 +97,7 @@ func (m *MemStore) Apply(ctx context.Context, u Update) error {
 	if u.FullRebuild {
 		keep := map[string]bool{}
 		for _, d := range u.Upserts {
-			keep[d.ID] = true
+			keep[DocKey(d.Project, d.ID)] = true
 		}
 		for id := range m.Items {
 			if !keep[id] {
@@ -113,11 +113,11 @@ func (m *MemStore) Apply(ctx context.Context, u Update) error {
 	}
 	for p, c := range changes {
 		for _, id := range c.deletes {
-			delete(m.Items, id)
+			delete(m.Items, DocKey(p, id))
 			m.Writes++
 		}
 		for _, d := range c.upserts {
-			m.Items[d.ID] = d
+			m.Items[DocKey(d.Project, d.ID)] = d
 			m.Writes++
 		}
 		m.Boards[p] = mergeRows(m.Boards[p], c, u.FullRebuild)

@@ -96,7 +96,7 @@ object ApiChat : ChatSource {
         id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
         topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
         pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-        project = (c.project as String?) ?: "", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
+        project = (c.project as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "all", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
     )
 
     /**
@@ -325,6 +325,19 @@ object ApiChat : ChatSource {
                 api("POST", "/api/chat/channels/$channel/messages/$seq/reactions", json("emoji" to code, "add" to add))
                 threads.keys.filter { it.first == channel }.forEach { loadThread(it.first, it.second) }
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not react") }
+        }
+    }
+
+    /** PATCH wake_on (backend a868687). Shown at once; the channel-doc listener confirms it, a failure puts it back. */
+    override fun setWakeOn(channel: String, mode: String) {
+        val before = live[channel] ?: chans.firstOrNull { it.id == channel } ?: return
+        live[channel] = before.copy(wakeOn = mode)
+        refresh()
+        scope.launch {
+            try { api("PATCH", "/api/chat/channels/$channel", json("wake_on" to mode)) } catch (e: Throwable) {
+                live[channel] = before; refresh()
+                Ui.toast("Couldn't change who gets woken: ${e.message ?: "unknown error"}")
+            }
         }
     }
 

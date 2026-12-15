@@ -41,6 +41,22 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   const hl = await p.locator(".chat .thread > header .projlink").getAttribute("href").catch(() => null);
   check(hl === "/p/dittocad/items", `channel header links to the backlog (${hl})`);
   await p.screenshot({ path: require("os").tmpdir() + "/proj-chat.png", clip: { x: 0, y: 0, width: 1280, height: 560 } });
+  // Wake setting in the channel info pane (backend a868687).
+  const patches = [];
+  await p.route((u) => u.port === "8787" && /^\/api\/chat\/channels\/[^/]+$/.test(u.pathname), async (r) => {
+    if (r.request().method() !== "PATCH") return r.fallback();
+    const body = JSON.parse(r.request().postData()); patches.push(body);
+    await db.doc("channels/dittocad").update({ wake_on: body.wake_on });
+    return r.fulfill({ json: {} });
+  });
+  await p.locator("button[title=\"Topic, pins and members\"]").click();
+  const seg = p.locator("[aria-label=\"Wake coordinators on\"] button");
+  check((await seg.nth(0).getAttribute("aria-pressed")) === "true", "wake setting starts on every message");
+  await seg.nth(1).click();
+  await p.waitForTimeout(800);
+  check(JSON.stringify(patches) === '[{"wake_on":"mentions"}]' && (await seg.nth(1).getAttribute("aria-pressed")) === "true", `mentions-only sent and shown (${JSON.stringify(patches)})`);
+  check((await db.doc("channels/dittocad").get()).data().wake_on === "mentions", "stays on mentions after the live update");
+  await p.screenshot({ path: require("os").tmpdir() + "/proj-wake.png", clip: { x: 640, y: 80, width: 640, height: 400 } });
   await p.locator(".chat .thread > header .projlink").click();
   await p.waitForTimeout(800);
   check((await p.evaluate(() => location.pathname)) === "/p/dittocad/items", "header link opens the backlog");

@@ -22,6 +22,8 @@ data class ChatChannel(
     val createdAt: String = "",
     /** Project id when this is a project's main channel (channel.project). */
     val project: String = "",
+    /** Project channels: "all" (a plain message wakes the project's coordinators) or "mentions" (only @mentions do). */
+    val wakeOn: String = "all",
 )
 
 data class ChatMessage(
@@ -64,6 +66,8 @@ interface ChatSource {
     fun markRead(channel: String)
     /** The channel open on a visible tab (null when none): it is kept read as messages arrive, with no badge in between. */
     fun viewing(channel: String?) {}
+    /** Project channels: who gets woken by a plain message ("all" or "mentions"). */
+    fun setWakeOn(channel: String, mode: String) {}
     /** Bumped on every change, so screens recompose. */
     val version: Int
 }
