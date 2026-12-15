@@ -1,0 +1,204 @@
+// Package store is the stub's stand-in for the Firestore collections the
+// proofs touch (spec §2.5): agents, events, inbox, deliveries, oauth_grants
+// and sys/auth. All state sits behind one mutex; Update runs a function as a
+// transaction. If a path is set, every committed Update is written to a YAML
+// snapshot so a restart keeps grants and tokens (needed for the 70-minute
+// refresh check in proof 2).
+//
+// This is deliberately not Firestore: no cloud resource is created until the
+// owner approves one. A Firestore implementation replaces this package's
+// internals later; callers only use View and Update.
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Grant struct {
+	ID          string    `yaml:"id"`
+	ClientID    string    `yaml:"client_id"`
+	ClientName  string    `yaml:"client_name"`
+	Runtime     string    `yaml:"runtime"`
+	RefreshHash string    `yaml:"refresh_hash"`
+	OldHashes   []string  `yaml:"old_hashes,omitempty"` // rotated-out refresh tokens; reuse revokes the grant
+	Revoked     bool      `yaml:"revoked"`
+	Created     time.Time `yaml:"created"`
+	LastUsed    time.Time `yaml:"last_used"`
+}
+
+type WakeTask struct {
+	FireURL  string `yaml:"fire_url"`
+	TokenEnc string `yaml:"token_enc"` // AES-GCM, base64; key from the signing secret
+}
+
+type AgentState struct {
+	Status      string      `yaml:"status"` // idle | woken | working | paused
+	PendingWake string      `yaml:"pending_wake,omitempty"`
+	LastWake    time.Time   `yaml:"last_wake,omitempty"`
+	LastAck     time.Time   `yaml:"last_ack,omitempty"`
+	LastRead    time.Time   `yaml:"last_read,omitempty"`
+	Session     string      `yaml:"session,omitempty"` // route address (Claude session id, ...)
+	Where       string      `yaml:"where,omitempty"`
+	PauseReason string      `yaml:"pause_reason,omitempty"`
+	WakesHour   []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
+}
+
+type Event struct {
+	ID      string    `yaml:"id"`
+	Type    string    `yaml:"type"`
+	Project string    `yaml:"project"`
+	Item    string    `yaml:"item,omitempty"`
+	Origin  string    `yaml:"origin"` // human | github | agent
+	Depth   int       `yaml:"depth"`
+	Actor   string    `yaml:"actor"`
+	Title   string    `yaml:"title"`
+	Link    string    `yaml:"link,omitempty"`
+	Body    string    `yaml:"body,omitempty"` // untrusted, ≤4 KB
+	Targets []string  `yaml:"targets,omitempty"`
+	At      time.Time `yaml:"at"`
+}
+
+type InboxEntry struct {
+	EventID    string    `yaml:"event_id"`
+	State      string    `yaml:"state"` // pending | returned | read
+	At         time.Time `yaml:"at"`
+	ReturnedAt time.Time `yaml:"returned_at,omitempty"`
+	WakeID     string    `yaml:"wake_id,omitempty"`
+}
+
+type Delivery struct {
+	WakeID      string    `yaml:"wake_id"`
+	Agent       string    `yaml:"agent"`
+	Runtime     string    `yaml:"runtime"`
+	Route       string    `yaml:"route"`
+	State       string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
+	Attempts    int       `yaml:"attempts"`
+	NotBefore   time.Time `yaml:"not_before,omitempty"`
+	LastError   string    `yaml:"last_error,omitempty"`
+	SkipReason  string    `yaml:"skip_reason,omitempty"`
+	Events      []string  `yaml:"events,omitempty"`
+	Depth       int       `yaml:"depth"`
+	Created     time.Time `yaml:"created"`
+	SentAt      time.Time `yaml:"sent_at,omitempty"`
+	AckedAt     time.Time `yaml:"acked_at,omitempty"`
+	FireSession string    `yaml:"fire_session,omitempty"` // claude_code_session_id from the fire response
+}
+
+// State is everything the stub keeps. Maps are never nil after New.
+type State struct {
+	StaticTokens map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
+	Grants       map[string]*Grant                 `yaml:"grants"`
+	WakeTasks    map[string]*WakeTask              `yaml:"wake_tasks"` // agent -> task
+	Agents       map[string]*AgentState            `yaml:"agents"`
+	Events       map[string]*Event                 `yaml:"events"`
+	Inbox        map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
+	Deliveries   map[string]*Delivery              `yaml:"deliveries"`
+}
+
+func (s *State) init() {
+	if s.StaticTokens == nil {
+		s.StaticTokens = map[string]string{}
+	}
+	if s.Grants == nil {
+		s.Grants = map[string]*Grant{}
+	}
+	if s.WakeTasks == nil {
+		s.WakeTasks = map[string]*WakeTask{}
+	}
+	if s.Agents == nil {
+		s.Agents = map[string]*AgentState{}
+	}
+	if s.Events == nil {
+		s.Events = map[string]*Event{}
+	}
+	if s.Inbox == nil {
+		s.Inbox = map[string]map[string]*InboxEntry{}
+	}
+	if s.Deliveries == nil {
+		s.Deliveries = map[string]*Delivery{}
+	}
+}
+
+// Agent returns the live state for an agent, creating an idle one.
+func (s *State) Agent(id string) *AgentState {
+	a := s.Agents[id]
+	if a == nil {
+		a = &AgentState{Status: "idle"}
+		s.Agents[id] = a
+	}
+	return a
+}
+
+func (s *State) InboxOf(agent string) map[string]*InboxEntry {
+	m := s.Inbox[agent]
+	if m == nil {
+		m = map[string]*InboxEntry{}
+		s.Inbox[agent] = m
+	}
+	return m
+}
+
+type Store struct {
+	mu   sync.Mutex
+	st   State
+	path string
+}
+
+// New opens a store. path may be empty (memory only).
+func New(path string) (*Store, error) {
+	s := &Store{path: path}
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			if err := yaml.Unmarshal(b, &s.st); err != nil {
+				return nil, err
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	s.st.init()
+	return s, nil
+}
+
+// View runs f with read access. f must not keep references.
+func (s *Store) View(f func(*State)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f(&s.st)
+}
+
+// Update runs f as a transaction. If f returns an error nothing is saved.
+// (The memory copy is not rolled back: callers validate before mutating,
+// the same discipline a Firestore transaction needs anyway.)
+func (s *Store) Update(f func(*State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := f(&s.st); err != nil {
+		return err
+	}
+	return s.saveLocked()
+}
+
+func (s *Store) saveLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	b, err := yaml.Marshal(&s.st)
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}

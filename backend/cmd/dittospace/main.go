@@ -1,0 +1,131 @@
+// Command dittospace is the backend. This build is the proof stub for spec
+// §12 proofs 1 (Claude wake) and 2 (MCP auth): OAuth 2.1 server, static
+// tokens, /mcp with six tools, Claude routine fire, owner admin endpoints.
+//
+// Environment:
+//
+//	DS_PUBLIC_URL   public origin, e.g. https://example.trycloudflare.com (required)
+//	DS_OWNER_KEY    owner secret for consent and /admin (required, ≥ 16 chars; stub only)
+//	DS_CONFIG_DIR   members/runtimes/agents YAML (default testdata/config)
+//	DS_STATE_DIR    signing key + state snapshot (default ./.dsstate)
+//	PORT            listen port (default 8080; Cloud Run sets it)
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/isycat/dittoSPACE/backend/internal/admin"
+	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/items"
+	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
+	"github.com/isycat/dittoSPACE/backend/internal/store"
+	"github.com/isycat/dittoSPACE/backend/internal/wake"
+)
+
+var version = "proof-stub-0.1"
+
+func getenv(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log)
+	if err := run(log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	base := strings.TrimRight(os.Getenv("DS_PUBLIC_URL"), "/")
+	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://localhost") && !strings.HasPrefix(base, "http://127.0.0.1") {
+		return errors.New("DS_PUBLIC_URL must be https:// (or http://localhost for local tests)")
+	}
+	owner := os.Getenv("DS_OWNER_KEY")
+	if len(owner) < 16 {
+		return errors.New("DS_OWNER_KEY must be at least 16 characters")
+	}
+	cfg, err := config.Load(getenv("DS_CONFIG_DIR", "testdata/config"))
+	if err != nil {
+		return err
+	}
+	stateDir := getenv("DS_STATE_DIR", ".dsstate")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	keys, err := authz.LoadOrCreateKeys(filepath.Join(stateDir, "signing-key.pem"))
+	if err != nil {
+		return err
+	}
+	st, err := store.New(filepath.Join(stateDir, "state.yaml"))
+	if err != nil {
+		return err
+	}
+	h := NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st,
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log})
+
+	srv := &http.Server{
+		Addr: ":" + getenv("PORT", "8080"), Handler: h,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Info("listening", "addr", srv.Addr, "public", base, "version", version)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+type Options struct {
+	Base, OwnerKey string
+	Config         *config.Config
+	Keys           *authz.Keys
+	Store          *store.Store
+	Items          items.Store
+	Firer          wake.Firer
+	Log            *slog.Logger
+	Now            func() time.Time
+}
+
+// NewHandler wires every route. Exported shape kept small so tests can use it.
+func NewHandler(o Options) http.Handler {
+	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
+	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Firer: o.Firer, Log: o.Log, Now: o.Now}
+
+	public := http.NewServeMux()
+	az.Register(public)
+	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az,
+		PublicServer: !isLocal(o.Base)}))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	// Unauthenticated endpoints get a per-IP limit (spec §10).
+	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
+	return mux
+}
+
+func isLocal(base string) bool {
+	return strings.HasPrefix(base, "http://localhost") || strings.HasPrefix(base, "http://127.0.0.1")
+}
