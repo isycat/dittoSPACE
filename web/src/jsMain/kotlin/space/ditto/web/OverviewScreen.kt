@@ -20,7 +20,12 @@ import space.ditto.web.ui.T
  */
 @Composable
 fun OverviewScreen() {
-    PageHead("Overview")
+    val load = useApi("/api/overview") { parseOverview(it) }
+    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()); return }
+    PageHead("Overview", sample = load !is Load.Loading)
+    if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
+    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}). Showing sample data.") } }
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
             NeedsYou()
@@ -36,11 +41,11 @@ fun OverviewScreen() {
 
 /** Page title plus the sample-data badge every not-yet-live screen carries. */
 @Composable
-fun PageHead(title: String, extra: @Composable () -> Unit = {}) {
+fun PageHead(title: String, sample: Boolean = true, extra: @Composable () -> Unit = {}) {
     E("div", "pagehead") {
         E("h1") { T(title) }
         extra()
-        E("span", "pill ter", title = "The backend does not serve this screen yet") { Icon("bolt"); T("Sample data") }
+        if (sample) E("span", "pill ter", title = "The backend does not serve this screen yet") { Icon("bolt"); T("Sample data") }
     }
 }
 
@@ -216,6 +221,138 @@ private fun Devices() {
         E("div", "row wrap", "gap:6px;margin-top:12px") {
             listOf("Codex", "Antigravity", "Claude 1").forEach { E("span", "pill ok") { E("i", "dot ok"); T(it) } }
             E("span", "pill line") { E("i", "dot"); T("Claude 2") }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- live (GET /api/overview + /api/coordinators)
+
+private val STATE_COLOR = mapOf(
+    "inbox" to "var(--mut)", "backlog" to "var(--sec-c)", "ready" to "var(--ter)", "in_progress" to "var(--pri)",
+    "review" to "var(--warn)", "blocked" to "var(--err)",
+)
+
+@Composable
+private fun LiveOverview(o: Overview, coords: List<Coord>) {
+    PageHead("Overview", sample = false)
+    E("div", "grid cols-2") {
+        E("div", "col", "gap:16px") {
+            LiveAttention(coords, o)
+            LiveProjects(o, coords)
+        }
+        E("div", "col", "gap:16px") {
+            LiveActivity(o.recent)
+            LiveToday(o)
+        }
+    }
+}
+
+@Composable
+private fun LiveAttention(coords: List<Coord>, o: Overview) {
+    val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") }
+    val failed = o.deliveries24h["failed"] ?: 0
+    E("section", "card") {
+        E("div", "ch") { E("h3") { T("Needs you") }; if (trouble.size + (if (failed > 0) 1 else 0) > 0) E("span", "bdg") { T("${trouble.size + if (failed > 0) 1 else 0}") } }
+        if (trouble.isEmpty() && failed == 0) { E("p", "mut", "margin:0") { T("Nothing right now.") }; return@E }
+        E("div", "rows", "margin:0 -12px") {
+            trouble.forEach { c ->
+                val (tone, label) = statusTone(c.status)
+                E("a", href = Route.Later("coordinators").hash) {
+                    Avatar(c.id, "s")
+                    E("div", "grow") { E("div", "t who bot") { T(c.id) }; E("div", "sub") { T(c.pauseReason ?: "${c.project} · ${c.runtimeLabel}") } }
+                    E("span", "pill $tone") { T(label) }
+                }
+            }
+            if (failed > 0) E("a", href = Route.Later("deliveries").hash) {
+                E("span", "kind bug") { Icon("error", fill = true) }
+                E("div", "grow") { E("div", "t") { T("$failed failed wake${if (failed == 1) "" else "s"} in the last 24 h") } }
+                Icon("chevron_right")
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveProjects(o: Overview, coords: List<Coord>) {
+    val byProject = coords.groupBy { it.project }
+    val names = (o.byProject.keys + byProject.keys).distinct().sortedByDescending { o.byProject[it] ?: 0 }
+    E("section", "card") {
+        E("div", "ch") { E("h3") { T("Projects") }; o.openItems?.let { E("span", "small mut num") { T("$it open") } } }
+        if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
+        E("div", "rows", "margin:0 -12px") {
+            names.forEach { name ->
+                val cs = byProject[name].orEmpty()
+                val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
+                E("a", href = Route.Backlog.hash) {
+                    E("div", "grow") {
+                        E("div", "row sp") {
+                            ProjectWordmark(name, "17px")
+                            E("span", "small mut num") { T("${o.byProject[name] ?: 0} open") }
+                        }
+                    }
+                    E("div", "row hide-c", "width:230px;justify-content:flex-end") {
+                        if (lead != null) {
+                            E("span", "who bot") { Avatar(lead.id, "s"); T(lead.id) }
+                            if (cs.size > 1) E("span", "small mut") { T("+${cs.size - 1}") }
+                            val (tone, label) = statusTone(lead.status)
+                            E("span", "pill $tone") { T(label) }
+                        } else E("span", "small mut") { T("No coordinator") }
+                    }
+                    Icon("chevron_right")
+                }
+            }
+        }
+        val total = o.byState.filterKeys { it in STATE_COLOR }.values.sum()
+        if (total > 0) {
+            E("div", "split", "margin:12px 0 8px") {
+                STATE_COLOR.forEach { (st, c) -> val n = o.byState[st] ?: 0; if (n > 0) E("i", style = "flex:$n;background:$c", title = "$n") }
+            }
+            E("div", "row wrap small mut", "gap:6px 16px") {
+                STATE_COLOR.forEach { (st, c) ->
+                    val n = o.byState[st] ?: 0
+                    if (n > 0) E("span", "row", "gap:6px") { E("i", "dot", "background:$c"); T("${stateInfo(st).label} $n") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveActivity(events: List<OpsEvent>) {
+    E("section", "card") {
+        E("div", "ch") { E("h3") { T("Activity") } }
+        if (events.isEmpty()) { E("p", "mut", "margin:0") { T("Nothing yet.") }; return@E }
+        E("div", "rows", "margin:0 -12px -8px") {
+            events.forEach { ev ->
+                val bot = ev.actor.endsWith("-coord")
+                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at)) {
+                    if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
+                    T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
+                    ev.item?.let { T(" "); ItemKey(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveToday(o: Overview) {
+    val wakes = o.deliveries24h.values.sum()
+    E("section", "card") {
+        E("div", "ch") { E("h3") { T("Last 24 hours") } }
+        E("div", "col", "gap:16px") {
+            Meter("Wakes", "$wakes", 0)
+            E("div", "row wrap small mut", "gap:6px 16px") {
+                o.deliveries24h.forEach { (st, n) -> E("span") { T("${st.replaceFirstChar { it.uppercase() }} $n") } }
+            }
+            val cur = o.currency ?: ""
+            val budget = o.budget?.let { "${it.toInt()} $cur".trim() }
+            if (budget != null) {
+                val spent = o.spent
+                Meter("Spend this month", if (spent == null) "unknown / $budget" else "${spent.toInt()} / $budget",
+                    if (spent == null) 0 else (spent * 100 / (o.budget ?: 1.0)).toInt().coerceIn(0, 100))
+                o.softStop?.let { E("div", "small mut") { T("Traffic stops at ${it.toInt()} $cur, everything stops at $budget.") } }
+            }
         }
     }
 }

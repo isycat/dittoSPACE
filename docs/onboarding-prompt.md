@@ -23,7 +23,7 @@ Settings → Connectors → Add custom connector → name `dittoSPACE`, URL `htt
 ```sh
 claude mcp add --transport http --scope user dittospace https://dittospace-46479494854.europe-north1.run.app/mcp
 ```
-Then run `/mcp` in Claude Code and authenticate (browser sign-in, then the consent page).
+Then run `/mcp` in Claude Code and authenticate (browser sign-in, then the consent page). For the main account leave `CLAUDE_CONFIG_DIR` unset (the entry goes in `~/.claude.json`); for another account set it to that account's dir (e.g. `~/.claude-alt`). On Windows, if `claude` is not on PATH, use `~/.local/bin/claude.exe`.
 
 **Codex (local, through the companion)**
 The companion writes this to `~/.codex/config.toml` and starts `codex app-server` with the token in that child's environment only (from the OS credential store). Nothing to do by hand after pairing "Connect this PC". For reference:

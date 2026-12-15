@@ -43,6 +43,8 @@ object Config {
     val firestoreEmulatorPort: Int = (c.emulators?.firestorePort as Number?)?.toInt() ?: 8080
     /** Local preview only: no sign-in, sample data. The backend-served config.js never sets it. */
     val demo: Boolean = c.demo == true
+    /** Local preview only, with [demo]: the ops screens still call /api (a local mock server answers). */
+    val demoApi: Boolean = c.demoApi == true
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
@@ -134,9 +136,7 @@ object Session {
         state = SessionState.Checking(user)
         try {
             val claims = user.getIdTokenResult().await().claims
-            if (claims.member == true) {
-                state = SessionState.Member(user, (claims.role as String?) ?: "member", claims.mid as String?); return
-            }
+            // Always post: this also renews the session cookie that the web API needs.
             val token = user.getIdToken().await()
             val res = window.fetch(
                 "/api/session",
@@ -144,7 +144,7 @@ object Session {
             ).await()
             when (res.status.toInt()) {
                 200 -> {
-                    val fresh = user.getIdTokenResult(true).await().claims
+                    val fresh = if (claims.member == true) claims else user.getIdTokenResult(true).await().claims
                     state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }

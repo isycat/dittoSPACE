@@ -65,7 +65,7 @@ object ApiChat : ChatSource {
         chans = (d.channels as Array<dynamic>).map { c ->
             ChatChannel(
                 id = c.id as String, kind = c.kind as String, name = (c.name as String?) ?: (c.id as String),
-                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.agents),
+                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
                 pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
                 unread = (c.unread as Number?)?.toInt() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = (c.created_at as String?) ?: "",
             )
@@ -88,7 +88,7 @@ object ApiChat : ChatSource {
         val reactions: Map<String, List<String>> = if (rx == null) emptyMap()
         else (js("Object").keys(rx) as Array<String>).associateWith { k -> strs(rx[k]) }
         return ChatMessage(
-            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = (m.kind as String?) ?: "member",
+            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = ((m.kind as String?) ?: "member").let { if (it == "agent") "coordinator" else it },
             text = (m.text as String?) ?: "", at = iso(m.at) ?: "", threadOf = (m.thread_of as Number?)?.toLong() ?: 0,
             replyCount = (m.reply_count as Number?)?.toInt() ?: 0, lastReplyAt = iso(m.last_reply_at), reactions = reactions,
             edited = iso(m.edited_at) != null, deleted = m.deleted == true,

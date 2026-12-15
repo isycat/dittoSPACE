@@ -88,3 +88,29 @@ textarea.area::placeholder { color: var(--mut); }
 .igroup:hover .subhead svg { transform: scale(1.15) rotate(-6deg); }
 .subhead.pri { color: var(--pri); } .subhead.ter { color: var(--ter); } .subhead.warn { color: var(--warn); } .subhead.err { color: var(--err); } .subhead.ok { color: var(--ok); }
 .subhead .count { color: var(--mut); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* Chat side pane (owner 13:33): only there while a thread or the details are open; the chat takes the full width otherwise. */
+.chat:not(.side-open) { --chatcols: 260px minmax(0, 1fr); }
+.chat:not(.side-open) > .side { display: none !important; }
+
+/* app.css hover rule sets BOTH brackets' outline on each path, which drew "[[ ]]" on hover (owner 13:34). Keep one bracket per path. */
+.mark.logo:hover svg path.bl { d: path("M9 4.5H5.5v15H9"); }
+.mark.logo:hover svg path.br { d: path("M15 4.5h3.5v15H15"); }
+
+/* Reaction picker in the top-level overlay layer (owner 13:34: it was clipped under the channel pane). */
+.pickscrim { position: fixed; inset: 0; z-index: 200; }
+.pop.rxpick { position: fixed; z-index: 201; min-width: 0; padding: 6px; border-radius: 999px; flex-wrap: nowrap; gap: 2px; }
+.pop.rxpick button.z { height: 40px; width: 40px; padding: 0; justify-content: center; opacity: 1; filter: none; }
+.pop.rxpick button .e { font-size: 20px; }
+.msg.hov .hoverbar, .msg:hover .hoverbar { z-index: 3; }
+
+/* Everything clickable shows the pointer (owner 13:36). */
+button:not(:disabled), a[href], [role="button"], [role="menuitem"], [role="option"], [role="tab"], summary, label[for], select,
+.chip, .mi, .pr, .rx button, .r[onclick], .dg .r, .rows > a, .rows > .hov, .msg .replies { cursor: pointer; }
+button:disabled { cursor: default; }
+
+/* GitHub-style smiley-plus "add reaction" button (owner 13:37). */
+.rx button.addrx { padding: 0 6px; opacity: .8; filter: none; color: var(--mut); }
+.rx button.addrx:hover { color: var(--pri); opacity: 1; }
+.rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
+.msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }

@@ -24,7 +24,7 @@ import kotlin.js.Date
 /** Chat UI state that outlives the screen: open channel, open thread, side pane. */
 object ChatUi {
     var channel: String by mutableStateOf("dittocad")
-    var thread: Long by mutableStateOf(6)
+    var thread: Long by mutableStateOf(0)
     /** "thread" or "details" in the right pane; null = closed (phones and narrow screens). */
     var side: String? by mutableStateOf(null)
     var rooms: Boolean by mutableStateOf(false)
@@ -67,7 +67,7 @@ fun ChatScreen(s: SessionState.Member) {
             Stream(src, ch, me)
             SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
         }
-        E("aside", "people side") {
+        if (ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(ch) else ThreadPane(src, ch, me)
         }
     }
@@ -164,7 +164,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
     val approvers = m.reactions["+1"].orEmpty().filter { !isAgent(it) }
     val cls = when {
         m.kind == "system" -> "msg sys"
-        pinged && m.kind == "agent" -> "msg ping"
+        pinged && m.kind == "coordinator" -> "msg ping"
         !inThread && ChatUi.thread == m.seq && ChatUi.side == "thread" -> "msg open"
         else -> "msg"
     }
@@ -176,7 +176,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
                 else E("b", if (isAgent(m.author)) "who bot" else "") { T(people[m.author]?.name ?: m.author) }
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
-                if (pinged && m.kind == "agent" && approvers.isNotEmpty()) E("span", "verdict") {
+                if (pinged && m.kind == "coordinator" && approvers.isNotEmpty()) E("span", "verdict") {
                     Icon("check_circle", fill = true); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
                 }
             }
@@ -197,7 +197,8 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
         }
         if (m.kind != "system") E("div", "rx hoverbar") {
             if (!inThread) E("button", "z", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum", "s") }
-            REACTIONS.forEach { (code, e) -> E("button", "z", title = e, onClick = { src.react(ch.id, m.seq, code, me) }) { E("span", "e") { T(e) } } }
+            listOf("+1" to "👍", "eyes" to "👀").forEach { (code, e) -> E("button", "z", title = e, onClick = { src.react(ch.id, m.seq, code, me) }) { E("span", "e") { T(e) } } }
+            org.jetbrains.compose.web.dom.Button({ classes("z"); attr("title", "Add reaction"); onClick { ev -> space.ditto.web.ui.openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction", "s") }
         }
     }
 }

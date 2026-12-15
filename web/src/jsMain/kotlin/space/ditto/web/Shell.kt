@@ -61,6 +61,7 @@ fun Workspace(s: SessionState.Member) {
         Shell(s, board)
         Palette(board)
         KeysSheet()
+        space.ditto.web.ui.RxPicker()
         NewItemDialog(s)
         Snack()
     }

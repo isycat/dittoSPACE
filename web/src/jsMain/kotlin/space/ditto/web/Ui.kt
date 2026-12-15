@@ -45,6 +45,8 @@ object Ui {
     var keys: Boolean by mutableStateOf(false)
     var menu: Boolean by mutableStateOf(false)
     var newItem: Boolean by mutableStateOf(false)
+    /** Open emoji picker, drawn in the top-level overlay layer so no pane clips it. */
+    var rxPick: space.ditto.web.ui.RxPick? by mutableStateOf(null)
     /** Index of the keyboard-focused row in the current list or board (j/k). */
     var focus: Int by mutableStateOf(-1)
     var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
@@ -83,7 +85,9 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
-        val any = palette || keys || menu || drawer || newItem
+        val any = palette || keys || menu || drawer || newItem || rxPick != null
+        rxPick = null
+        if (!any && ChatUi.side != null) { ChatUi.side = null; return true }
         palette = false; keys = false; menu = false; drawer = false; newItem = false
         return any
     }

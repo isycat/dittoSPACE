@@ -74,13 +74,13 @@ object SampleChat : ChatSource {
     private val msgs: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf(
         "dittocad" to mutableListOf(
             ChatMessage(1, "ella", "member", "fillet regression after the kernel bump, see CAD-139", ago(4 * 1440 + 60)),
-            ChatMessage(2, "cad-coord", "agent", "Bisected to kernel@4f1a. Reverted in dittoCAD#301.", ago(4 * 1440 + 53), reactions = mapOf("hooray" to listOf("ella", "corin")), via = "claude-1"),
+            ChatMessage(2, "cad-coord", "coordinator", "Bisected to kernel@4f1a. Reverted in dittoCAD#301.", ago(4 * 1440 + 53), reactions = mapOf("hooray" to listOf("ella", "corin")), via = "claude-1"),
             ChatMessage(3, "corin", "member", "nice. I'm in a game for a bit, so no local builds please 🎮", ago(4 * 1440 + 40), edited = true),
             ChatMessage(4, "corin", "member", "", ago(4 * 1440 + 38), deleted = true),
             ChatMessage(5, "ella", "member", "@cad-coord can you pick up CAD-142? Bracket-07 is the repro.", ago(95)),
-            ChatMessage(6, "cad-coord", "agent", "On it. Claimed CAD-142 for 60 min. Plan goes in the item before I touch the kernel.", ago(92), replyCount = 3, lastReplyAt = ago(22), reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
+            ChatMessage(6, "cad-coord", "coordinator", "On it. Claimed CAD-142 for 60 min. Plan goes in the item before I touch the kernel.", ago(92), replyCount = 3, lastReplyAt = ago(22), reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
             ChatMessage(7, "system", "system", "Paused d3d-coord: 120 writes in the last hour.", ago(37)),
-            ChatMessage(8, "cad-coord", "agent", "@ella proposed fix for CAD-142: drop coplanar edges from the chain instead of failing. 👍 to go ahead?", ago(33), reactions = mapOf("+1" to listOf("ella"), "eyes" to listOf("corin")), via = "claude-1"),
+            ChatMessage(8, "cad-coord", "coordinator", "@ella proposed fix for CAD-142: drop coplanar edges from the chain instead of failing. 👍 to go ahead?", ago(33), reactions = mapOf("+1" to listOf("ella"), "eyes" to listOf("corin")), via = "claude-1"),
         ),
     )
 
@@ -88,11 +88,11 @@ object SampleChat : ChatSource {
         msgs["dittocad"]!!.addAll(
             listOf(
                 ChatMessage(10, "ella", "member", "Bracket-07 also fails with a 2 mm radius, if that helps.", ago(89), threadOf = 6),
-                ChatMessage(11, "cad-coord", "agent", "Same root cause: the edge chain crosses a seam. Added it to the repro in CAD-142.", ago(83), threadOf = 6, reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
-                ChatMessage(12, "cad-coord", "agent", "Plan is in the item. Waiting for your 👍 on the channel post.", ago(22), threadOf = 6, via = "claude-1"),
+                ChatMessage(11, "cad-coord", "coordinator", "Same root cause: the edge chain crosses a seam. Added it to the repro in CAD-142.", ago(83), threadOf = 6, reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
+                ChatMessage(12, "cad-coord", "coordinator", "Plan is in the item. Waiting for your 👍 on the channel post.", ago(22), threadOf = 6, via = "claude-1"),
             ),
         )
-        msgs["dm-cad"] = mutableListOf(ChatMessage(1, "cad-coord", "agent", "Heads up: CAD-139 is ready for review.", ago(50), via = "claude-1"))
+        msgs["dm-cad"] = mutableListOf(ChatMessage(1, "cad-coord", "coordinator", "Heads up: CAD-139 is ready for review.", ago(50), via = "claude-1"))
         msgs["general"] = mutableListOf(ChatMessage(1, "ella", "member", "Welcome to dittoSPACE chat. History is kept for good.", ago(9 * 1440)))
     }
 
