@@ -558,3 +558,58 @@ func (d *Dispatcher) Resume(agent string) {
 		return nil
 	})
 }
+
+// Retry sends an existing delivery again (a member's Retry on the deliveries
+// screen). It counts against the coordinator's wake budget like any re-send,
+// and is refused while the coordinator is paused or disabled.
+func (d *Dispatcher) Retry(ctx context.Context, wakeID string) (Outcome, error) {
+	var (
+		o      Outcome
+		job    *sendJob
+		mirror *store.Delivery
+	)
+	err := d.Store.Update(func(st *store.State) error {
+		dl := st.Deliveries[wakeID]
+		if dl == nil {
+			return ErrNoDelivery
+		}
+		cfg, ok := d.Config.Agent(dl.Agent)
+		if !ok || !cfg.Enabled {
+			return errors.New("coordinator " + dl.Agent + " is not active")
+		}
+		a := st.Agent(dl.Agent)
+		if a.Status == "paused" {
+			return errors.New("coordinator " + dl.Agent + " is paused: " + a.PauseReason)
+		}
+		now := d.now()
+		if !d.takeWakeBudget(a, cfg, now) {
+			return errors.New("wake budget used up for this hour")
+		}
+		dl.Attempts++
+		dl.State, dl.LastError, dl.NotBefore = "pending", "", time.Time{}
+		a.PendingWake, a.Status, a.LastWake = dl.WakeID, "woken", now
+		o = Outcome{Agent: dl.Agent, WakeID: dl.WakeID, Result: "resent", State: "pending"}
+		job = d.job(st, dl)
+		if dl.Route != RouteClaude && dl.Route != RouteManual {
+			c := *dl
+			mirror = &c
+		}
+		o.State, o.Error = dl.State, dl.LastError
+		return nil
+	})
+	if err != nil {
+		return o, err
+	}
+	if mirror != nil && d.Mirror != nil {
+		d.Mirror(ctx, *mirror)
+	}
+	if job != nil {
+		r := d.send(ctx, *job)
+		o.State, o.Error = r.State, r.Error
+	}
+	d.log().Info("retry", "coordinator", o.Agent, "wake_id", o.WakeID, "state", o.State, "err", o.Error)
+	return o, nil
+}
+
+// ErrNoDelivery: Retry got an unknown wake id.
+var ErrNoDelivery = errors.New("no such delivery")

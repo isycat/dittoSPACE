@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"log/slog"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
@@ -60,4 +62,37 @@ func TestMoveRenamedCoordinators(t *testing.T) {
 			t.Fatalf("move: %+v %+v %+v", s.Agents, s.Deliveries, s.Events)
 		}
 	})
+}
+
+func TestSetSubscriptionsYAML(t *testing.T) {
+	src := []byte("# Coordinators: comment kept.\neveryone_subscribes: [host]\ncoordinators:\n  - id: a\n    project: p\n    enabled: true\n  - id: b\n    project: q\n    subscriptions: [x]\n")
+	out, err := setSubscriptionsYAML(src, "a", []string{"m", "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if !strings.Contains(s, "# Coordinators: comment kept.") || !strings.Contains(s, "subscriptions: [m, n]") || !strings.Contains(s, "everyone_subscribes: [host]") || !strings.Contains(s, "subscriptions: [x]") {
+		t.Fatalf("set:\n%s", s)
+	}
+	out, _ = setSubscriptionsYAML(out, "b", nil)
+	if strings.Contains(string(out), "[x]") {
+		t.Fatalf("clear:\n%s", out)
+	}
+	cfg, err := config.LoadFrom(func(n string) ([]byte, error) {
+		switch n {
+		case "coordinators.yaml":
+			return out, nil
+		case "runtimes.yaml":
+			return []byte("runtimes: []\n"), nil
+		case "members.yaml":
+			return []byte("members: []\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}, false)
+	if err == nil {
+		t.Fatalf("unknown runtime should fail validation, got %v", cfg)
+	}
+	if _, err := setSubscriptionsYAML(src, "nobody", nil); err == nil {
+		t.Fatal("unknown id")
+	}
 }

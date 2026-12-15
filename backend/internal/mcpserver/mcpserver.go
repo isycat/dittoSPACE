@@ -35,6 +35,9 @@ type Deps struct {
 	// SaveCoordinator persists a self-registered coordinator (data repo
 	// config/coordinators.yaml). nil: self-registration is off.
 	SaveCoordinator func(ctx context.Context, a config.Agent) error
+	// SaveSubscriptions writes a coordinator's subscriptions to the data repo
+	// (nil: the subscribe tool is off).
+	SaveSubscriptions func(ctx context.Context, id string, subs []string) error
 	// ResolveProject finds a project by id, key or name (nil: any id goes).
 	ResolveProject func(ctx context.Context, name string) (id string, ok bool)
 	// CreateProject adds a project to the data repo for a name not known yet
@@ -84,6 +87,9 @@ func NewServer(d *Deps) *mcp.Server {
 	addOwnPrompt(s, t)
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Which runtime this connection is, and its agents."}, t.whoami)
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
+	if t.d.SaveSubscriptions != nil {
+		mcp.AddTool(s, &mcp.Tool{Name: "subscribe", Description: "Follow another project like your own: its new tasks, its channel and its announcements reach you. unsubscribe: true stops it. Projects everyone follows (everyone_subscribes) can't be dropped."}, t.subscribe)
+	}
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
 	if d.Backlog != nil {

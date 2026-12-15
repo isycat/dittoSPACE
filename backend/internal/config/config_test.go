@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"os"
 	"testing"
 )
@@ -54,5 +56,26 @@ func TestAliases(t *testing.T) {
 	c.Agents = append(c.Agents, Agent{ID: "p-coord", Project: "q", Runtime: "claude-1"})
 	if err := c.Validate(); err == nil {
 		t.Fatal("former id clash not caught")
+	}
+}
+
+func TestFollowsAndSubscribe(t *testing.T) {
+	c := &Config{Runtimes: []Runtime{{ID: "codex-local", Kind: "codex-local"}}, EveryoneSubscribes: []string{"host"},
+		Agents: []Agent{{ID: "cad-codex", Project: "dittocad", Runtime: "codex-local", Enabled: true}}}
+	a, _ := c.Agent("cad-codex")
+	if !c.Follows(a, "dittocad") || !c.Follows(a, "host") || c.Follows(a, "moonshine") {
+		t.Fatal("follows")
+	}
+	var saved []string
+	save := func(_ context.Context, id string, subs []string) error { saved = subs; return nil }
+	if a, err := Subscribe(context.Background(), c, "cad-codex", "moonshine", true, save); err != nil || !c.Follows(a, "moonshine") || len(saved) != 1 {
+		t.Fatalf("subscribe: %v %v", err, saved)
+	}
+	if _, err := Subscribe(context.Background(), c, "cad-codex", "host", false, save); err == nil {
+		t.Fatal("an everyone project must not be dropped")
+	}
+	fail := func(context.Context, string, []string) error { return errors.New("down") }
+	if _, err := Subscribe(context.Background(), c, "cad-codex", "moonshine", false, fail); err == nil || !c.FollowsID("cad-codex", "moonshine") {
+		t.Fatal("a failed save must roll back")
 	}
 }

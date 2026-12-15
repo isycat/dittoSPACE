@@ -14,6 +14,10 @@ data class ChatChannel(
     val agents: List<String> = emptyList(),
     val pins: List<Long> = emptyList(),
     val unread: Int = 0,
+    /** Latest message number in the channel (thread replies included). */
+    val seq: Long = 0,
+    /** Unread @mentions of me. */
+    val mentions: Int = 0,
     val createdBy: String = "ella",
     val createdAt: String = "",
 )
@@ -56,6 +60,8 @@ interface ChatSource {
     fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false)
     fun react(channel: String, seq: Long, code: String, me: String)
     fun markRead(channel: String)
+    /** The channel open on a visible tab (null when none): it is kept read as messages arrive, with no badge in between. */
+    fun viewing(channel: String?) {}
     /** Bumped on every change, so screens recompose. */
     val version: Int
 }

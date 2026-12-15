@@ -48,7 +48,7 @@ private const val POP_W = 300
 fun PersonPopLayer() {
     val a = PersonPop.at ?: return
     val p = LocalPeople.current[a.id]
-    val agent = p?.agent ?: a.id.endsWith("-coord")
+    val agent = isCoordinator(a.id, LocalPeople.current)
     val name = p?.name ?: a.id
     val coords = if (agent) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) } else null
     val c = (coords as? Load.Ready)?.value?.firstOrNull { it.id == a.id }

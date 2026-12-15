@@ -125,6 +125,9 @@ type Directory struct {
 	Agents       map[string]config.Agent
 	Groups       map[string][]string // config/groups.yaml
 	Participants map[string][]string // project -> participant agent ids
+	// Follows, when set, says whether a coordinator follows a project like its
+	// own (its project, a subscription, or one everyone subscribes to).
+	Follows func(agent, project string) bool
 	// NameOf, when set, gives a member's current display name (profile name,
 	// then config name, then handle). Names is the config-only fallback.
 	NameOf func(id string) string
@@ -142,6 +145,7 @@ func DirectoryFrom(c *config.Config) Directory {
 			d.Agents[a.ID] = a
 		}
 	}
+	d.Follows = c.FollowsID
 	return d
 }
 
@@ -317,6 +321,9 @@ func (s *Service) agentInChannel(agent string, c *Channel) bool {
 	}
 	if c.Project != "" {
 		if ag, ok := s.Dir.Agents[agent]; ok && ag.Project == c.Project {
+			return true
+		}
+		if s.Dir.Follows != nil && s.Dir.Follows(agent, c.Project) {
 			return true
 		}
 		if contains(s.Dir.Participants[c.Project], agent) {

@@ -461,3 +461,12 @@ func TestPerRuntimeMCPURL(t *testing.T) {
 		t.Fatal("unknown runtime path served MCP")
 	}
 }
+
+func TestNotFoundNoStore(t *testing.T) {
+	h := noStore404(http.NotFoundHandler())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/companion/nope", nil))
+	if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("got %d %q", w.Code, w.Header().Get("Cache-Control"))
+	}
+}

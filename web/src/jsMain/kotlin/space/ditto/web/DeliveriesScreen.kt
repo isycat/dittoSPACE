@@ -10,6 +10,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.T
+import kotlinx.coroutines.launch
 
 /** One deliveries/{wake_id} row (spec §2.5). Sample values until the API serves them. */
 private class Delivery(
@@ -76,7 +77,7 @@ private fun statePill(s: String): Triple<String, String, String> = when (s) { //
 fun DeliveriesScreen() {
     var filter by remember { mutableStateOf("all") }
     var sel by remember { mutableStateOf<String?>(null) }
-    val load = useApi("/api/deliveries?limit=200") { (it.deliveries as Array<dynamic>).map { w -> parseWake(w).toDelivery() } }
+    val load = useApi("/api/deliveries?limit=200", DeliveryRetry.reload) { (it.deliveries as Array<dynamic>).map { w -> parseWake(w).toDelivery() } }
     val live = load is Load.Ready
     val DELIVERIES = if (load is Load.Ready) load.value else if (Config.demo && !Config.demoApi) SAMPLE else emptyList()
     PageHead("Deliveries", sample = Config.demo && !live)
@@ -118,7 +119,7 @@ fun DeliveriesScreen() {
                         E("span", "via") { T(r.id) }
                         E("span", "time") { T(r.time) }
                         E("div", "end") {
-                            if (r.state == "sent" || r.state == "failed") E("button", "btn sm tonal", onClick = { notYet("Resend ${r.id}") }) { Icon("refresh"); T("Resend") }
+                            if (r.state == "sent" || r.state == "failed" || r.state == "skipped") E("button", "btn sm tonal", onClick = { retryDelivery(r.id) }) { Icon("refresh"); T("Retry") }
                         }
                     }
                 }
@@ -183,9 +184,9 @@ private fun DeliveryAside(d: Delivery) {
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
-        if (d.state == "sent" || d.state == "failed") E("div", "row") {
-            E("span", "small mut") { T("Tries ${d.attempts} · sent again on the next event") }
-            E("button", "btn sm end", onClick = { notYet("Resend ${d.id}") }) { Icon("refresh"); T("Resend") }
+        if (d.state == "sent" || d.state == "failed" || d.state == "skipped") E("div", "row") {
+            E("span", "small mut") { T("Tries ${d.attempts}. Retry sends it now and counts against the hourly wake budget.") }
+            E("button", "btn sm end", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
         }
     }
 }
@@ -197,5 +198,29 @@ private fun Step(tone: String, icon: String, label: String, time: String) {
         E("span", style = "$col;display:grid") { Icon(icon, fill = tone == "ok" || tone == "err") }
         E("span", if (tone == "faint") "mut" else "") { T(label) }
         E("span", "time") { T(time) }
+    }
+}
+
+private object DeliveryRetry { var reload by mutableStateOf(0) }
+
+/** POST /api/deliveries/{id}/retry (backend bdccba8): sends the wake again now; errors say why in plain words. */
+private fun retryDelivery(id: String) {
+    if (Config.demo && !Config.demoApi) { notYet("Retry $id"); return }
+    kotlinx.coroutines.MainScope().launch {
+        try {
+            val d = api("POST", "/api/deliveries/$id/retry")?.delivery
+            val st = d?.delivery_state as String?
+            val err = d?.error as String?
+            Ui.toast(if (err != null) "Sent $id again, but it failed: $err" else "Sent $id again" + (st?.let { " ($it)" } ?: "") + ".")
+            DeliveryRetry.reload++
+        } catch (e: Throwable) {
+            val ae = e as? ApiError
+            Ui.toast(when {
+                ae?.status == 403 -> "Only the owner can retry a wake."
+                ae?.status == 404 -> "That wake no longer exists."
+                ae?.status == 409 -> "Not sent: ${e.message}"
+                else -> "Could not retry $id: ${e.message}"
+            })
+        }
     }
 }

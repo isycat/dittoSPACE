@@ -104,7 +104,7 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 		case strings.HasPrefix(g, GroupParticipants):
 			p := strings.TrimPrefix(g, GroupParticipants)
 			for id, ag := range s.Dir.Agents {
-				if ag.Project == p {
+				if ag.Project == p || (s.Dir.Follows != nil && s.Dir.Follows(id, p)) {
 					all = append(all, id)
 				}
 			}

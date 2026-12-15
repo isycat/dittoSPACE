@@ -61,7 +61,7 @@ object ApiChat : ChatSource {
     fun start() {
         if (available != null) return
         scope.launch {
-            try { loadChannels(); available = true } catch (e: Throwable) { available = false; problem = "Couldn't load chat (${e.message}). Reload to try again." }
+            try { loadChannels(); available = true; watchSidebar() } catch (e: Throwable) { available = false; problem = "Couldn't load chat (${e.message}). Reload to try again." }
         }
     }
 
@@ -75,15 +75,95 @@ object ApiChat : ChatSource {
 
     private suspend fun loadChannels() {
         val d = api("GET", "/api/chat/channels")
-        chans = (d.channels as Array<dynamic>).map { c ->
-            ChatChannel(
-                id = c.id as String, kind = c.kind as String, name = (c.name as String?) ?: (c.id as String),
-                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
-                pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-                unread = (c.unread as Number?)?.toInt() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = (c.created_at as String?) ?: "",
-            )
+        val api = (d.channels as Array<dynamic>).map { c ->
+            val ch = channelOf(c.id as String, c)
+            // The API row carries this member's read state; keep it unless the chat_state listener already has newer.
+            val r = (c.last_read_seq as Number?)?.toLong() ?: (ch.seq - ((c.unread as Number?)?.toLong() ?: 0))
+            if (r > (lastRead[ch.id] ?: -1)) lastRead[ch.id] = r
+            (c.unread_mentions as Number?)?.let { mentions[ch.id] = it.toInt() }
+            ch
         }
+        // Channels the sidebar listeners already know stay (with their live seq); the API adds the rest.
+        val byId = LinkedHashMap<String, ChatChannel>()
+        api.forEach { byId[it.id] = it }
+        live.forEach { (id, c) -> byId[id] = c }
+        chans = byId.values.map { withUnread(it) }
         version++
+    }
+
+    /** A channel row from the API JSON or a Firestore channel doc (same field names). */
+    private fun channelOf(id: String, c: dynamic) = ChatChannel(
+        id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
+        topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
+        pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
+        seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
+    )
+
+    /**
+     * Unread state, Slack-style, at one listener per kind instead of one per channel: two queries over the channel docs
+     * (open channels, and DMs I am in) give every channel's latest seq, and my chat_state doc gives what I've read. A
+     * Firestore read is billed only when one of those docs changes. [localRead] is what this tab has marked read but the
+     * server may not have saved yet, so badges clear at once and never come back while the POST is in flight.
+     */
+    private val live = LinkedHashMap<String, ChatChannel>()
+    private val lastRead = mutableMapOf<String, Long>()
+    private val localRead = mutableMapOf<String, Long>()
+    private val mentions = mutableMapOf<String, Int>()
+    private val chunkOf = mutableMapOf<String, Int>()
+    private var sidebarStops = listOf<() -> Unit>()
+
+    private fun withUnread(c: ChatChannel): ChatChannel {
+        val read = maxOf(lastRead[c.id] ?: 0, localRead[c.id] ?: 0)
+        // While a read mark is still on its way to the server, its mention count is already cleared.
+        val sending = (localRead[c.id] ?: 0) > (lastRead[c.id] ?: 0)
+        return c.copy(unread = maxOf(0L, c.seq - read).toInt(), mentions = if (sending) 0 else mentions[c.id] ?: 0)
+    }
+
+    private var viewed: String? = null
+
+    override fun viewing(channel: String?) {
+        if (viewed == channel) return
+        viewed = channel
+        if (channel != null) markRead(channel)
+    }
+
+    private fun refresh() {
+        // New messages in the channel on screen are read as they land, before the badge could ever render.
+        viewed?.let { v -> val s = live[v]?.seq ?: 0; if (s > maxOf(lastRead[v] ?: 0, localRead[v] ?: 0)) { markRead(v); return } }
+        val byId = LinkedHashMap<String, ChatChannel>()
+        chans.forEach { byId[it.id] = it }
+        live.forEach { (id, c) -> byId[id] = c }
+        chans = byId.values.sortedWith(compareBy<ChatChannel> { it.kind != "channel" }.thenBy { it.name.lowercase() }).map { withUnread(it) }
+        version++
+    }
+
+    private fun watchSidebar() {
+        val mid = (Session.state as? SessionState.Member)?.mid ?: return
+        sidebarStops.forEach { it() }
+        val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err -> console.error("chat sidebar listener", err) }
+        val col = space.ditto.web.fb.collection(Session.db, "channels")
+        val onDocs: (space.ditto.web.fb.QuerySnapshot) -> Unit = { qs ->
+            qs.docs.forEach { d ->
+                val data = d.data() ?: return@forEach
+                live[d.id] = channelOf(d.id, data)
+                val n = ((data.chunks as Array<dynamic>?)?.lastOrNull()?.n as Number?)?.toInt()
+                if (n != null) chunkOf[d.id] = n
+                if (d.id == listening && n != null && n != chunkN) follow(d.id, n)
+            }
+            refresh()
+        }
+        sidebarStops = listOf(
+            space.ditto.web.fb.onQuerySnapshot(space.ditto.web.fb.query(col, space.ditto.web.fb.where("kind", "==", "channel")), onDocs, fail),
+            space.ditto.web.fb.onQuerySnapshot(space.ditto.web.fb.query(col, space.ditto.web.fb.where("members", "array-contains", mid)), onDocs, fail),
+            space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "chat_state", mid), { snap ->
+                val cs = snap.data()?.channels
+                if (cs != null) (js("Object").keys(cs) as Array<String>).forEach { id ->
+                    lastRead[id] = (cs[id].last_read_seq as Number?)?.toLong() ?: 0
+                    mentions[id] = (cs[id].mentions as Number?)?.toInt() ?: 0
+                }
+                refresh()
+            }, fail),
+        )
     }
 
     private fun strs(v: dynamic): List<String> = (v as Array<String>?)?.toList() ?: emptyList()
@@ -138,18 +218,26 @@ object ApiChat : ChatSource {
      * channel doc for its `chunks` list and to the newest chunk only; move when a new chunk appears.
      */
     private fun listen(channel: String) {
-        stop?.invoke(); stopChunk?.invoke(); stopChunk = null; chunkN = -1
+        stop?.invoke(); stop = null; stopChunk?.invoke(); stopChunk = null; chunkN = -1
         listening = channel
-        val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err ->
-            console.error("chat listener", channel, err)
-            problem = "Live updates are off: ${err.message}"
-            version++
-        }
+        // The sidebar listeners already carry this channel's doc (and its chunk list), so no extra listener is needed.
+        if (sidebarStops.isNotEmpty() && channel in live) { chunkOf[channel]?.let { follow(channel, it) }; return }
         stop = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel), { snap ->
-            val chunks = snap.data()?.chunks as Array<dynamic>?
-            val last = chunks?.lastOrNull()?.n as Number?
-            val n = last?.toInt() ?: return@onSnapshot
-            if (n == chunkN) return@onSnapshot
+            val n = ((snap.data()?.chunks as Array<dynamic>?)?.lastOrNull()?.n as Number?)?.toInt() ?: return@onSnapshot
+            if (n != chunkN) follow(channel, n)
+        }, chunkFail(channel))
+    }
+
+    private fun chunkFail(channel: String): (space.ditto.web.fb.FirestoreError) -> Unit = { err ->
+        console.error("chat listener", channel, err)
+        problem = "Live updates are off: ${err.message}"
+        version++
+    }
+
+    /** Listen to chunk [n] of [channel] (its newest) and fetch the one before it once. */
+    private fun follow(channel: String, n: Int) {
+        val fail = chunkFail(channel)
+        run {
             chunkN = n
             stopChunk?.invoke()
             stopChunk = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", n.toString().padStart(6, '0')), { cs ->
@@ -166,7 +254,7 @@ object ApiChat : ChatSource {
                     version++
                 } catch (e: Throwable) { console.warn("older chunk", e) }
             } else older.remove(channel)
-        }, fail)
+        }
     }
 
     private fun chunkMsgs(d: dynamic): List<ChatMessage> =
@@ -240,11 +328,24 @@ object ApiChat : ChatSource {
         }
     }
 
+    private val readJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
+
+    /**
+     * Marks [channel] read up to its latest seq. The badge clears at once (local), and the server write waits a second so
+     * a burst of new messages while the channel is open costs one write, not one each.
+     */
     override fun markRead(channel: String) {
-        val head = top[channel]?.maxOfOrNull { it.seq } ?: return
-        if (chans.none { it.id == channel && it.unread > 0 }) return
-        chans = chans.map { if (it.id == channel) it.copy(unread = 0) else it }
-        version++
-        scope.launch { try { api("POST", "/api/chat/channels/$channel/read", json("seq" to head.toDouble())) } catch (_: Throwable) {} }
+        val c = live[channel] ?: chans.firstOrNull { it.id == channel } ?: return
+        val head = maxOf(c.seq, top[channel]?.maxOfOrNull { it.seq } ?: 0)
+        val read = maxOf(lastRead[channel] ?: 0, localRead[channel] ?: 0)
+        if (read >= head && (mentions[channel] ?: 0) == 0) return
+        localRead[channel] = head
+        mentions[channel] = 0
+        refresh()
+        readJobs[channel]?.cancel()
+        readJobs[channel] = scope.launch {
+            kotlinx.coroutines.delay(1000)
+            try { api("POST", "/api/chat/channels/$channel/read", json("seq" to head.toDouble())) } catch (e: Throwable) { console.warn("mark read", channel, e) }
+        }
     }
 }

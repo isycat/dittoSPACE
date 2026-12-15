@@ -143,7 +143,7 @@ fun CoordinatorsScreen() {
 private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAction: () -> Unit) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px") {
-            E("span", "av bot") { T("🤖"); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
+            E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
             E("div") {
                 E("div", "who bot", "font-weight:600") { T(r.id) }
                 E("div", "small mut row", "gap:6px") { ProjectWordmark(r.project, "13px") }

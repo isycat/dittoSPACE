@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ type fakeServer struct {
 	in      *bufio.Scanner
 	out     io.Writer
 	methods chan map[string]any
+	owned   bool     // thread/resume answers "active writer"
+	queue   []string // clientUserMessageIds on the thread's queue
 }
 
 func (f *fakeServer) send(v any) {
@@ -44,12 +47,26 @@ func (f *fakeServer) run() {
 		case "thread/start":
 			f.send(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "thr_1"}}})
 		case "thread/resume":
+			if f.owned {
+				f.send(map[string]any{"id": id, "error": map[string]any{"code": -32600, "message": "thread thr_1 already has an active writer"}})
+				continue
+			}
 			f.send(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "thr_1"}}})
 		case "turn/start":
 			f.send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "turn_1"}}})
 			f.send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": "thr_1", "turn": map[string]any{"id": "turn_1"}}})
 		case "turn/steer":
 			f.send(map[string]any{"id": id, "result": map[string]any{"turnId": "turn_1"}})
+		case "thread/queue/list":
+			var data []any
+			for i, q := range f.queue {
+				data = append(data, map[string]any{"id": fmt.Sprint("sub_", i), "clientUserMessageId": q, "input": []any{}})
+			}
+			f.send(map[string]any{"id": id, "result": map[string]any{"data": data, "nextCursor": nil}})
+		case "thread/queue/add":
+			p := m["params"].(map[string]any)
+			f.queue = append(f.queue, p["clientUserMessageId"].(string))
+			f.send(map[string]any{"id": id, "result": map[string]any{"queuedSubmission": map[string]any{"id": fmt.Sprint("sub_", len(f.queue)-1), "clientUserMessageId": p["clientUserMessageId"]}}})
 		default:
 			f.send(map[string]any{"id": id, "error": map[string]any{"code": -32601, "message": "nope"}})
 		}
@@ -86,7 +103,7 @@ func TestWakeFlow(t *testing.T) {
 	}
 
 	const sentence = "dittoSPACE wake w_1. Quiet mode: off. Call inbox_read with this wake id and repeat until it returns idle."
-	th, err := c.Wake(ctx, "", sentence, ThreadOptions{Cwd: "/work"})
+	th, err := c.Wake(ctx, "", sentence, "w_1", ThreadOptions{Cwd: "/work"})
 	if err != nil || th != "thr_1" {
 		t.Fatalf("%s %v", th, err)
 	}
@@ -104,7 +121,7 @@ func TestWakeFlow(t *testing.T) {
 	for c.ActiveTurn("thr_1") == "" && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := c.Wake(ctx, "thr_1", sentence, ThreadOptions{}); err != nil {
+	if _, err := c.Wake(ctx, "thr_1", sentence, "w_1", ThreadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	m = next(t, f.methods)
@@ -117,7 +134,7 @@ func TestWakeFlow(t *testing.T) {
 	for c.ActiveTurn("thr_1") != "" {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, err := c.Wake(ctx, "thr_1", sentence, ThreadOptions{}); err != nil {
+	if _, err := c.Wake(ctx, "thr_1", sentence, "w_1", ThreadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if m := next(t, f.methods); m["method"] != "thread/resume" {
@@ -144,5 +161,39 @@ func TestDeclinesApprovals(t *testing.T) {
 	_ = json.Unmarshal(sc.Bytes(), &m)
 	if m["id"].(float64) != 9 || m["result"].(map[string]any)["decision"] != "decline" {
 		t.Fatalf("got %v", m)
+	}
+}
+
+// A thread the Codex desktop app is writing: the wake goes on the thread's
+// queue once, and a re-sent wake with the same id is not queued again.
+func TestWakeQueuesWhenAnotherAppOwnsTheThread(t *testing.T) {
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	f := &fakeServer{t: t, in: bufio.NewScanner(sr), out: sw, methods: make(chan map[string]any, 50), owned: true}
+	go f.run()
+	c := NewClient(cr, cw, nil)
+	ctx := context.Background()
+	if err := c.Initialize(ctx, "0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	m := next(t, f.methods)
+	caps, _ := m["params"].(map[string]any)["capabilities"].(map[string]any)
+	if caps["experimentalApi"] != true {
+		t.Fatalf("initialize must opt into experimentalApi: %v", m)
+	}
+	next(t, f.methods) // initialized
+	for i := 0; i < 2; i++ {
+		th, err := c.Wake(ctx, "thr_1", "wake", "w_9", ThreadOptions{})
+		if err != nil || th != "thr_1" {
+			t.Fatalf("wake %d: %q %v", i, th, err)
+		}
+	}
+	if len(f.queue) != 1 || f.queue[0] != "w_9" {
+		t.Fatalf("queue = %v, want exactly [w_9]", f.queue)
+	}
+	for len(f.methods) > 0 {
+		if m := <-f.methods; m["method"] == "turn/start" {
+			t.Fatal("must not start a turn on a thread another app owns")
+		}
 	}
 }

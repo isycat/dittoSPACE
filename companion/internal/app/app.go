@@ -732,7 +732,7 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	a.mu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	thread, err := p.Wake(wctx, d.Session, WakeSentence(d.WakeID, a.quiet.State().On),
+	thread, err := p.Wake(wctx, d.Session, WakeSentence(d.WakeID, a.quiet.State().On), d.WakeID,
 		codex.ThreadOptions{Cwd: a.cfg.Codex.Cwd, ApprovalPolicy: a.cfg.Codex.ApprovalPolicy})
 	if err == nil {
 		a.mu.Lock()

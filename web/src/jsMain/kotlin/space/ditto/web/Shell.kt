@@ -63,6 +63,10 @@ fun Workspace(s: SessionState.Member) {
             if (names.isNotEmpty()) people = people.mapValues { (id, p) -> names[id]?.let { p.copy(name = it) } ?: p } +
                 names.filterKeys { it !in people }.mapValues { (id, n) -> Person(id, n, false, "member") }
         } catch (_: Throwable) { /* keep directory names */ }
+        if (!Config.demo || Config.demoApi) try {
+            val cs = CoordDir.load()
+            people = people + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
+        } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }
     }
 
     CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {

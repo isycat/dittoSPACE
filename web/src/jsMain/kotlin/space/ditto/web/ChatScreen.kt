@@ -48,7 +48,15 @@ fun ChatScreen(s: SessionState.Member) {
     if (src === ApiChat && ApiChat.available == null) { E("div", "card empty") { E("span", "mut") { T("Loading chat…") } }; return }
     val ch = chans.firstOrNull { it.id == ChatUi.channel } ?: chans.firstOrNull { it.kind == "channel" } ?: chans.firstOrNull()
     if (ch == null) { E("div", "card empty") { E("span", "mut") { T("No channels yet.") } }; return }
-    DisposableEffect(ch.id) { src.markRead(ch.id); onDispose { } }
+    // The open channel stays read while the tab is visible: on open, on every new message, and when the tab comes back.
+    var shown by remember { mutableStateOf(kotlinx.browser.document.asDynamic().visibilityState != "hidden") }
+    DisposableEffect(Unit) {
+        val l: (org.w3c.dom.events.Event) -> Unit = { shown = kotlinx.browser.document.asDynamic().visibilityState != "hidden" }
+        kotlinx.browser.document.addEventListener("visibilitychange", l)
+        onDispose { kotlinx.browser.document.removeEventListener("visibilitychange", l) }
+    }
+    DisposableEffect(ch.id, shown) { src.viewing(if (shown) ch.id else null); onDispose { src.viewing(null) } }
+    androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown) { if (shown) src.markRead(ch.id) }
 
     E("div", "pagehead chathead") {
         E("h1", "hide-c") { T("Chat") }
@@ -91,7 +99,8 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
         E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
         E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
-        chans.filter { it.kind == "channel" }.forEach { c ->
+        // #general always sits at the top (owner 16:05); the rest keep their order.
+        chans.filter { it.kind == "channel" }.sortedBy { it.id != "general" }.forEach { c ->
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }

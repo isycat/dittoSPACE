@@ -6,6 +6,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -73,6 +74,9 @@ type Config struct {
 	Runtimes []Runtime
 	Agents   []Agent
 	Limits   Limits
+	// EveryoneSubscribes lists projects every coordinator follows as if it were
+	// its own (coordinators.yaml everyone_subscribes).
+	EveryoneSubscribes []string
 
 	mu sync.RWMutex // guards Agents: coordinators can self-register at run time
 }
@@ -105,7 +109,8 @@ func LoadFrom(read func(name string) ([]byte, error), required bool) (*Config, e
 		Runtimes []Runtime `yaml:"runtimes"`
 	}
 	var a struct {
-		Agents []Agent `yaml:"coordinators"`
+		Agents   []Agent  `yaml:"coordinators"`
+		Everyone []string `yaml:"everyone_subscribes"`
 	}
 	lim := DefaultLimits()
 	for _, f := range []struct {
@@ -124,7 +129,7 @@ func LoadFrom(read func(name string) ([]byte, error), required bool) (*Config, e
 			return nil, fmt.Errorf("%s: %w", f.name, err)
 		}
 	}
-	c := &Config{Members: m.Members, Runtimes: r.Runtimes, Agents: a.Agents, Limits: lim}
+	c := &Config{Members: m.Members, Runtimes: r.Runtimes, Agents: a.Agents, Limits: lim, EveryoneSubscribes: a.Everyone}
 	return c, c.Validate()
 }
 
@@ -290,4 +295,63 @@ func (c *Config) RenamedTo(old string) (Agent, bool) {
 		}
 	}
 	return Agent{}, false
+}
+
+// Follows reports whether coordinator a gets project's events like its own:
+// its own project, one it subscribed to, or one everyone subscribes to.
+func (c *Config) Follows(a Agent, project string) bool {
+	if project == "" {
+		return false
+	}
+	return a.Project == project || slices.Contains(a.Subscriptions, project) || slices.Contains(c.EveryoneSubscribes, project)
+}
+
+// FollowsID is Follows by coordinator id (false for an unknown id).
+func (c *Config) FollowsID(id, project string) bool {
+	a, ok := c.Agent(id)
+	return ok && a.Enabled && c.Follows(a, project)
+}
+
+// SetSubscription adds (on) or removes a coordinator's extra project and
+// returns the updated coordinator.
+func (c *Config) SetSubscription(id, project string, on bool) (Agent, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.Agents {
+		if a.ID != id {
+			continue
+		}
+		subs := slices.DeleteFunc(slices.Clone(a.Subscriptions), func(s string) bool { return s == project })
+		if on && project != a.Project {
+			subs = append(subs, project)
+		}
+		agents := slices.Clone(c.Agents)
+		agents[i].Subscriptions = subs
+		c.Agents = agents
+		return agents[i], nil
+	}
+	return Agent{}, fmt.Errorf("unknown coordinator %q", id)
+}
+
+// Subscribe sets a coordinator's subscription and saves it with save. A
+// project everyone subscribes to can't be dropped for one coordinator.
+func Subscribe(ctx context.Context, c *Config, id, project string, on bool, save func(ctx context.Context, id string, subs []string) error) (Agent, error) {
+	if !on && slices.Contains(c.EveryoneSubscribes, project) {
+		return Agent{}, fmt.Errorf("every coordinator follows %s (everyone_subscribes); only the owner can change that in coordinators.yaml", project)
+	}
+	before, ok := c.Agent(id)
+	if !ok {
+		return Agent{}, fmt.Errorf("unknown coordinator %q", id)
+	}
+	a, err := c.SetSubscription(id, project, on)
+	if err != nil {
+		return a, err
+	}
+	if save != nil {
+		if err := save(ctx, id, a.Subscriptions); err != nil {
+			_, _ = c.SetSubscription(id, project, slices.Contains(before.Subscriptions, project))
+			return before, fmt.Errorf("not saved: %w", err)
+		}
+	}
+	return a, nil
 }

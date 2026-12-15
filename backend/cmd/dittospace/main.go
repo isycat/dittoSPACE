@@ -28,6 +28,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -339,6 +340,19 @@ func NewHandler(o Options) http.Handler {
 			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Seen: sn, Now: o.Now}
 			if bl != nil {
 				wa.Items = bl
+				wa.ResolveProject = func(ctx context.Context, s string) (string, bool) {
+					ps, err := bl.Projects(ctx)
+					if err != nil {
+						return "", false
+					}
+					p, ok := backlog.ResolveProject(ps, s)
+					return p.ID, ok
+				}
+			}
+			if o.DataRepo != nil {
+				wa.SaveSubscriptions = func(ctx context.Context, id string, subs []string) error {
+					return saveSubscriptions(ctx, o.DataRepo.Remote, id, subs)
+				}
 			}
 			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
@@ -375,6 +389,9 @@ func NewHandler(o Options) http.Handler {
 		PublicServer: !isLocal(o.Base), Seen: sn}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
+		mcpDeps.SaveSubscriptions = func(ctx context.Context, id string, subs []string) error {
+			return saveSubscriptions(ctx, o.DataRepo.Remote, id, subs)
+		}
 	}
 	if bl != nil {
 		mcpDeps.ResolveProject = func(ctx context.Context, name string) (string, bool) {
@@ -444,8 +461,32 @@ func NewHandler(o Options) http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
-	return mux
+	return noStore404(mux)
 }
+
+// noStore404 marks 404s no-store. Firebase Hosting caches a 404 without it for
+// 10 min, so a client that asked for a route just before it was deployed kept
+// getting "404 page not found" after it went live.
+func noStore404(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(&notFoundWriter{ResponseWriter: w}, r) })
+}
+
+type notFoundWriter struct{ http.ResponseWriter }
+
+func (w *notFoundWriter) WriteHeader(code int) {
+	if code == http.StatusNotFound && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *notFoundWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *notFoundWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // withWeb adds the web app and its sign-in check in front of the API routes.
 func withWeb(api http.Handler, dir string, cfg *config.Config, log *slog.Logger) (http.Handler, error) {
@@ -878,4 +919,97 @@ func moveRenamedCoordinators(st *store.Store, cfg *config.Config, log *slog.Logg
 	for old := range moved {
 		log.Info("moved state of renamed coordinator", "from", old, "to", to[old])
 	}
+}
+
+// saveSubscriptions sets one coordinator's subscriptions in the data repo's
+// config/coordinators.yaml, leaving the rest of the file as it is.
+func saveSubscriptions(ctx context.Context, remote gitstore.Remote, id string, subs []string) error {
+	const path = "config/coordinators.yaml"
+	for try := 0; try < 3; try++ {
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return err
+		}
+		old, blob, err := remote.ReadFile(ctx, head, path)
+		if err != nil {
+			return err
+		}
+		body, err := setSubscriptionsYAML(old, id, subs)
+		if err != nil {
+			return err
+		}
+		msg := "config: coordinator " + id + " subscriptions: " + strings.Join(subs, ", ")
+		if len(subs) == 0 {
+			msg = "config: coordinator " + id + " subscriptions cleared"
+		}
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: msg,
+			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
+			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}}})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gitstore.ErrConflict) {
+			return err
+		}
+	}
+	return errors.New("data repo kept moving; subscriptions not saved")
+}
+
+// setSubscriptionsYAML rewrites the subscriptions of coordinator id in a
+// coordinators.yaml document (an empty list removes the key).
+func setSubscriptionsYAML(src []byte, id string, subs []string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("coordinators.yaml: not a mapping")
+	}
+	root := doc.Content[0]
+	var list *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "coordinators" {
+			list = root.Content[i+1]
+		}
+	}
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return nil, errors.New("coordinators.yaml: no coordinators list")
+	}
+	for _, item := range list.Content {
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		match, at := false, -1
+		for i := 0; i+1 < len(item.Content); i += 2 {
+			switch item.Content[i].Value {
+			case "id":
+				match = item.Content[i+1].Value == id
+			case "subscriptions":
+				at = i
+			}
+		}
+		if !match {
+			continue
+		}
+		val := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+		for _, s := range subs {
+			val.Content = append(val.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s})
+		}
+		switch {
+		case at >= 0 && len(subs) == 0:
+			item.Content = append(item.Content[:at], item.Content[at+2:]...)
+		case at >= 0:
+			item.Content[at+1] = val
+		case len(subs) > 0:
+			item.Content = append(item.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "subscriptions"}, val)
+		}
+		var b bytes.Buffer
+		enc := yaml.NewEncoder(&b)
+		enc.SetIndent(2)
+		if err := enc.Encode(&doc); err != nil {
+			return nil, err
+		}
+		return b.Bytes(), nil
+	}
+	return nil, fmt.Errorf("coordinator %s is not in coordinators.yaml", id)
 }

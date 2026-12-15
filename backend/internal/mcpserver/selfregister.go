@@ -119,3 +119,33 @@ func (t *tools) coordinatorAt(req *mcp.CallToolRequest, addr string) string {
 	}
 	return ""
 }
+
+type subscribeIn struct {
+	Agent       string `json:"coordinator" jsonschema:"your coordinator id"`
+	Project     string `json:"project" jsonschema:"project id or name to follow"`
+	Unsubscribe bool   `json:"unsubscribe,omitempty" jsonschema:"true stops following it"`
+}
+
+func (t *tools) subscribe(ctx context.Context, req *mcp.CallToolRequest, in subscribeIn) (*mcp.CallToolResult, any, error) {
+	a, e := t.checkAgent(req, in.Agent)
+	if e != nil {
+		return e, nil, nil
+	}
+	p := in.Project
+	if t.d.ResolveProject != nil {
+		id, ok := t.d.ResolveProject(ctx, p)
+		if !ok {
+			return toolErr("not_found", "unknown project "+p+" (see project_list)"), nil, nil
+		}
+		p = id
+	}
+	if p == a.Project {
+		return toolErr("invalid", "that is your own project"), nil, nil
+	}
+	n, err := config.Subscribe(ctx, t.d.Config, a.ID, p, !in.Unsubscribe, t.d.SaveSubscriptions)
+	if err != nil {
+		return toolErr("invalid", err.Error()), nil, nil
+	}
+	return nil, map[string]any{"coordinator": n.ID, "subscriptions": nonNil(n.Subscriptions),
+		"everyone_subscribes": nonNil(t.d.Config.EveryoneSubscribes), "follows": p, "on": t.d.Config.Follows(n, p)}, nil
+}

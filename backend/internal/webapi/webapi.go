@@ -16,7 +16,10 @@ package webapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,6 +30,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
 // Items is what the overview needs from the backlog (nil: no item counts).
@@ -55,7 +59,11 @@ type API struct {
 	Items  Items
 	Guard  func() Guard
 	Seen   *seen.Tracker // last real use; nil: from the store only
-	Now    func() time.Time
+	// SaveSubscriptions writes a coordinator's subscriptions to the data repo
+	// and ResolveProject checks a project name (nil: subscribing is off).
+	SaveSubscriptions func(ctx context.Context, id string, subs []string) error
+	ResolveProject    func(ctx context.Context, s string) (string, bool)
+	Now               func() time.Time
 }
 
 func (a *API) now() time.Time {
@@ -74,8 +82,10 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("PUT /api/coordinators/{id}/wake-task", a.wakeTask)
 	h("POST /api/coordinators/{id}/pause", a.pause)
 	h("POST /api/coordinators/{id}/resume", a.resume)
+	h("PUT /api/coordinators/{id}/subscriptions", a.subscriptions)
 	h("GET /api/runtimes", a.runtimes)
 	h("GET /api/deliveries", a.deliveries)
+	h("POST /api/deliveries/{id}/retry", a.retry)
 	h("GET /api/overview", a.overview)
 }
 
@@ -149,6 +159,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"address":       map[string]any{"kind": addressKind(rt.Kind), "id": s.Session},
 		"wake_task_set": hasTask, "inbox_pending": pending,
 		"subscriptions":   nonNil(ag.Subscriptions),
+		"follows":         a.follows(ag),
 		"budget":          map[string]any{"wakes_per_hour": ag.Budget.WakesPerHour, "wakes_per_day": ag.Budget.WakesPerDay, "writes_per_hour": ag.Budget.WritesPerHour, "writes_per_day": ag.Budget.WritesPerDay},
 		"wakes_last_hour": hour,
 		"last_seen":       ts(a.Seen.LastIn(st, "coordinator:"+ag.ID)),
@@ -173,7 +184,7 @@ func (a *API) agents(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	a.Store.View(func(st *store.State) {
 		for _, ag := range a.Config.AgentList() {
-			if project != "" && ag.Project != project && !slices.Contains(ag.Subscriptions, project) {
+			if project != "" && !a.Config.Follows(ag, project) {
 				continue
 			}
 			out = append(out, a.agentView(st, ag))
@@ -457,4 +468,98 @@ func deviceName(st *store.State, rt config.Runtime) string {
 		return n
 	}
 	return id
+}
+
+// retry re-sends a delivery (owner only). Response: {"delivery": Outcome}.
+func (a *API) retry(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can re-send a wake")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	out, err := a.Wake.Retry(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, wake.ErrNoDelivery):
+		fail(w, 404, "not_found", "no such delivery")
+	case err != nil:
+		fail(w, 409, "refused", err.Error())
+	default:
+		send(w, 200, map[string]any{"delivery": out})
+	}
+}
+
+// sameSite blocks cross-site posts (the session cookie rides on them): the
+// browser's Sec-Fetch-Site, else Origin against the host or forwarded host.
+func sameSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "":
+	default:
+		return false
+	}
+	o := r.Header.Get("Origin")
+	if o == "" {
+		return true // not a browser cross-site request
+	}
+	u, err := url.Parse(o)
+	return err == nil && (u.Host == r.Host || u.Host == r.Header.Get("X-Forwarded-Host"))
+}
+
+// subscriptions turns one extra project on or off for a coordinator.
+// Body {project, on}; response: the coordinator, as GET /api/coordinators/{id}.
+func (a *API) subscriptions(w http.ResponseWriter, r *http.Request) {
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	if a.SaveSubscriptions == nil || a.ResolveProject == nil {
+		fail(w, 503, "off", "subscriptions need the data repo")
+		return
+	}
+	ag, ok := a.Config.Agent(r.PathValue("id"))
+	if !ok {
+		fail(w, 404, "not_found", "no coordinator")
+		return
+	}
+	var in struct {
+		Project string `json:"project"`
+		On      bool   `json:"on"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	p, ok := a.ResolveProject(r.Context(), in.Project)
+	if !ok {
+		fail(w, 404, "not_found", "unknown project "+in.Project)
+		return
+	}
+	if p == ag.Project {
+		fail(w, 400, "invalid", "that is the coordinator's own project")
+		return
+	}
+	if _, err := config.Subscribe(r.Context(), a.Config, ag.ID, p, in.On, a.SaveSubscriptions); err != nil {
+		fail(w, 409, "refused", err.Error())
+		return
+	}
+	if m, ok := webapp.MemberFrom(r.Context()); ok {
+		slog.Info("subscription changed", "member", m.ID, "coordinator", ag.ID, "project", p, "on", in.On)
+	}
+	a.agent(w, r)
+}
+
+// follows lists the projects a coordinator gets events for: its own, then
+// its subscriptions, then the ones everyone subscribes to.
+func (a *API) follows(ag config.Agent) []string {
+	out := []string{ag.Project}
+	for _, p := range append(slices.Clone(ag.Subscriptions), a.Config.EveryoneSubscribes...) {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
