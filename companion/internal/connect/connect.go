@@ -221,11 +221,6 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 			return r
 		}
 	}
-	url := e.MCPBase + "/" + rt
-	if err := jsonSet(filepath.Join(dir, "settings.json"), url, "pluginConfigs", "dittospace@dittospace", "options", "server_url"); err != nil {
-		r.Detail = err.Error()
-		return r
-	}
 	if out, err := cl("plugin", "install", "dittospace@dittospace"); err != nil {
 		r.Detail = "installing the plugin failed: " + short(out)
 		return r
@@ -234,9 +229,17 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 		r.Detail = "updating the plugin to " + ver + " failed: " + short(out)
 		return r
 	}
-	_, _ = cl("mcp", "remove", "--scope", "user", "dittospace") // the plugin provides it now
+	// The plugin carries no MCP server (a bundled one breaks in cloud sessions,
+	// which use the account's claude.ai connector). On a PC the server is a
+	// user-scope entry with this account's own URL.
+	url := e.MCPBase + "/" + rt
+	_, _ = cl("mcp", "remove", "--scope", "user", "dittospace")
+	if out, err := cl("mcp", "add", "--scope", "user", "--transport", "http", "dittospace", url); err != nil {
+		r.Detail = "adding the dittospace MCP server failed: " + short(out)
+		return r
+	}
 	r.OK = true
-	r.Detail = "in Claude Code, type /mcp, pick dittospace and Authenticate (" + rt + ")"
+	r.Detail = "sign in: claude mcp login dittospace, or /mcp in Claude Code (" + rt + ")"
 	return r
 }
 
