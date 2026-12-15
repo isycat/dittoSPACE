@@ -25,13 +25,19 @@ data class MeInfo(
     val id: String, val name: String, val handle: String, val status: String,
     val avatarKind: String, val avatarUrl: String, val providers: List<String>,
     val providerPhoto: String?, val hasUpload: Boolean, val uploads: Boolean,
-)
+    /** Each linked account's own photo: google.com (sign-in picture), github.com (the GitHub account's avatar). */
+    val photos: Map<String, String> = emptyMap(),
+) {
+    /** The avatar picture to show, or null for the initial. */
+    val pictureUrl: String? get() = avatarUrl.takeIf { avatarKind != "initial" && it.isNotBlank() }
+}
 
 private fun parseMe(m: dynamic) = MeInfo(
     id = (m.id as String?) ?: "", name = (m.name as String?) ?: "", handle = (m.handle as String?) ?: (m.id as String?) ?: "",
     status = (m.status as String?) ?: "", avatarKind = (m.avatar?.kind as String?) ?: "initial", avatarUrl = (m.avatar?.url as String?) ?: "",
     providers = (m.providers as Array<dynamic>?)?.map { it.id as String } ?: emptyList(),
     providerPhoto = (m.provider_photo as String?)?.ifBlank { null }, hasUpload = m.has_upload == true, uploads = m.uploads == true,
+    photos = strMap(m.provider_photos),
 )
 
 object Profile {
@@ -43,21 +49,32 @@ object Profile {
     suspend fun load() {
         if (loaded || (Config.demo && !Config.demoApi)) return
         loaded = true
-        try { me = parseMe(api("GET", "/api/me")) } catch (_: Throwable) { loaded = false }
+        try { set(parseMe(api("GET", "/api/me"))) } catch (_: Throwable) { loaded = false }
     }
 
+    /** [avatar] is initial | upload | google.com | github.com (a provider photo, by whose). */
     suspend fun save(name: String, status: String, avatar: String) {
-        me = parseMe(api("PATCH", "/api/me", json("name" to name, "status" to status, "avatar" to avatar)))
+        val body = if (avatar.contains('.')) json("name" to name, "status" to status, "avatar" to "provider", "provider" to avatar)
+        else json("name" to name, "status" to status, "avatar" to avatar)
+        set(parseMe(api("PATCH", "/api/me", body)))
+    }
+
+    /** One source of truth: the saved avatar goes to every place that shows this member, live. */
+    private fun set(m: MeInfo) {
+        me = m
+        if (m.id.isNotEmpty()) MemberAvatars.put(m.id, m.pictureUrl)
     }
 
     suspend fun upload(dataUrl: String) {
-        me = parseMe(api("POST", "/api/me/avatar", json("data_url" to dataUrl)))
+        set(parseMe(api("POST", "/api/me/avatar", json("data_url" to dataUrl))))
     }
 }
 
 /** GET /api/members: everyone's dittoSPACE display name, for chips and avatars (never the provider name). */
 suspend fun loadMemberNames(): Map<String, String> = try {
-    (api("GET", "/api/members").members as Array<dynamic>).associate { (it.id as String) to ((it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: (it.id as String)) }
+    val ms = api("GET", "/api/members").members as Array<dynamic>
+    ms.forEach { m -> MemberAvatars.put(m.id as String, (m.avatar?.url as String?)?.takeIf { (m.avatar?.kind as String?) != "initial" && it.isNotBlank() }) }
+    ms.associate { (it.id as String) to ((it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: (it.id as String)) }
 } catch (_: Throwable) { emptyMap() }
 
 /** Display name for the signed-in member: dittoSPACE's own (ella), never the Google/Firebase displayName. */
@@ -81,12 +98,19 @@ fun ProfileDialog(s: SessionState.Member) {
     val handle = p?.handle?.ifBlank { null } ?: me(s) ?: ""
     var name by remember { mutableStateOf(shown) }
     var status by remember { mutableStateOf(p?.status ?: "") }
-    var avatar by remember { mutableStateOf(p?.avatarKind ?: "initial") }
+    // initial | upload | google.com | github.com
+    fun choiceOf(m: MeInfo?): String = when {
+        m == null -> "initial"
+        m.avatarKind == "provider" -> m.photos.entries.firstOrNull { it.value == m.avatarUrl }?.key ?: (if (m.avatarUrl.contains("github.com/")) "github.com" else "google.com")
+        else -> m.avatarKind
+    }
+    var avatar by remember { mutableStateOf(choiceOf(p)) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { Profile.load(); Profile.me?.let { name = it.name.ifBlank { name }; status = it.status; avatar = it.avatarKind } }
+    LaunchedEffect(Unit) { Profile.load(); Profile.me?.let { name = it.name.ifBlank { name }; status = it.status; avatar = choiceOf(it) } }
     val linked = (p?.providers?.ifEmpty { null } ?: s.user.providerData.map { it.providerId }).map(::providerName).distinct()
-    val photo = p?.providerPhoto ?: s.user.photoURL
-    val imgUrl = when (avatar) { "provider" -> photo; "upload" -> p?.avatarUrl?.ifBlank { null }; else -> null }
+    // Each account's own photo, under its own name (owner 16:29: the "GitHub photo" was really the Google one).
+    val photos = p?.photos.orEmpty()
+    val imgUrl = when (avatar) { "upload" -> p?.avatarUrl?.takeIf { p.avatarKind == "upload" } ?: p?.hasUpload?.takeIf { it }?.let { "/api/avatars/${p.id}" }; "initial" -> null; else -> photos[avatar] }
 
     fun pickFile() {
         val inp = document.createElement("input") as HTMLInputElement
@@ -119,11 +143,14 @@ fun ProfileDialog(s: SessionState.Member) {
         }
         E("div", "imbody col", "gap:18px") {
             E("div", "row wrap", "gap:16px") {
-                if (imgUrl != null) E("img", "av xl", attrs = mapOf("src" to imgUrl, "alt" to "", "referrerpolicy" to "no-referrer"))
-                else E("span", "av xl") { T(name.take(1).uppercase()) }
+                if (imgUrl != null) E("span", "av xl") { space.ditto.web.ui.AvImg(imgUrl) }
+                else E("span", "av xl") { T(initialOf(name)) }
                 E("div", "row wrap", "gap:8px") {
                     E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "initial").toString()), onClick = { avatar = "initial" }) { T("Initial") }
-                    if (photo != null) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "provider").toString()), onClick = { avatar = "provider" }) { T("${linked.firstOrNull() ?: "Sign-in"} photo") }
+                    listOf("google.com" to "Google photo", "github.com" to "GitHub photo").forEach { (k, label) ->
+                        if (photos[k] != null) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == k).toString()), onClick = { avatar = k }) { T(label) }
+                    }
+                    if (photos["github.com"] == null) E("span", "small mut", title = "Link GitHub (sign in with GitHub once) to use its photo") { T("No GitHub account linked") }
                     if (p?.hasUpload == true) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "upload").toString()), onClick = { avatar = "upload" }) { T("My picture") }
                     if (p == null || p.uploads) E("button", "btn sm out", onClick = { if (p == null) notYet("Upload a picture") else pickFile() }) { Icon("upload"); T("Upload…") }
                 }
@@ -166,4 +193,21 @@ fun ProfileDialog(s: SessionState.Member) {
             }
         }
     }
+}
+
+/** Member id -> avatar picture URL (from /api/members and /api/me). Avatar() reads it, so a saved choice shows everywhere at once. */
+object MemberAvatars {
+    var urls: Map<String, String> by mutableStateOf(emptyMap())
+        private set
+    fun put(id: String, url: String?) { urls = if (url == null) urls - id else urls + (id to url) }
+}
+
+/** First letter of a display name, for the initial avatar. */
+fun initialOf(name: String): String = name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
+
+/** A JS object of string values as a map; non-string or empty values are left out. (Extension calls like let don't work on dynamic.) */
+private fun strMap(o: dynamic): Map<String, String> {
+    if (o == null || o == undefined) return emptyMap()
+    val keys = js("Object").keys(o) as Array<String>
+    return keys.mapNotNull { k -> (o[k] as? String)?.takeIf { it.isNotBlank() }?.let { k to it } }.toMap()
 }

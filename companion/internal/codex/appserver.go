@@ -4,15 +4,23 @@
 // Protocol, checked against the openai/codex source on 2026-12-15
 // (codex-rs/app-server-protocol/src/protocol/common.rs, v1.rs, v2/turn.rs,
 // v2/thread.rs, rpc.rs):
+//
 //   - One JSON message per line on stdin/stdout. JSON-RPC 2.0 shaped, but
 //     without the "jsonrpc" field ("We do not do true JSON-RPC 2.0", rpc.rs).
+//
 //   - initialize {clientInfo:{name,title,version}} then the "initialized"
 //     notification.
+//
 //   - thread/start {cwd?, approvalPolicy?, ...} -> {thread:{id}, ...}
+//
 //   - thread/resume {threadId} -> {thread:{id}, ...}
+//
 //   - turn/start {threadId, input:[{type:"text", text}]} -> {turn:{id}}
+//
 //   - turn/steer {threadId, input, expectedTurnId} -> {turnId}
+//
 //   - notifications turn/started and turn/completed {threadId, turn:{id}}
+//
 //   - server requests such as item/commandExecution/requestApproval expect
 //     {decision}. Nobody is at the keyboard for a wake, so the companion
 //     declines; a proof-4 run that hits one fails (approval policy, Q9).
@@ -23,6 +31,7 @@
 //     input, clientUserMessageId} (experimental: initialize must send
 //     capabilities.experimentalApi). clientUserMessageId is the wake id, and
 //     thread/queue/list is checked first so a re-sent wake isn't doubled.
+//
 //   - Start prefers `codex app-server proxy`, which relays to the running
 //     app's control socket, so the wake reaches the owning session directly.
 //

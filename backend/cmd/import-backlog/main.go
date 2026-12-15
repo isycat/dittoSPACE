@@ -30,7 +30,8 @@ func main() {
 	var o importer.Options
 	var in, treeFile, out, now string
 	flag.StringVar(&o.Project, "project", "", "dittoSPACE project key (dittocad, dittocode, moonshine)")
-	flag.StringVar(&o.Format, "format", "", "cad or yaml (default: detect)")
+	flag.StringVar(&o.Format, "format", "", "cad, yaml or prose (default: detect cad or yaml)")
+	flag.StringVar(&o.Key, "key", "", "project key for new ids (prose format)")
 	flag.StringVar(&o.Repo, "repo", "", "owner/name of the source repo, for links")
 	flag.StringVar(&o.Ref, "ref", "", "commit the backlog was read at")
 	flag.StringVar(&o.Path, "path", "docs/backlog.md", "path of the backlog in the repo")

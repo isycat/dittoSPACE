@@ -320,6 +320,9 @@ func NewHandler(o Options) http.Handler {
 	var bl *backlog.Service
 	if o.DataRepo != nil {
 		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+		if o.Store != nil {
+			bl.Claims = storeClaims{o.Store}
+		}
 		if cs != nil {
 			// Every project has its main channel, linked by channel.project (owner 16:09).
 			go ensureProjectChannels(cs, bl, o.Log)
@@ -372,6 +375,35 @@ func NewHandler(o Options) http.Handler {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
 			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now, TakeCode: az.TakeCode}
 		wd.Mirror = ps.Mirror
+		// Notification cards on the owner's PC (announcements, mentions,
+		// paused coordinators); the PCs belong to the owner.
+		owner := ""
+		for _, m := range o.Config.Members {
+			if m.Role == "owner" {
+				owner = m.ID
+				break
+			}
+		}
+		toPC := func(ctx context.Context, n chat.PCNotice) {
+			if owner == "" || (n.User != "" && n.User != owner) {
+				return
+			}
+			ps.Notify(ctx, pairing.Notice{Kind: n.Kind, Title: n.Title, Body: n.Body, Ref: n.Ref, Link: n.Link,
+				Coordinator: n.Coordinator, Detail: n.Detail})
+		}
+		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
+		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if cs != nil && owner != "" {
+			cs.Notify = toPC
+			ps.Actions.AckAnnouncement = func(ctx context.Context, id string) error {
+				_, err := cs.MarkAnnouncement(ctx, chat.Member(owner), id, chat.RcptAcked)
+				return err
+			}
+			ps.Actions.Approve = func(ctx context.Context, ch string, seq int64) error {
+				_, err := cs.React(ctx, chat.Member(owner), ch, seq, "👍", true)
+				return err
+			}
+		}
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
 		ps.RegisterWeb(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
 	}

@@ -234,6 +234,20 @@ func (s *Service) Announce(ctx context.Context, a Actor, in AnnounceIn) (*Announ
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, r := range receipts {
+		if r.Kind != KindAgent && r.User != a.ID {
+			title := "Announcement from " + s.Dir.Name(a.ID)
+			if ann.Kind == AnnAlert {
+				title = "Alert from " + s.Dir.Name(a.ID)
+			}
+			detail := ""
+			if ann.AckRequired || ann.Kind == AnnAlert {
+				detail = "ack"
+			}
+			s.notify(ctx, PCNotice{User: r.User, Kind: "announcement", Title: title, Body: ann.Text, Ref: ann.ID,
+				Link: "/overview", Detail: detail})
+		}
+	}
 	if len(agents) == 0 {
 		return ann, receipts, nil
 	}

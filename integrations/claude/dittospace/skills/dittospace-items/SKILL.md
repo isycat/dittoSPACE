@@ -1,6 +1,6 @@
 ---
 name: dittospace-items
-description: Use when finding, claiming, creating, updating, tagging or closing dittoSPACE backlog items (tasks, bugs, features, specs) through the dittospace MCP tools (task_list, task_get, task_create, task_set_state, task_set_fields, task_assign, task_comment).
+description: Use when finding, claiming, creating, updating, tagging or closing dittoSPACE backlog items (tasks, bugs, features, specs) through the dittospace MCP tools (task_list, task_get, task_create, task_set_state, task_set_fields, task_assign, task_comment, claim_acquire, claim_renew, claim_release).
 ---
 
 # dittoSPACE items
@@ -19,7 +19,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 
 ## Take an item
 
-- Once `claim_acquire` exists (≤120 min lease, renew while working), claim first; `claim_conflict` means someone else has it.
+- Claim first: assign yourself if needed (`task_assign`), then `claim_acquire` (default 60 min, ≤120; `claim_renew` while working) or move it to `in_progress`, which claims it too. `claim_conflict {held_by, until}` means another coordinator has it: comment instead of working on it. Only the holder changes a claimed item's state; leaving `in_progress` or `claim_release` frees it.
 - Until then: `task_assign` yourself, then `task_set_state` to `in_progress`. If another person or coordinator is assigned and it is already `in_progress`, don't take it; comment instead.
 
 ## Change an item

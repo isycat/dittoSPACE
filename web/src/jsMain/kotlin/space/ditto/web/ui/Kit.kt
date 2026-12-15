@@ -90,9 +90,22 @@ fun Avatar(id: String, size: String = "") {
         when {
             logo != null -> { RawHtml(logo); Span({ classes("botbadge"); attr("aria-hidden", "true") }) { Text("🤖") } }
             agent -> Text("🤖")
-            else -> Text(name.take(1).uppercase())
+            else -> space.ditto.web.MemberAvatars.urls[id]?.let { AvImg(it) } ?: Text(space.ditto.web.initialOf(name))
         }
     }
+}
+
+/** A member's chosen picture inside an .av circle. */
+@Composable
+fun AvImg(url: String) {
+    org.jetbrains.compose.web.dom.Img(url, "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
+}
+
+/** The signed-in member's own avatar (top bar, menu): same source as everywhere else. */
+@Composable
+fun MeAvatar(id: String?, name: String, size: String = "") {
+    val url = space.ditto.web.Profile.me?.pictureUrl ?: id?.let { space.ditto.web.MemberAvatars.urls[it] }
+    Span({ classes("av"); if (size.isNotEmpty()) classes(size); attr("title", name) }) { if (url != null) AvImg(url) else Text(space.ditto.web.initialOf(name)) }
 }
 
 @Composable

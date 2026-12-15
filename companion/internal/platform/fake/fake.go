@@ -27,6 +27,8 @@ type OS struct {
 	URIExe        string
 	Autostart     bool
 	Toasts        [][2]string
+	Cards         []popup.Toast
+	CardClicks    []func(string) // onClick of each card, to press its buttons in tests
 	Opened        []string
 	secrets       map[string]string
 	onSuspend     func()
@@ -46,7 +48,7 @@ func (o *OS) Platform() platform.Platform {
 	return platform.Platform{
 		Instance: single{o}, URIScheme: uri{o}, Autostart: auto{o},
 		Power: power{o}, Idle: idle{o}, Steam: steam{o}, Foreground: fg{o},
-		Notifier: notifier{o}, Secrets: secrets{o}, Launcher: launcher{o}, Popup: noPopupFake{},
+		Notifier: notifier{o}, Secrets: secrets{o}, Launcher: launcher{o}, Popup: noPopupFake{}, Cards: cards{o},
 		Paths: paths{o}, Desktop: desktop{o},
 	}
 }
@@ -238,4 +240,14 @@ func (noPopupFake) Supported() bool                             { return false }
 func (noPopupFake) Refresh(*popup.Menu, map[string]*popup.Menu) {}
 func (noPopupFake) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
 	return platform.ErrUnsupported
+}
+
+type cards struct{ o *OS }
+
+func (c cards) Show(t popup.Toast, onClick func(string)) error {
+	c.o.mu.Lock()
+	c.o.Cards = append(c.o.Cards, t)
+	c.o.CardClicks = append(c.o.CardClicks, onClick)
+	c.o.mu.Unlock()
+	return nil
 }

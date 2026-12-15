@@ -28,6 +28,7 @@ type Options struct {
 	Now      time.Time // created/updated and log time
 	Actor    string    // who imports, default "ella"
 	Renumber bool      // spec §9 R23: give non-numeric ids new <PREFIX>-<n> numbers
+	Key      string    // project key (KTOX), for the new ids of a "prose" backlog
 }
 
 // Output is one item file.
@@ -117,6 +118,14 @@ func Import(src []byte, o Options) (*Result, error) {
 		}
 		if be != nil {
 			rep.BlockError = fmt.Sprintf("line %d: %s", be.Line, be.Msg)
+		}
+	case "prose":
+		if o.Key == "" {
+			return nil, fmt.Errorf("format prose needs the project key for new ids")
+		}
+		rows = ParseProse(src)
+		for i := range rows {
+			rows[i].ID = fmt.Sprintf("%s-%d", o.Key, i+1)
 		}
 	default:
 		return nil, fmt.Errorf("unknown format %q", o.Format)
@@ -234,7 +243,9 @@ func (m *mapper) mapRow(r Row, i int) (Output, Row) {
 	if r.Lenient {
 		m.rep.Lenient = append(m.rep.Lenient, Note{ID: r.ID, Line: r.Line, Msg: r.StrictErr})
 	}
-	if o.Format == "cad" {
+	if o.Format == "prose" {
+		m.mapProse(r, b)
+	} else if o.Format == "cad" {
 		m.mapCAD(r, b, warn)
 	} else {
 		m.mapYAML(r, b, warn)
@@ -688,6 +699,10 @@ func (m *mapper) reverse(data []byte, it *gitstore.Item) Row {
 	}
 	desc = strings.TrimSpace(desc)
 
+	if m.o.Format == "prose" {
+		m.reverseProse(&r, fm, desc)
+		return r
+	}
 	if m.o.Format == "cad" {
 		if v, ok := lg("fieldline"); ok {
 			add("_fieldline", fmt.Sprint(v))

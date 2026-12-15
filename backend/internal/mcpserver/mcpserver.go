@@ -94,6 +94,7 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
 	if d.Backlog != nil {
 		registerBacklog(s, t)
+		registerClaims(s, t)
 	} else {
 		mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
 		mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)

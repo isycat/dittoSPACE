@@ -292,3 +292,51 @@ func TestCoordinatorAutoRegistersOnFirstCall(t *testing.T) {
 		t.Fatalf("unknown project prefix should say how to register: %v", m)
 	}
 }
+
+func TestClaims(t *testing.T) {
+	e, _ := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	for _, id := range []string{"claim-a", "claim-b"} {
+		if m, isErr := e.call(tok, "register", map[string]any{"coordinator": id, "project": "proof",
+			"address": map[string]any{"kind": "codex_thread", "id": "thread-" + id}}); isErr {
+			t.Fatalf("register %s: %v", id, m)
+		}
+	}
+	it, isErr := e.call(tok, "task_create", map[string]any{"coordinator": "claim-a", "project": "proof", "title": "Shared work"})
+	if isErr {
+		t.Fatalf("create: %v", it)
+	}
+	id := it["id"].(string)
+	// Both may be assigned; a coordinator can assign itself.
+	for _, c := range []string{"claim-a", "claim-b"} {
+		if m, isErr := e.call(tok, "task_assign", map[string]any{"coordinator": c, "id": id, "add": []string{c}}); isErr {
+			t.Fatalf("self-assign %s: %v", c, m)
+		}
+	}
+	// Moving to in_progress takes the claim.
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-a", "id": id, "base_sha": "", "state": "in_progress"}); isErr {
+		t.Fatalf("in_progress: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-b", "id": id}); !isErr || m["code"] != "claim_conflict" || m["held_by"] != "claim-a" {
+		t.Fatalf("second claim: %v", m)
+	}
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-b", "id": id, "base_sha": "", "state": "review"}); !isErr || m["code"] != "claim_conflict" {
+		t.Fatalf("non-holder moved state: %v", m)
+	}
+	if g, _ := e.call(tok, "task_get", map[string]any{"coordinator": "claim-b", "id": id}); g["claim"].(map[string]any)["held_by"] != "claim-a" {
+		t.Fatalf("task_get claim: %v", g["claim"])
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-a", "id": id, "minutes": 500}); !isErr {
+		t.Fatalf("over 120 min: %v", m)
+	}
+	// Leaving in_progress releases it; then the other can claim.
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-a", "id": id, "base_sha": "", "state": "review"}); isErr {
+		t.Fatalf("review: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-b", "id": id, "minutes": 30}); isErr || m["held_by"] != "claim-b" {
+		t.Fatalf("claim after release: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_release", map[string]any{"coordinator": "claim-b", "id": id}); isErr || m["released"] != true {
+		t.Fatalf("release: %v", m)
+	}
+}

@@ -36,6 +36,8 @@ data class Coord(
     val pendingWake: String?, val lastWake: String?, val lastRead: String?, val wakeTaskSet: Boolean, val inboxPending: Int,
     val subscriptions: List<String>, val budget: Budget, val wakesLastHour: Int,
     val useState: String? = null,
+    /** Former ids (config aliases): old messages and mentions show this coordinator. */
+    val aliases: List<String> = emptyList(),
 )
 
 data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int, val lastSeen: String? = null, val state: String? = null)
@@ -68,7 +70,7 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state),
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases),
     )
 }
 

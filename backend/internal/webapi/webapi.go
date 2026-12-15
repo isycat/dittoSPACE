@@ -159,6 +159,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"address":       map[string]any{"kind": addressKind(rt.Kind), "id": s.Session},
 		"wake_task_set": hasTask, "inbox_pending": pending,
 		"subscriptions":   nonNil(ag.Subscriptions),
+		"aliases":         nonNil(ag.Aliases),
 		"follows":         a.follows(ag),
 		"budget":          map[string]any{"wakes_per_hour": ag.Budget.WakesPerHour, "wakes_per_day": ag.Budget.WakesPerDay, "writes_per_hour": ag.Budget.WritesPerHour, "writes_per_day": ag.Budget.WritesPerDay},
 		"wakes_last_hour": hour,

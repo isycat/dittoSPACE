@@ -179,3 +179,19 @@ func TestStatusWord(t *testing.T) {
 		}
 	}
 }
+
+func TestProseGolden(t *testing.T) {
+	res := run(t, "prose.md", Options{Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
+	golden(t, "prose", res)
+	everyItemLoads(t, res)
+	r := res.Report
+	if r.Items != 3 || r.ByState["done"] != 1 || r.RoundTrip.Identical != 3 {
+		t.Fatalf("items %d states %v round trip %+v", r.Items, r.ByState, r.RoundTrip)
+	}
+	res = run(t, "prose-bullets.md", Options{Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
+	golden(t, "prose-bullets", res)
+	if res.Report.Items != 2 || res.Report.RoundTrip.Identical != 2 || res.Items[0].ID != "DEMO-1" ||
+		!strings.Contains(string(res.Items[0].Data), "title: Hotkey config\n") {
+		t.Fatalf("bullets: %+v", res.Report)
+	}
+}

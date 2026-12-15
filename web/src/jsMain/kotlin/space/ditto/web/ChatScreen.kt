@@ -34,6 +34,8 @@ object ChatUi {
     var rooms: Boolean by mutableStateOf(false)
     /** Text to drop into a composer ("main" or "thread"), e.g. a quote; the box consumes it. */
     var insert: Pair<String, String>? by mutableStateOf(null)
+    /** A message to scroll to and flash once it renders (from a link /chat/{channel}/{seq}). */
+    var focus: Long by mutableStateOf(0)
 }
 
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
@@ -206,7 +208,9 @@ private fun render(text: String, me: String, agents: (String) -> Boolean, channe
 }
 
 @Composable
-private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
+private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
+    // A renamed coordinator's old messages and @mentions show under its current id, name and avatar (owner 16:28).
+    val m = if (CoordDir.renamed.isEmpty()) raw else raw.copy(author = CoordDir.canon(raw.author), text = CoordDir.canonText(raw.text))
     val people = LocalPeople.current
     val isAgent = { id: String -> people[id]?.agent ?: id.endsWith("-coord") }
     if (m.deleted) {
@@ -221,7 +225,15 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
         !inThread && ChatUi.thread == m.seq && ChatUi.side == "thread" -> "msg open"
         else -> "msg"
     } + (if (cont) " cont" else "") + (m.status?.let { " $it" } ?: "")
-    E("div", cls, attrs = mapOf("tabindex" to "-1")) {
+    if (!inThread && ChatUi.focus == m.seq) androidx.compose.runtime.LaunchedEffect(m.seq) {
+        // Opened from a link to this message (notification, activity): bring it into view and flash it.
+        kotlinx.browser.document.getElementById("m-${m.seq}")?.let { el ->
+            el.asDynamic().scrollIntoView(kotlin.js.json("block" to "center"))
+            el.classList.add("flash"); kotlinx.coroutines.delay(2000); el.classList.remove("flash")
+        }
+        ChatUi.focus = 0
+    }
+    E("div", cls, attrs = if (inThread) mapOf("tabindex" to "-1") else mapOf("tabindex" to "-1", "id" to "m-${m.seq}")) {
         if (cont) E("time", "gut") { T(hm(m.at)) }
         else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
         E("div") {

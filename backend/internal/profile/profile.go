@@ -113,8 +113,9 @@ func (a *API) meView(r *http.Request, m config.Member) map[string]any {
 			p = *cur
 		}
 	})
-	// Remember a new provider photo so others see it too, when chosen.
-	if pic := si.Picture; pic != p.Photo && strings.HasPrefix(pic, "https://") && len(pic) <= 1000 {
+	// Remember a new sign-in photo so others see it too, when chosen. A chosen GitHub photo is kept as is:
+	// the sign-in picture is usually Google's, and must not replace it.
+	if pic := si.Picture; p.PhotoFrom != "github.com" && pic != p.Photo && strings.HasPrefix(pic, "https://") && len(pic) <= 1000 {
 		_ = a.State.Update(func(st *store.State) error {
 			cur := st.Profiles[m.ID]
 			if cur == nil {
@@ -140,6 +141,15 @@ func (a *API) meView(r *http.Request, m config.Member) map[string]any {
 	}
 	out["providers"] = providers
 	out["provider_photo"] = p.Photo
+	// Each linked account's own photo, so the web offers the right one under the right name.
+	photos := map[string]string{}
+	if strings.HasPrefix(si.Picture, "https://") && len(si.Picture) <= 1000 {
+		photos["google.com"] = si.Picture
+	}
+	if gh := githubPhoto(m); gh != "" {
+		photos["github.com"] = gh
+	}
+	out["provider_photos"] = photos
 	out["has_upload"] = p.AvatarHash != ""
 	out["uploads"] = a.Images != nil
 	out["editable"] = []string{"name", "status", "avatar"}
@@ -193,6 +203,8 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 		Name   *string `json:"name"`
 		Status *string `json:"status"`
 		Avatar *string `json:"avatar"`
+		// Provider picks whose photo "provider" means: google.com (the sign-in picture) or github.com.
+		Provider *string `json:"provider"`
 	}
 	if !decode(w, r, &in, 4<<10) {
 		return
@@ -226,6 +238,24 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 			case "initial", "":
 				p.Avatar = ""
 			case "provider":
+				if in.Provider != nil {
+					switch *in.Provider {
+					case "github.com":
+						gh := githubPhoto(m)
+						if gh == "" {
+							return errors.New("no GitHub account is linked")
+						}
+						p.Photo, p.PhotoFrom = gh, "github.com"
+					case "google.com":
+						pic := webapp.SignInFrom(r.Context()).Picture
+						if !strings.HasPrefix(pic, "https://") || len(pic) > 1000 {
+							return errors.New("no Google photo")
+						}
+						p.Photo, p.PhotoFrom = pic, "google.com"
+					default:
+						return errors.New("provider must be google.com or github.com")
+					}
+				}
 				if p.Photo == "" {
 					return errors.New("no provider photo")
 				}
@@ -357,4 +387,14 @@ func DisplayName(c *config.Config, st *store.Store, id string) string {
 		}
 	})
 	return view(m, p)["name"].(string)
+}
+
+// githubPhoto is the member's GitHub avatar, from the GitHub login in members.yaml (github.com/<login>.png
+// redirects to the current avatar). Empty when no GitHub account is linked.
+func githubPhoto(m config.Member) string {
+	login := strings.TrimSpace(m.GitHub)
+	if login == "" || strings.ContainsAny(login, "/?#@ ") || len(login) > 39 {
+		return ""
+	}
+	return "https://github.com/" + login + ".png"
 }

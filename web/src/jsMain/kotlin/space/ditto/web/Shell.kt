@@ -39,7 +39,6 @@ val LocalData = compositionLocalOf<DataSource> { FirestoreData }
 fun Workspace(s: SessionState.Member) {
     LaunchedEffect(Unit) { Projects.start() }
     LaunchedEffect(Unit) { space.ditto.web.ui.PersonPop.install() }
-    LaunchedEffect(Unit) { space.ditto.web.ui.AutoScroll.install() }
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
@@ -66,7 +65,11 @@ fun Workspace(s: SessionState.Member) {
         } catch (_: Throwable) { /* keep directory names */ }
         if (!Config.demo || Config.demoApi) try {
             val cs = CoordDir.load()
-            people = people + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
+            val ids = cs.map { it.id }.toSet()
+            // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped (owner 16:37).
+            people = people.filterValues { !it.agent || it.id in ids } + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
+            // Former ids point at the renamed coordinator (owner 16:28).
+            people = people + cs.flatMap { c -> c.aliases.mapNotNull { old -> people[c.id]?.let { old to it } } }
         } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }
     }
 
@@ -239,13 +242,13 @@ private fun UserMenu(s: SessionState.Member) {
     val name = myName(s)
     Div({ classes("anchor", "row"); style { property("gap", "4px") } }) {
         Button({ classes("ib"); attr("title", name); attr("aria-haspopup", "menu"); attr("aria-expanded", Ui.menu.toString()); onClick { Ui.menu = !Ui.menu } }) {
-            Span({ classes("av") }) { Text(name.take(1).uppercase()) }
+            space.ditto.web.ui.MeAvatar(me(s), name)
         }
         if (Ui.menu) {
             Div({ classes("scrim-clear"); onClick { Ui.menu = false } })
             Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "48px"); property("width", "280px") } }) {
                 Div({ classes("row"); style { property("padding", "8px 12px 12px"); property("gap", "12px") } }) {
-                    Span({ classes("av", "l") }) { Text(name.take(1).uppercase()) }
+                    space.ditto.web.ui.MeAvatar(me(s), name, "l")
                     Div {
                         Div({ style { property("font-weight", "600") } }) { Text(name) }
                         Div({ classes("small", "mut") }) { Text(s.role.replaceFirstChar { it.uppercase() } + " · " + providerLabel(s)) }

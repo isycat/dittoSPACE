@@ -156,3 +156,20 @@ func TestShortIdleDoesNothing(t *testing.T) {
 		t.Fatalf("%+v %d", m.State(), len(*got))
 	}
 }
+
+func TestDismissUntilNextGame(t *testing.T) {
+	m := New(0, 0, nil, nil)
+	m.SetGame("factorio.exe", true)
+	if !m.State().On {
+		t.Fatal("game should turn quiet on")
+	}
+	m.Dismiss()
+	if m.State().On {
+		t.Fatal("dismiss should turn it off while the game runs")
+	}
+	m.SetGame("factorio.exe", false)
+	m.SetGame("factorio.exe", true)
+	if !m.State().On {
+		t.Fatal("the next game turns quiet on again")
+	}
+}

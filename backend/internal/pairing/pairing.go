@@ -72,6 +72,8 @@ type Store interface {
 	DeviceActive(ctx context.Context, device string) (bool, error)
 	MirrorDelivery(ctx context.Context, d MirroredDelivery) error
 	SetDeliveryState(ctx context.Context, wakeID, state string) error
+	// GetDelivery reads deliveries/{wake_id}; ok false if there is none.
+	GetDelivery(ctx context.Context, wakeID string) (MirroredDelivery, bool, error)
 }
 
 // MirroredDelivery is deliveries/{wake_id} as the companion reads it
@@ -88,6 +90,9 @@ type MirroredDelivery struct {
 	Quiet       bool
 	Session     string
 	Created     time.Time
+
+	// Route "notify" only: a notification card on the PC (notify.go).
+	Kind, Title, Body, Ref, Link, Detail string
 }
 
 // Signer signs a Firebase custom token.
@@ -107,8 +112,10 @@ type Service struct {
 	// TakeCode hands a just-approved OAuth code to the companion of a
 	// runtime it serves, once (authz.Server.TakeCode); nil turns it off.
 	TakeCode func(runtime, state string) (string, bool)
-	Log      *slog.Logger
-	Now      func() time.Time
+	// Actions carries out notification-card buttons (notify.go).
+	Actions NoticeActions
+	Log     *slog.Logger
+	Now     func() time.Time
 
 	mu       sync.Mutex
 	controls map[string]string // control wake id -> device (in memory; acks only)
@@ -137,6 +144,7 @@ func (s *Service) Register(mux *http.ServeMux, limit func(http.Handler) http.Han
 	mux.Handle("POST /companion/presence", limit(s.companion(s.presence)))
 	mux.Handle("GET /companion/coordinators", limit(s.companion(s.coordinators)))
 	mux.Handle("GET /companion/oauth-code", limit(s.companion(s.oauthCode)))
+	mux.Handle("POST /companion/action", limit(s.companion(s.action)))
 	// /companion/token (static runtime tokens) is gone: every runtime signs
 	// in with OAuth now, Codex included.
 }
@@ -552,7 +560,7 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		fail(w, 400, "invalid")
 		return
 	}
-	if s.takeControl(in.WakeID, device) {
+	if s.takeControl(in.WakeID, device) || s.ownNotice(r.Context(), in.WakeID, device) {
 		state := map[string]string{"sent": "sent", "failed": "failed"}[in.Result]
 		_ = s.Store.SetDeliveryState(r.Context(), in.WakeID, state)
 		w.WriteHeader(204)

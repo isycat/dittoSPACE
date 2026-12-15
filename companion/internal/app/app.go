@@ -68,6 +68,7 @@ type App struct {
 	lastErr      string
 	coordinators []tray.Coordinator // from the server, with live status
 	coordErr     bool               // the last fetch failed
+	lastQuiet    quiet.State        // for the "Quiet mode on" card
 	cliFound     map[string]string  // CLI name -> found path
 
 	quiet *quiet.Machine
@@ -143,7 +144,8 @@ func (a *App) RunTray(args []string) error {
 // init builds the platform-free core (quiet mode, supervisor).
 func (a *App) init(ctx context.Context) {
 	a.ctx = ctx
-	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(quiet.State) {
+	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(s quiet.State) {
+		a.quietCard(s)
 		a.refresh()
 		a.postPresence("online")
 	})
@@ -194,7 +196,7 @@ func (a *App) actions() tray.Actions {
 		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
 		Unpair:      a.unpair,
 		Quit:        a.quit,
-		QuietOff:    func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
+		QuietOff:    a.quietOff,
 		QuietOn:     func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
 		QuietFor:    func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
 		AutoSteam: func(on bool) {
@@ -565,7 +567,7 @@ func (a *App) connect(c Creds) {
 	lctx, cancel := context.WithCancel(a.ctx)
 	l := &deliveries.Listener{
 		Client: fs, Device: c.Device, Log: a.Log,
-		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl},
+		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl, deliveries.RouteNotify},
 		Handler: a.handleDelivery,
 		OnAuthError: func(err error) {
 			ts.Invalidate()
@@ -691,13 +693,15 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			ack.Address, err = a.wakeCodex(ctx, d)
 		case deliveries.RouteAntigravity:
 			err = a.wakeAntigravity(ctx, d)
+		case deliveries.RouteNotify:
+			err = a.showNotice(d)
 		default:
 			err = fmt.Errorf("route %q not handled by the tray", d.Route)
 		}
 		if err != nil {
 			ack.Result, ack.Error = "failed", err.Error()
 			a.Log.Warn("delivery failed", "wake", d.WakeID, "route", d.Route, "err", err)
-			if d.Route != deliveries.RouteControl {
+			if d.Route != deliveries.RouteControl && d.Route != deliveries.RouteNotify {
 				a.toast("dittoSPACE: wake failed", d.Coordinator+": "+err.Error())
 			}
 		}

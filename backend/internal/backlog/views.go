@@ -34,6 +34,9 @@ func (s *Service) RowView(e *Entry) map[string]any {
 	if w := s.WaitingOn(e); len(w) > 0 {
 		r["waiting_on"] = w
 	}
+	if c, ok := s.ClaimOf(e); ok {
+		r["claim"] = c
+	}
 	if e.Invalid != "" {
 		r["invalid"] = e.Invalid
 	}
@@ -79,6 +82,9 @@ func (s *Service) DetailView(ctx context.Context, e *Entry, logLimit int) map[st
 	}
 	if e.Meta.Reactions != nil {
 		out["reactions"] = e.Meta.Reactions
+	}
+	if c, ok := s.ClaimOf(e); ok {
+		out["claim"] = c
 	}
 	if e.Invalid != "" {
 		out["invalid"] = e.Invalid

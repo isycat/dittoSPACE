@@ -53,6 +53,9 @@ type Dispatcher struct {
 	// route (not the Claude wake task, not manual) after it is stored, so the
 	// companion's Firestore listener sees it (spec §2.5).
 	Mirror func(ctx context.Context, dl store.Delivery)
+	// OnPaused, when set, is told about a coordinator this dispatcher just
+	// paused (wake budget), so the owner's PC can show it.
+	OnPaused func(ctx context.Context, agent, reason string)
 
 	pairMu sync.Mutex
 	pairs  map[string][]time.Time // "A>B" -> wake times in the last hour
@@ -95,6 +98,8 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 	State  string `json:"delivery_state,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	justPaused bool // this event paused the coordinator (OnPaused)
 }
 
 type sendJob struct {
@@ -180,6 +185,9 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 		}
 	}
 	for _, o := range outs {
+		if o.justPaused && d.OnPaused != nil {
+			d.OnPaused(ctx, o.Agent, o.Reason)
+		}
 		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "coordinator", o.Agent,
 			"result", o.Result, "wake_id", o.WakeID, "reason", o.Reason, "state", o.State, "err", o.Error)
 	}
@@ -279,7 +287,7 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 	// Budget (spec §5.6): wakes per hour for the target agent.
 	if !d.takeWakeBudget(a, cfg, now) {
 		a.Status, a.PauseReason = "paused", "wake budget exceeded"
-		o.Result, o.Reason = "paused", a.PauseReason
+		o.Result, o.Reason, o.justPaused = "paused", a.PauseReason, true
 		return o, nil
 	}
 	dl = &store.Delivery{WakeID: newID("w_"), Agent: target, Runtime: cfg.Runtime, Route: cfg.Route,
@@ -298,7 +306,7 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 func (d *Dispatcher) resend(st *store.State, a *store.AgentState, dl *store.Delivery, ev *store.Event, cfg config.Agent, now time.Time, o Outcome) (Outcome, *sendJob) {
 	if !d.takeWakeBudget(a, cfg, now) { // re-sends count against budgets
 		a.Status, a.PauseReason = "paused", "wake budget exceeded"
-		o.Result, o.Reason = "paused", a.PauseReason
+		o.Result, o.Reason, o.justPaused = "paused", a.PauseReason, true
 		return o, nil
 	}
 	dl.Events = append(dl.Events, ev.ID)

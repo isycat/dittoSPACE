@@ -19,6 +19,26 @@ type Fonts struct {
 	Regular, Semibold, Mono *opentype.Font
 	// Emoji draws the 🤖 avatar into dst at r; nil draws a vector robot.
 	Emoji func(dst *image.RGBA, r image.Rectangle)
+	// Glyph draws any colour emoji (👍 on a toast button) into r and
+	// reports whether the font had it; nil draws none but the robot.
+	Glyph func(dst *image.RGBA, r image.Rectangle, ch rune) bool
+}
+
+// emoji draws ch into r: the colour font if it has it, else the vector
+// robot for 🤖. It reports whether anything was drawn.
+func (f *Fonts) emoji(img *image.RGBA, r image.Rectangle, ch rune) bool {
+	if f.Glyph != nil && f.Glyph(img, r, ch) {
+		return true
+	}
+	if ch == '🤖' {
+		if f.Emoji != nil {
+			f.Emoji(img, r)
+		} else {
+			drawRobot(img, r)
+		}
+		return true
+	}
+	return false
 }
 
 type faces struct {

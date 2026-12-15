@@ -195,6 +195,17 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	}
 	s.remember(ch, written...)
 	s.indexPut(ch.ID, &msg)
+	for _, u := range msg.Mentions {
+		if u == a.ID || s.Dir.Kind(u) != KindMember {
+			continue
+		}
+		n := PCNotice{User: u, Kind: "mention", Title: s.Dir.Name(a.ID) + " mentioned you", Body: msg.Text,
+			Ref: fmt.Sprintf("%s/%d", ch.ID, msg.Seq), Link: fmt.Sprintf("/chat/%s/%d", ch.ID, msg.Seq)}
+		if a.Kind == KindAgent {
+			n.Title, n.Coordinator = a.ID+" mentioned you", a.ID
+		}
+		s.notify(ctx, n)
+	}
 	if s.Archive != nil && msg.Seq-ch.ArchivedThroughSeq >= FlushEvery {
 		if err := s.FlushChannel(ctx, ch.ID); err != nil {
 			s.log().Warn("chat archive flush", "channel", ch.ID, "err", err)
@@ -274,12 +285,19 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 		}
 		outs = append(outs, o...)
 	}
-	title := fmt.Sprintf("%s mentioned you in #%s", a.ID, c.Name)
+	// Titles leave out the sender (the event carries it as Actor) and never say
+	// "you": they show in shared feeds such as Activity, where "you" read as the
+	// member looking at it (owner 16:37).
+	at := make([]string, len(mentioned))
+	for i, id := range mentioned {
+		at[i] = "@" + id
+	}
+	title := fmt.Sprintf("mentioned %s in #%s", strings.Join(at, ", "), c.Name)
 	if c.Kind != ChanChannel {
-		title = fmt.Sprintf("DM from %s", a.ID)
+		title = "sent a DM to " + strings.Join(at, ", ")
 	}
 	emit("chat.mention", title, mentioned)
-	emit("chat.message", fmt.Sprintf("%s wrote in #%s", a.ID, c.Name), followers)
+	emit("chat.message", fmt.Sprintf("wrote in #%s", c.Name), followers)
 	return firstID, outs
 }
 
@@ -292,6 +310,7 @@ func (s *Service) pauseForBudget(ctx context.Context, agent, reason string) {
 	if s.Agents != nil {
 		s.Agents.Pause(agent, reason)
 	}
+	s.notify(ctx, PausedNotice(agent, reason))
 	if ag, ok := s.Dir.Agents[agent]; ok && ag.Project != "" {
 		if err := s.PostSystem(ctx, ag.Project, fmt.Sprintf("🤖 %s paused: %s. A member can resume it on Agents.", agent, reason)); err != nil {
 			s.log().Warn("pause notice", "coordinator", agent, "err", err)

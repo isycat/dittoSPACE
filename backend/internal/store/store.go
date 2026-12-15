@@ -96,6 +96,7 @@ type Profile struct {
 	Avatar     string    `yaml:"avatar,omitempty"`      // initial | provider | upload
 	AvatarHash string    `yaml:"avatar_hash,omitempty"` // of the uploaded image
 	Photo      string    `yaml:"photo,omitempty"`       // last provider photo URL seen
+	PhotoFrom  string    `yaml:"photo_from,omitempty"`  // whose photo Photo is: google.com (sign-in picture) or github.com
 	Updated    time.Time `yaml:"updated,omitempty"`
 }
 
@@ -112,6 +113,7 @@ type State struct {
 	DeviceNames    map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
 	Profiles       map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
 	Seen           map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
+	Claims         map[string]*ItemClaim             `yaml:"claims,omitempty"`          // "project/id" -> lease (backlog claims)
 }
 
 func (s *State) init() {
@@ -147,6 +149,9 @@ func (s *State) init() {
 	}
 	if s.Seen == nil {
 		s.Seen = map[string]time.Time{}
+	}
+	if s.Claims == nil {
+		s.Claims = map[string]*ItemClaim{}
 	}
 }
 
@@ -275,4 +280,10 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	return s.per.Save(b)
+}
+
+// ItemClaim is a coordinator's lease on an item (spec: claim_acquire).
+type ItemClaim struct {
+	By    string    `yaml:"by"`
+	Until time.Time `yaml:"until"`
 }

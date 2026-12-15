@@ -54,3 +54,11 @@ func (noPopup) Refresh(*popup.Menu, map[string]*popup.Menu) {}
 func (noPopup) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
 	return ErrUnsupported
 }
+
+// logCards logs cards where there is no card window yet.
+type logCards struct{}
+
+func (logCards) Show(t popup.Toast, _ func(string)) error {
+	slog.Info("card", "title", t.Title, "body", t.Body)
+	return nil
+}

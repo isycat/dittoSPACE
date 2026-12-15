@@ -65,6 +65,11 @@ func (c *Client) Ack(ctx context.Context, a Ack) error {
 	return c.post(ctx, "/companion/ack", a)
 }
 
+// Action posts /companion/action: a button on a notification card.
+func (c *Client) Action(ctx context.Context, wakeID, action string) error {
+	return c.post(ctx, "/companion/action", map[string]string{"wake_id": wakeID, "action": action})
+}
+
 // Presence posts /companion/presence.
 func (c *Client) Presence(ctx context.Context, p Presence) error {
 	return c.post(ctx, "/companion/presence", p)

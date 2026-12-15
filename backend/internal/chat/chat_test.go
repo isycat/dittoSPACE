@@ -548,3 +548,20 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 		t.Fatalf("coordinator changed wake_on: %v", err)
 	}
 }
+
+// A coordinator's former id still resolves to it, so old @mentions and DMs route (owner 16:28).
+func TestResolveRenamed(t *testing.T) {
+	d := testDir()
+	var cur string
+	for id := range d.Agents {
+		cur = id
+		break
+	}
+	d.Renamed = map[string]string{"old-coord": cur}
+	if id, ok := d.Resolve("Old-Coord"); !ok || id != cur {
+		t.Fatalf("old id -> %q %v, want %q", id, ok, cur)
+	}
+	if got := ParseMentions("hi @old-coord", d.Resolve); len(got) != 1 || got[0] != cur {
+		t.Fatalf("mention: %v", got)
+	}
+}

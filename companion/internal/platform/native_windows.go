@@ -160,6 +160,6 @@ func Native() Platform {
 		Instance: winSingle{}, URIScheme: winURI{}, Autostart: winAutostart{},
 		Power: winPower{}, Idle: winIdle{}, Steam: winSteam{}, Foreground: &winForeground{},
 		Notifier: winNotifier{}, Launcher: winLauncher{}, Paths: stdPaths{}, Desktop: winDesktop{},
-		Secrets: keyringStore{}, Popup: winPopup{},
+		Secrets: keyringStore{}, Popup: winPopup{}, Cards: winCards{},
 	}
 }

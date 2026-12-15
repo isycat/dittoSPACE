@@ -181,8 +181,8 @@ private fun Activity() {
 fun ItemKey(id: String) = E("a", "key", href = Route.Item(id).path) { T(id) }
 
 @Composable
-private fun Act(av: @Composable () -> Unit, time: String, text: @Composable () -> Unit) {
-    E("div", style = "align-items:flex-start") {
+private fun Act(av: @Composable () -> Unit, time: String, href: String? = null, text: @Composable () -> Unit) {
+    E(if (href != null) "a" else "div", style = "align-items:flex-start", href = href) {
         av()
         E("div", "grow") { E("span", "mut") { text() } }
         E("span", "time") { T(time) }
@@ -329,7 +329,7 @@ private fun LiveActivity(events: List<OpsEvent>) {
         E("div", "rows", "margin:0 -12px -8px") {
             events.forEach { ev ->
                 val bot = ev.actor.endsWith("-coord")
-                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at)) {
+                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link) {
                     if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
                     T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
                     ev.item?.let { T(" "); ItemKey(it) }

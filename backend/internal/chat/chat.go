@@ -130,6 +130,8 @@ type Directory struct {
 	Follows func(agent, project string) bool
 	// Followers lists the enabled coordinators that follow a project (nil: none).
 	Followers func(project string) []string
+	// Renamed maps a coordinator's former ids (config aliases) to its current id.
+	Renamed map[string]string
 	// NameOf, when set, gives a member's current display name (profile name,
 	// then config name, then handle). Names is the config-only fallback.
 	NameOf func(id string) string
@@ -145,6 +147,12 @@ func DirectoryFrom(c *config.Config) Directory {
 	for _, a := range c.AgentList() {
 		if a.Enabled {
 			d.Agents[a.ID] = a
+		}
+	}
+	d.Renamed = map[string]string{}
+	for _, a := range c.AgentList() {
+		for _, x := range a.Aliases {
+			d.Renamed[x] = a.ID
 		}
 	}
 	d.Follows = c.FollowsID
@@ -193,6 +201,9 @@ type Service struct {
 	Archive   Committer // nil: no git archive (flush is a no-op)
 	Log       *slog.Logger
 	Now       func() time.Time
+	// Notify, when set, shows a notification card on the PCs of member
+	// User (an announcement, a mention, or a paused coordinator).
+	Notify func(ctx context.Context, n PCNotice)
 
 	flushMu sync.Mutex
 	cache   cache
@@ -452,6 +463,12 @@ func (s *Service) OpenDM(ctx context.Context, a Actor, others []string) (*Channe
 	if err := s.checkActor(a); err != nil {
 		return nil, err
 	}
+	others = append([]string(nil), others...)
+	for i, u := range others {
+		if id, ok := s.Dir.Renamed[u]; ok {
+			others[i] = id
+		}
+	}
 	users := uniqSorted(append([]string{a.ID}, others...))
 	if len(users) < 2 {
 		return nil, errf(ErrInvalid, "a DM needs at least one other user")
@@ -548,6 +565,11 @@ func (d Directory) Resolve(word string) (string, bool) {
 	if word == "" {
 		return "", false
 	}
+	for old, id := range d.Renamed {
+		if strings.EqualFold(old, word) && d.Kind(id) != "" {
+			return id, true // @old-id still reaches the renamed coordinator
+		}
+	}
 	if d.Kind(word) != "" {
 		return word, true
 	}
@@ -615,4 +637,25 @@ func (s *Service) EnsureProjectChannel(ctx context.Context, id string) error {
 	defer s.forget(id)
 	_, err = s.chanRef(id).Update(ctx, []firestore.Update{{Path: "project", Value: id}})
 	return err
+}
+
+// PCNotice is a notification card for one member's PCs (pairing.Notice).
+type PCNotice struct {
+	User                         string
+	Kind, Title, Body, Ref, Link string
+	Coordinator                  string // 🤖 on the card
+	Detail                       string
+}
+
+func (s *Service) notify(ctx context.Context, n PCNotice) {
+	if s.Notify != nil {
+		s.Notify(ctx, n)
+	}
+}
+
+// PausedNotice is the card for a coordinator that dittoSPACE paused. User
+// is empty: it goes to the owner.
+func PausedNotice(agent, reason string) PCNotice {
+	return PCNotice{Kind: "paused", Title: agent + " is paused", Coordinator: agent, Ref: agent, Link: "/coordinators",
+		Body: strings.ToUpper(reason[:1]) + reason[1:] + ". Its events wait until you resume it."}
 }

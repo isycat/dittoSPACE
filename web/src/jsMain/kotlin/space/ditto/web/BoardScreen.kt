@@ -261,12 +261,18 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         return
     }
-    A(Route.Item(r.id).path, {
-        classes("it"); attr("data-row", r.id); if (focused) classes("kf")
-        onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
+    // A div, not a link: middle-click on a row starts the browser's own autoscroll (owner 16:37). The title stays a
+    // real link, so middle-click or Ctrl-click on it still opens the item in a new tab.
+    Div({
+        classes("it", "rowlink"); attr("data-row", r.id); if (focused) classes("kf")
+        onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0 && (e.target as? org.w3c.dom.Element)?.closest("a, button") == null) Ui.openItem(r.id) }
     }) {
         RowKind(r.kind)
-        Div({ classes("ttl") }) { Span({ classes("t") }) { Text(r.title) } }
+        Div({ classes("ttl") }) {
+            A(Route.Item(r.id).path, { classes("t")
+                onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
+            }) { Text(r.title) }
+        }
         Div({ classes("meta") }) {
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
@@ -361,7 +367,7 @@ private fun settleSnap(): () -> Unit {
         }
     }
     val onScroll: (org.w3c.dom.events.Event) -> Unit = {
-        if (!settling && !space.ditto.web.ui.AutoScroll.active) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
+        if (!settling) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
     }
     val onEnd: (org.w3c.dom.events.Event) -> Unit = { if (settling) settling = false else { window.clearTimeout(timer); settle() } }
     val attach = window.setTimeout({

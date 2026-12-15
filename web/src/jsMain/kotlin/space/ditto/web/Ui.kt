@@ -55,7 +55,7 @@ private external fun encodeURIComponent(s: String): String
 private fun applyChatPath(p: String) {
     val parts = p.removePrefix("#").trim('/').split('/')
     if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
-    if (parts.firstOrNull() == "chat") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { ChatUi.channel = it }
+    if (parts.firstOrNull() == "chat") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { ChatUi.channel = it; ChatUi.focus = parts.getOrNull(2)?.toLongOrNull() ?: 0 }
 }
 
 /** UI state that is not data: route, sidebar, overlays, keyboard focus. */
