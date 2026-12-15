@@ -43,8 +43,9 @@ const (
 	cimdCacheTTL   = 10 * time.Minute
 )
 
-// Fixed redirect URIs (spec §3.2). Loopback callbacks are matched with the
-// port ignored.
+// Fixed redirect URIs (spec §3.2). Loopback callbacks (any port, any path,
+// RFC 8252 §7.3) cover Claude Code and Antigravity; Antigravity's exact
+// callback path is unverified [I], hence any path.
 var fixedRedirects = []string{
 	"https://claude.ai/api/mcp/auth_callback",
 	"https://chatgpt.com/connector_platform_oauth_redirect",
@@ -162,11 +163,11 @@ func RedirectAllowed(uri string) bool {
 		}
 	}
 	u, err := url.Parse(uri)
-	if err != nil || u.Scheme != "http" || u.Path != "/callback" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+	if err != nil || u.Scheme != "http" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return false
 	}
 	h := u.Hostname()
-	return h == "localhost" || h == "127.0.0.1"
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // redirectMatches compares a requested redirect with a registered one,
@@ -181,7 +182,7 @@ func redirectMatches(registered, requested string) bool {
 		return false
 	}
 	return a.Hostname() == b.Hostname() && a.Path == b.Path &&
-		(a.Hostname() == "localhost" || a.Hostname() == "127.0.0.1")
+		(a.Hostname() == "localhost" || a.Hostname() == "127.0.0.1" || a.Hostname() == "::1")
 }
 
 // --- Dynamic client registration (RFC 7591), stateless ---

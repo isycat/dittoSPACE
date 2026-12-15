@@ -1,4 +1,4 @@
-# dittoSPACE: spec (draft 8, 2026-12-15)
+# dittoSPACE: spec (draft 10, 2026-12-15)
 
 Status: design only, for owner review. Nothing here is built. Source of truth for intent is `docs/plan.md`; owner rulings are at the top of `docs/plan-review-fable.md`. Where this spec adds detail the plan does not have, it says so, and anything that needs an owner decision is in [§13 Open questions](#13-open-questions) with a recommended default.
 
@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 8 makes chat persistent, modelled on Slack (§2.11; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `my-gcp-project` with a named Firestore database `dittospace` and a 50 USD budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6), and every cloud resource in `europe-north1` (§8, Q13). Adds enum tags and general tags, matching what agents track in the exampleCAD, exampleCODE and examplemesh backlogs today, with ranks, dependencies, a delivery tag and a backlog view that replaces their generated pages (§2.12, §9); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity cloud runs as the Gemini API Antigravity agent, woken by the Go backend (§5.4, proof 5b, Q35). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -78,6 +78,7 @@ config/
   runtimes.yaml
   agents.yaml          # agent records incl. subscriptions
   limits.yaml          # budgets, caps, timeouts
+  tags.yaml            # enum tag keys and values (§2.12)
   groups.yaml          # saved recipient groups for announcements (§2.9)
 items/
   examplecad/CAD-142.md
@@ -101,8 +102,15 @@ kind: bug                 # task | bug | feature | spec   (R12)
 project: examplecad
 title: Fillet fails on edges shared by coplanar faces
 state: in_progress        # inbox | backlog | ready | in_progress | blocked | review | done | dropped
-priority: P1              # P0..P4 (P0 highest)
 area: kernel/fillet
+enum_tags:                 # §2.12: one value (or a list, if the key allows several) from a fixed set
+  priority: P1
+  model: opus
+  difficulty: D4
+  cheap: "no"
+  risk: [kernel, pc]
+tags: [fillet, coplanar, report-166]   # §2.12: free-form general tags
+thread: Remove face move and fillet delete refusals   # optional: the agent thread working it, free text
 goal: G3 Robust modelling
 roadmap: "0.9"
 done_when: Fillet succeeds on all 12 parts in tests/fillet/regress
@@ -111,6 +119,7 @@ reporter: erin
 links:
   - {type: issue,  url: "https://github.com/example-org/CAD/issues/311"}
   - {type: pr,     url: "https://github.com/example-org/CAD/pull/318"}
+  - {type: depends_on, id: CAD-139}   # item link; the reverse `blocks` is derived (§2.12)
   - {type: code,   url: "https://github.com/example-org/CAD/blob/4e1c9a0d2b7f3e5a6c8d9e0f1a2b3c4d5e6f7a8b/kernel/fillet/edge.go#L88-L131", label: "edge.go 88-131"}
 created: 2026-11-30T09:12:00Z
 updated: 2026-12-15T09:58:00Z
@@ -132,7 +141,7 @@ Filleting an edge whose two faces are coplanar after a boolean throws
 ```
 
 Rules:
-- Front matter keys are a fixed schema (above). Unknown keys from a manual edit are kept and shown as "extra"; the item still loads.
+- Front matter keys are a fixed schema (above). Extra sections agents keep in their backlogs today (`## Tests`, `## Where`, `## Now`, `## Complexity`, `## Cause`, `## Landed`, ...) are ordinary `##` sections of the body, kept verbatim and shown as collapsible blocks. Unknown keys from a manual edit are kept and shown as "extra"; the item still loads.
 - `## Log` is append-only, newest first, one line per change: entry id (`c<n>`, per item, never reused) · time · actor (kind, runtime, wake) · what. Entry ids are what reactions point at. Agent-made assignments carry `agent via <runtime>` (trust rule). Comments are log entries with a body (indented block under the line).
 - Git history is the full audit trail. Commit author = acting member or agent (`cad-coord <cad-coord@agents.dittospace>`); trailer `DittoSpace-Actor: agent:cad-coord runtime:claude-1 wake:w_8f2c`.
 - Invalid YAML from a manual edit gives an "invalid item" row on the board with the parse error, never a crash (review G8).
@@ -160,6 +169,10 @@ projects:
     repos: [example-org/CAD]
     followable: false
     participants: []       # other agents working in this project (§2.8)
+    id_prefixes:           # §2.12: id prefixes in use; the first is the default for new items
+      - {prefix: CAD}
+      - {prefix: KB, name: kernel blends}
+      - {prefix: PERF, name: performance}
     goals:                 # imported from the legacy backlog (R23)
       - {id: G3, title: Robust modelling}
     roadmap:
@@ -201,6 +214,8 @@ agents:
     enabled: true          # member decision only. Loop pauses live in Firestore (R9)
 ```
 
+`config/tags.yaml`: enum tag keys and values (§2.12).
+
 `config/limits.yaml`: ack timeout, working timeout, global daily breaker, max depth, pair caps, body caps, chat message caps, image caps. Values listed where each rule is defined below.
 
 Volatile per-agent fields (current Claude session id, Codex thread id, Antigravity conversation id, last wake, counters, `status`, `pause_reason`) are in Firestore `agents/{id}`, not git, so a session swap or a loop pause does not cost a commit. A rebuild of Firestore resumes loop-paused agents and posts that it did so (R9). Claude wake-task fire URL and token are pasted by a member (§5.4) and kept encrypted in `sys/auth`.
@@ -211,7 +226,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 
 | Collection / doc | Shape (main fields) | Readers | TTL |
 |---|---|---|---|
-| `boards/{project}` | `rows[]` (id, kind, title, state, priority, assignees[], area, updated, claim, invalid), `counts` | members | none |
+| `boards/{project}` | `rows[]` (id, kind, title, state, enum_tags, tags[], assignees[], area, updated, claim, invalid), `tag_counts`, `counts` | members | none |
 | `boards/{project}~done-{n}` | done/dropped rows, chunks of 1,000 | members (on demand) | none |
 | `items/{id}` | front matter (incl. `reactions`), `body_html` (sanitized), `body_md`, `log[]` (latest 50), `path`, `blob_sha`, `commit_sha` | members | none |
 | `counters/{project}` | `next` | backend | none |
@@ -220,7 +235,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `chat_state/{user}` | per channel: `last_read_seq`, `muted`, `starred` | that user | none |
 | `events/{event_id}` | `type`, `project`, `item`, `origin` (human/github/agent), `depth`, `actor`, `trust` (ok/triage/dismissed), `link`, `title`, `body` (≤ 4 KB, untrusted), `targets[]`, `at`, `expire_at` | members | 30 days |
 | `inbox/{agent}/entries/{event_id}` | `state` (pending/returned/read), `at`, `returned_at`, `read_at`, `wake_id`, `expire_at` | backend | 14 days |
-| `deliveries/{wake_id}` | `agent`, `runtime`, `route` (claude-wake-task/codex-app-server/antigravity-sidecar/manual/control), `device`, `state` (pending/sent/relayed/acked/failed/skipped), `cmd` (control only: quiet_on/quiet_off/pause/resume/rotate), `announcement_id?`, `attempts`, `not_before`, `last_error`, `skip_reason`, `quiet`, `events[]`, `created`, `sent_at`, `acked_at`, `expire_at` | members; companion: own device only | 30 days |
+| `deliveries/{wake_id}` | `agent`, `runtime`, `route` (claude-wake-task/codex-app-server/antigravity-sidecar/antigravity-cloud/manual/control), `device`, `state` (pending/sent/relayed/acked/failed/skipped), `cmd` (control only: quiet_on/quiet_off/pause/resume/rotate), `announcement_id?`, `attempts`, `not_before`, `last_error`, `skip_reason`, `quiet`, `events[]`, `created`, `sent_at`, `acked_at`, `expire_at` | members; companion: own device only | 30 days |
 | `agents/{agent}` | `status` (idle/woken/working/paused), `pending_wake`, `last_wake`, `last_ack`, `last_read`, `session` (route address), `counters` (hour/day buckets, pair counts), `pause_reason` | members | none |
 | `leases/{item}` | `agent`, `until` | members | lazy (expired = free) |
 | `presence/{device}` | `state` (online/offline/asleep/paused), `at`, `version`, `quiet` {on, reason, since, until}, `runtimes` {id: running/stopped/off}, `last_error` | members | none |
@@ -239,7 +254,7 @@ Board docs hold only open items (not done/dropped) so they stay small: up to ~30
 
 ### 2.6 Reads and writes per common action
 
-Free tier per day: 50,000 reads, 20,000 writes, 20,000 deletes, one free database [V review: https://firebase.google.com/docs/firestore/pricing]. Listener reads: one per doc added or changed in a listened result [V review]. Counts below are estimates [I], to be checked in proofs 3 and 6.
+Free tier per day: 50,000 reads, 20,000 writes, 20,000 deletes, one free database per project [V today: https://firebase.google.com/docs/firestore/pricing: "The first database you create (regardless of its ID) qualifies for the free quota"; "Projects can have only one database that qualifies"]. dittoSPACE runs in the owner's existing GCP/Firebase project `my-gcp-project` (no new project) in a named Firestore database `dittospace`. my-gcp-project has no Firestore database yet (checked 2026-12-15), so `dittospace` is the free one; any database added to my-gcp-project later is billed (Q32). Listener reads: one per doc added or changed in a listened result [V review]. Counts below are estimates [I], to be checked in proofs 3 and 6.
 
 | Action | Firestore reads | Firestore writes | GitHub API | Notes |
 |---|---|---|---|---|
@@ -385,6 +400,38 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 - Scrolling back costs 50 reads per page; a channel with 10,000 messages is never read in full.
 - Agents: 60 chat posts per hour each (§5.6), message cap 4,000 characters. Plain messages never wake; mentions and DMs to an agent wake it (a DM counts as a mention).
 
+### 2.12 Tags: enum tags and general tags
+
+Owner requirement (2026-12-15): items fully support what agents already track in their backlogs (priority, model and the rest), with typed enum tags and free general tags. Field set taken from the three backlogs agents keep today, all read on `dev` on 2026-12-15 [O]:
+- **Markdown tasks:** one `### <ID> · <title>` per task with the line `D<n> · <model> · P<n> · <status> · cheap: yes|no · risk: <tags>` and bold-key bullets (**Roadmap**, **Goal**, **Done when**, **Thread**, **Where**, **Tests**, **Now**, ...).
+- **A fenced YAML block of rows** with `id, title, area, status, owner` (the thread), `priority, roadmap, difficulty` (1-5), `model`, `risk` (free text), `deps` (task ids), `files, spec, accept, progress, needs/blocked, done, commit, landed, built, notes, reopened, deferred`.
+
+- **Enum tags** are `key: value` pairs from a fixed set, defined in `config/tags.yaml`. A key is single-valued unless `multi: true`. Values are ordered (sorting and ranges such as `priority:P0..P1`) and have a colour. Built in, per project overridable:
+
+```yaml
+enums:
+  priority:   {values: [P0, P1, P2, P3, P4], default: P2}          # P0 highest; exampleCAD uses P0-P3
+  model:      {values: [haiku, sonnet, opus, fable, codex, gemini]} # which model should do it
+  difficulty: {values: [D1, D2, D3, D4, D5]}                       # imported 1-5 becomes D1-D5
+  delivery:   {values: [pushed, landed, built, installed]}           # exampleCODE: done only once in the exe installed on the local machine and checked there
+  cheap:      {values: ["yes", "no"]}
+  risk:       {multi: true, values: [kernel, format, model, ui, pc, owner, none, app, host]}   # exampleCAD's tags; exampleCODE and examplemesh write risk as prose (body section)
+  waiting:    {values: [owner, thread, external]}
+projects:
+  examplecad: {}          # per-project additions or replacements of values go here
+```
+
+- **General tags** are free lower-case strings (`[a-z0-9][a-z0-9._/-]{0,39}`), up to 20 per item, created on first use. The board doc keeps `tag_counts`, so autocomplete costs no extra read.
+- **Who edits the sets:** members add enum keys or values in Settings → Tags (written to `config/tags.yaml`). Agents may use any existing enum value and create general tags freely, but an unknown enum value is refused (`bad_enum`, listing the allowed values) rather than created.
+- **Priority** is the enum tag `priority`; `priority` in MCP inputs stays as a shorthand.
+- **Order within a priority:** the row order of an imported file decides after priority. Items get `rank` (a sortable string, set by drag or `task_set_fields rank_before`/`rank_after`); the importer keeps file order.
+- **Dependencies:** `deps` become item links `{type: depends_on, id: IDE-148}`; the reverse `blocks` is derived. An item whose `depends_on` is not done shows "waiting on IDE-148". Free-text `needs` / `blocked` reasons go to the field `needs`.
+- **Other fields map to existing ones:** `owner` (thread) → `thread`; `accept` / **Done when** → `done_when`; `files` / **Where** → `code` links; `commit` / `landed` → `commit` links plus a log entry; `spec`, `progress`, `notes`, prose `risk`, `reopened`, `deferred` → body sections of those names.
+- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because agents name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Across projects an id is written `examplecad/KB-27`; a bare id works where it is unambiguous.
+- **Backlog view replaces the generated pages.** A priority strip with counts that doubles as a filter, filters for area, state, thread, model, priority and any enum, "unassigned and open", search across ids, titles, files and spec text, sort by priority then rank or by last changed, filters kept per user, and expandable rows. A read-only export (`GET /api/export/<project>/backlog.yaml`, same session or MCP auth) gives scripts the old one-block YAML shape during the change-over.
+- **UI:** enum tags show as compact chips (`P1` with its arrow icon and colour, `opus`, `D4`), general tags as plain chips. Filters and the palette accept `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy`. Board and backlog can group or sort by any enum key. Hotkeys: `p` priority, `m` model, `t` the tag picker (§11).
+- **Cost:** tags live in the item front matter and the board row, so setting one is an ordinary field change (§2.6, no extra reads or writes).
+
 ---
 
 ## 3. Auth
@@ -395,7 +442,7 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 - GitHub sign-in in Firebase needs a GitHub OAuth client id/secret [I]. See Q8 for which one.
 - After sign-in the web app POSTs the ID token to `/api/session`. The backend checks the user against `members.yaml` (Google email, or GitHub numeric id from `providerData`), then:
   - sets custom claim `member: true` (and `role`) if missing; the client refreshes its ID token once;
-  - sets a Firebase session cookie `__Host-ds_session` (HttpOnly, Secure, SameSite=Lax, 14 days) for `/img/*`, `/items/*.md` and the web API [V today: https://firebase.google.com/docs/auth/admin/manage-cookies].
+  - sets a Firebase session cookie named `__session` (HttpOnly, Secure, SameSite=Lax, 14 days, Path=/). The name is forced: Firebase Hosting passes only a cookie called `__session` through to Cloud Run [O: web deploy c42ce5f; see https://firebase.google.com/docs/hosting/manage-cache]. Used for `/img/*`, `/items/*.md` and the web API [V today: https://firebase.google.com/docs/auth/admin/manage-cookies].
 - Non-members see "Not on the member list" and nothing else. The backend never sets their claim, so rules deny every read. Nothing to clean up.
 - Every web request checks the uid against the in-memory member list after verifying the cookie signature, so removal takes effect at once for the backend (R22).
 - Removing a member: edit `members.yaml` (via Settings), backend revokes refresh tokens and clears the claim. Firestore reads by a removed member can continue until their ID token expires (up to 1 h) [I]; accepted.
@@ -422,11 +469,13 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 - Unauthenticated `/mcp` call: `401` with `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"`.
 - One connector sign-in per Claude account (plan). Every coordinator on that account shares it; the agent is named per call (review E2).
 
-### 3.3 Static tokens (Codex local, Antigravity)
+### 3.3 Static token (Codex local) and Antigravity sign-in (local and cloud)
 
 - Format `dsp_<runtime>_<32 base62>`. Shown once, stored only as SHA-256 in `sys/auth` (plan: only hashes).
-- Minted during companion pairing (§3.4) and written by the companion into Codex config (env var, Q9) and Antigravity `mcp_config.json` headers [V review E1: Codex `bearer_token_env_var`, Antigravity `headers`].
-- Rotation (R14): Settings → Runtimes → Rotate sends a `rotate` control delivery to the device (§5.4). The companion generates the new token itself, POSTs only its hash to `/companion/token`, rewrites the configs, and the old hash is dropped. The backend never holds the plaintext.
+- Minted during companion pairing (§3.4) and kept only in the OS credential store (§6.6). Codex gets it through `bearer_token_env_var` in the environment of the child process the companion starts; the config file names only the variable [V review E1].
+- **Antigravity local (desktop app) uses OAuth, not a static token**. It signs in to the dittoSPACE MCP server with its own OAuth flow, like Claude (§3.2), and keeps those tokens in its own store (`~/.gemini/antigravity/mcp_oauth_tokens.json` per the companion thread [I]). The companion holds no Antigravity credential; it only delivers Antigravity's wakes (§5). Long-term goal stays open: no plain-text tokens anywhere (Q34).
+- **Antigravity cloud** (`antigravity-cloud`, owner 2026-12-15 and 12:27) is the Antigravity agent on the Gemini API Interactions API, run by the Go backend (no Python anywhere) [V today: https://ai.google.dev/gemini-api/docs/antigravity-agent]. Its only documented MCP credential is the `headers` object of an `mcp_server` tool, given per call [V today, same page]. The backend passes `Authorization: Bearer <token>` with a short-lived token (1 h, scoped to that one agent) minted for that call, so no long-lived dittoSPACE token exists for this runtime and nothing is written to a file. The Gemini API key lives in Secret Manager.
+- Rotation (R14): Settings → Runtimes → Rotate sends a `rotate` control delivery to the device (§5.4). The companion generates the new token itself, POSTs only its hash to `/companion/token`, updates the credential store, and the old hash is dropped. The backend never holds the plaintext.
 
 ### 3.4 Companion pairing (no ports)
 
@@ -435,8 +484,8 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 3. Browser redirects to `dittospace://paired?code=<one-time code>`. The companion registered this URI scheme under HKCU at install. Windows starts a second companion instance, which hands the URI to the running one over a per-user named pipe and exits. A named pipe is local IPC, not a network port.
 4. Companion POSTs `code + verifier` to `/pair/token` and receives:
    - a Firebase custom token with claims `{companion: true, device: "pc-main", runtimes: [...]}`;
-   - nothing else: the companion generates the static tokens for `codex-local` and `antigravity` itself and sends only their hashes (R14).
-5. It signs in to Firebase with the custom token, keeps the refresh token with Windows DPAPI (user scope) in `%APPDATA%\dittoSPACE\cred.bin`, and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
+   - nothing else: the companion generates the static token for `codex-local` itself and sends only its hash (R14). Antigravity signs in by OAuth on its own (§3.3).
+5. It signs in to Firebase with the custom token, keeps the refresh token in the OS credential store (§6.6; never a file), and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
 - No service account key on the PC (review G2).
 - Unpair: Settings → Devices → Unpair (revokes the Firebase user's refresh tokens and the static tokens).
 
@@ -517,11 +566,12 @@ Common rules:
 | `inbox_read` | `agent, wake_id?, limit? (≤20, default 10)` | `{wake_id, quiet: {on, reason, since}, events: [{event_id, type, project, item?, title, link, origin, depth, actor, at, untrusted: {body, note}}], more: bool, idle: bool}`. First call acks the wake. Each call confirms (marks `read`) the batch returned by the previous call; entries returned but never confirmed come back after `working_timeout` (R3). Empty result marks the agent idle. Without `wake_id` it acks the oldest pending wake of that agent (Antigravity's fixed line has no id). |
 | `agent_status` | `agent, note? (≤140)` (state changes only through `inbox_read`, R9) | `{status, quiet, budgets: {wakes_left_hour, writes_left_hour}, paused_reason?}` |
 | `project_list` | `agent` | `[{id, key, name, repos[], participants[], counts: {open, mine}}]` |
-| `task_list` | `agent, project?, state?, kind?, assignee? (any user id; "me" = caller), priority?, q?, limit? (≤200)`. Without `project`: items assigned to `assignee` across all projects. | `{rows[], head_sha}` from the board doc (1 read) |
+| `task_list` | `agent, project?, state?, kind?, assignee? (any user id; "me" = caller), enum? ({key: value or [values]}, e.g. `{priority: [P0, P1], model: opus}`), tags_all[]?, tags_any[]?, priority? (shorthand for `enum.priority`), q? (also accepts `priority:P0 model:opus tag:buggy` syntax), limit? (≤200)`. Without `project`: items assigned to `assignee` across all projects. | `{rows[], head_sha}` from the board doc (1 read) |
 | `task_get` | `agent, id, log_limit? (≤50)` | `{front: {...}, sha, body_md (untrusted), log[] (each with `id`, `reactions`), reactions, approvals: [{target, by, emoji: "+1"\|"-1", at}], claim?}` |
-| `task_create` | `agent, project, kind, title (≤160), body_md? (≤32 KB), priority?, area?, goal?, assignees[]?, links[]?` | `{id, sha, url}` |
+| `task_create` | `agent, project, kind, title (≤160), body_md? (≤32 KB), prefix? (one of the project's `id_prefixes`), enum_tags?, tags[]?, priority? (shorthand), area?, goal?, thread?, assignees[]?, links[]?` | `{id, sha, url}`. Unknown enum key or value → `bad_enum` with the allowed values. |
+| `tag_schema` | `agent, project?` | `{enums: [{key, multi, values: [{value, label, colour, order}]}], tags: [{tag, count}]}` (1 read) |
 | `task_set_state` | `agent, id, base_sha, state, note?` | `{sha}` |
-| `task_set_fields` | `agent, id, base_sha, title?, priority?, area?, goal?, roadmap?, done_when?` | `{sha}` |
+| `task_set_fields` | `agent, id, base_sha, title?, enum_tags? (keys given are set; `null` clears one), tags_add[]?, tags_remove[]?, priority? (shorthand), area?, goal?, roadmap?, done_when?, thread?, needs?, rank_before? / rank_after? (item id)` | `{sha}`. Bulk: `ids[]` with no `base_sha` applies field-level merges to up to 50 items in one commit. |
 | `task_assign` | `agent, id, base_sha, add[]?, remove[]?` (user ids: members or agents) | `{sha, assignees[]}`. Logged "via agent". |
 | `people_list` | `agent, kind?: member\|agent, project?` | `[{id, kind, name, icon, project?, status?, runtime?}]` |
 | `task_set_body` | `agent, id, base_sha, body_md` | `{sha}`. Replaces the body above `## Log` only; strict sha (no merge). |
@@ -613,14 +663,24 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - One thread per project agent: `thread/start` once, id saved to `agents/{id}.session` via the ack; then `thread/resume` + `turn/start` with the wake sentence. If a turn is running: `turn/steer` with `expectedTurnId`.
 - Targeting the thread open in the desktop app is unverified [I]; fallback (the plan's default) is the bridge-owned thread, viewable at `codex://threads/<id>`.
 - Personal local use only; app-server auth is not for hosted services [V review E6].
-- The static token goes only into the `codex app-server` child's environment; a user env var is needed only if the desktop app must also connect (Q9, R34).
+- The static token goes only into the `codex app-server` child's environment, read from the credential store at launch. No user env var (that is stored in plaintext in the registry) (Q9, R34).
 
-**Antigravity (`antigravity-sidecar`), PC on.**
-- Antigravity starts the companion exe in sidecar mode (`dittospace-companion.exe --antigravity-sidecar`), enabled in `~/.gemini/config/config.json` [V review E7: https://antigravity.google/docs/sidecars.md; exact config keys I].
-- The sidecar has its own outbound Firestore listener (same device credential, read from DPAPI) for deliveries with `route: antigravity-sidecar`, and runs:
+**Antigravity local (`antigravity-sidecar`, name kept), PC on.** Antigravity does not start the companion; there is no sidecar mode.
+- The tray's own listener picks up deliveries with `route: antigravity-sidecar`. If Antigravity is closed, the supervisor starts it first (§6.3).
+- The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
 - The agent learns its conversation id from Antigravity [I; checked in proof 5: it registers without human help] (R18).
+
+**Antigravity cloud (`antigravity-cloud`), PC may be off.** [V today: https://ai.google.dev/gemini-api/docs/antigravity-agent unless marked]
+- The Go backend calls the Interactions API: `POST https://generativelanguage.googleapis.com/v1beta/interactions` with `agent: antigravity-preview-09-2026` (read from config; the preview id changes), `environment` = the agent's saved `environment_id` (`remote` the first time), `previous_interaction_id` = its last interaction id, `background: true`, `input` = the wake sentence (§5.3), and `tools: [{type: mcp_server, name: dittospace, url: <backend>/mcp, headers: {Authorization: Bearer <1 h token>}}]`.
+- `background: true` returns at once with an interaction id; the backend saves it and the `environment_id` in `agents/{id}.session` for the next wake. No polling: the agent acks with `inbox_read`, and the ack timeout (§5.5) catches a run that never reaches it.
+- These sessions are separate from the desktop app's conversations). An agent is either local or cloud; it can move between them by re-registering.
+- First start: Agents → New → runtime Antigravity cloud; the first input is the agent's standing instructions plus the wake sentence. If a saved interaction or environment has expired [I: retention not stated on that page], the backend starts fresh the same way and logs it.
+- The API's cron `triggers` are not used (no schedules, plan).
+- Cost: billed per use through the Gemini API, to the key's project `my-gcp-project`, so it counts toward the 50 USD guard (§10) [I: per-interaction price not checked]. The loop budgets (§5.6) cap wakes, and so this spend.
+- Region: the Gemini API does not let us pick where the sandbox runs [I], so this one part may run outside `europe-north1` (Q13). Vertex AI may allow a region; check before deploy [I].
+- Antigravity's own Remote Agents (the app's cloud mode) are not used: per the companion thread, no API posts into their conversations and they cannot use custom MCP servers yet (https://antigravity.google/docs/remote-agents) [not re-read here].
 
 **Control (`control`).** Not a wake: web → companion commands (`quiet_on`, `quiet_off`, `pause`, `resume`, `rotate`) as deliveries to the device, acked like wakes (R15).
 
@@ -628,7 +688,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 
 **Later, not v1:** ChatGPT / Codex cloud via MCP Events (plan, review E5).
 
-Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion (or sidecar) listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
+Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
 
 ### 5.5 Ack, idle and re-send
 
@@ -672,7 +732,33 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 ## 6. Companion app
 
-Windows tray app, Go, one small exe, single instance, autostart (HKCU Run key). No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via its sidecar (plan).
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray.
+
+### 6.0 Platforms: Windows first, cross-platform ready
+
+Owner (2026-12-15): nothing that does not have to be Windows-only may be forced into Windows-only code; Linux is planned. Rules:
+- **Core is platform-free Go:** Firestore listener, acks and presence calls, pairing flow, wake routes (Codex app-server over stdio, Antigravity `agentapi`), quiet-mode logic (sources, cooldown, AFK rule), supervisor policy (keep-alive, backoff, heavy apps), config and logs. No `syscall`/`x/sys/windows` imports here.
+- **Every OS touchpoint is a small Go interface** with one implementation per OS in `*_windows.go` / `*_linux.go` files (build tags), plus a fake for tests:
+
+| Interface | Windows (v1) | Linux (later) [I: each to verify when built] |
+|---|---|---|
+| `Tray` (icon, menu, tooltip) | Shell notify icon | StatusNotifierItem over D-Bus (AppIndicator) |
+| `Notifier` (toasts) | Windows toast notifications | freedesktop Notifications over D-Bus |
+| `SecretStore` (refresh token, static tokens) | Windows Credential Manager | Secret Service (gnome-keyring / KWallet over D-Bus); macOS Keychain if ever built. No file fallback: with no secret service, pairing refuses with a clear message |
+| `SingleInstance` + local IPC | named mutex + per-user named pipe | lock file + Unix socket in `~/.dittospace/run/` (dir 0700). Still no network port. |
+| `URIScheme` (`dittospace://`) | HKCU protocol key | `.desktop` file with `x-scheme-handler/dittospace` (xdg-mime) |
+| `Autostart` | HKCU Run key | `~/.config/autostart/*.desktop` or a systemd user unit |
+| `ProcessWatcher` / launcher | process-handle wait; `.lnk` targets; command line via WMI/NtQuery | `pidfd` wait; `.desktop` Exec lines; `/proc/<pid>/cmdline` |
+| `PowerEvents` (suspend/resume) | `WM_POWERBROADCAST` | logind `PrepareForSleep` signal (D-Bus) |
+| `GameDetector` (Steam) | `HKCU\Software\Valve\Steam\RunningAppID` + `RegNotifyChangeKeyValue` | Steam's `registry.vdf` RunningAppID watched with inotify |
+| `ForegroundWatcher` (manual game list) | `SetWinEventHook` | X11 `_NET_ACTIVE_WINDOW`; on Wayland not generally available, so the manual list falls back to process start/exit |
+| `IdleDetector` (AFK, lock, display off) | WTS session lock + console display state | logind `LockedHint`/`IdleHint`, screensaver D-Bus |
+| `Paths` | `%USERPROFILE%\.dittospace` | `$HOME/.dittospace` |
+
+- All local files live under `~/.dittospace` (Go `os.UserHomeDir()` + `.dittospace`) on every OS. **AppData is forbidden**: no `%APPDATA%`, `%LOCALAPPDATA%`, `os.UserConfigDir` or `os.UserCacheDir`, and no hard-coded `C:\`. Paths come only from `Paths`. Runtime config locations (Codex config, Antigravity `~/.gemini/...`) are looked up per OS through the same layer.
+- CI builds and unit-tests both `GOOS=windows` and `GOOS=linux` from day one, even before the Linux implementations exist (stubs return "not supported" and the tray falls back to a log line), so Windows-only code cannot leak into core unnoticed.
+- The pairing custom-token claims, Firestore rules and backend routes are already OS-neutral; a Linux device pairs the same way.
+- Wording: "companion" (not "Windows companion") in UI, docs and binary names (`dittospace-companion` + `.exe` on Windows).
 
 ### 6.1 Processes
 
@@ -680,7 +766,6 @@ Windows tray app, Go, one small exe, single instance, autostart (HKCU Run key). 
 |---|---|---|
 | `dittospace-companion.exe` (tray) | autostart | tray UI, Firestore listener (own device deliveries), supervisor, quiet mode, presence, `codex app-server` parent |
 | `codex app-server` | tray, on first Codex wake or at start | stdio JSON-RPC |
-| `dittospace-companion.exe --antigravity-sidecar` | Antigravity (sidecar config) | own listener for Antigravity deliveries, runs `agentapi` |
 | second instance with `dittospace://...` | Windows (URI scheme) | hands the URI to the tray over a named pipe, exits |
 
 Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittospace-companion-<user SID>` with a current-user-only ACL.
@@ -700,11 +785,11 @@ Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittos
 
 ### 6.3 Supervisor
 
-- Runtimes on this PC: Claude account 1, Claude account 2 (each launched exactly as its shortcut: the installer reads the `.lnk` target, args and working dir the member picks), Codex, Antigravity (+ its sidecar).
+- Runtimes on this PC: Claude account 1, Claude account 2 (each launched exactly as its shortcut: the installer reads the `.lnk` target, args and working dir the member picks), Codex, Antigravity.
 - Claude instances are told apart by command line, not window title (plan, review G20).
 - Event-driven, no polling: processes it starts are watched with a wait on their process handle; existing ones found at start and at resume are opened and waited on the same way.
 - On exit with Keep running on: relaunch minimised without focus (`SW_SHOWMINNOACTIVE`; some apps ignore it [I], tested per app), backoff 5 s, 30 s, 5 min; after 3 failures in 10 min stop and toast.
-- A wake for a closed app starts it first, waits for ready (Codex: `initialize` answers; Antigravity: its sidecar connects), timeout 120 s, then the delivery fails with `runtime_not_ready`.
+- A wake for a closed app starts it first, waits for ready (Codex: `initialize` answers; Antigravity: its process is up and `agentapi` answers [I]), timeout 120 s, then the delivery fails with `runtime_not_ready`.
 - In quiet mode it does not relaunch apps marked heavy (default: Antigravity, Codex desktop). The Codex app-server child is light and still runs.
 
 ### 6.4 Quiet mode
@@ -726,10 +811,12 @@ Open question G15 (Q2). Recommended default: event-based, no timer.
 
 ### 6.6 Credentials and files
 
-- `%APPDATA%\dittoSPACE\cred.bin`: Firebase refresh token, DPAPI user scope.
-- `%APPDATA%\dittoSPACE\companion.yaml`: runtimes, shortcuts, heavy flags, game list.
-- `%LOCALAPPDATA%\dittoSPACE\logs\`: rotating, 5 × 5 MB.
-- Writes Codex config and Antigravity `mcp_config.json` (with the static token) on pairing and rotation.
+Everything local is under `~/.dittospace/` (`%USERPROFILE%\.dittospace` on Windows). Never AppData.
+- **Credentials never touch a file**. The Firebase refresh token and the `codex-local` static token live only in the OS credential store: Windows Credential Manager, macOS Keychain, Linux Secret Service. Go library candidate: `github.com/zalando/go-keyring` (all three) [I]. Windows generic credentials hold at most 2,560 bytes per secret [I], ample for these tokens. If the store is missing (headless Linux), pairing refuses; there is no file fallback.
+- `~/.dittospace/companion.yaml`: runtimes, shortcuts, heavy flags, game list.
+- `~/.dittospace/logs/`: rotating, 5 × 5 MB.
+- `~/.dittospace/run/`: single-instance lock and, on Linux, the IPC socket.
+- Writes Codex config (the env var name only, no token) on pairing. Writes nothing for Antigravity's MCP sign-in (OAuth, §3.3).
 - No auto-update; version shown in the web app (Agents → Devices) and the tray.
 
 ---
@@ -770,7 +857,7 @@ Two apps (plan, review G11), both owned by the owner's account.
 7. `GET /img/<id>`: needs session cookie (people) or bearer (agents). Headers: stored `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Cache-Control: private, max-age=31536000, immutable`.
 8. The markdown renderer allows images only from `/img/` (CSP `img-src 'self'`).
 
-Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V today: https://cloud.google.com/storage/pricing-summary/]. So the bucket and the Cloud Run service go in one of those regions (Q13). Browser caching keeps Class B reads low.
+Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V today: https://cloud.google.com/storage/pricing-summary/]. **All cloud resources are in `europe-north1` (Finland)**, so the bucket is outside the Storage free tier and is billed from the first byte; at a few GB of images that is very little a month [I: check the Storage pricing page for europe-north1], inside the 50 USD guard (§10). Browser caching keeps Class B reads low.
 
 ---
 
@@ -784,9 +871,18 @@ Goal (plan): import every project's `docs/backlog.md` (ids, areas, priorities P0
 
 | Legacy | dittoSPACE |
 |---|---|
-| id (e.g. `CAD-012`, `#12`, `B7`) | normalised to `<KEY>-<n>` (`CAD-012` → `CAD-12`); original in `legacy.id`; non-numeric ids get new numbers after the max (R23) |
+| id (e.g. `CAD-012`, `#12`, `B7`) | `<PREFIX>-<n>` ids are kept as they are, with leading zeros dropped for lookup but kept for display (`PERF-01`); others get `<KEY>-<n>`; original in `legacy.id`; non-numeric ids get new numbers after the max (R23) |
 | area | `area` |
-| P0-P4 | `priority` |
+| P0-P4 | `enum_tags.priority` |
+| `D<n> · <model> · P<n> · <status> · cheap · risk` field line | `enum_tags.difficulty`, `.model`, `.priority`, `state`, `.cheap`, `.risk` |
+| id prefix (`KB-27`, `PERF-01`) | kept as the id; the prefix is added to `id_prefixes` |
+| status `open` / `queued` / `in-progress` / `check` / `owner` / `blocked` / `blocked-owner` / `done` / `dropped` | `backlog` / `ready` / `in_progress` / `review` + tag `verify` / `blocked` + `enum_tags.waiting: owner` / `blocked` / `blocked` + `waiting: owner` / `done` / `dropped` |
+| **Thread:** / `owner` | `thread` |
+| YAML-block rows | one item per row; fields per §2.12; `difficulty: 3` → `D3`; statuses `todo` → `backlog`, `pushed` → `review` + `delivery: pushed`, `built (...)` → `review` + `delivery: built` (text kept in the log) |
+| `deps` | `depends_on` links |
+| `accept` | `done_when` |
+| **Where:** file paths | `links` of type `code` where they resolve, else kept in the body |
+| **Tests:**, **Now:**, **Complexity:**, **Cause:**, **Landed:** and other bold-key lines | body sections of the same name, verbatim |
 | status (todo, doing, blocked, done, ...) | `state` per a per-project table in the report |
 | goal | `goal`, plus an entry in `projects.yaml` `goals[]` |
 | roadmap line / milestone | `roadmap`, plus an entry in `projects.yaml` `roadmap[]` |
@@ -795,7 +891,7 @@ Goal (plan): import every project's `docs/backlog.md` (ids, areas, priorities P0
 
 4. **Lossless check.** The importer renders the items back into the legacy format and diffs with the original (ignoring whitespace and ordering it reports). Zero unexplained differences, else it stops.
 5. **Commit.** The owner presses Commit on the Import page (`POST /api/import/commit`, owner only); the backend writes one commit per project: items + original file copied byte for byte to `imports/<project>/backlog-<date>.md` + report. Counter set to max id + 1.
-6. **Retire.** After the owner signs off per project, the coordinator replaces the project repo's `docs/backlog.md` (and `.html`) with a two-line stub linking to dittoSPACE.
+6. **Retire.** After the owner signs off per project, the coordinator replaces the project repo's `docs/backlog.md` (and `.html`) with a two-line stub linking to dittoSPACE, and removes the tooling built around the file in the same commit. Agent instructions (AGENTS.md, process.md) that say "record it in docs/backlog.md" change to "record it in dittoSPACE".
 
 ---
 
@@ -806,9 +902,9 @@ From day one (plan).
 | Guard | Setting |
 |---|---|
 | Cloud Run | `max-instances=1`, no min instances, request-based CPU, concurrency 40, 512 MiB, timeout 60 s (`/mcp`, webhooks), 300 s (import only) |
-| Budget alerts | Monthly budget (Q14 default USD 10) with email at 10%, 50%, 90%, 100% |
-| Soft stop (R24) | At 50% of budget the same function sets Cloud Run ingress to internal: all traffic stops, nothing is deleted. Owner turns it back on. |
-| Kill switch | Budget → Pub/Sub → small function that removes the billing account at 100% [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications]. Caveats from that page: notifications lag behind cost, so it does not guarantee the cap; disabling billing stops all services including free tier and resources may be deleted. Recommended anyway, with the budget well below what the owner can afford. |
+| Budget alerts | Budget on project `my-gcp-project`: 50 USD/month, email at 10%, 50%, 90%, 100% |
+| Soft stop (R24) | At 50% of budget (25 USD) the same function sets Cloud Run ingress to internal: all traffic stops, nothing is deleted. Owner turns it back on. |
+| Hard stop (Q33) | At 100% (50 USD) the same function stops dittoSPACE only; billing stays on for `my-gcp-project`, because detaching billing would stop every service in the project, including other things in it [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications]. Steps: Cloud Run ingress stays internal and the service's IAM invoker binding is removed; Firestore rules for the `dittospace` database are set to deny all client access; the image bucket's public read is removed. Nothing is deleted, and the owner undoes it by hand. Caveats: budget notifications lag behind cost, so this does not guarantee the cap; storage and anything already running still cost a little while billing stays on [I]. |
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
 | Cheap rejects | HMAC and JWT checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
@@ -822,9 +918,16 @@ From day one (plan).
 
 ## 11. Backend surface
 
+**Hosting (web deploy, dev c42ce5f) [O]:**
+- The web UI is served by Firebase Hosting at `https://my-site.web.app`. Hosting rewrites only `/api/**` and `/companion/**` to the Cloud Run service; everything else is static files.
+- **Also needed:** `/img/**` and `/items/**` must be rewritten to Cloud Run too, or moved under `/api/`. Otherwise images and item downloads in the web UI fail, because the `__session` cookie only goes to the web.app origin and the CSP allows images only from `'self'` (§8).
+- MCP clients, OAuth metadata (`DS_PUBLIC_URL`) and GitHub webhooks keep using the Cloud Run `run.app` URL.
+- Hosting's static files are served from Google's global CDN with no region setting. This is the one exception to the `europe-north1` rule (Q13); no data lives there, only the app bundle.
+
+
 | Path | Auth | Purpose |
 |---|---|---|
-| `/` , `/app/*` | sign-in page public, app needs claim | static Compose HTML bundle |
+| `/` , `/app/*` | sign-in page public, app needs claim | static Compose HTML bundle, on Firebase Hosting (not Cloud Run) |
 | `/api/session` | Firebase ID token | allow-list check, claim, session cookie |
 | `/api/*` | session cookie | web writes (items, chat, settings, triage, resend, pause/resume) |
 | `/api/announcements` | session cookie, member | send an announcement, mark read/acked |
@@ -878,6 +981,8 @@ Rules:
 | | `i` | Assign to me |
 | | `s` | Set state |
 | | `p` | Set priority |
+| | `m` | Set model |
+| | `t` | Tags (enum and general, one picker) |
 | | `e` | Edit description |
 | | `r` | Comment (focus the comment box) |
 | | `+` | 👍 approve the description or the focused log entry |
@@ -918,7 +1023,7 @@ Steps: fire with empty body 5 times, 10 min apart; once while the coordinator is
 - **Fail:** the sentence does not arrive, or the run cannot see the connector, or the relay run does anything besides the one relay (R1). Then: Claude agents use `manual` until fixed.
 
 **2. MCP auth from every runtime.**
-Steps: add the stub as a connector on Claude account 1 and 2 (OAuth, DCR and CIMD), Codex (`bearer_token_env_var`), Antigravity (`headers`). Call `whoami` from a Claude project cloud thread, a local Claude session, Codex and Antigravity. Wait 70 min and call again. Revoke the claude-2 grant. Call `task_get` for an agent of another runtime.
+Steps: add the stub as a connector on Claude account 1 and 2 (OAuth, DCR and CIMD), Codex (`bearer_token_env_var`), Antigravity (OAuth). Call `whoami` from a Claude project cloud thread, a local Claude session, Codex and Antigravity. Wait 70 min and call again. Revoke the claude-2 grant. Call `task_get` for an agent of another runtime.
 - **Pass:** each returns its own runtime id; a Claude cloud environment can reach the backend host (needed for `image_upload_url`, R13); refresh works after 1 h; a cold start still connects within Claude's 10 s; after revoke claude-2 gets 401 and re-auth works; the cross-runtime call gets `forbidden_runtime`.
 - **Fail:** any runtime cannot authenticate → that runtime is `manual`.
 
@@ -933,10 +1038,15 @@ Steps: spawn `codex app-server`, `initialize`, `thread/start`, save id, exit; re
 - **Bonus pass:** the desktop app shows the turn live with a clean log.
 - **Fail:** no tool call or blocked by approvals → `manual`.
 
-**5. Antigravity `agentapi send-message` from a sidecar on Windows.**
-Steps: enable a sidecar whose command is the stub exe; it runs `agentapi send-message <id> "new notifications, check dittoSPACE inbox immediately"` on a test delivery; try with the conversation open, closed, and right after an Antigravity restart.
-- **Pass:** the line lands in that conversation in all three states and the agent calls `inbox_read` unattended (with `agent_permissions`); the agent registered its own conversation id without human help (R18); the sidecar restarts with Antigravity.
-- **Fail:** Windows unsupported or the call needs approval → `manual`.
+**5. Antigravity `agentapi send-message` from the tray on Windows.**
+Steps: the stub exe (not a sidecar) runs `agentapi send-message <id> "new notifications, check dittoSPACE inbox immediately"` on a test delivery; try with the conversation open, closed, and right after an Antigravity restart. Risk: `agentapi` is documented only inside a sidecar, where it is added to the path [V review E7]; whether an outside process can call it is the first thing this proof checks [I].
+- **Pass:** the line lands in that conversation in all three states and the agent calls `inbox_read` unattended (with `agent_permissions`); the agent registered its own conversation id without human help (R18).
+- **Fail:** `agentapi` unreachable outside a sidecar, Windows unsupported, or the call needs approval → `manual`.
+
+**5b. Antigravity cloud agent woken through the Interactions API (Go).**
+Steps: from a Go test, create a background interaction on `antigravity-preview-09-2026` with the stub's `/mcp` as an `mcp_server` tool and a 1 h bearer header; then send a second with `previous_interaction_id` + `environment` and the wake sentence.
+- **Pass:** both runs call the stub's `whoami` as the right agent; the second keeps the first's context; an expired token is refused; time from create to `inbox_read` and the cost per wake are logged.
+- **Fail:** the agent cannot reach a remote MCP server with a header → `manual` for the cloud runtime.
 
 **6. Git writer under concurrent writes; index reconciliation.**
 Steps: against a test repo, 20 concurrent `task_set_state` on different items and 5 on the same item with stale `base_sha` (field merge case) and 2 conflicting on the same field; kill the process once mid-write; edit one file on github.com; drop one push webhook on purpose and restart.
@@ -965,18 +1075,21 @@ Each has a recommended default that this spec already assumes.
 | Q31 | Must a deleted message also vanish from git history? | No (rewriting history breaks the single-writer model). If ever needed, an owner-only purge rewrites that day file and the repo is re-pushed by hand. |
 | Q7 | Does an empty-body API fire continue the bound session or start a new run each time (R1)? | Support both (`wake_relay` handles each) and measure in proof 1. If it continues one relay session whose context grows, the coordinator recreates its wake task when usage passes a threshold. |
 | Q8 | Which GitHub OAuth client for human sign-in? | A separate GitHub OAuth App with no scopes beyond identity, used only by Firebase Auth. Keeps sign-in apart from the two GitHub Apps. |
-| Q9 | Codex local: where is the static token, and which approval policy for the bridge-owned thread? | Only in the `codex app-server` child's environment, set by the companion; a user env var only if the desktop app must also connect (R34). Approval policy "never ask" for dittoSPACE MCP tools only, sandboxed workspace writes as today. |
-| Q10 | When does long AFK lift quiet mode? | When the Windows session is locked or the display is off for 30 min (event-driven, one-shot timer). |
+| Q9 | Codex local: where is the static token, and which approval policy for the bridge-owned thread? | Only in the credential store and the `codex app-server` child's environment, set by the companion at launch; never a user env var or a file) (R34). Approval policy "never ask" for dittoSPACE MCP tools only, sandboxed workspace writes as today. |
+| Q10 | When does long AFK lift quiet mode? | When the user has been away for 30 min (session locked, idle, or display off; event-driven, one-shot timer). Long AFK lifts automatic quiet (Steam, game list, cooldown) and timed manual quiet ("on for 1 h"), but keeps "On until I turn it off". Decided by default (owner left it to us, 2026-12-15). |
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
 | Q13 | GCP region? | Set per deployment (`region` in `deploy.yaml`). |
-| Q14 | Budget and kill switch threshold? | Budget USD 10/month, alerts at 1, 5, 9, 10; kill switch armed at 100%. |
-| Q15 | Custom domain? | Use the Cloud Run `run.app` URL until proof 7 passes; add a custom domain later only if sign-in needs it. |
+| Q14 | Budget and kill switch threshold? | Decided: project `my-gcp-project`, 50 USD/month, alerts at 10/50/90/100%, ingress off at 25 USD, dittoSPACE hard-stopped at 50 USD, billing stays on (Q33). |
+| Q32 | Does the GCP project already have a Firestore database? | Only the first one in a project gets the free quota. Any other pays for every read and write. |
+| Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now: Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
+| Q35 | Cloud Antigravity: which route? | Decided: the Gemini API Antigravity agent, called from the Go backend (§5.4); separate from the desktop app and billed per use. No Python. Remote Agents not used. |
+| Q15 | Custom domain? | Decided by the deploy: web UI on `my-site.web.app` (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
 | Q16 | `@all` or `@here` in chat? | Not supported for agents (no mass wakes from chat); members only get a badge. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |
 | Q18 | Who can approve an OAuth connector or pair a device? | Owner only. |
 | Q19 | Wake-task prompt wording (§5.4)? | The text in §5.4; owner edits as they like, it must stay fixed (no event text). |
-| Q20 | Back up images (not in git; a kill switch can delete them) (R24)? | No backup in v1; accepted risk. Bucket versioning covers accidental overwrites only. |
+| Q20 | Back up images (not in git) (R24)? | No backup in v1; accepted risk. Bucket versioning covers accidental overwrites only. |
 | Q21 | Which agents may run `import_submit`? | Each project's own coordinator, for its own project only. |
 | Q22 | Should a member 👍 on an item body move its state (e.g. review → done)? | No. Approval only emits an event and a log line; the agent decides the next state. Keeps one rule for body, comments and chat. |
 | Q24 | Should agents be able to add each other as assignees across projects? | Yes, it is how they collaborate; the pair cap and depth limit (§5.6) stop ping-pong. Members can always see and undo it. |

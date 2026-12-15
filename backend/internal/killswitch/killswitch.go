@@ -4,11 +4,12 @@
 //   - cost ≥ 50 % of budget: soft stop. The backend's Cloud Run ingress is
 //     set to internal only, so all outside traffic stops and nothing is
 //     deleted (spec R24). The owner turns it back on.
-//   - cost ≥ 100 %: billing is removed from the project, as in Google's
-//     guide [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
-//     That page warns: notifications lag behind cost, so this does not
-//     guarantee the cap; removing billing stops all services, free tier
-//     included, and resources might be irretrievably deleted.
+//   - cost ≥ 100 %: dittoSPACE is fully stopped: ingress internal and the
+//     public invoker grant (allUsers → roles/run.invoker) removed from the
+//     backend service. Billing stays attached: the project (my-gcp-project) hosts
+//     other services the owner keeps running.
+//     Nothing is deleted. Budget notifications lag behind cost, so the cap is
+//     not guaranteed [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
 //
 // Simulate mode (default on) logs what it would do and changes nothing.
 package killswitch
@@ -43,6 +44,9 @@ type Config struct {
 	Simulate bool
 	SoftStop float64 // ratio, default 0.5
 	HardStop float64 // ratio, default 1.0
+	// FirestoreDB is the named Firestore database whose rules the hard stop
+	// replaces with deny-all (spec §10). Empty skips that step.
+	FirestoreDB string
 }
 
 type Handler struct {
@@ -51,7 +55,7 @@ type Handler struct {
 	Token func(ctx context.Context) (string, error)
 	Log   *slog.Logger
 	// API base URLs (tests override).
-	RunAPI, BillingAPI string
+	RunAPI, BillingAPI, RulesAPI string
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -128,18 +132,29 @@ func (h *Handler) Act(ctx context.Context, n Notification) error {
 		}
 	}
 	if ratio >= hard {
-		return h.disableBilling(ctx)
+		if err := h.hardStop(ctx); err != nil {
+			return err
+		}
+		return h.lockFirestore(ctx)
 	}
 	return nil
 }
 
 func (h *Handler) do(ctx context.Context, method, url string, body any) error {
+	return h.doJSON(ctx, method, url, body, nil)
+}
+
+func (h *Handler) doJSON(ctx context.Context, method, url string, body, out any) error {
 	tok, err := h.Token(ctx)
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(body)
-	req, _ := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequestWithContext(ctx, method, url, rd)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.client().Do(req)
@@ -150,6 +165,9 @@ func (h *Handler) do(ctx context.Context, method, url string, body any) error {
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("%s %s: HTTP %d %s", method, url, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	if out != nil {
+		return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 	}
 	return nil
 }
@@ -170,20 +188,59 @@ func (h *Handler) softStop(ctx context.Context) error {
 	return h.do(ctx, "PATCH", u, map[string]string{"ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY"})
 }
 
-// disableBilling unlinks the billing account (Cloud Billing API
-// projects.updateBillingInfo with an empty billingAccountName).
-func (h *Handler) disableBilling(ctx context.Context) error {
-	base := h.BillingAPI
+// hardStop removes allUsers from roles/run.invoker on the backend service
+// (Cloud Run Admin API v2 getIamPolicy / setIamPolicy). Ingress is already
+// internal from softStop, which always runs first.
+func (h *Handler) hardStop(ctx context.Context) error {
+	base := h.RunAPI
 	if base == "" {
-		base = "https://cloudbilling.googleapis.com"
+		base = "https://run.googleapis.com"
 	}
-	u := fmt.Sprintf("%s/v1/projects/%s/billingInfo", base, h.Cfg.Project)
+	svc := fmt.Sprintf("%s/v2/projects/%s/locations/%s/services/%s", base, h.Cfg.Project, h.Cfg.Region, h.Cfg.Service)
 	if h.Cfg.Simulate {
-		h.log().Warn("killswitch SIMULATE: would disable billing", "project", h.Cfg.Project)
+		h.log().Warn("killswitch SIMULATE: would remove public access", "service", h.Cfg.Service)
 		return nil
 	}
-	h.log().Warn("killswitch: disabling billing", "project", h.Cfg.Project)
-	return h.do(ctx, "PUT", u, map[string]string{"billingAccountName": ""})
+	var pol struct {
+		Bindings []struct {
+			Role    string   `json:"role"`
+			Members []string `json:"members"`
+		} `json:"bindings"`
+		Etag    string `json:"etag,omitempty"`
+		Version int    `json:"version,omitempty"`
+	}
+	if err := h.doJSON(ctx, "GET", svc+":getIamPolicy", nil, &pol); err != nil { // v2 getIamPolicy is GET
+		return err
+	}
+	changed := false
+	for i, b := range pol.Bindings {
+		if b.Role != "roles/run.invoker" {
+			continue
+		}
+		var keep []string
+		for _, m := range b.Members {
+			if m == "allUsers" || m == "allAuthenticatedUsers" {
+				changed = true
+				continue
+			}
+			keep = append(keep, m)
+		}
+		pol.Bindings[i].Members = keep
+	}
+	if !changed {
+		h.log().Info("killswitch: public access already removed", "service", h.Cfg.Service)
+		return nil
+	}
+	var nb []any
+	for _, b := range pol.Bindings {
+		if len(b.Members) > 0 {
+			nb = append(nb, b)
+		}
+	}
+	h.log().Warn("killswitch: hard stop, public access removed", "service", h.Cfg.Service)
+	return h.doJSON(ctx, "POST", svc+":setIamPolicy", map[string]any{
+		"policy": map[string]any{"bindings": nb, "etag": pol.Etag, "version": pol.Version},
+	}, nil)
 }
 
 // MetadataToken gets the service account token on Cloud Run.
@@ -202,4 +259,72 @@ func MetadataToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("metadata token: %v", err)
 	}
 	return t.AccessToken, nil
+}
+
+// DenyAllRules replaces the Firestore rules at the hard stop: no client can
+// read or write, so web clients cause no Firestore cost. The Admin SDK (the
+// backend) ignores rules, but its public access is already removed.
+const DenyAllRules = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /{path=**} { allow read, write: if false; }
+  }
+}
+`
+
+// lockFirestore creates a deny-all ruleset and points the database's release
+// at it (Firebase Rules API v1: projects.rulesets.create, then
+// projects.releases.patch [V: https://firebase.google.com/docs/reference/rules/rest]).
+// The release of a named database is "cloud.firestore/<db>" [V: Terraform's
+// google_firebaserules_release example; same name as deploy/CLOUDRUN.md step 4b].
+// The patch body {release:{name,rulesetName}} is [I] from firebase-tools.
+// Restore: re-release deploy/firestore.rules (CLOUDRUN.md "Restore").
+func (h *Handler) lockFirestore(ctx context.Context) error {
+	db := h.Cfg.FirestoreDB
+	if db == "" {
+		return nil
+	}
+	if h.Cfg.Simulate {
+		h.log().Warn("killswitch SIMULATE: would lock Firestore rules", "database", db)
+		return nil
+	}
+	base := h.RulesAPI
+	if base == "" {
+		base = "https://firebaserules.googleapis.com"
+	}
+	proj := "projects/" + h.Cfg.Project
+	rel := proj + "/releases/cloud.firestore/" + db
+	// Budget alerts repeat several times a day; skip if already locked so
+	// rulesets do not pile up.
+	var cur struct {
+		RulesetName string `json:"rulesetName"`
+	}
+	if err := h.doJSON(ctx, "GET", base+"/v1/"+rel, nil, &cur); err == nil && cur.RulesetName != "" {
+		var have struct {
+			Source struct {
+				Files []struct {
+					Content string `json:"content"`
+				} `json:"files"`
+			} `json:"source"`
+		}
+		if h.doJSON(ctx, "GET", base+"/v1/"+cur.RulesetName, nil, &have) == nil && len(have.Source.Files) == 1 && have.Source.Files[0].Content == DenyAllRules {
+			h.log().Info("killswitch: Firestore rules already deny-all", "database", db)
+			return nil
+		}
+	}
+	var rs struct {
+		Name string `json:"name"`
+	}
+	if err := h.doJSON(ctx, "POST", base+"/v1/"+proj+"/rulesets", map[string]any{
+		"source": map[string]any{"files": []map[string]string{{"name": "firestore.rules", "content": DenyAllRules}}},
+	}, &rs); err != nil {
+		return err
+	}
+	if rs.Name == "" {
+		return fmt.Errorf("rulesets.create returned no name")
+	}
+	h.log().Warn("killswitch: hard stop, Firestore rules deny-all", "database", db, "ruleset", rs.Name)
+	return h.do(ctx, "PATCH", base+"/v1/"+rel, map[string]any{
+		"release": map[string]string{"name": rel, "rulesetName": rs.Name},
+	})
 }

@@ -1,24 +1,39 @@
 # Deploy the proof stub to Cloud Run
 
-Owner approved Cloud Run in the owner's `my-gcp-project` GCP project (2026-12-15). Run from
+Owner approved Cloud Run in the owner's existing `my-gcp-project` GCP project, with a budget guard
+of about USD 50 a month (50 USD, the billing account's currency) (2026-12-15). `my-gcp-project` also hosts another package repo
+(`my-gcp-project-repo`, Artifact Registry), so the budget counts the whole project.
+The guard never touches billing: at 50 % (25 USD) the
+backend's ingress goes internal; at 100 % (50 USD) its public access is
+removed too, so dittoSPACE is fully stopped. Nothing is deleted and the rest of
+`my-gcp-project` keeps running. Run from
 `backend/` on a machine where `gcloud` is signed in as the owner. Git Bash
 syntax.
 
 What gets created (all in one project, all deletable): APIs enabled, two
 service accounts, one private bucket, one secret, one Pub/Sub topic and push
 subscription, two Cloud Run services (backend and kill switch), one Artifact
-Registry repo (made by `--source` deploys), one budget. One grant is outside
-the project: the kill switch's service account gets Billing Account
-Administrator on the billing account, as Google's guide does.
+Registry repo (made by `--source` deploys), one budget. No billing rights for
+anyone new.
 
-Region `us-central1`: Cloud Storage's always-free tier only covers some US
-regions [V: https://cloud.google.com/storage/pricing#cloud-storage-always-free].
+Region `europe-north1` for everything. Cloud
+Storage's always-free tier does not cover it (US regions only [V:
+https://cloud.google.com/storage/pricing]); the state object is a few KB.
+
+Git Bash on Windows, two fixes before anything else:
+- gcloud may pick up a system Python and fail at start. Point it at its bundled one:
+  `export CLOUDSDK_PYTHON='D:\Program Files\Google Cloud SDK\google-cloud-sdk\platform\bundledpython\python.exe'`
+  (path on the owner's PC).
+- Git Bash rewrites arguments that look like POSIX paths (`/secrets/ds.yaml` becomes
+  `E:/Program Files/git/secrets/ds.yaml`). The `MSYS2_ARG_CONV_EXCL` export below
+  stops that for the two arguments that need it; step 6 checks the result.
 
 ```bash
-P=<project id>            # the my-gcp-project project
-R=us-central1
+P=my-gcp-project
+export MSYS2_ARG_CONV_EXCL='/secrets;DS_SECRETS_FILE='   # Git Bash only; harmless elsewhere
+R=europe-north1
 SA=dittospace-run@$P.iam.gserviceaccount.com
-B=$P-dittospace-proof
+B=$P-dittospace
 gcloud config set project $P
 
 # 1. APIs
@@ -35,38 +50,65 @@ KSA=dittospace-kill@$P.iam.gserviceaccount.com
 gcloud storage buckets create gs://$B --location=$R --uniform-bucket-level-access --public-access-prevention
 gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$SA --role=roles/storage.objectUser
 
-# 4. One YAML secret: owner key + signing key. The owner key stays on this PC.
-mkdir -p ~/.dittospace && chmod 700 ~/.dittospace
-openssl rand -base64 32 | tr -d '\n' > ~/.dittospace/owner-key.txt
-KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)
-{ echo "owner_key: \"$(cat ~/.dittospace/owner-key.txt)\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } > ~/.dittospace/secrets.yaml
-gcloud secrets create dittospace-secrets --replication-policy=automatic --data-file=$HOME/.dittospace/secrets.yaml
-rm ~/.dittospace/secrets.yaml
+# 4. One YAML secret: owner key + signing key. Never written to a file (owner rule:
+#    no credentials in flat files). The owner key lives only in Secret Manager; read it
+#    when needed with the owner's gcloud sign-in:
+#    gcloud secrets versions access latest --secret dittospace-secrets | grep owner_key
+OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
+KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | tr -d '\r')
+{ echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
+  | gcloud secrets create dittospace-secrets --replication-policy=user-managed --locations=europe-north1 --data-file=-
+unset OK KEY
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
+
+# 4b. Firebase (done on my-gcp-project 2026-12-15): Firestore database "dittospace", web app, Google
+#     sign-in, authorised domain, rules. Only the named database is used, never "(default)".
+gcloud services enable firestore.googleapis.com firebaserules.googleapis.com identitytoolkit.googleapis.com
+gcloud firestore databases create --database=dittospace --location=$R --type=firestore-native --delete-protection
+#     Web app "dittoSPACE" and Google sign-in: POST firebase.googleapis.com/v1alpha/firebase:provisionFirebaseApp,
+#     the call behind `firebase deploy --only auth` (firebase-tools 15.40.0); it makes the OAuth client itself.
+#     Authorised domains (Identity Toolkit admin v2 config): my-gcp-project.firebaseapp.com and the service's host.
+#     Rules: deploy/firestore.rules, released as cloud.firestore/dittospace (Firebase Rules API).
+#     GitHub sign-in is off: it needs a GitHub OAuth App (spec Q8). Then add "github" to Providers in main.go.
+#     The backend may only read users, set claims and create session cookies:
+gcloud iam roles create dittospaceSession --project $P --title "dittoSPACE session check" --stage GA \
+  --permissions firebaseauth.users.get,firebaseauth.users.update,firebaseauth.users.createSession
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$SA --role=projects/$P/roles/dittospaceSession --condition=None
+
+# 4c. Web bundle into the build context. Needed before every deploy from backend/, the kill
+#     switch included (same image); the image build stops if it is missing.
+(cd ../web && ./gradlew --no-daemon jsBrowserDistribution)
+rm -rf web-dist && cp -r ../web/build/dist/js/productionExecutable web-dist
 
 # 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).
 #    Budget → Pub/Sub topic → push to the kill-switch service:
 #    ≥ 50 % sets the backend's ingress to internal (soft stop, R24),
-#    ≥ 100 % removes billing from the project
-#    [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
+#    ≥ 100 % also removes allUsers from the backend's invoker role and sets the
+#    Firestore database's rules to deny-all (hard stop).
+#    Billing is never touched.
 BA=$(gcloud billing projects describe $P --format='value(billingAccountName)' | sed 's#billingAccounts/##')
 gcloud pubsub topics create dittospace-budget
-#    Kill-switch rights: update Cloud Run services in this project (and act as the
-#    backend's service account to do so), and unlink billing. Google's guide grants
-#    Billing Account Administrator on the billing account for the unlink.
-gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/run.developer --condition=None
+#    Kill-switch rights: change the backend service's ingress and IAM policy
+#    (roles/run.admin), and act as the backend's service account to update it.
+#    Granted after step 6 on the backend service only (see there), so it cannot
+#    touch my-gcp-project-repo. Here only the actAs grant:
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
-gcloud billing accounts add-iam-policy-binding $BA --member=serviceAccount:$KSA --role=roles/billing.admin
+#    Rules lock at the hard stop: only these four Firebase Rules permissions.
+gcloud iam roles create dittospaceRulesLock --project $P --title "dittoSPACE rules lock" --stage GA \
+  --permissions firebaserules.rulesets.create,firebaserules.rulesets.get,firebaserules.releases.get,firebaserules.releases.update
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=projects/$P/roles/dittospaceRulesLock --condition=None
 #    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
 gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
   --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
-  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_SIMULATE=true
+  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_FIRESTORE_DB=dittospace,DS_KILL_SIMULATE=true
 KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(status.url)')
 gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
 gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
   --push-endpoint=$KURL --push-auth-service-account=$KSA --ack-deadline=60
-#    Budget USD 10 a month (spec Q14), e-mails at 10/50/90/100 %, and the topic.
-gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=10USD \
+#    Budget about USD 50 a month. The amount must be in the billing
+#    account's currency [I]; enter it in that currency. E-mails at 10/50/90/100 %.
+BUDGET=${BUDGET:-50 USD}
+gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=$BUDGET \
   --filter-projects=projects/$P \
   --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
   --notifications-rule-pubsub-topic=projects/$P/topics/dittospace-budget
@@ -75,7 +117,8 @@ gcloud pubsub topics publish dittospace-budget \
   --message='{"budgetDisplayName":"dittoSPACE","costAmount":12,"budgetAmount":10,"currencyCode":"USD"}'
 sleep 20
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="dittospace-kill" AND jsonPayload.msg:"killswitch"' --limit 10 --freshness 5m --format='value(jsonPayload.msg)'
-#    Expect "killswitch SIMULATE: would set ingress internal" and "... would disable billing".
+#    Expect "killswitch SIMULATE: would set ingress internal", "... would remove public access"
+#    and "... would lock Firestore rules".
 #    Then arm it:
 gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL_SIMULATE=false
 
@@ -83,35 +126,53 @@ gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL
 #    request-based CPU, 512 MiB, 60 s timeout.
 N=$(gcloud projects describe $P --format='value(projectNumber)')
 URL=https://dittospace-$N.$R.run.app
+#    Public web API key (not a secret) and the owner's Google account (kept out of git):
+KEY=$(gcloud run services describe dittospace --region $R --format=yaml | grep -A1 DS_FIREBASE_API_KEY | sed -n 's/.*value: //p')   # first time: Firebase console, Project settings
+OWNER_GOOGLE=$(gcloud config get-value account)
 gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
+# Give the kill switch admin rights on this one service only (not project-wide).
+gcloud run services add-iam-policy-binding dittospace --region $R --member=serviceAccount:$KSA --role=roles/run.admin
+# Check the path rewrite did not happen: both lines must show /secrets/ds.yaml exactly.
+gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.yaml"
 
 # 7. Smoke test
-curl -s $URL/healthz
+curl -s $URL/health
+curl -s $URL/ | grep -c '<title>dittoSPACE'                          # expect 1
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -d '{"idToken":"x"}' $URL/api/session   # expect 401
 curl -s $URL/.well-known/oauth-authorization-server | head -c 200; echo
-curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp     # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' $URL/mcp     # expect 401
 ```
 
-After a soft stop, turn traffic back on with
-`gcloud run services update dittospace --region $R --ingress all`.
-After a hard stop, billing must be re-linked by hand in the console; check that
-nothing was deleted.
+Turn dittoSPACE back on after a stop:
+`gcloud run services update dittospace --region $R --ingress all` and, after a
+hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --member=allUsers --role=roles/run.invoker`,
+then put the Firestore rules back by pointing the release at the ruleset it had before the
+lock (the newest one is the deny-all ruleset, the one below it the real rules):
+```bash
+T=$(gcloud auth print-access-token); RA=https://firebaserules.googleapis.com/v1/projects/$P
+curl -s -H "Authorization: Bearer $T" "$RA/rulesets?pageSize=5" | grep '"name"'   # newest first [I]
+RS=projects/$P/rulesets/<id of the ruleset before the lock>
+curl -s -X PATCH -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore/dittospace\",\"rulesetName\":\"$RS\"}}" \
+  "$RA/releases/cloud.firestore/dittospace"
+```
 
-Caveats from Google's guide: budget notifications lag behind cost, so the cap
-is not guaranteed; removing billing stops every service in the project,
-free tier included, and resources might be irretrievably deleted.
+Budget notifications lag behind cost, so the cap is not guaranteed
+[V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
+**Gap:** spec §10 also wants the hard stop to remove public read on the image bucket
+once that bucket exists.
 Unverified [I]: that the budget service can publish to the topic without an
 extra grant (gcloud is expected to set it up when the topic is attached).
 
 Tear down everything:
 ```bash
 gcloud billing budgets delete <budget id> --billing-account=$BA   # gcloud billing budgets list --billing-account=$BA
-gcloud billing accounts remove-iam-policy-binding $BA --member=serviceAccount:$KSA --role=roles/billing.admin
 gcloud pubsub subscriptions delete dittospace-budget-push
 gcloud pubsub topics delete dittospace-budget
 gcloud run services delete dittospace-kill --region $R
@@ -120,5 +181,5 @@ gcloud run services delete dittospace --region $R
 gcloud secrets delete dittospace-secrets
 gcloud storage rm -r gs://$B
 gcloud iam service-accounts delete $SA
-gcloud artifacts repositories delete cloud-run-source-deploy --location $R
+gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # only if it held nothing else
 ```

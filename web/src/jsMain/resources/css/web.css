@@ -1,0 +1,20 @@
+/* Additions for the Compose app on top of the mockup stylesheets (tokens.css, app.css are copied from
+   docs/mockups and stay unchanged so they can be re-synced). */
+.raw, .ico { display: contents; }
+.center { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.card.signin { width: min(100%, 440px); padding: 32px; border-radius: 32px; }
+.big-kind { width: 56px; height: 56px; border-radius: 18px; margin-bottom: 20px; display: inline-grid; place-items: center; }
+.card.empty { display: grid; place-items: center; min-height: 160px; }
+.mark.pulse { animation: ds-pulse 1.2s var(--md-sys-motion-std) infinite alternate; }
+@keyframes ds-pulse { from { opacity: .45; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
+/* Keyboard focus from j/k */
+.ilist > .it.kf, .tc.kf { background: color-mix(in srgb, var(--pri) 14%, transparent); box-shadow: inset 0 0 0 2px var(--pri); }
+.tc.kf { border-radius: 22px; }
+/* Click-away layer under the user menu */
+.scrim-clear { position: fixed; inset: 0; z-index: 39; }
+.pr.static { cursor: default; }
+.keys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 12px; }
+/* Read-only reactions in the spike */
+.rx button { cursor: default; }
+.sb .dev { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
+.searchbar > .ico { display: contents !important; }

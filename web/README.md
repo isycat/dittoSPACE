@@ -1,0 +1,82 @@
+# dittoSPACE web (Compose HTML spike, spec §12 proof 7)
+
+Kotlin/JS with JetBrains Compose HTML: real DOM, no canvas. Styling is our own Material 3 token kit:
+`css/tokens.css` and `css/app.css` are copied unchanged from `docs/mockups/` (re-copy them when the mockups
+change), `css/web.css` holds the few additions the app needs, and `ui/Kit.kt` renders the same class names.
+
+What is in the spike:
+- Sign-in with Google or GitHub (Firebase Auth popup), then `POST /api/session` for the allow-list check and
+  the `member` claim (spec §3.1). Non-members see only "Not on the member list".
+- One Firestore listener, on `boards/{project}` (spec §2.5). The item view does one `getDoc` of `items/{id}`;
+  the people directory is one `getDoc` of `sys/people`.
+- Backlog list (state groups as cards), board (lanes), item view (timeline, reactions, sidebar).
+- Responsive from xs: rail on desktop, `[ ]` logo toggles the labelled sidebar; bottom bar and drawer on phones.
+- Ctrl+Space or `/` palette (actions + item search from the loaded board), `?` cheat sheet, `g b`, `g k`,
+  `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
+- Not in the spike: any write (assign, state, reactions, comments), chat, the other screens.
+
+## Run locally (no Firebase project needed)
+
+Needs JDK 17+ and Node 20+.
+
+```sh
+npm i -g firebase-tools            # once
+cd web
+./gradlew jsBrowserDistribution     # bundle -> build/dist/js/productionExecutable
+cd emulator && npm install
+npm run emulators                   # Auth :9099 + Firestore :8080, project demo-dittospace (terminal 1)
+npm run seed                        # board, items, people (terminal 2)
+npm run serve                       # http://127.0.0.1:8787  bundle + /api/session stub
+```
+
+`members.yaml` is the dev allow-list. The emulator's sign-in popup lets you type any account: use
+`erin@example.com` with Google to get in, any other address to see the refusal.
+Headless check: `NODE_PATH=$(npm root -g) node proof7.cjs` (Playwright; signs in through the emulator's
+id-token path because the popup loads apis.google.com).
+
+## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
+
+| Check | Result |
+|---|---|
+| Item titles in `document.body.innerText` (board and item view) | pass, desktop 1280x800 and Pixel 7 |
+| Non-member refused | pass |
+| j/k/Enter, Ctrl+Space palette, `[` sidebar, user-menu theme | pass |
+| Compact layout: bottom bar, drawer, one-column item | pass (emulated Pixel 7) |
+| Google and GitHub popup on the Cloud Run domain, Chrome and Edge, third-party cookies blocked | **not run**: needs a real Firebase project and deploy (owner decision) |
+| Phone browser on a real device | **not run** |
+
+Bundle size, production build (`jsBrowserDistribution`):
+
+| File | Raw | gzip -9 |
+|---|---|---|
+| app.js (Kotlin + Compose runtime + Firebase Auth + Firestore) | 1,589,630 B (1.52 MiB) | 454,281 B |
+| css (tokens + app + web) | 51,540 B | 10,987 B |
+| font.css (Roboto Flex, inline woff2) | 79,318 B | 60,038 B |
+
+app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 upgrade added about 119 KB raw
+(46 KB gzip) over the 1.7.3 build (1,470,650 B), all from the newer androidx Compose runtime. A Compose-only build without Firebase was
+366 KB raw, so roughly 1.1 MB of app.js is the Firebase JS SDK (Firestore is most of it, by source map).
+
+## Versions and why
+
+- Compose HTML **1.13.0** with Kotlin **2.5.0** and kotlinx-coroutines 1.11.0 (current stable on
+  2026-12-15). The Compose runtime comes from Google Maven (`google()` in settings.gradle.kts), so the build
+  needs dl.google.com / maven.google.com. Bump Kotlin and Compose together: Kotlin 2.5 with the old runtime
+  1.7.3 crashed at startup (ClassCastException in the snapshot system). No app code changed in the upgrade.
+- Firebase JS SDK 13.5.1, modular imports (`firebase/app`, `firebase/auth`, `firebase/firestore`) only.
+- `config.js` carries the Firebase web config and the emulator block; the backend serves the production one.
+
+## Publish
+
+Live at https://my-site.web.app (Firebase Hosting site `dittospace` in `my-gcp-project`). Hosting sends `/api/**` and
+`/companion/**` to the Cloud Run service in europe-north1. `/mcp` and OAuth stay on the Cloud Run address, because the
+OAuth metadata names that address (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+
+```sh
+./gradlew jsBrowserDistribution
+gcloud auth print-access-token | node deploy/hosting.mjs <web API key>
+```
+
+Hosting forwards only a cookie named `__session` to Cloud Run
+[V: https://firebase.google.com/docs/hosting/manage-cache], so the `__Host-ds_session` cookie of spec §3.1 will not
+reach the backend through this address. Nothing reads that cookie yet; it needs a new name before `/img/*` does.

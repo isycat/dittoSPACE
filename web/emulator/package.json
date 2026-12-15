@@ -1,0 +1,15 @@
+{
+  "name": "dittospace-web-emulator",
+  "private": true,
+  "type": "module",
+  "description": "Local stand-ins for proof 7: Firebase emulators, seed data and a stub of the backend's /api/session.",
+  "scripts": {
+    "emulators": "firebase emulators:start --project demo-dittospace",
+    "seed": "node seed.mjs",
+    "serve": "node dev-server.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.6.0",
+    "yaml": "^2.9.1"
+  }
+}

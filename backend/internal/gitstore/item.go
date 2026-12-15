@@ -40,7 +40,12 @@ type Meta struct {
 	Project   string                         `yaml:"project" firestore:"project"`
 	Title     string                         `yaml:"title" firestore:"title"`
 	State     string                         `yaml:"state" firestore:"state"`
-	Priority  string                         `yaml:"priority" firestore:"priority"`
+	Priority  string                         `yaml:"priority" firestore:"priority"` // legacy top-level key; new items use enum_tags.priority (spec §2.12)
+	EnumTags  map[string]any                 `yaml:"enum_tags" firestore:"enum_tags"`
+	Tags      []string                       `yaml:"tags" firestore:"tags"`
+	Thread    string                         `yaml:"thread" firestore:"thread"`
+	Needs     string                         `yaml:"needs" firestore:"needs"`
+	Rank      string                         `yaml:"rank" firestore:"rank"`
 	Area      string                         `yaml:"area" firestore:"area"`
 	Goal      string                         `yaml:"goal" firestore:"goal"`
 	Roadmap   string                         `yaml:"roadmap" firestore:"roadmap"`
@@ -56,12 +61,13 @@ type Meta struct {
 // Link is one entry of the links list.
 type Link struct {
 	Type  string `yaml:"type" firestore:"type"`
-	URL   string `yaml:"url" firestore:"url"`
+	URL   string `yaml:"url,omitempty" firestore:"url,omitempty"`
+	ID    string `yaml:"id,omitempty" firestore:"id,omitempty"` // item links (depends_on)
 	Label string `yaml:"label,omitempty" firestore:"label,omitempty"`
 }
 
 // KnownKeys is the fixed front matter schema (spec §2.3). Other keys are "extra".
-var KnownKeys = []string{"id", "kind", "project", "title", "state", "priority", "area", "goal",
+var KnownKeys = []string{"id", "kind", "project", "title", "state", "priority", "enum_tags", "tags", "thread", "needs", "rank", "area", "goal",
 	"roadmap", "done_when", "assignees", "reporter", "links", "created", "updated", "legacy", "reactions"}
 
 // ParseError is returned for a file that cannot be read as an item. The index
@@ -187,14 +193,83 @@ func (it *Item) FrontMatter() map[string]any {
 	return out
 }
 
-// field returns the value node of a front matter key, or nil.
+// field returns the value node of a front matter key, or nil. A dotted key
+// ("enum_tags.priority") looks inside a nested mapping, so the merge rule can
+// work per enum key.
 func (it *Item) field(key string) *yaml.Node {
-	for i := 0; i+1 < len(it.fm.Content); i += 2 {
-		if it.fm.Content[i].Value == key {
-			return it.fm.Content[i+1]
+	n := it.fm
+	for _, part := range strings.Split(key, ".") {
+		n = mapGet(n, part)
+		if n == nil {
+			return nil
+		}
+	}
+	return n
+}
+
+func mapGet(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
 		}
 	}
 	return nil
+}
+
+// SetIn sets key inside the mapping front matter key parent (creating it),
+// or deletes key when value is nil. An emptied mapping is removed.
+func (it *Item) SetIn(parent, key string, value any) error {
+	pm := mapGet(it.fm, parent)
+	if pm == nil || pm.Kind != yaml.MappingNode {
+		if value == nil {
+			return nil
+		}
+		if err := it.Set(parent, map[string]any{}); err != nil {
+			return err
+		}
+		pm = mapGet(it.fm, parent)
+		pm.Style = 0
+	}
+	for i := 0; i+1 < len(pm.Content); i += 2 {
+		if pm.Content[i].Value != key {
+			continue
+		}
+		if value == nil {
+			pm.Content = append(pm.Content[:i], pm.Content[i+2:]...)
+			if len(pm.Content) == 0 {
+				it.Delete(parent)
+			}
+			return nil
+		}
+		var n yaml.Node
+		if err := n.Encode(value); err != nil {
+			return err
+		}
+		pm.Content[i+1] = &n
+		return nil
+	}
+	if value == nil {
+		return nil
+	}
+	var n yaml.Node
+	if err := n.Encode(value); err != nil {
+		return err
+	}
+	pm.Content = append(pm.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &n)
+	return nil
+}
+
+// Delete removes a top-level front matter key.
+func (it *Item) Delete(key string) {
+	for i := 0; i+1 < len(it.fm.Content); i += 2 {
+		if it.fm.Content[i].Value == key {
+			it.fm.Content = append(it.fm.Content[:i], it.fm.Content[i+2:]...)
+			return
+		}
+	}
 }
 
 // FieldString returns a canonical string for a front matter value, used to
@@ -273,12 +348,31 @@ func NewItem(m Meta, body string) (*Item, error) {
 		v any
 	}{
 		{"id", m.ID}, {"kind", m.Kind}, {"project", m.Project}, {"title", m.Title}, {"state", m.State},
-		{"priority", m.Priority}, {"area", m.Area}, {"assignees", m.Assignees}, {"reporter", m.Reporter},
+		{"priority", m.Priority}, {"enum_tags", m.EnumTags}, {"tags", m.Tags}, {"thread", m.Thread},
+		{"needs", m.Needs}, {"rank", m.Rank}, {"area", m.Area}, {"goal", m.Goal}, {"roadmap", m.Roadmap},
+		{"done_when", m.DoneWhen}, {"assignees", m.Assignees}, {"reporter", m.Reporter}, {"links", m.Links},
 		{"created", m.Created}, {"updated", m.Updated},
 	} {
+		if empty(kv.v) && kv.k != "assignees" && kv.k != "title" && kv.k != "state" && kv.k != "kind" {
+			continue // optional keys are left out when unset
+		}
 		if err := it.Set(kv.k, kv.v); err != nil {
 			return nil, err
 		}
 	}
 	return it, nil
+}
+
+func empty(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return x == ""
+	case []string:
+		return len(x) == 0
+	case []Link:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	}
+	return v == nil
 }

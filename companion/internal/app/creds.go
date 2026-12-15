@@ -1,34 +1,71 @@
 package app
 
 import (
-	"gopkg.in/yaml.v3"
+	"strings"
 
-	"github.com/isycat/dittoSPACE/companion/internal/credstore"
+	"github.com/isycat/dittoSPACE/companion/internal/platform"
 )
 
-// Creds is everything secret the companion keeps, stored as one DPAPI blob
-// (cred.bin). Runtime tokens are plaintext only here and in the runtime's
-// own config; the backend has only their hashes (spec §3.3).
+// Creds is what pairing leaves behind. It lives only in the OS credential
+// store, one entry per value, never in a file. Runtime
+// tokens are plaintext only there and in the runtime's own config; the
+// backend has only their hashes (spec §3.3).
 type Creds struct {
-	RefreshToken string            `yaml:"refresh_token"`
-	Device       string            `yaml:"device"`
-	Runtimes     []string          `yaml:"runtimes,omitempty"`
-	Tokens       map[string]string `yaml:"tokens,omitempty"` // runtime -> dsp_ token
+	RefreshToken string
+	Device       string
+	Runtimes     []string
+	Tokens       map[string]string // runtime -> dsp_ token
 }
 
-func loadCreds(s credstore.Store) (Creds, error) {
-	b, err := s.Load()
+const (
+	keyRefresh  = "refresh_token"
+	keyDevice   = "device"
+	keyRuntimes = "runtimes"
+	keyTokenPfx = "token:"
+)
+
+// pairedRuntimes are the runtimes that hold a static token. Antigravity
+// signs in over OAuth instead.
+var pairedRuntimes = []string{RuntimeCodex}
+
+func loadCreds(s platform.SecretStore) (Creds, error) {
+	r, err := s.Get(keyRefresh)
 	if err != nil {
 		return Creds{}, err
 	}
-	var c Creds
-	return c, yaml.Unmarshal(b, &c)
+	c := Creds{RefreshToken: r, Tokens: map[string]string{}}
+	c.Device, _ = s.Get(keyDevice)
+	if rts, _ := s.Get(keyRuntimes); rts != "" {
+		c.Runtimes = strings.Split(rts, ",")
+	}
+	for _, rt := range pairedRuntimes {
+		if t, err := s.Get(keyTokenPfx + rt); err == nil {
+			c.Tokens[rt] = t
+		}
+	}
+	return c, nil
 }
 
-func saveCreds(s credstore.Store, c Creds) error {
-	b, err := yaml.Marshal(c)
-	if err != nil {
-		return err
+func saveCreds(s platform.SecretStore, c Creds) error {
+	for k, v := range map[string]string{keyRefresh: c.RefreshToken, keyDevice: c.Device, keyRuntimes: strings.Join(c.Runtimes, ",")} {
+		if err := s.Set(k, v); err != nil {
+			return err
+		}
 	}
-	return s.Save(b)
+	for rt, t := range c.Tokens {
+		if err := s.Set(keyTokenPfx+rt, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteCreds(s platform.SecretStore) error {
+	var first error
+	for _, k := range []string{keyRefresh, keyDevice, keyRuntimes, keyTokenPfx + RuntimeCodex, keyTokenPfx + RuntimeAntigravity} {
+		if err := s.Delete(k); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }

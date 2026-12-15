@@ -19,15 +19,13 @@ import (
 	"github.com/isycat/dittoSPACE/companion/internal/backend"
 	"github.com/isycat/dittoSPACE/companion/internal/codex"
 	"github.com/isycat/dittoSPACE/companion/internal/config"
-	"github.com/isycat/dittoSPACE/companion/internal/credstore"
 	"github.com/isycat/dittoSPACE/companion/internal/deliveries"
 	"github.com/isycat/dittoSPACE/companion/internal/fbauth"
-	"github.com/isycat/dittoSPACE/companion/internal/notify"
 	"github.com/isycat/dittoSPACE/companion/internal/pairing"
+	"github.com/isycat/dittoSPACE/companion/internal/platform"
 	"github.com/isycat/dittoSPACE/companion/internal/quiet"
 	"github.com/isycat/dittoSPACE/companion/internal/supervisor"
 	"github.com/isycat/dittoSPACE/companion/internal/tray"
-	"github.com/isycat/dittoSPACE/companion/internal/winsys"
 )
 
 // Runtime ids that the companion pairs (Claude is never paired, R17).
@@ -44,8 +42,8 @@ type App struct {
 	Log     *slog.Logger
 	LogDir  string
 
-	cfg   config.Config
-	store credstore.Store
+	cfg config.Config
+	os  platform.Platform
 
 	mu        sync.Mutex
 	ctx       context.Context
@@ -66,21 +64,23 @@ type App struct {
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
 	tray  *tray.Tray
-	games *winsys.GameWatcher
 }
 
-// Load reads config and prepares the app.
-func Load(version, exe string, log *slog.Logger, logDir string) (*App, error) {
-	dir, err := config.Dir()
+// Load reads config and prepares the app on the given platform
+// (platform.Native() in the real binary, fakes in tests).
+func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir string) (*App, error) {
+	dir, err := p.Paths.ConfigDir()
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Version: version, Exe: exe, Log: log, LogDir: logDir,
+	a := &App{Version: version, Exe: exe, Log: log, LogDir: logDir, os: p,
 		CfgPath: filepath.Join(dir, "companion.yaml"),
-		store:   credstore.Store{Path: filepath.Join(dir, "cred.bin")},
 		agents:  map[string]bool{}}
 	if a.cfg, err = config.Load(a.CfgPath); err != nil {
 		return nil, err
+	}
+	if a.cfg.Backend == "" {
+		a.cfg.Backend = DefaultBackend // baked in at build time: no hand-editing
 	}
 	if _, err := os.Stat(a.CfgPath); errors.Is(err, os.ErrNotExist) {
 		_ = config.Save(a.CfgPath, a.cfg) // so "Edit game list…" has a file to open
@@ -93,13 +93,13 @@ func Load(version, exe string, log *slog.Logger, logDir string) (*App, error) {
 // RunTray runs the tray process until Quit. args are the command-line
 // arguments (a dittospace:// URI when Windows starts us for the scheme).
 func (a *App) RunTray(args []string) error {
-	inst, err := winsys.Acquire()
-	if errors.Is(err, winsys.ErrRunning) {
+	inst, err := a.os.Instance.Acquire()
+	if errors.Is(err, platform.ErrRunning) {
 		line := "show"
 		if len(args) > 0 {
 			line = args[0]
 		}
-		return winsys.Handoff(line)
+		return a.os.Instance.Handoff(line)
 	}
 	if err != nil {
 		return err
@@ -108,24 +108,16 @@ func (a *App) RunTray(args []string) error {
 	if err := inst.Listen(a.handleLine); err != nil {
 		return fmt.Errorf("pipe: %w", err)
 	}
-	if err := winsys.RegisterURIScheme(a.Exe); err != nil {
+	if err := a.os.URIScheme.Register(a.Exe); err != nil {
 		a.Log.Warn("register URI scheme", "err", err)
 	}
-	if err := winsys.SetAutostart(a.Exe, true); err != nil {
+	if err := a.os.Autostart.Set(a.Exe, true); err != nil {
 		a.Log.Warn("autostart", "err", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.ctx = ctx
-	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(quiet.State) {
-		a.refresh()
-		a.postPresence("online")
-	})
-	a.sup = supervisor.New(supervisor.OSLauncher{}, a.cfg.Runtimes)
-	a.sup.Log = a.Log
-	a.sup.Quiet = func() bool { return a.quiet.State().On }
-	a.sup.OnEvent = a.runtimeEvent
+	a.init(ctx)
 
 	var rts []tray.Runtime
 	for _, r := range a.cfg.Runtimes {
@@ -139,20 +131,38 @@ func (a *App) RunTray(args []string) error {
 	return nil
 }
 
+// init builds the platform-free core (quiet mode, supervisor).
+func (a *App) init(ctx context.Context) {
+	a.ctx = ctx
+	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(quiet.State) {
+		a.refresh()
+		a.postPresence("online")
+	})
+	a.sup = supervisor.New(a.os.Launcher, a.cfg.Runtimes)
+	a.sup.Log = a.Log
+	a.sup.Quiet = func() bool { return a.quiet.State().On }
+	a.sup.OnEvent = a.runtimeEvent
+}
+
 func (a *App) start(ctx context.Context, args []string) {
 	if a.cfg.Quiet.AutoSteam {
-		if err := winsys.WatchSteam(ctx, a.quiet.SetSteamApp); err != nil {
+		if err := a.os.Steam.Watch(ctx, a.quiet.SetSteamApp); err != nil {
 			a.Log.Info("steam watch off", "err", err)
 		}
 	}
-	a.games = winsys.WatchGames(ctx, a.cfg.Quiet.Games, a.quiet.SetGame)
-	if err := winsys.PowerEvents(a.onSuspend, a.onResume, a.quiet.SetIdle); err != nil {
+	if err := a.os.Foreground.Watch(ctx, a.cfg.Quiet.Games, a.quiet.SetGame); err != nil {
+		a.Log.Info("game list watch off", "err", err)
+	}
+	if err := a.os.Power.Subscribe(a.onSuspend, a.onResume); err != nil {
 		a.Log.Warn("power events", "err", err)
 	}
+	if err := a.os.Idle.Subscribe(a.quiet.SetIdle); err != nil {
+		a.Log.Info("idle detection off", "err", err)
+	}
 	a.sup.Start(ctx)
-	if c, err := loadCreds(a.store); err == nil {
+	if c, err := loadCreds(a.os.Secrets); err == nil {
 		a.connect(c)
-	} else if !errors.Is(err, credstore.ErrNotPaired) {
+	} else if !errors.Is(err, platform.ErrNoSecret) {
 		a.setErr("credential store: " + err.Error())
 	}
 	for _, l := range args {
@@ -163,9 +173,9 @@ func (a *App) start(ctx context.Context, args []string) {
 func (a *App) actions() tray.Actions {
 	return tray.Actions{
 		Pair:      a.beginPairing,
-		OpenWeb:   func() { _ = winsys.OpenURL(a.cfg.Backend) },
-		OpenLogs:  func() { _ = winsys.OpenURL(a.LogDir) },
-		EditGames: func() { _ = winsys.OpenURL(a.CfgPath) },
+		OpenWeb:   func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
+		OpenLogs:  func() { _ = a.os.Desktop.Open(a.LogDir) },
+		EditGames: func() { _ = a.os.Desktop.Open(a.CfgPath) },
 		Unpair:    a.unpair,
 		Quit:      a.quit,
 		QuietOff:  func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
@@ -175,7 +185,7 @@ func (a *App) actions() tray.Actions {
 			a.cfg.Quiet.AutoSteam = on
 			_ = config.Save(a.CfgPath, a.cfg)
 			if on {
-				_ = winsys.WatchSteam(a.ctx, a.quiet.SetSteamApp)
+				_ = a.os.Steam.Watch(a.ctx, a.quiet.SetSteamApp)
 			} else {
 				a.quiet.SetSteamApp(0)
 			}
@@ -200,10 +210,21 @@ func (a *App) handleLine(line string) {
 
 func (a *App) beginPairing() {
 	if a.cfg.Backend == "" {
-		a.setErr("set backend in " + a.CfgPath)
+		a.setErr("this build has no backend URL; set backend in " + a.CfgPath)
 		return
 	}
-	p, err := pairing.Begin(a.cfg.Backend, a.cfg.Device, winsys.ComputerName())
+	if err := a.os.Secrets.Available(); err != nil {
+		a.setErr("cannot pair: " + err.Error())
+		return
+	}
+	if err := a.discover(); errors.Is(err, pairing.ErrNotReady) {
+		a.toast("dittoSPACE", err.Error()) // not this PC's fault: no error icon
+		return
+	} else if err != nil {
+		a.setErr("backend not reachable: " + err.Error())
+		return
+	}
+	p, err := pairing.Begin(a.cfg.Backend, a.cfg.Device, a.os.Desktop.ComputerName())
 	if err != nil {
 		a.setErr(err.Error())
 		return
@@ -211,7 +232,7 @@ func (a *App) beginPairing() {
 	a.mu.Lock()
 	a.pending = &p
 	a.mu.Unlock()
-	if err := winsys.OpenURL(p.URL); err != nil {
+	if err := a.os.Desktop.Open(p.URL); err != nil {
 		a.setErr("open browser: " + err.Error())
 	}
 }
@@ -242,7 +263,7 @@ func (a *App) finishPairing(uri string) {
 		return
 	}
 	c := Creds{RefreshToken: tok.RefreshToken, Device: res.Device, Runtimes: res.Runtimes, Tokens: map[string]string{}}
-	if err := saveCreds(a.store, c); err != nil {
+	if err := saveCreds(a.os.Secrets, c); err != nil {
 		a.setErr(err.Error())
 		return
 	}
@@ -255,7 +276,7 @@ func (a *App) finishPairing(uri string) {
 	if err := a.rotateTokens(ctx); err != nil {
 		a.setErr("runtime tokens: " + err.Error())
 	}
-	notify.Toast("dittoSPACE", "This PC is paired as "+res.Device+".")
+	a.toast("dittoSPACE", "This PC is paired as "+res.Device+".")
 }
 
 // rotateTokens mints new static tokens for the paired runtimes, sends only
@@ -272,7 +293,14 @@ func (a *App) rotateTokens(ctx context.Context) error {
 		c.Tokens = map[string]string{}
 	}
 	for _, rt := range c.Runtimes {
-		if rt != RuntimeCodex && rt != RuntimeAntigravity {
+		if rt == RuntimeAntigravity {
+			// OAuth, no static token: only the server entry is written.
+			if err := a.writeRuntimeConfig(rt, ""); err != nil {
+				a.Log.Warn("runtime config", "runtime", rt, "err", err)
+			}
+			continue
+		}
+		if rt != RuntimeCodex {
 			continue
 		}
 		tok, err := pairing.NewStaticToken(rt)
@@ -283,7 +311,7 @@ func (a *App) rotateTokens(ctx context.Context) error {
 			return err
 		}
 		c.Tokens[rt] = tok
-		if err := saveCreds(a.store, c); err != nil {
+		if err := saveCreds(a.os.Secrets, c); err != nil {
 			return err
 		}
 		if err := a.writeRuntimeConfig(rt, tok); err != nil {
@@ -306,25 +334,19 @@ func (a *App) writeRuntimeConfig(rt, tok string) error {
 	case RuntimeCodex:
 		p := a.cfg.Codex.ConfigPath
 		if p == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
+			var err error
+			if p, err = a.os.Paths.CodexConfig(); err != nil {
 				return err
 			}
-			p = filepath.Join(home, ".codex", "config.toml")
 		}
 		return codex.SetMCPServer(p, mcpURL) // token goes only into the child's env
 	case RuntimeAntigravity:
-		dir, err := antigravity.GeminiConfigDir()
+		// No token: Antigravity signs in over OAuth (see package antigravity).
+		dir, err := a.os.Paths.GeminiConfigDir()
 		if err != nil {
 			return err
 		}
-		if err := antigravity.Install(dir, a.Exe); err != nil {
-			return err
-		}
-		if a.cfg.Antigravity.MCPConfigPath == "" {
-			return errors.New("antigravity.mcp_config_path not set; token not written")
-		}
-		return antigravity.SetMCPHeader(a.cfg.Antigravity.MCPConfigPath, mcpURL, tok)
+		return antigravity.SetMCPServer(filepath.Join(dir, "mcp_config.json"), mcpURL)
 	}
 	return nil
 }
@@ -332,16 +354,37 @@ func (a *App) writeRuntimeConfig(rt, tok string) error {
 func (a *App) unpair() {
 	a.postPresenceSync("offline")
 	a.disconnect()
-	_ = a.store.Delete()
-	if dir, err := antigravity.GeminiConfigDir(); err == nil {
-		_ = antigravity.Uninstall(dir)
+	_ = deleteCreds(a.os.Secrets)
+	if dir, err := a.os.Paths.GeminiConfigDir(); err == nil {
+		_ = antigravity.RemoveMCPServer(filepath.Join(dir, "mcp_config.json"))
 	}
 	a.mu.Lock()
 	a.creds = Creds{}
 	a.mu.Unlock()
 	a.refresh()
-	notify.Toast("dittoSPACE", "This PC is unpaired. Revoke it in Settings → Devices to drop its tokens on the server.")
+	a.toast("dittoSPACE", "This PC is unpaired. Revoke it in Settings → Devices to drop its tokens on the server.")
 }
+
+// discover fills the Firebase web config from the backend if it is not set
+// yet, and saves it, so the owner never edits companion.yaml.
+func (a *App) discover() error {
+	if a.cfg.Firebase.ProjectID != "" && a.cfg.Firebase.APIKey != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	c, err := pairing.Discover(ctx, nil, a.cfg.Backend)
+	if err != nil {
+		return err
+	}
+	a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey = c.ProjectID, c.APIKey
+	return config.Save(a.CfgPath, a.cfg)
+}
+
+// DefaultBackend is the live backend (Cloud Run, project my-gcp-project). Override
+// at build time with
+// -ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://..."
+var DefaultBackend = "https://dittospace.example"
 
 // ---------------------------------------------------------------- connection
 
@@ -350,10 +393,11 @@ func (a *App) authClient() *fbauth.Client {
 }
 
 func (a *App) connect(c Creds) {
+	if err := a.discover(); err != nil {
+		a.Log.Warn("client config discovery", "err", err)
+	}
 	ts := fbauth.NewTokenSource(a.authClient(), c.RefreshToken, func(r string) error {
-		c2 := a.currentCreds()
-		c2.RefreshToken = r
-		return saveCreds(a.store, c2)
+		return a.os.Secrets.Set(keyRefresh, r)
 	})
 	be := &backend.Client{Base: a.cfg.Backend, Bearer: func(ctx context.Context) (string, error) {
 		t, err := ts.IDToken(ctx)
@@ -367,7 +411,7 @@ func (a *App) connect(c Creds) {
 	lctx, cancel := context.WithCancel(a.ctx)
 	l := &deliveries.Listener{
 		Client: fs, Device: c.Device, Log: a.Log,
-		Routes:  []string{deliveries.RouteCodex, deliveries.RouteControl},
+		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl},
 		Handler: a.handleDelivery,
 		OnAuthError: func(err error) {
 			ts.Invalidate()
@@ -440,6 +484,8 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			err = a.control(ctx, d.Cmd)
 		case deliveries.RouteCodex:
 			ack.Address, err = a.wakeCodex(ctx, d)
+		case deliveries.RouteAntigravity:
+			err = a.wakeAntigravity(ctx, d)
 		default:
 			err = fmt.Errorf("route %q not handled by the tray", d.Route)
 		}
@@ -447,7 +493,7 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			ack.Result, ack.Error = "failed", err.Error()
 			a.Log.Warn("delivery failed", "wake", d.WakeID, "route", d.Route, "err", err)
 			if d.Route != deliveries.RouteControl {
-				notify.Toast("dittoSPACE: wake failed", d.Agent+": "+err.Error())
+				a.toast("dittoSPACE: wake failed", d.Agent+": "+err.Error())
 			}
 		}
 		p := a.presenceNow("online")
@@ -493,6 +539,29 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	return thread, err
 }
 
+// wakeAntigravity sends the owner's fixed line to the agent's conversation.
+// A wake for a closed app starts it first (spec §6.3).
+func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error {
+	a.mu.Lock()
+	paused := a.paused
+	a.mu.Unlock()
+	if paused {
+		return errors.New("device_paused")
+	}
+	if err := a.sup.EnsureRunning(ctx, RuntimeAntigravity); err != nil && !strings.Contains(err.Error(), "unknown runtime") {
+		return fmt.Errorf("runtime_not_ready: %w", err)
+	}
+	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI}).Send(ctx, d.Session); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.lastWake = time.Now().Format("15:04") + " " + d.Agent
+	a.agents[d.Agent] = true
+	a.mu.Unlock()
+	a.refresh()
+	return nil
+}
+
 // ensureCodex keeps one `codex app-server` child (spec §6.1). It is light,
 // so it runs in quiet mode too.
 func (a *App) ensureCodex(ctx context.Context) error {
@@ -512,7 +581,7 @@ func (a *App) ensureCodex(ctx context.Context) error {
 	}
 	sctx, cancel := context.WithTimeout(ctx, 120*time.Second) // spec §6.3 ready timeout
 	defer cancel()
-	p, err := codex.Start(sctx, a.cfg.Codex.Exe, codex.TokenEnv, tok, a.Version, a.Log)
+	p, err := codex.Start(sctx, a.cfg.Codex.Exe, codex.TokenEnv, tok, a.Version, a.Log, a.os.Desktop.HideConsole)
 	if err != nil {
 		return err
 	}
@@ -608,7 +677,7 @@ func (a *App) runtimeEvent(e supervisor.Event) {
 		if e.Err != nil {
 			msg = e.Err.Error()
 		}
-		notify.Toast("dittoSPACE: "+e.Runtime+" would not start", msg)
+		a.toast("dittoSPACE: "+e.Runtime+" would not start", msg)
 	}
 	a.refresh()
 	a.postPresence("online")
@@ -628,7 +697,7 @@ func (a *App) setErr(s string) {
 	a.lastErr = s
 	a.mu.Unlock()
 	a.refresh()
-	notify.Toast("dittoSPACE", s)
+	a.toast("dittoSPACE", s)
 }
 
 func (a *App) refresh() {
@@ -654,4 +723,11 @@ func (a *App) refresh() {
 		v.Runtimes = append(v.Runtimes, tray.Runtime{ID: r.ID, Name: r.Name, State: states[r.ID], Keep: r.KeepRunning})
 	}
 	a.tray.Update(v)
+}
+
+func (a *App) toast(title, body string) {
+	a.Log.Info("toast", "title", title, "body", body)
+	if err := a.os.Notifier.Toast(title, body); err != nil {
+		a.Log.Info("toast not shown", "err", err)
+	}
 }

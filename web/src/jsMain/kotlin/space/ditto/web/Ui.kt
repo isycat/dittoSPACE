@@ -1,0 +1,85 @@
+package space.ditto.web
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.browser.document
+import kotlinx.browser.localStorage
+import kotlinx.browser.window
+
+sealed interface Route {
+    val hash: String
+    data object Backlog : Route { override val hash = "#/backlog" }
+    data object Board : Route { override val hash = "#/board" }
+    data class Item(val id: String) : Route { override val hash = "#/item/$id" }
+}
+
+fun parseRoute(hash: String): Route {
+    val parts = hash.removePrefix("#").trim('/').split('/')
+    return when (parts.firstOrNull()) {
+        "board" -> Route.Board
+        "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
+        else -> Route.Backlog
+    }
+}
+
+/** UI state that is not data: route, sidebar, overlays, keyboard focus. */
+object Ui {
+    var route: Route by mutableStateOf(parseRoute(window.location.hash))
+        private set
+    /** Desktop/tablet: rail expanded to a labelled sidebar. Remembered per browser. */
+    var railOpen: Boolean by mutableStateOf(localStorage.getItem("ds-rail") == "open")
+        private set
+    /** Compact: modal navigation drawer. */
+    var drawer: Boolean by mutableStateOf(false)
+    var palette: Boolean by mutableStateOf(false)
+    var keys: Boolean by mutableStateOf(false)
+    var menu: Boolean by mutableStateOf(false)
+    /** Index of the keyboard-focused row in the current list or board (j/k). */
+    var focus: Int by mutableStateOf(-1)
+    var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
+        private set
+    var snack: String? by mutableStateOf(null)
+        private set
+    private var snackTimer = 0
+
+    init {
+        window.addEventListener("hashchange", {
+            route = parseRoute(window.location.hash)
+            drawer = false
+        })
+    }
+
+    fun go(r: Route) {
+        if (window.location.hash != r.hash) window.location.hash = r.hash else route = r
+    }
+
+    fun compact() = window.matchMedia("(max-width: 599px)").matches
+
+    /** The `[ ]` logo and the `[` hotkey: on compact screens a drawer, otherwise the rail. */
+    fun toggleSidebar() {
+        if (compact()) { drawer = !drawer; return }
+        railOpen = !railOpen
+        localStorage.setItem("ds-rail", if (railOpen) "open" else "closed")
+    }
+
+    /** Only reachable from the user dropdown (no bar button, hotkey or palette entry). */
+    fun toggleTheme() {
+        theme = if (theme == "dark") "light" else "dark"
+        localStorage.setItem("ds-theme", theme)
+        if (theme == "light") document.documentElement?.setAttribute("data-theme", "light")
+        else document.documentElement?.removeAttribute("data-theme")
+    }
+
+    fun closeOverlays(): Boolean {
+        val any = palette || keys || menu || drawer
+        palette = false; keys = false; menu = false; drawer = false
+        return any
+    }
+
+    fun toast(text: String) {
+        snack = text
+        window.clearTimeout(snackTimer)
+        snackTimer = window.setTimeout({ snack = null }, 2600)
+    }
+}

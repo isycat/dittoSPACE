@@ -70,16 +70,20 @@ type LogDoc struct {
 // BoardRow is one row of boards/{project}.rows (spec §2.5). Claim is owned
 // by the lease code and kept as it is when a row is rewritten.
 type BoardRow struct {
-	ID        string   `firestore:"id"`
-	Kind      string   `firestore:"kind"`
-	Title     string   `firestore:"title"`
-	State     string   `firestore:"state"`
-	Priority  string   `firestore:"priority"`
-	Assignees []string `firestore:"assignees"`
-	Area      string   `firestore:"area"`
-	Updated   string   `firestore:"updated"`
-	Claim     any      `firestore:"claim"`
-	Invalid   string   `firestore:"invalid"`
+	ID        string         `firestore:"id"`
+	Kind      string         `firestore:"kind"`
+	Title     string         `firestore:"title"`
+	State     string         `firestore:"state"`
+	Priority  string         `firestore:"priority"` // enum_tags.priority, or the legacy top-level key
+	EnumTags  map[string]any `firestore:"enum_tags"`
+	Tags      []string       `firestore:"tags"`
+	Rank      string         `firestore:"rank"`
+	Thread    string         `firestore:"thread"`
+	Assignees []string       `firestore:"assignees"`
+	Area      string         `firestore:"area"`
+	Updated   string         `firestore:"updated"`
+	Claim     any            `firestore:"claim"`
+	Invalid   string         `firestore:"invalid"`
 }
 
 // Open reports whether a row belongs on the live board (done and dropped
@@ -293,7 +297,11 @@ func BuildDoc(project, id, path string, content []byte, blobSHA, commit string) 
 		}
 		d.Log = append(d.Log, LogDoc{ID: e.ID, Text: e.Text})
 	}
-	d.Row = BoardRow{ID: id, Kind: m.Kind, Title: m.Title, State: m.State, Priority: m.Priority,
+	pri := m.Priority
+	if p, ok := m.EnumTags["priority"].(string); ok && p != "" {
+		pri = p
+	}
+	d.Row = BoardRow{ID: id, Kind: m.Kind, Title: m.Title, State: m.State, Priority: pri, EnumTags: m.EnumTags, Tags: m.Tags, Rank: m.Rank, Thread: m.Thread,
 		Assignees: m.Assignees, Area: m.Area, Updated: m.Updated, Invalid: d.Invalid}
 	if d.Row.Assignees == nil {
 		d.Row.Assignees = []string{}

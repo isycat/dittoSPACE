@@ -3,6 +3,7 @@ package pairing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -82,5 +83,30 @@ func TestStaticToken(t *testing.T) {
 	}
 	if len(Hash(tok)) != 64 || Hash(tok) == Hash(tok+"x") {
 		t.Fatal("bad hash")
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/setup/companion/config" {
+			w.WriteHeader(503)
+			return
+		}
+		if r.URL.Path != "/companion/config" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{"project_id":"dittospace","api_key":"AIza-test"}`))
+	}))
+	defer srv.Close()
+	c, err := Discover(context.Background(), nil, srv.URL+"/")
+	if err != nil || c.ProjectID != "dittospace" || c.APIKey != "AIza-test" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := Discover(context.Background(), nil, srv.URL+"/nope"); err == nil {
+		t.Fatal("want error")
+	}
+	if _, err := Discover(context.Background(), nil, srv.URL+"/setup"); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("503 should be ErrNotReady, got %v", err)
 	}
 }

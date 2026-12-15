@@ -18,6 +18,6 @@ runtimes:
   - id: antigravity
     kind: antigravity
     label: Antigravity (desktop PC)
-    auth: static
+    auth: oauth            # Antigravity does its own OAuth, like Claude
     device: pc-main
     budget: {wakes_per_hour: 60, wakes_per_day: 400}

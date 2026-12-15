@@ -413,3 +413,21 @@ func TestRateLimited429KeepsWakePending(t *testing.T) {
 		t.Fatalf("%v", o)
 	}
 }
+
+func TestCompanionConfig(t *testing.T) {
+	e := newEnv(t)
+	r, _ := http.Get(e.srv.URL + "/companion/config")
+	r.Body.Close()
+	if r.StatusCode != 503 {
+		t.Fatalf("unset: %d", r.StatusCode)
+	}
+	t.Setenv("DS_FIREBASE_PROJECT_ID", "my-gcp-project")
+	t.Setenv("DS_FIREBASE_API_KEY", "AIzaTest")
+	r, _ = http.Get(e.srv.URL + "/companion/config")
+	var m map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&m)
+	r.Body.Close()
+	if m["project_id"] != "my-gcp-project" || m["api_key"] != "AIzaTest" {
+		t.Fatalf("%v", m)
+	}
+}

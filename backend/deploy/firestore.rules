@@ -1,0 +1,12 @@
+rules_version = '2';
+// Rules of the "dittospace" database (docs/spec.md §3.5), limited to the documents that exist today.
+// Clients only read; the backend writes with its service account, which bypasses rules.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function member() { return request.auth != null && request.auth.token.member == true; }
+
+    match /boards/{id}  { allow read: if member(); }
+    match /items/{id}   { allow read: if member(); }
+    match /sys/people   { allow read: if member(); }
+  }
+}

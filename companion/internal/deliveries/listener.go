@@ -31,7 +31,7 @@ import (
 // Routes (spec §2.5 deliveries.route).
 const (
 	RouteCodex       = "codex-app-server"
-	RouteAntigravity = "antigravity-sidecar"
+	RouteAntigravity = "antigravity-sidecar" // name kept for the backend; delivered by the tray, no sidecar
 	RouteControl     = "control"
 )
 
