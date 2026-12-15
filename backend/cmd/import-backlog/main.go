@@ -4,7 +4,7 @@
 // and never commits anything; committing an import is the owner's Commit
 // button on the Import page (spec §9 step 5).
 //
-//	go run ./cmd/import-backlog -project dittocad -repo isycat/dittoCAD \
+//	go run ./cmd/import-backlog -project dittocad -repo example/dittoCAD \
 //	    -ref <sha> -in backlog.md -tree tree.txt -out /tmp/import
 //
 // -tree is the repo's file list at -ref (git ls-tree -r --name-only <ref>),

@@ -72,7 +72,7 @@ func everyItemLoads(t *testing.T, res *Result) {
 }
 
 func TestCADGolden(t *testing.T) {
-	res := run(t, "cad.md", Options{Project: "democad", Repo: "isycat/demoCAD"})
+	res := run(t, "cad.md", Options{Project: "democad", Repo: "example/demoCAD"})
 	golden(t, "cad", res)
 	everyItemLoads(t, res)
 	r := res.Report
@@ -109,7 +109,7 @@ func TestCADGolden(t *testing.T) {
 }
 
 func TestYAMLGolden(t *testing.T) {
-	res := run(t, "yaml.md", Options{Project: "democode", Repo: "isycat/demoCODE"})
+	res := run(t, "yaml.md", Options{Project: "democode", Repo: "example/demoCODE"})
 	golden(t, "yaml", res)
 	everyItemLoads(t, res)
 	r := res.Report
@@ -154,7 +154,7 @@ func TestYAMLGolden(t *testing.T) {
 }
 
 func TestRenumber(t *testing.T) {
-	res := run(t, "yaml.md", Options{Project: "democode", Repo: "isycat/demoCODE", Renumber: true})
+	res := run(t, "yaml.md", Options{Project: "democode", Repo: "example/demoCODE", Renumber: true})
 	r := res.Report
 	if r.Renumbered["IDE-NATIVE-START-c"] != "IDE-13" {
 		t.Fatalf("renumbered %v, want IDE-NATIVE-START-c → IDE-13", r.Renumbered)

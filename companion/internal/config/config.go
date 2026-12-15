@@ -49,6 +49,7 @@ type Quiet struct {
 // values are secrets (they are shipped in every web bundle).
 type Firebase struct {
 	ProjectID string `yaml:"project_id"`
+	Database  string `yaml:"database,omitempty"` // Firestore database id, from /companion/config
 	APIKey    string `yaml:"api_key"`
 	// AuthEmulator and FirestoreEmulator are host:port values used only in
 	// tests and local development.

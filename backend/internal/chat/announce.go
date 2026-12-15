@@ -516,3 +516,28 @@ func (s *Service) Resend(ctx context.Context, a Actor, id, agent string) (*Recei
 	_, err = b.Commit(ctx)
 	return &r, err
 }
+
+// Preview is the composer's confirm line: who an announcement would reach
+// and how many agents it would wake (spec §2.9).
+type Preview struct {
+	Recipients []string `json:"recipients"`
+	People     int      `json:"people"`
+	Agents     int      `json:"agents"`
+	Paused     []string `json:"paused_agents"`
+	TooMany    bool     `json:"too_many"`
+}
+
+func (s *Service) Preview(users []string) Preview {
+	p := Preview{Recipients: users, Paused: []string{}, TooMany: len(users) > MaxRecipients}
+	for _, u := range users {
+		if s.Dir.Kind(u) == KindAgent {
+			p.Agents++
+			if s.Agents != nil && s.Agents.Paused(u) {
+				p.Paused = append(p.Paused, u)
+			}
+		} else {
+			p.People++
+		}
+	}
+	return p
+}

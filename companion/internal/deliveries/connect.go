@@ -10,10 +10,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// Database is the named Firestore database dittoSPACE uses. The isycat
-// project has no "(default)" database, so every client must name this one.
-const Database = "dittospace"
-
 // Connect opens a Firestore client that authenticates as the companion's
 // Firebase user (ID token as bearer), never as a service account.
 //
@@ -23,9 +19,9 @@ const Database = "dittospace"
 // token instead, so the emulator enforces the rules as production would.
 // [V] https://firebase.google.com/docs/emulator-suite/connect_firestore
 // (rules are evaluated for requests carrying a user token).
-func Connect(ctx context.Context, projectID, emulator string, ts oauth2.TokenSource) (*firestore.Client, error) {
+func Connect(ctx context.Context, projectID, database, emulator string, ts oauth2.TokenSource) (*firestore.Client, error) {
 	if emulator == "" {
-		return firestore.NewClientWithDatabase(ctx, projectID, Database, option.WithTokenSource(ts))
+		return firestore.NewClientWithDatabase(ctx, projectID, database, option.WithTokenSource(ts))
 	}
 	conn, err := grpc.NewClient(emulator,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -33,7 +29,7 @@ func Connect(ctx context.Context, projectID, emulator string, ts oauth2.TokenSou
 	if err != nil {
 		return nil, err
 	}
-	return firestore.NewClientWithDatabase(ctx, projectID, Database, option.WithGRPCConn(conn))
+	return firestore.NewClientWithDatabase(ctx, projectID, database, option.WithGRPCConn(conn))
 }
 
 // plainBearer sends the token over a plaintext connection. Emulator only.

@@ -1,6 +1,7 @@
+# Proof stub members. Identities are not in git (spec §0): the owner's Google
+# account comes from DS_OWNER_GOOGLE at deploy time; real members live in the
+# data repo's config/members.yaml.
 members:
   - id: ella
     name: Ella
     role: owner
-    github_id: 44198750
-    github: isycat

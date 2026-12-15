@@ -6,6 +6,9 @@ import (
 	"context"
 	"os/exec"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type winSingle struct{}
@@ -55,6 +58,21 @@ func (winDesktop) ComputerName() string { return computerName() }
 func (winDesktop) HideConsole(c *exec.Cmd) {
 	// CREATE_NO_WINDOW
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+}
+
+var procMessageBoxW = user32.NewProc("MessageBoxW")
+
+// Confirm shows a topmost Yes/No message box.
+func (winDesktop) Confirm(title, q string) bool {
+	t, err1 := windows.UTF16PtrFromString(title)
+	m, err2 := windows.UTF16PtrFromString(q)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	const mbYesNo, mbIconQuestion, mbTopmost, mbSetForeground, idYes = 0x4, 0x20, 0x40000, 0x10000, 6
+	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)),
+		mbYesNo|mbIconQuestion|mbTopmost|mbSetForeground)
+	return r == idYes
 }
 
 // Native returns the Windows implementations.

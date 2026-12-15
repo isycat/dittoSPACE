@@ -23,10 +23,10 @@ links:
   - type: depends_on
     id: IDE-NATIVE-START-c
   - type: code
-    url: https://github.com/isycat/demoCODE/blob/0123456789abcdef0123456789abcdef01234567/ditto-ide-csv/src/CellFilter.kt
+    url: https://github.com/example/demoCODE/blob/0123456789abcdef0123456789abcdef01234567/ditto-ide-csv/src/CellFilter.kt
     label: ditto-ide-csv/src/CellFilter.kt
   - type: code
-    url: https://github.com/isycat/demoCODE/blob/0123456789abcdef0123456789abcdef01234567/docs/table-view.md
+    url: https://github.com/example/demoCODE/blob/0123456789abcdef0123456789abcdef01234567/docs/table-view.md
     label: docs/table-view.md
 created: "2026-12-15T13:00:00Z"
 updated: "2026-12-15T13:00:00Z"
@@ -47,7 +47,7 @@ A filter row with "and", "or" and 'not'.
 12-15: row added.
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCODE docs/backlog.md@0123456789ab line 7
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCODE docs/backlog.md@0123456789ab line 7
 ==> items/democode/IDE-9.md
 ---
 id: IDE-9
@@ -76,7 +76,7 @@ legacy:
 A language module: shfmt formatter told the file's path. This quote breaks the YAML.
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCODE docs/backlog.md@0123456789ab line 21
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCODE docs/backlog.md@0123456789ab line 21
 ==> items/democode/IDE-NATIVE-START-c.md
 ---
 id: IDE-NATIVE-START-c
@@ -97,10 +97,10 @@ links:
   - type: depends_on
     id: IDE-9
   - type: commit
-    url: https://github.com/isycat/demoCODE/commit/1234567
+    url: https://github.com/example/demoCODE/commit/1234567
     label: "1234567"
   - type: commit
-    url: https://github.com/isycat/demoCODE/commit/a2968caca
+    url: https://github.com/example/demoCODE/commit/a2968caca
     label: a2968caca
 created: "2026-12-15T13:00:00Z"
 updated: "2026-12-15T13:00:00Z"
@@ -120,7 +120,7 @@ a2968caca on dev
 - c3 · 2026-12-15T13:00:00Z · ella · landed a2968caca
 - c2 · 2026-12-15T13:00:00Z · ella · landed 1234567
 - c1 · 2026-12-15T13:00:00Z · ella · imported status: in-progress (owner: native start thread 12-11)
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCODE docs/backlog.md@0123456789ab line 31
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCODE docs/backlog.md@0123456789ab line 31
 ==> items/democode/IDE-11.md
 ---
 id: IDE-11
@@ -164,7 +164,7 @@ Low. A module of its own.
 
 ## Log
 - c1 · 2026-12-15T13:00:00Z · ella · imported status: built (541bb48, installed 12-12 20:16 her time)
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCODE docs/backlog.md@0123456789ab line 43
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCODE docs/backlog.md@0123456789ab line 43
 ==> items/democode/IDE-12.md
 ---
 id: IDE-12
@@ -185,12 +185,12 @@ legacy:
 ---
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCODE docs/backlog.md@0123456789ab line 57
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCODE docs/backlog.md@0123456789ab line 57
 ==> report
 project: democode
 format: yaml
 source:
-  repo: isycat/demoCODE
+  repo: example/demoCODE
   path: docs/backlog.md
   ref: 0123456789abcdef0123456789abcdef01234567
   bytes: 1665

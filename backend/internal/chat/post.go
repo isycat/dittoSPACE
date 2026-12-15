@@ -205,6 +205,12 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	if err != nil {
 		return nil, err
 	}
+	s.indexPut(ch.ID, &msg)
+	if s.Archive != nil && msg.Seq-ch.ArchivedThroughSeq >= FlushEvery {
+		if err := s.FlushChannel(ctx, ch.ID); err != nil {
+			s.log().Warn("chat archive flush", "channel", ch.ID, "err", err)
+		}
+	}
 	res := &PostResult{Message: msg}
 	res.EventID, res.Wakes = s.wakeFor(ctx, a, ch, &msg)
 	return res, nil
@@ -321,9 +327,15 @@ func (s *Service) Edit(ctx context.Context, a Actor, channel string, seq int64, 
 		now := s.now()
 		m.Text, m.Mentions, m.EditedAt = text, mentions, &now
 		out = *m
+		if err := s.markDirty(tx, c, m); err != nil {
+			return err
+		}
 		return tx.Update(s.msgRef(channel, seq), []firestore.Update{
 			{Path: "text", Value: text}, {Path: "mentions", Value: mentions}, {Path: "edited_at", Value: now}})
 	})
+	if err == nil {
+		s.indexPut(channel, &out)
+	}
 	return &out, err
 }
 
@@ -333,12 +345,19 @@ func (s *Service) Delete(ctx context.Context, a Actor, channel string, seq int64
 	if err := s.checkActor(a); err != nil {
 		return err
 	}
-	return s.ownMessage(ctx, a, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
+	err := s.ownMessage(ctx, a, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
 		now := s.now()
+		if err := s.markDirty(tx, c, m); err != nil {
+			return err
+		}
 		return tx.Update(s.msgRef(channel, seq), []firestore.Update{
 			{Path: "text", Value: ""}, {Path: "mentions", Value: firestore.Delete},
 			{Path: "reactions", Value: map[string][]string{}}, {Path: "deleted", Value: true}, {Path: "edited_at", Value: now}})
 	})
+	if err == nil {
+		s.indexPut(channel, &Message{Seq: seq, Deleted: true})
+	}
+	return err
 }
 
 func (s *Service) ownMessage(ctx context.Context, a Actor, channel string, seq int64, f func(*firestore.Transaction, *Channel, *Message) error) error {
@@ -370,3 +389,15 @@ func (s *Service) ownMessage(ctx context.Context, a Actor, channel string, seq i
 		return f(tx, c, &m)
 	})
 }
+
+// markDirty notes that an archived day changed, so the next flush rewrites
+// that day's file (spec §2.11).
+func (s *Service) markDirty(tx *firestore.Transaction, c *Channel, m *Message) error {
+	if m.Seq > c.ArchivedThroughSeq {
+		return nil // not archived yet; the next flush picks it up anyway
+	}
+	return tx.Update(s.chanRef(c.ID), []firestore.Update{{Path: "dirty_days", Value: firestore.ArrayUnion(Day(m.At))}})
+}
+
+// Day is a message's archive day (UTC).
+func Day(t time.Time) string { return t.UTC().Format("2006-01-02") }

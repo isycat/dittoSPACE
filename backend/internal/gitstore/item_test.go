@@ -19,7 +19,7 @@ roadmap: "0.9"
 assignees: [ella, cad-coord]
 reporter: ella
 links:
-  - {type: issue,  url: "https://github.com/isycat/dittoCAD/issues/311"}
+  - {type: issue,  url: "https://github.com/example/demoCAD/issues/311"}
 created: 2026-11-30T09:12:00Z
 updated: 2026-12-15T09:58:00Z
 mood: sunny

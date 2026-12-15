@@ -421,13 +421,14 @@ func TestCompanionConfig(t *testing.T) {
 	if r.StatusCode != 503 {
 		t.Fatalf("unset: %d", r.StatusCode)
 	}
-	t.Setenv("DS_FIREBASE_PROJECT_ID", "isycat")
+	t.Setenv("DS_FIREBASE_PROJECT_ID", "demo-project")
 	t.Setenv("DS_FIREBASE_API_KEY", "AIzaTest")
+	t.Setenv("DS_FIRESTORE_DB", "demo-db")
 	r, _ = http.Get(e.srv.URL + "/companion/config")
 	var m map[string]string
 	_ = json.NewDecoder(r.Body).Decode(&m)
 	r.Body.Close()
-	if m["project_id"] != "isycat" || m["api_key"] != "AIzaTest" {
+	if m["project_id"] != "demo-project" || m["api_key"] != "AIzaTest" || m["database"] != "demo-db" {
 		t.Fatalf("%v", m)
 	}
 }

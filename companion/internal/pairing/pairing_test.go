@@ -110,3 +110,26 @@ func TestDiscover(t *testing.T) {
 		t.Fatalf("503 should be ErrNotReady, got %v", err)
 	}
 }
+
+func TestParsePairLink(t *testing.T) {
+	b, err := ParsePairLink("dittospace://pair?backend=https%3A%2F%2Fexample.run.app%2F")
+	if err != nil || b != "https://example.run.app" {
+		t.Fatalf("got %q, %v", b, err)
+	}
+	if b, err := ParsePairLink("dittospace://pair?backend=http://localhost:8080"); err != nil || b != "http://localhost:8080" {
+		t.Fatalf("localhost: %q, %v", b, err)
+	}
+	for _, bad := range []string{
+		"dittospace://pair",
+		"dittospace://paired?backend=https://x.example",
+		"other://pair?backend=https://x.example",
+		"dittospace://pair?backend=http://x.example",
+		"dittospace://pair?backend=https://u:p@x.example",
+		"dittospace://pair?backend=https://x.example/?a=1",
+		"dittospace://pair?backend=javascript:alert(1)",
+	} {
+		if _, err := ParsePairLink(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

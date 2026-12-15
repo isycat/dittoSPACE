@@ -1,0 +1,23 @@
+name: literals
+
+# Spec §0: no deployment-specific values (project ids, regions, hosts, GitHub
+# ids, mail domains) in the code repo. Hashes of the banned values are in
+# tools/literalcheck/banned.txt.
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/literalcheck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/literalcheck/go.mod
+      - run: go vet .
+      - run: go run .

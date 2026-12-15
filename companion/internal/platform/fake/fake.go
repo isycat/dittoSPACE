@@ -16,23 +16,25 @@ import (
 // OS is a fake machine. Tests drive it with the Fire* methods and read what
 // the app did from its fields.
 type OS struct {
-	mu        sync.Mutex
-	Dir       string
-	held      bool
-	listener  func(string)
-	Handoffs  []string
-	URIExe    string
-	Autostart bool
-	Toasts    [][2]string
-	Opened    []string
-	secrets   map[string]string
-	onSuspend func()
-	onResume  func()
-	onAway    func(bool)
-	onSteam   func(uint32)
-	onGame    func(string, bool)
-	Games     []string
-	Started   []string
+	Asked         []string // questions passed to Desktop.Confirm
+	ConfirmAnswer bool     // what Desktop.Confirm answers
+	mu            sync.Mutex
+	Dir           string
+	held          bool
+	listener      func(string)
+	Handoffs      []string
+	URIExe        string
+	Autostart     bool
+	Toasts        [][2]string
+	Opened        []string
+	secrets       map[string]string
+	onSuspend     func()
+	onResume      func()
+	onAway        func(bool)
+	onSteam       func(uint32)
+	onGame        func(string, bool)
+	Games         []string
+	Started       []string
 }
 
 // New returns a fake whose config and logs live under dir.
@@ -210,6 +212,12 @@ func (d desktop) Open(t string) error {
 }
 func (desktop) ComputerName() string  { return "FAKE-PC" }
 func (desktop) HideConsole(*exec.Cmd) {}
+func (d desktop) Confirm(title, q string) bool {
+	d.o.mu.Lock()
+	defer d.o.mu.Unlock()
+	d.o.Asked = append(d.o.Asked, q)
+	return d.o.ConfirmAnswer
+}
 
 // FireSuspend, FireResume, FireAway, FireSteam and FireGame play OS events.
 func (o *OS) FireSuspend()                { o.mu.Lock(); f := o.onSuspend; o.mu.Unlock(); f() }

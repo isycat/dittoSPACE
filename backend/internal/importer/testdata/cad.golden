@@ -21,10 +21,10 @@ assignees: []
 reporter: ella
 links:
   - type: commit
-    url: https://github.com/isycat/demoCAD/commit/2186fc5
+    url: https://github.com/example/demoCAD/commit/2186fc5
     label: 2186fc5
   - type: code
-    url: https://github.com/isycat/demoCAD/blob/0123456789abcdef0123456789abcdef01234567/kernel/src/boolean/Fillet.kt
+    url: https://github.com/example/demoCAD/blob/0123456789abcdef0123456789abcdef01234567/kernel/src/boolean/Fillet.kt
     label: kernel/src/boolean/Fillet.kt
 created: "2026-12-15T13:00:00Z"
 updated: "2026-12-15T13:00:00Z"
@@ -56,7 +56,7 @@ a section named like the item log, kept apart from it.
 
 ## Log
 - c1 · 2026-12-15T13:00:00Z · ella · landed 2186fc5
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 19
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCAD docs/backlog.md@0123456789ab line 19
 ==> items/democad/KB-2.md
 ---
 id: KB-2
@@ -97,7 +97,7 @@ now O(n^2) in faces · target O(n log n)
 · by a spatial index
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 33
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCAD docs/backlog.md@0123456789ab line 33
 ==> items/democad/BR-03.md
 ---
 id: BR-03
@@ -121,7 +121,7 @@ assignees: []
 reporter: ella
 links:
   - type: commit
-    url: https://github.com/isycat/demoCAD/commit/a1b2c3d
+    url: https://github.com/example/demoCAD/commit/a1b2c3d
     label: a1b2c3d
 created: "2026-12-15T13:00:00Z"
 updated: "2026-12-15T13:00:00Z"
@@ -136,7 +136,7 @@ fixed in a1b2c3d, to look at in the exe.
 
 ## Log
 - c1 · 2026-12-15T13:00:00Z · ella · landed a1b2c3d
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 46
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCAD docs/backlog.md@0123456789ab line 46
 ==> items/democad/BR-04.md
 ---
 id: BR-04
@@ -156,7 +156,7 @@ legacy:
 the field line here is not in the usual shape.
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 53
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCAD docs/backlog.md@0123456789ab line 53
 ==> items/democad/OWN-01.md
 ---
 id: OWN-01
@@ -184,12 +184,12 @@ legacy:
 closed: the owner chose a Gear element.
 
 ## Log
-- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 59
+- c0 · 2026-12-15T13:00:00Z · ella · imported from example/demoCAD docs/backlog.md@0123456789ab line 59
 ==> report
 project: democad
 format: cad
 source:
-  repo: isycat/demoCAD
+  repo: example/demoCAD
   path: docs/backlog.md
   ref: 0123456789abcdef0123456789abcdef01234567
   bytes: 1900

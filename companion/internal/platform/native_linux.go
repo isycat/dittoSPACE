@@ -40,6 +40,17 @@ func (linuxDesktop) Open(t string) error   { return openURL(t) }
 func (linuxDesktop) ComputerName() string  { return computerName() }
 func (linuxDesktop) HideConsole(*exec.Cmd) {}
 
+// Confirm uses zenity or kdialog when present; with neither it says no.
+func (linuxDesktop) Confirm(title, q string) bool {
+	if p, err := exec.LookPath("zenity"); err == nil {
+		return exec.Command(p, "--question", "--title="+title, "--text="+q, "--no-markup").Run() == nil
+	}
+	if p, err := exec.LookPath("kdialog"); err == nil {
+		return exec.Command(p, "--title", title, "--yesno", q).Run() == nil
+	}
+	return false
+}
+
 // Native returns the Linux implementations. The manual game list has no
 // foreground watcher on Linux yet (X11 _NET_ACTIVE_WINDOW is the plan;
 // Wayland has no general equivalent), so Steam detection and manual quiet

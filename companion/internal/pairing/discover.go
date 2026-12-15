@@ -17,7 +17,13 @@ import (
 type ClientConfig struct {
 	ProjectID string `json:"project_id"`
 	APIKey    string `json:"api_key"`
+	// Database is the Firestore database id. Empty means DefaultDatabase.
+	Database string `json:"database,omitempty"`
 }
+
+// DefaultDatabase is the Firestore database a dittoSPACE install uses when
+// /companion/config does not name one (spec: named database "dittospace").
+const DefaultDatabase = "dittospace"
 
 // ErrNotReady means the backend is up but its Firebase web app is not
 // registered yet (/companion/config answers 503). Not an error of this PC.
@@ -50,6 +56,9 @@ func Discover(ctx context.Context, hc *http.Client, backend string) (ClientConfi
 	}
 	if c.ProjectID == "" || c.APIKey == "" {
 		return ClientConfig{}, errors.New("pairing: /companion/config is missing project_id or api_key")
+	}
+	if c.Database == "" {
+		c.Database = DefaultDatabase
 	}
 	return c, nil
 }

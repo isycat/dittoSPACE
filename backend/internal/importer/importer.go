@@ -20,7 +20,7 @@ import (
 type Options struct {
 	Project  string    // dittoSPACE project key, e.g. "dittocad"
 	Format   string    // "cad", "yaml" or "" (detect)
-	Repo     string    // "isycat/dittoCAD", for links
+	Repo     string    // "example/dittoCAD", for links
 	Ref      string    // commit the backlog was read at (links point at it)
 	Path     string    // path of the backlog in Repo, default docs/backlog.md
 	Tree     []string  // every file path in Repo at Ref, to resolve code links

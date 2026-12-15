@@ -1114,3 +1114,5 @@ func (s *Service) React(ctx context.Context, by gitstore.Actor, ref, target, emo
 	}
 	return after, nonNilMap(after.Meta.Reactions[target]), nil
 }
+
+func asBadEnum(err error, out **BadEnumError) bool { return errors.As(err, out) }

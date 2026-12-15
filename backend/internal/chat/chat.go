@@ -34,6 +34,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -154,12 +155,17 @@ func (d Directory) Kind(id string) string {
 
 // Service is the chat backend.
 type Service struct {
-	FS     *firestore.Client
-	Dir    Directory
-	Waker  Waker  // nil: no wakes (tests of storage only)
-	Agents Agents // nil: nobody is ever paused
-	Log    *slog.Logger
-	Now    func() time.Time
+	FS        *firestore.Client
+	Dir       Directory
+	Waker     Waker     // nil: no wakes (tests of storage only)
+	Agents    Agents    // nil: nobody is ever paused
+	Index     *Index    // nil: search off
+	IndexBlob Blob      // where the index is saved (search/index.bin)
+	Archive   Committer // nil: no git archive (flush is a no-op)
+	Log       *slog.Logger
+	Now       func() time.Time
+
+	flushMu sync.Mutex
 }
 
 func (s *Service) now() time.Time {
@@ -195,6 +201,7 @@ type Channel struct {
 	Seq                int64     `firestore:"seq" json:"seq"`
 	LastAt             time.Time `firestore:"last_at" json:"last_at"`
 	ArchivedThroughSeq int64     `firestore:"archived_through_seq" json:"archived_through_seq"`
+	DirtyDays          []string  `firestore:"dirty_days,omitempty" json:"-"` // archived days changed since (edits, deletes, reactions)
 	Topic              string    `firestore:"topic,omitempty" json:"topic,omitempty"`
 	Pins               []int64   `firestore:"pins,omitempty" json:"pins,omitempty"`
 	CreatedBy          string    `firestore:"created_by" json:"created_by"`

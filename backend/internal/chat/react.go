@@ -128,6 +128,9 @@ func (s *Service) React(ctx context.Context, a Actor, channel string, seq int64,
 		if !changed {
 			return nil
 		}
+		if err := s.markDirty(tx, c, &msg); err != nil {
+			return err
+		}
 		return tx.Update(s.msgRef(channel, seq), []firestore.Update{{Path: "reactions", Value: r}})
 	})
 	if err != nil {

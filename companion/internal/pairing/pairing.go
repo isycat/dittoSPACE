@@ -112,6 +112,40 @@ func ParseCallback(raw string) (code string, err error) {
 	return code, nil
 }
 
+// ParsePairLink validates a dittospace://pair?backend=https://... link, which
+// the dittoSPACE web app opens from its "Connect this PC" button. It tells
+// the companion which dittoSPACE to pair with, so nothing about a deployment
+// is built into the binary. The link comes from a web page, so it is
+// untrusted: the caller must still ask the person before using a new backend.
+func ParsePairLink(raw string) (backend string, err error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != Scheme || u.Host != "pair" {
+		return "", fmt.Errorf("pairing: unexpected URI %q", u.Scheme+"://"+u.Host)
+	}
+	return NormalizeBackend(u.Query().Get("backend"))
+}
+
+// NormalizeBackend accepts an https origin (plus optional path) and returns
+// it without a trailing slash. Plain http is allowed only for localhost.
+func NormalizeBackend(raw string) (string, error) {
+	if raw == "" || len(raw) > 512 {
+		return "", errors.New("pairing: missing or oversized backend")
+	}
+	b, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	local := b.Hostname() == "localhost" || b.Hostname() == "127.0.0.1"
+	if b.Host == "" || b.User != nil || b.RawQuery != "" || b.Fragment != "" ||
+		!(b.Scheme == "https" || b.Scheme == "http" && local) {
+		return "", fmt.Errorf("pairing: backend must be an https URL, got %q", raw)
+	}
+	return strings.TrimRight(b.Scheme+"://"+b.Host+b.EscapedPath(), "/"), nil
+}
+
 // Result is what /pair/token returns.
 type Result struct {
 	CustomToken string   `json:"custom_token"`

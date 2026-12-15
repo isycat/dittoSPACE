@@ -35,7 +35,7 @@ go run ./cmd/dittospace
 ```
 
 On Cloud Run, load the owner key into the shell only (never a file):
-`export DS_OWNER_KEY=$(gcloud secrets versions access latest --secret dittospace-secrets --project isycat | sed -n 's/^owner_key: "\(.*\)"/\1/p')`
+`export DS_OWNER_KEY=$(gcloud secrets versions access latest --secret dittospace-secrets --project $P | sed -n 's/^owner_key: "\(.*\)"/\1/p')`
 
 Admin calls below use `K="X-DS-Owner-Key: $DS_OWNER_KEY"` and `H=$DS_PUBLIC_URL`.
 Watch the state at any time: `curl -s -H "$K" $H/admin/state`.

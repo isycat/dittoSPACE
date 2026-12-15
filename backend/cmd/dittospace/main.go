@@ -13,12 +13,13 @@
 //	                and the key file in DS_STATE_DIR
 //	DS_STATE_GCS    bucket/object for the state snapshot instead of a file
 //	                (Cloud Run: the local disk is lost on scale to zero)
-//	DS_FIREBASE_PROJECT_ID, DS_FIREBASE_API_KEY
+//	DS_FIREBASE_PROJECT_ID, DS_FIREBASE_API_KEY (and DS_FIRESTORE_DB)
 //	                non-secret Firebase web config served at /companion/config
 //	                and, with DS_WEB_DIR, to the web app
 //	DS_WEB_DIR      built web bundle; unset serves no web app
 //	DS_OWNER_GOOGLE Google account of the owner, kept out of git (members.yaml)
 //	DS_FIRESTORE_PROJECT GCP project for Firestore (chat); DS_FIRESTORE_DB database (default dittospace)
+//	DS_CHAT_INDEX_GCS bucket/object of the chat search index (unset: chat search off)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
@@ -32,6 +33,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +47,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
+	"github.com/isycat/dittoSPACE/backend/internal/indexsync"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
@@ -81,11 +84,15 @@ func run(log *slog.Logger) error {
 		return errors.New("DS_PUBLIC_URL must be https:// (or http://localhost for local tests)")
 	}
 	owner := os.Getenv("DS_OWNER_KEY")
+	var dataAppID int64
+	var dataAppKey string
 	var keys *authz.Keys
 	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
 		var sec struct {
 			OwnerKey      string `yaml:"owner_key"`
 			SigningKeyPEM string `yaml:"signing_key_pem"`
+			DataAppID     int64  `yaml:"data_app_id"`
+			DataAppKeyPEM string `yaml:"data_app_key_pem"`
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -98,6 +105,7 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("secrets file signing_key_pem: %w", err)
 		}
 		owner = sec.OwnerKey
+		dataAppID, dataAppKey = sec.DataAppID, sec.DataAppKeyPEM
 	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
@@ -141,8 +149,25 @@ func run(log *slog.Logger) error {
 		}
 		defer fs.Close()
 	}
+	data, err := openDataRepo(dataAppID, dataAppKey, fs, log)
+	if err != nil {
+		return err
+	}
+	var ver *webapp.Verifier
+	if pid := os.Getenv("DS_FIREBASE_PROJECT_ID"); pid != "" {
+		ver = &webapp.Verifier{Project: pid, Members: cfg.Members}
+	}
+	// Chat search index object: DS_CHAT_INDEX_GCS = "bucket/search/index.bin".
+	var chatIndex chat.Blob
+	if g := os.Getenv("DS_CHAT_INDEX_GCS"); g != "" {
+		if chatIndex, err = store.ParseGCS(g); err != nil {
+			return err
+		}
+	}
+	var chatSvc *chat.Service
 	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log})
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, Verifier: ver,
+		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
 			return err
@@ -155,10 +180,28 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if chatSvc != nil {
+		// Cold start: load the search index, archive anything left over.
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if chatSvc.IndexBlob != nil {
+			if err := chatSvc.LoadIndex(sctx); err != nil {
+				log.Warn("chat search index", "err", err)
+			}
+		}
+		if err := chatSvc.FlushAll(sctx); err != nil {
+			log.Warn("chat archive at start", "err", err)
+		}
+		cancel()
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
+		if chatSvc != nil { // SIGTERM: archive the last batch (spec §2.11)
+			if err := chatSvc.FlushAll(sctx); err != nil {
+				log.Warn("chat archive at shutdown", "err", err)
+			}
+		}
 		_ = srv.Shutdown(sctx)
 	}()
 	log.Info("listening", "addr", srv.Addr, "public", base, "version", version)
@@ -175,8 +218,11 @@ type Options struct {
 	Store          *store.Store
 	Items          items.Store
 	Firer          wake.Firer
-	Firestore      *firestore.Client // nil: chat off
-	DataRepo       *gitstore.Writer  // nil: proof items only; set: the backlog tools (internal/backlog)
+	Firestore      *firestore.Client   // nil: chat off
+	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
+	Verifier       *webapp.Verifier    // session cookie check for the web API; nil: no web API
+	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
+	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -189,10 +235,26 @@ func NewHandler(o Options) http.Handler {
 	var cs *chat.Service
 	if o.Firestore != nil {
 		cs = &chat.Service{FS: o.Firestore, Dir: chat.DirectoryFrom(o.Config), Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
+		cs.IndexBlob = o.ChatIndex
+		if o.DataRepo != nil {
+			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
+		}
+		if o.ChatReady != nil {
+			o.ChatReady(cs)
+		}
 	}
 	var bl *backlog.Service
 	if o.DataRepo != nil {
 		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+	}
+	webAPI := func(mux *http.ServeMux) {
+		if bl != nil && o.Verifier != nil {
+			api := &backlog.API{S: bl, Who: func(r *http.Request) (gitstore.Actor, bool) {
+				m, ok := webapp.MemberFrom(r.Context())
+				return gitstore.Actor{ID: m.ID}, ok
+			}}
+			api.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
 	}
 
 	public := http.NewServeMux()
@@ -200,8 +262,16 @@ func NewHandler(o Options) http.Handler {
 	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
 
 	mux := http.NewServeMux()
+	webAPI(mux)
 	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
 		PublicServer: !isLocal(o.Base)}))
+	if cs != nil && o.Verifier != nil {
+		v := o.Verifier
+		(&chat.HTTP{Chat: cs, Log: o.Log, Auth: func(r *http.Request) (string, error) {
+			m, err := v.Member(r)
+			return m.ID, err
+		}}).Register(mux)
+	}
 	// Non-secret Firebase web config for the companion (same values the web
 	// bundle ships). 503 until set.
 	mux.Handle("GET /companion/config", (&admin.Limiter{PerMinute: 30}).Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +282,7 @@ func NewHandler(o Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key})
+		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key, "database": getenv("DS_FIRESTORE_DB", "dittospace")})
 	})))
 	// Not /healthz: Google's front end intercepts that path on Cloud Run.
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
@@ -287,4 +357,52 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 		}
 	}
 	return fs, nil
+}
+
+// openDataRepo starts the git writer on the data repo named by DS_DATA_REPO
+// ("owner/name", branch DS_DATA_BRANCH, default main), authenticated as the
+// data GitHub App: id from DS_DATA_APP_ID (or data_app_id in the secrets
+// file), private key from the secrets file only. Unset: nil (backlog tools off).
+// With Firestore, the board index is kept in step (internal/indexsync).
+func openDataRepo(appID int64, keyPEM string, fs *firestore.Client, log *slog.Logger) (*gitstore.Writer, error) {
+	repo := os.Getenv("DS_DATA_REPO")
+	if repo == "" {
+		return nil, nil
+	}
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return nil, fmt.Errorf("DS_DATA_REPO must be owner/name, got %q", repo)
+	}
+	if s := os.Getenv("DS_DATA_APP_ID"); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("DS_DATA_APP_ID: %w", err)
+		}
+		appID = id
+	}
+	if appID == 0 || keyPEM == "" {
+		return nil, errors.New("DS_DATA_REPO is set but the secrets file has no data_app_id / data_app_key_pem")
+	}
+	key, err := gitstore.ParseAppKey([]byte(keyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("data_app_key_pem: %w", err)
+	}
+	branch := getenv("DS_DATA_BRANCH", "main")
+	app := &gitstore.AppAuth{AppID: appID, Key: key, Owner: owner, Repo: name}
+	remote := &gitstore.GitHub{Owner: owner, Repo: name, Branch: branch, Token: app.Token}
+	w := &gitstore.Writer{Remote: remote}
+	if fs != nil {
+		sy := &indexsync.Sync{Remote: remote, Store: &indexsync.FirestoreStore{Client: fs}, Branch: branch}
+		w.Index = sy
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := sy.ColdStart(ctx); err != nil {
+				log.Error("data repo index cold start", "err", err)
+			}
+		}()
+	}
+	w.Start(context.Background())
+	log.Info("data repo", "repo", repo, "branch", branch, "index", fs != nil)
+	return w, nil
 }

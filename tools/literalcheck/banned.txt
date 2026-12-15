@@ -1,0 +1,14 @@
+# SHA-256 of values that belong to one deployment (spec §0). Never put the
+# values themselves here. Add one: printf '%s' 'value' | sha256sum
+# GCP project / GitHub owner
+280b1beda9dbfa32873dc1a2f6ebb0a77bac45bf9b01c5e32f2201174599b688
+# owner's numeric GitHub id
+546db2294df83e7f89fb93e3b119fdae5a78f95f5d4e06e1689bd5a671bcc3df
+# GCP project number (run.app hosts)
+10d67e06128742a3260a0e437833d4ed0a482a28b4a1d80cd430ddb64fb36509
+# Firebase Hosting site
+e1d656779208ec3271e2d30ce3a2cca2bb250a9f1cd75f5dd682dcbc6a3c12a9
+# owner's mail domain
+2c791b6266545078cadb1eafbb15cfb3c1bfaf3c8432548cb1539d57134f1c15
+# region
+8b78ff2196f4369157d6febf8fbea9f67c42fb245e63833801dcb5b2dd24a056
