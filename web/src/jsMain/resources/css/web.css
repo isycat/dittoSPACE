@@ -81,3 +81,10 @@ textarea.area::placeholder { color: var(--mut); }
 .pagehead.chathead { margin-bottom: 12px; }
 @media (max-width: 599px) { .pagehead.chathead { display: none; } }
 @media (max-width: 839px) { .chat:not(.side-open) > .side { display: none !important; } }
+
+/* Backlog group headers = M3 list subheaders (owner 13:27): icon + state name in the state colour, count in on-surface-variant, no pill. */
+.subhead { display: flex; align-items: center; gap: 8px; margin: 0; font: 500 14px/20px var(--font, inherit); letter-spacing: .1px; color: var(--mut); }
+.subhead .ico { display: inline-grid; } .subhead svg { width: 18px; height: 18px; fill: currentColor; transition: transform .45s cubic-bezier(.34,1.56,.64,1); }
+.igroup:hover .subhead svg { transform: scale(1.15) rotate(-6deg); }
+.subhead.pri { color: var(--pri); } .subhead.ter { color: var(--ter); } .subhead.warn { color: var(--warn); } .subhead.err { color: var(--err); } .subhead.ok { color: var(--ok); }
+.subhead .count { color: var(--mut); font-weight: 400; font-variant-numeric: tabular-nums; }

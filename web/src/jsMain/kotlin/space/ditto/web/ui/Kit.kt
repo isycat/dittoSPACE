@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import org.jetbrains.compose.web.attributes.AttrsScope
+import org.jetbrains.compose.web.dom.H3
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
@@ -97,6 +98,16 @@ fun Who(id: String, avatar: Boolean = true) {
 fun Avatars(ids: List<String>) {
     if (ids.isEmpty()) return
     Span({ classes("avs") }) { ids.forEach { Avatar(it, "s") } }
+}
+
+/** M3 list subheader for a state group: small state icon + name in the state colour, then the count. No pill. */
+@Composable
+fun StateSubhead(state: String, count: Int) {
+    val s = stateInfo(state)
+    H3({ classes("subhead"); if (s.tone.isNotEmpty()) classes(s.tone) }) {
+        Icon(s.icon, fill = s.filled); Span { Text(s.label) }
+        Span({ classes("count") }) { Text(count.toString()) }
+    }
 }
 
 @Composable

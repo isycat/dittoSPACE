@@ -26,6 +26,7 @@ import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.StatePill
+import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
 
 /** Sort order inside each state group or lane. Kept per browser with the filter (spec §2.12 "filters kept per user"). */
@@ -221,8 +222,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter) {
             if (group.isEmpty()) return@forEach
             Section({ classes("igroup") }) {
                 Header {
-                    StatePill(st)
-                    Span({ classes("small", "mut", "num") }) { Text(group.size.toString()) }
+                    StateSubhead(st, group.size)
                 }
                 Div({ classes("ilist") }) {
                     group.forEach { r -> ItemRow(r, ordered.indexOf(r) == Ui.focus) }

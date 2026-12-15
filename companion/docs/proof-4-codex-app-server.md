@@ -1,6 +1,6 @@
 # Proof 4: Codex app-server (runbook)
 
-Spec §12 proof 4. Goal: a wake reaches a Codex thread through `codex app-server`, and the agent calls `inbox_read` with the wake id.
+Spec §12 proof 4. Goal: a wake reaches a Codex thread through `codex app-server`, and the coordinator calls `inbox_read` with the wake id.
 
 Needs the owner's PC with Codex installed and signed in. Not run yet.
 
@@ -24,13 +24,13 @@ Needs the owner's PC with Codex installed and signed in. Not run yet.
    ```
    Until the backend exists, point it at the MCP stub from proof 2.
 2. Set `codex.cwd` and `codex.approval_policy` in `companion.yaml` (Q9: no prompts for dittoSPACE tools).
-3. Add a test delivery: `route: codex-app-server, device: pc-main, state: pending, agent: test-coord, attempts: 1`, with no `session`. The companion starts a bridge-owned thread and acks with `address: <thread id>`.
+3. Add a test delivery: `route: codex-app-server, device: pc-main, state: pending, coordinator: test-coord, attempts: 1`, with no `session`. The companion starts a bridge-owned thread and acks with `address: <thread id>`.
 4. Quit and restart the companion. Add a delivery with `session: <that thread id>`. It must resume the same thread.
-5. Add a delivery while the agent is mid-turn. The log must show `turn/steer` with `expectedTurnId`.
+5. Add a delivery while the coordinator is mid-turn. The log must show `turn/steer` with `expectedTurnId`.
 6. Open `codex://threads/<id>` and check the turns are there.
 7. Bonus: try the thread id that the desktop app has open, and see if the turn shows live.
 
 ## Pass / fail
 
-Pass: the agent calls `inbox_read` with the wake id each time, the thread id survives a restart, steer works, no approval prompt blocks, and the thread is visible.
+Pass: the coordinator calls `inbox_read` with the wake id each time, the thread id survives a restart, steer works, no approval prompt blocks, and the thread is visible.
 Fail: no tool call, or blocked by approvals. Then Codex uses `manual`.

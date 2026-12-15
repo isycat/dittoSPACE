@@ -68,7 +68,7 @@ func TestProof3OnEmulator(t *testing.T) {
 	put := func(id, device string) {
 		t.Helper()
 		_, err := admin.Collection("deliveries").Doc(id).Set(ctx, map[string]any{
-			"agent": "code-coord", "runtime": "codex-local", "route": RouteCodex, "device": device,
+			"coordinator": "code-coord", "runtime": "codex-local", "route": RouteCodex, "device": device,
 			"state": "pending", "attempts": 1, "created": time.Now(),
 		})
 		if err != nil {
