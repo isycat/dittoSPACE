@@ -1,6 +1,6 @@
 //go:build windows
 
-package supervisor
+package platform
 
 import (
 	"errors"
@@ -12,11 +12,12 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/isycat/dittoSPACE/companion/internal/config"
+	"github.com/isycat/dittoSPACE/companion/internal/supervisor"
 )
 
-// OSLauncher starts apps minimised without taking focus and finds running
+// winLauncher starts apps minimised without taking focus and finds running
 // instances by exe path and command line.
-type OSLauncher struct{}
+type winLauncher struct{}
 
 type winProc struct {
 	h   windows.Handle
@@ -46,7 +47,7 @@ func (p *winProc) Wait() error {
 // (STARTF_USESHOWWINDOW + SW_SHOWMINNOACTIVE). Some apps ignore the show
 // flag [I: tested per app on the owner's PC].
 // [V] https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfow
-func (OSLauncher) Start(r config.Runtime) (Process, error) {
+func (winLauncher) Start(r config.Runtime) (supervisor.Process, error) {
 	cmdline := windows.ComposeCommandLine(append([]string{r.Exe}, r.Args...))
 	cl, err := windows.UTF16PtrFromString(cmdline)
 	if err != nil {
@@ -73,7 +74,7 @@ func (OSLauncher) Start(r config.Runtime) (Process, error) {
 // Find returns the first running process whose image path equals r.Exe and,
 // if r.Match is set, whose command line contains r.Match. Called only at
 // start and resume, never on a timer.
-func (OSLauncher) Find(r config.Runtime) (Process, error) {
+func (winLauncher) Find(r config.Runtime) (supervisor.Process, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err

@@ -82,15 +82,6 @@ func truncate(b []byte, n int) string {
 	return string(b)
 }
 
-// GeminiConfigDir is ~/.gemini/config.
-func GeminiConfigDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".gemini", "config"), nil
-}
-
 // Install writes the sidecar definition and enables it, keeping every other
 // key in config.json as it was.
 func Install(configDir, companionExe string) error {

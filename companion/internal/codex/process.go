@@ -17,13 +17,15 @@ type Process struct {
 // child's environment (Q9, R34) and performs the handshake.
 // tokenEnv is the variable name the Codex MCP config names in
 // bearer_token_env_var [V review E1].
-func Start(ctx context.Context, exe, tokenEnv, token, version string, log *slog.Logger) (*Process, error) {
+func Start(ctx context.Context, exe, tokenEnv, token, version string, log *slog.Logger, hide func(*exec.Cmd)) (*Process, error) {
 	if exe == "" {
 		exe = "codex"
 	}
 	cmd := exec.Command(exe, "app-server")
 	cmd.Env = append(os.Environ(), tokenEnv+"="+token)
-	hideWindow(cmd)
+	if hide != nil {
+		hide(cmd) // no console window on Windows
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

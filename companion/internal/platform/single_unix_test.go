@@ -1,27 +1,27 @@
-//go:build !windows
+//go:build unix
 
-package winsys
+package platform
 
 import (
 	"testing"
 	"time"
 )
 
-func TestSingleInstanceHandoff(t *testing.T) {
+func TestSingleInstancehandoff(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	in, err := Acquire()
+	in, err := acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer in.Close()
-	if _, err := Acquire(); err != ErrRunning {
+	if _, err := acquire(); err != ErrRunning {
 		t.Fatalf("second acquire: %v", err)
 	}
 	got := make(chan string, 1)
 	if err := in.Listen(func(l string) { got <- l }); err != nil {
 		t.Fatal(err)
 	}
-	if err := Handoff("dittospace://paired?code=abc"); err != nil {
+	if err := handoff("dittospace://paired?code=abc"); err != nil {
 		t.Fatal(err)
 	}
 	select {

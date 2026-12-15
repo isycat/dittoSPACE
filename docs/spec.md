@@ -1,4 +1,4 @@
-# dittoSPACE: spec (draft 9, 2026-12-15)
+# dittoSPACE: spec (draft 10, 2026-12-15)
 
 Status: design only, for owner review. Nothing here is built. Source of truth for intent is `docs/plan.md`; owner rulings are at the top of `docs/plan-review-fable.md`. Where this spec adds detail the plan does not have, it says so, and anything that needs an owner decision is in [§13 Open questions](#13-open-questions) with a recommended default.
 
@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard (§2.6, §10, Q14, Q32, Q33). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -239,7 +239,7 @@ Board docs hold only open items (not done/dropped) so they stay small: up to ~30
 
 ### 2.6 Reads and writes per common action
 
-Free tier per day: 50,000 reads, 20,000 writes, 20,000 deletes, one free database [V review: https://firebase.google.com/docs/firestore/pricing]. Listener reads: one per doc added or changed in a listened result [V review]. Counts below are estimates [I], to be checked in proofs 3 and 6.
+Free tier per day: 50,000 reads, 20,000 writes, 20,000 deletes, one free database per project [V today: https://firebase.google.com/docs/firestore/pricing: "The first database you create (regardless of its ID) qualifies for the free quota"; "Projects can have only one database that qualifies"]. dittoSPACE runs in the owner's existing GCP/Firebase project `isycat` (owner 2026-12-15 11:55, no new project) in a named Firestore database `dittospace`. isycat has no Firestore database yet (checked 2026-12-15), so `dittospace` is the free one; any database added to isycat later is billed (Q32). Listener reads: one per doc added or changed in a listened result [V review]. Counts below are estimates [I], to be checked in proofs 3 and 6.
 
 | Action | Firestore reads | Firestore writes | GitHub API | Notes |
 |---|---|---|---|---|
@@ -832,9 +832,9 @@ From day one (plan).
 | Guard | Setting |
 |---|---|
 | Cloud Run | `max-instances=1`, no min instances, request-based CPU, concurrency 40, 512 MiB, timeout 60 s (`/mcp`, webhooks), 300 s (import only) |
-| Budget alerts | Monthly budget (Q14 default USD 10) with email at 10%, 50%, 90%, 100% |
-| Soft stop (R24) | At 50% of budget the same function sets Cloud Run ingress to internal: all traffic stops, nothing is deleted. Owner turns it back on. |
-| Kill switch | Budget → Pub/Sub → small function that removes the billing account at 100% [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications]. Caveats from that page: notifications lag behind cost, so it does not guarantee the cap; disabling billing stops all services including free tier and resources may be deleted. Recommended anyway, with the budget well below what the owner can afford. |
+| Budget alerts | Budget on project `isycat`: 500 SEK/month (about USD 50; the billing account is in SEK; owner 2026-12-15 11:55), email at 10%, 50%, 90%, 100% |
+| Soft stop (R24) | At 50% of budget (250 SEK) the same function sets Cloud Run ingress to internal: all traffic stops, nothing is deleted. Owner turns it back on. |
+| Kill switch | Budget → Pub/Sub → small function that removes the billing account from `isycat` at 100% (500 SEK). **Warning:** isycat also hosts the owner's other services (e.g. her package repo), and detaching billing stops every service in the whole project, not just dittoSPACE (Q33) [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications]. Caveats from that page: notifications lag behind cost, so it does not guarantee the cap; disabling billing stops all services including free tier and resources may be deleted. Recommended anyway, with the budget well below what the owner can afford. |
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
 | Cheap rejects | HMAC and JWT checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
@@ -992,11 +992,13 @@ Each has a recommended default that this spec already assumes.
 | Q7 | Does an empty-body API fire continue the bound session or start a new run each time (R1)? | Support both (`wake_relay` handles each) and measure in proof 1. If it continues one relay session whose context grows, the coordinator recreates its wake task when usage passes a threshold. |
 | Q8 | Which GitHub OAuth client for human sign-in? | A separate GitHub OAuth App with no scopes beyond identity, used only by Firebase Auth. Keeps sign-in apart from the two GitHub Apps. |
 | Q9 | Codex local: where is the static token, and which approval policy for the bridge-owned thread? | Only in the `codex app-server` child's environment, set by the companion; a user env var only if the desktop app must also connect (R34). Approval policy "never ask" for dittoSPACE MCP tools only, sandboxed workspace writes as today. |
-| Q10 | When does long AFK lift quiet mode? | When the Windows session is locked or the display is off for 30 min (event-driven, one-shot timer). |
+| Q10 | When does long AFK lift quiet mode? | When the user has been away for 30 min (session locked, idle, or display off; event-driven, one-shot timer). Long AFK lifts automatic quiet (Steam, game list, cooldown) and timed manual quiet ("on for 1 h"), but keeps "On until I turn it off". Decided by default (owner left it to us, 2026-12-15 11:51). |
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
 | Q13 | GCP region? | `us-central1` for Cloud Run, Firestore and the bucket (inside the Storage free-tier regions [V today]). Latency from Europe ~100 ms [I] is fine for this app. |
-| Q14 | Budget and kill switch threshold? | Budget USD 10/month, alerts at 1, 5, 9, 10; kill switch armed at 100%. |
+| Q14 | Budget and kill switch threshold? | Decided (owner 2026-12-15 11:55): project `isycat`, 500 SEK/month (about USD 50), alerts at 10/50/90/100%, ingress off at 250 SEK, billing detached at 500 SEK. |
+| Q32 | Does isycat already have a Firestore database? | Resolved (2026-12-15): no, so `dittospace` gets the free quota. Any other Firestore database added to isycat later pays for every read and write. |
+| Q33 | Should the 100% kill switch detach billing from all of isycat? | Default: yes as ruled, but since it also stops her other isycat services, consider making the 100% step stop only dittoSPACE (Cloud Run ingress off plus Firestore rules deny-all) and leave billing attached. Owner to confirm. |
 | Q15 | Custom domain? | Use the Cloud Run `run.app` URL until proof 7 passes; add a custom domain later only if sign-in needs it. |
 | Q16 | `@all` or `@here` in chat? | Not supported for agents (no mass wakes from chat); members only get a badge. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |

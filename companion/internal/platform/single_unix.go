@@ -1,25 +1,23 @@
-//go:build !windows
+//go:build unix
 
-package winsys
+package platform
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 )
 
-// Development stand-ins so the companion builds and its logic can be tested
-// on Linux. Single instance uses a lock file and a unix socket in the
-// user's runtime dir; the Windows-only watchers do nothing.
+// Single instance on Linux and other unix systems: an flock'ed lock file and
+// a unix socket (mode 0600) in $XDG_RUNTIME_DIR, which is per-user and 0700.
+// [V] https://specifications.freedesktop.org/basedir-spec/latest/
 
-type Instance struct {
+type unixInstance struct {
 	lock *os.File
 	ln   net.Listener
 }
@@ -32,7 +30,7 @@ func sockPath() string {
 	return filepath.Join(d, "dittospace-companion.sock")
 }
 
-func Acquire() (*Instance, error) {
+func acquire() (Instance, error) {
 	f, err := os.OpenFile(sockPath()+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -41,10 +39,10 @@ func Acquire() (*Instance, error) {
 		f.Close()
 		return nil, ErrRunning
 	}
-	return &Instance{lock: f}, nil
+	return &unixInstance{lock: f}, nil
 }
 
-func (in *Instance) Listen(handle func(line string)) error {
+func (in *unixInstance) Listen(handle func(line string)) error {
 	_ = os.Remove(sockPath())
 	ln, err := net.Listen("unix", sockPath())
 	if err != nil {
@@ -72,14 +70,14 @@ func (in *Instance) Listen(handle func(line string)) error {
 	return nil
 }
 
-func (in *Instance) Close() {
+func (in *unixInstance) Close() {
 	if in.ln != nil {
 		in.ln.Close()
 	}
 	in.lock.Close()
 }
 
-func Handoff(line string) error {
+func handoff(line string) error {
 	c, err := net.Dial("unix", sockPath())
 	if err != nil {
 		return err
@@ -87,28 +85,4 @@ func Handoff(line string) error {
 	defer c.Close()
 	_, err = io.WriteString(c, line+"\n")
 	return err
-}
-
-func RegisterURIScheme(string) error  { return nil }
-func SetAutostart(string, bool) error { return nil }
-
-func WatchSteam(context.Context, func(uint32)) error {
-	return errors.New("steam watch is Windows only")
-}
-
-type GameWatcher struct{}
-
-func WatchGames(context.Context, []string, func(string, bool)) *GameWatcher { return &GameWatcher{} }
-func (*GameWatcher) SetGames([]string)                                      {}
-
-func PowerEvents(func(), func(), func(bool)) error { return nil }
-
-func OpenURL(u string) error { return exec.Command("xdg-open", u).Start() }
-
-func ComputerName() string {
-	n, err := os.Hostname()
-	if err != nil {
-		return "PC"
-	}
-	return n
 }

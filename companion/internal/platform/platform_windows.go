@@ -1,11 +1,11 @@
 //go:build windows
 
-// Package winsys is the Windows glue: single instance with a named pipe,
+// Windows implementation: the glue: single instance with a named pipe,
 // URI scheme and autostart registration, Steam and game watching, and
 // power/presence notifications. Everything is event-driven: registry change
 // notifications, WinEvent hooks, process-handle waits and power callbacks.
 // Nothing polls.
-package winsys
+package platform
 
 import (
 	"bufio"
@@ -34,7 +34,7 @@ const mutexName = `Local\dittoSPACE-companion`
 
 // Instance is the running companion's hold on the single-instance mutex and
 // its pipe listener.
-type Instance struct {
+type winInstance struct {
 	mutex windows.Handle
 	ln    net.Listener
 }
@@ -50,7 +50,7 @@ func pipeName() (string, error) {
 
 // Acquire takes the single-instance mutex (spec §6.1). If another instance
 // holds it, Acquire returns ErrRunning; the caller then uses Handoff.
-func Acquire() (*Instance, error) {
+func acquire() (Instance, error) {
 	name, _ := windows.UTF16PtrFromString(mutexName)
 	h, err := windows.CreateMutex(nil, true, name)
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
@@ -60,14 +60,14 @@ func Acquire() (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Instance{mutex: h}, nil
+	return &winInstance{mutex: h}, nil
 }
 
 // Listen opens the per-user pipe. Its ACL allows only the current user
 // (and SYSTEM): D:P(A;;GA;;;<user SID>)(A;;GA;;;SY). A named pipe is local
 // IPC, not a network port.
 // [V] https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights
-func (in *Instance) Listen(handle func(line string)) error {
+func (in *winInstance) Listen(handle func(line string)) error {
 	name, err := pipeName()
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func (in *Instance) Listen(handle func(line string)) error {
 }
 
 // Close releases the pipe and mutex.
-func (in *Instance) Close() {
+func (in *winInstance) Close() {
 	if in.ln != nil {
 		in.ln.Close()
 	}
@@ -114,7 +114,7 @@ func (in *Instance) Close() {
 
 // Handoff sends one line (a dittospace:// URI or a command) to the running
 // instance.
-func Handoff(line string) error {
+func handoff(line string) error {
 	name, err := pipeName()
 	if err != nil {
 		return err
@@ -133,7 +133,7 @@ func Handoff(line string) error {
 
 // RegisterURIScheme registers dittospace:// for the current user.
 // [V] https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa767914(v=vs.85)
-func RegisterURIScheme(exe string) error {
+func registerURIScheme(exe string) error {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\dittospace`, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -155,7 +155,7 @@ func RegisterURIScheme(exe string) error {
 
 // SetAutostart adds or removes the HKCU Run value (spec §6).
 // [V] https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys
-func SetAutostart(exe string, on bool) error {
+func setAutostart(exe string, on bool) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -177,7 +177,7 @@ func SetAutostart(exe string, on bool) error {
 // every change, using RegNotifyChangeKeyValue (event-driven).
 // [V] https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regnotifychangekeyvalue
 // [I] The value name is used by community tools; Valve does not document it.
-func WatchSteam(ctx context.Context, f func(appID uint32)) error {
+func watchSteam(ctx context.Context, f func(appID uint32)) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Valve\Steam`, registry.QUERY_VALUE|registry.NOTIFY)
 	if err != nil {
 		return fmt.Errorf("steam not installed for this user: %w", err)
@@ -244,7 +244,7 @@ type GameWatcher struct {
 }
 
 // WatchGames starts the hook on its own OS thread with a message loop.
-func WatchGames(ctx context.Context, games []string, onChange func(exe string, running bool)) *GameWatcher {
+func watchGames(ctx context.Context, games []string, onChange func(exe string, running bool)) *GameWatcher {
 	g := &GameWatcher{games: map[string]bool{}, running: map[string]uint32{}, onChange: onChange}
 	g.SetGames(games)
 	go g.loop(ctx)
@@ -358,45 +358,18 @@ type powerBroadcastSetting struct {
 	Data         [1]byte
 }
 
-// keep callbacks and parameter blocks alive for the process lifetime.
+// keep holds callback parameter blocks for the process lifetime.
 var keep []any
 
-// PowerEvents subscribes to suspend/resume and to "user away" (display off
-// or session user presence lost), without a window.
+// powerSubscribe reports suspend and resume without a window.
 // [V] https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-powerregistersuspendresumenotification
-// [V] https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification
-// [V] https://learn.microsoft.com/en-us/windows/win32/power/power-setting-guids
-// [I] Treating display-off or user-not-present as "AFK" stands in for
-// "session locked" (Q10); checked on the owner's PC.
-func PowerEvents(onSuspend, onResume func(), onAway func(away bool)) error {
-	var mu sync.Mutex
-	displayOff, notPresent := false, false
-	awayNow := func() {
-		mu.Lock()
-		a := displayOff || notPresent
-		mu.Unlock()
-		onAway(a)
-	}
-	cb := windows.NewCallback(func(ctx, typ uintptr, s *powerBroadcastSetting) uintptr {
+func powerSubscribe(onSuspend, onResume func()) error {
+	cb := windows.NewCallback(func(ctx, typ uintptr, _ *powerBroadcastSetting) uintptr {
 		switch typ {
 		case pbtAPMSuspend:
 			onSuspend()
 		case pbtAPMResumeAutomatic, pbtAPMResumeSuspend:
 			onResume()
-		case pbtPowerSettingChange:
-			if s == nil {
-				return 0
-			}
-			v := s.Data[0]
-			mu.Lock()
-			switch s.PowerSetting {
-			case guidConsoleDisplayState:
-				displayOff = v == 0
-			case guidSessionUserPresence:
-				notPresent = v == 2
-			}
-			mu.Unlock()
-			awayNow()
 		}
 		return 0
 	})
@@ -407,6 +380,37 @@ func PowerEvents(onSuspend, onResume func(), onAway func(away bool)) error {
 	if r != 0 {
 		return fmt.Errorf("PowerRegisterSuspendResumeNotification: %w", syscall.Errno(r))
 	}
+	return nil
+}
+
+// idleSubscribe reports "user away" when the console display turns off or
+// the session user presence is lost, without a window.
+// [V] https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification
+// [V] https://learn.microsoft.com/en-us/windows/win32/power/power-setting-guids
+// [I] Display off / user not present stands in for "session locked" (Q10);
+// WTS lock notifications need a window and can be added to the tray's.
+func idleSubscribe(onAway func(away bool)) error {
+	var mu sync.Mutex
+	displayOff, notPresent := false, false
+	cb := windows.NewCallback(func(ctx, typ uintptr, s *powerBroadcastSetting) uintptr {
+		if typ != pbtPowerSettingChange || s == nil {
+			return 0
+		}
+		v := s.Data[0]
+		mu.Lock()
+		switch s.PowerSetting {
+		case guidConsoleDisplayState:
+			displayOff = v == 0
+		case guidSessionUserPresence:
+			notPresent = v == 2
+		}
+		a := displayOff || notPresent
+		mu.Unlock()
+		onAway(a)
+		return 0
+	})
+	params := &deviceNotifySubscribeParameters{callback: cb}
+	keep = append(keep, params)
 	for _, g := range []*windows.GUID{&guidConsoleDisplayState, &guidSessionUserPresence} {
 		var hh uintptr
 		r, _, _ := procPowerSettingRegisterNotif.Call(uintptr(unsafe.Pointer(g)), deviceNotifyCallback, uintptr(unsafe.Pointer(params)), uintptr(unsafe.Pointer(&hh)))
@@ -420,7 +424,7 @@ func PowerEvents(onSuspend, onResume func(), onAway func(away bool)) error {
 // ---------------------------------------------------------------- misc
 
 // OpenURL opens a URL in the default browser.
-func OpenURL(u string) error {
+func openURL(u string) error {
 	verb, _ := windows.UTF16PtrFromString("open")
 	file, err := windows.UTF16PtrFromString(u)
 	if err != nil {
@@ -430,7 +434,7 @@ func OpenURL(u string) error {
 }
 
 // ComputerName is the PC name shown on the pairing page.
-func ComputerName() string {
+func computerName() string {
 	n, err := os.Hostname()
 	if err != nil {
 		return "PC"

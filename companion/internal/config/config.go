@@ -1,9 +1,9 @@
 // Package config loads and saves companion.yaml (spec §6.6).
 //
-// The file lives at %APPDATA%\dittoSPACE\companion.yaml on Windows. It holds
+// The file lives in the user config folder (platform.Paths.ConfigDir). It holds
 // only local settings: backend URL, Firebase web config, runtimes to supervise,
 // heavy flags and the quiet-mode game list. Credentials never go here (see
-// package credstore).
+// platform.SecretStore).
 package config
 
 import (
@@ -86,15 +86,6 @@ func Default() Config {
 	return Config{
 		Quiet: Quiet{AutoSteam: true, Cooldown: 10 * time.Minute, AFKAfter: 30 * time.Minute},
 	}
-}
-
-// Dir returns the per-user settings folder (%APPDATA%\dittoSPACE on Windows).
-func Dir() (string, error) {
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(base, "dittoSPACE"), nil
 }
 
 // Load reads path. A missing file yields Default() and no error.

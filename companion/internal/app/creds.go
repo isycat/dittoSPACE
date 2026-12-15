@@ -3,7 +3,7 @@ package app
 import (
 	"gopkg.in/yaml.v3"
 
-	"github.com/isycat/dittoSPACE/companion/internal/credstore"
+	"github.com/isycat/dittoSPACE/companion/internal/platform"
 )
 
 // Creds is everything secret the companion keeps, stored as one DPAPI blob
@@ -16,7 +16,7 @@ type Creds struct {
 	Tokens       map[string]string `yaml:"tokens,omitempty"` // runtime -> dsp_ token
 }
 
-func loadCreds(s credstore.Store) (Creds, error) {
+func loadCreds(s platform.SecretStore) (Creds, error) {
 	b, err := s.Load()
 	if err != nil {
 		return Creds{}, err
@@ -25,7 +25,7 @@ func loadCreds(s credstore.Store) (Creds, error) {
 	return c, yaml.Unmarshal(b, &c)
 }
 
-func saveCreds(s credstore.Store, c Creds) error {
+func saveCreds(s platform.SecretStore, c Creds) error {
 	b, err := yaml.Marshal(c)
 	if err != nil {
 		return err

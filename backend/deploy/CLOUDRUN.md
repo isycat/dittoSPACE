@@ -1,7 +1,7 @@
 # Deploy the proof stub to Cloud Run
 
-Owner approved Cloud Run in her existing `isycat` GCP project, with a USD 50
-monthly budget guard (2026-12-15). `isycat` also hosts her package repo
+Owner approved Cloud Run in her existing `isycat` GCP project, with a budget guard
+of about USD 50 a month (500 SEK, the billing account's currency) (2026-12-15). `isycat` also hosts her package repo
 (`isycat-repo`, Artifact Registry): the budget counts the whole project, and
 the hard stop at 100 % removes billing from all of `isycat`, package repo
 included. She chose this knowingly over a separate project. Run from
@@ -18,8 +18,17 @@ the project [V today: https://docs.cloud.google.com/billing/docs/how-to/modify-p
 Region `us-central1`: Cloud Storage's always-free tier only covers some US
 regions [V: https://cloud.google.com/storage/pricing#cloud-storage-always-free].
 
+Git Bash on Windows, two fixes before anything else:
+- gcloud may pick up a system Python and fail at start. Point it at its bundled one:
+  `export CLOUDSDK_PYTHON='D:\Program Files\Google Cloud SDK\google-cloud-sdk\platform\bundledpython\python.exe'`
+  (path on the owner's PC).
+- Git Bash rewrites arguments that look like POSIX paths (`/secrets/ds.yaml` becomes
+  `E:/Program Files/git/secrets/ds.yaml`). The `MSYS2_ARG_CONV_EXCL` export below
+  stops that for the two arguments that need it; step 6 checks the result.
+
 ```bash
 P=isycat
+export MSYS2_ARG_CONV_EXCL='/secrets;DS_SECRETS_FILE='   # Git Bash only; harmless elsewhere
 R=us-central1
 SA=dittospace-run@$P.iam.gserviceaccount.com
 B=$P-dittospace-proof
@@ -70,8 +79,10 @@ KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(
 gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
 gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
   --push-endpoint=$KURL --push-auth-service-account=$KSA --ack-deadline=60
-#    Budget USD 50 a month (owner, 2026-12-15), e-mails at 10/50/90/100 %, and the topic.
-gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=50USD \
+#    Budget about USD 50 a month (owner, 2026-12-15). The amount must be in the billing
+#    account's currency [I]; her account is in SEK, so 500SEK. E-mails at 10/50/90/100 %.
+BUDGET=${BUDGET:-500SEK}
+gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=$BUDGET \
   --filter-projects=projects/$P \
   --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
   --notifications-rule-pubsub-topic=projects/$P/topics/dittospace-budget
@@ -95,6 +106,8 @@ gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
+# Check the path rewrite did not happen: both lines must show /secrets/ds.yaml exactly.
+gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.yaml"
 
 # 7. Smoke test
 curl -s $URL/healthz

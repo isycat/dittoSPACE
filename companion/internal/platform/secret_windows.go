@@ -1,6 +1,6 @@
 //go:build windows
 
-package credstore
+package platform
 
 import (
 	"unsafe"
@@ -10,7 +10,7 @@ import (
 
 // entropy ties the blob to this app, so another DPAPI user-scope blob of the
 // same user cannot be swapped in by mistake. It is not a secret.
-var entropy = []byte("dittoSPACE-companion-v1")
+var dpapiEntropy = []byte("dittoSPACE-companion-v1")
 
 func blob(b []byte) *windows.DataBlob {
 	if len(b) == 0 {
@@ -19,10 +19,10 @@ func blob(b []byte) *windows.DataBlob {
 	return &windows.DataBlob{Size: uint32(len(b)), Data: &b[0]}
 }
 
-func protect(plain []byte) ([]byte, error) {
+func dpapiProtect(plain []byte) ([]byte, error) {
 	var out windows.DataBlob
 	// CRYPTPROTECT_UI_FORBIDDEN: never show a prompt.
-	err := windows.CryptProtectData(blob(plain), nil, blob(entropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
+	err := windows.CryptProtectData(blob(plain), nil, blob(dpapiEntropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -30,9 +30,9 @@ func protect(plain []byte) ([]byte, error) {
 	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }
 
-func unprotect(enc []byte) ([]byte, error) {
+func dpapiUnprotect(enc []byte) ([]byte, error) {
 	var out windows.DataBlob
-	err := windows.CryptUnprotectData(blob(enc), nil, blob(entropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
+	err := windows.CryptUnprotectData(blob(enc), nil, blob(dpapiEntropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
 	if err != nil {
 		return nil, err
 	}

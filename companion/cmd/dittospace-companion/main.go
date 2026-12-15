@@ -1,5 +1,5 @@
-// Command dittospace-companion is the dittoSPACE Windows tray companion
-// (spec §6). Modes:
+// Command dittospace-companion is the dittoSPACE tray companion (spec §6).
+// Modes (".exe" on Windows):
 //
 //	dittospace-companion.exe                       tray (autostart)
 //	dittospace-companion.exe dittospace://...      URI handoff to the tray
@@ -16,6 +16,7 @@ import (
 
 	"github.com/isycat/dittoSPACE/companion/internal/app"
 	"github.com/isycat/dittoSPACE/companion/internal/logfile"
+	"github.com/isycat/dittoSPACE/companion/internal/platform"
 )
 
 var version = "0.1.0-dev" // set with -ldflags "-X main.version=..."
@@ -45,7 +46,7 @@ func main() {
 	if err == nil {
 		exe, _ = filepath.EvalSymlinks(exe)
 	}
-	a, err := app.Load(version, exe, log, logDir)
+	a, err := app.Load(platform.Native(), version, exe, log, logDir)
 	if err != nil {
 		log.Error("load", "err", err)
 		os.Exit(1)

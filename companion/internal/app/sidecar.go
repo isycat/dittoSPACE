@@ -16,7 +16,7 @@ import (
 // Antigravity, it has its own outbound listener for antigravity-sidecar
 // deliveries, using the same device credential (spec §5.4, §6.1).
 func (a *App) RunSidecar() error {
-	c, err := loadCreds(a.store)
+	c, err := loadCreds(a.os.Secrets)
 	if err != nil {
 		return err
 	}

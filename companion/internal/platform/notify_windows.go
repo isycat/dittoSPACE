@@ -1,6 +1,6 @@
 //go:build windows
 
-package notify
+package platform
 
 import (
 	"os"
@@ -8,13 +8,15 @@ import (
 	"syscall"
 )
 
-// show uses the WinRT toast API through PowerShell. Title and body travel in
+type winNotifier struct{}
+
+// winNotifier uses the WinRT toast API through PowerShell. Title and body travel in
 // environment variables, never in the script text, so they cannot inject
 // PowerShell. The AppID is PowerShell's own, so toasts show under
 // "Windows PowerShell" until the installer registers an AppUserModelID for
 // the companion [I: polish for the installer step].
 // [V] https://learn.microsoft.com/en-us/windows/apps/design/shell/tiles-and-notifications/send-local-toast-other-apps
-func show(title, body string) error {
+func (winNotifier) Toast(title, body string) error {
 	const script = `
 $ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
