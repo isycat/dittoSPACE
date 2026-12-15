@@ -5,7 +5,6 @@ kind: task
 project: democode
 title: 'Tables: compound filters'
 state: in_progress
-priority: P1
 area: ide
 enum_tags:
   priority: P1
@@ -14,7 +13,7 @@ enum_tags:
 thread: CSV table view thread (12-15)
 roadmap: P2 IDE (code editors)
 done_when: 100 k rows filtered in under 1 s.
-rank: "000100"
+rank: "60"
 assignees: []
 reporter: ella
 links:
@@ -55,14 +54,13 @@ kind: task
 project: democode
 title: Shell scripts module
 state: backlog
-priority: P1
 area: ide
 enum_tags:
   priority: P1
   model: sonnet
   difficulty: D3
 done_when: Her installed exe formats a file.
-rank: "000200"
+rank: c0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"
@@ -84,13 +82,12 @@ kind: task
 project: democode
 title: Native start step c
 state: in_progress
-priority: P0
 area: ide
 enum_tags:
   priority: P0
   model: opus
   difficulty: D5
-rank: "000300"
+rank: i0
 assignees: []
 reporter: ella
 links:
@@ -134,7 +131,7 @@ enum_tags:
   delivery: built
 thread: language modules thread (12-14)
 needs: the owner's go-ahead
-rank: "000400"
+rank: o0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"
@@ -172,10 +169,9 @@ kind: task
 project: democode
 title: A row with a status nobody uses
 state: backlog
-priority: P2
 enum_tags:
   priority: P2
-rank: "000500"
+rank: u0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"

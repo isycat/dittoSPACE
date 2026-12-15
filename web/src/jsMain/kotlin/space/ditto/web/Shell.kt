@@ -113,12 +113,16 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             UserMenu(s)
         }
-        Main({ classes("page"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog"; is Route.Later -> route.name }) }) {
+        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog"; is Route.Later -> route.name }) }) {
             when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
                 is Route.Item -> ItemScreen(route.id, s)
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
+                    "chat" -> ChatScreen(s)
+                    "agents" -> AgentsScreen()
+                    "deliveries" -> DeliveriesScreen()
+                    "settings" -> SettingsScreen()
                     else -> LaterScreen(route)
                 }
             }
@@ -217,6 +221,7 @@ private fun UserMenu(s: SessionState.Member) {
                     }
                 }
                 MenuItem(if (Ui.theme == "dark") "light_mode" else "dark_mode", "Light or dark") { Ui.toggleTheme() }
+                MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
                 MenuItem("keyboard", "Keyboard shortcuts", "?") { Ui.menu = false; Ui.keys = true }
                 MenuItem("logout", "Sign out") { Ui.menu = false; Session.signOutNow() }
             }

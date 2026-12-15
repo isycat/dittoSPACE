@@ -51,8 +51,8 @@ for (const r of rows.filter((r) => !r.invalid)) {
     done_when: is142 ? "Fillet succeeds on all 12 parts in tests/fillet/regress" : null,
     assignees: r.assignees, reporter: "ella",
     links: is142 ? [
-      { type: "issue", url: "https://github.com/isycat/dittoCAD/issues/311" },
-      { type: "pr", url: "https://github.com/isycat/dittoCAD/pull/318", label: "Drop coplanar edges from fillet chains" },
+      { type: "issue", url: "https://github.com/example/dittoCAD/issues/311" },
+      { type: "pr", url: "https://github.com/example/dittoCAD/pull/318", label: "Drop coplanar edges from fillet chains" },
     ] : [],
     created: ago(is142 ? 15 * 1440 : 3 * 1440), updated: r.updated,
     body_md: "", body_html: is142 ? body142 : `<p>${r.title}.</p>`,

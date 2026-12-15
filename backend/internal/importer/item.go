@@ -9,7 +9,6 @@ type FrontMatter struct {
 	Project   string         `yaml:"project"`
 	Title     string         `yaml:"title"`
 	State     string         `yaml:"state"`
-	Priority  string         `yaml:"priority,omitempty"`
 	Area      string         `yaml:"area,omitempty"`
 	EnumTags  EnumTags       `yaml:"enum_tags,omitempty"`
 	Tags      []string       `yaml:"tags,omitempty"`

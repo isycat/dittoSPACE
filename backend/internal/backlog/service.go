@@ -753,7 +753,7 @@ func (s *Service) Create(ctx context.Context, by gitstore.Actor, in CreateIn) (*
 		if id == "" {
 			id = s.nextIDLocked(proj.ID, prefix)
 		}
-		meta.Rank = RankBetween(s.lastRankLocked(proj.ID), "")
+		meta.Rank = RankAfter(s.lastRankLocked(proj.ID))
 		s.mu.Unlock()
 		res, err := s.Writer.Submit(ctx, gitstore.Request{Project: proj.ID, ID: id, Op: gitstore.Create{Meta: meta, Body: in.Body}, By: by})
 		var ie *gitstore.ErrInvalid

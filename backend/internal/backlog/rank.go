@@ -46,13 +46,47 @@ func RankBetween(a, b string) string {
 	}
 }
 
-// InitialRanks spreads n ranks evenly, for imports that keep file order.
+// InitialRanks spreads n ranks evenly at a fixed width, for imports that
+// keep file order (3 characters for up to ~46,000 items).
 func InitialRanks(n int) []string {
 	out := make([]string, n)
-	prev := ""
+	if n == 0 {
+		return out
+	}
+	width, span := 1, 36
+	for span < (n+1)*8 { // gaps of at least 4 for later moves, in the lower half
+		width++
+		span *= 36
+	}
 	for i := range out {
-		prev = RankBetween(prev, "")
-		out[i] = prev
+		out[i] = rankFormat(int64(i+1)*int64(span)/int64(2*(n+1)), width) // lower half: the upper half is room for appends
 	}
 	return out
+}
+
+func rankFormat(v int64, width int) string {
+	b := make([]byte, width)
+	for i := width - 1; i >= 0; i-- {
+		b[i] = rankDigits[v%36]
+		v /= 36
+	}
+	return string(b)
+}
+
+// RankAfter returns a rank after last that stays short when items are
+// appended one after another: last plus one at the same width, or last
+// with one more digit when the width is used up.
+func RankAfter(last string) string {
+	if last == "" {
+		return "i"
+	}
+	b := []byte(last)
+	for i := len(b) - 1; i >= 0; i-- {
+		if d := rankIdx(b[i]); d < 35 {
+			b[i] = rankDigits[d+1]
+			return string(b)
+		}
+		b[i] = '0' // carry, keeping the width
+	}
+	return last + "i"
 }

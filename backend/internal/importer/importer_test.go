@@ -179,3 +179,15 @@ func TestStatusWord(t *testing.T) {
 		}
 	}
 }
+
+func TestEvenRanks(t *testing.T) {
+	r := evenRanks(607)
+	for i := 1; i < len(r); i++ {
+		if r[i-1] >= r[i] || len(r[i]) != len(r[0]) {
+			t.Fatalf("ranks %q, %q out of order or uneven", r[i-1], r[i])
+		}
+	}
+	if len(r[0]) > 3 {
+		t.Errorf("rank width %d for 607 items", len(r[0]))
+	}
+}

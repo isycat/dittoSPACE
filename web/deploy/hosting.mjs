@@ -1,16 +1,25 @@
-// Publishes the built bundle to Firebase Hosting, https://dittospace.web.app (Hosting REST API).
+// Publishes the built bundle to Firebase Hosting (Hosting REST API).
 //   ./gradlew jsBrowserDistribution
-//   gcloud auth print-access-token | node deploy/hosting.mjs <web API key>
-// The access token is read from stdin and never stored. The web API key is public.
+//   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml]
+// Project, region, site and database come from deploy.yaml (backend/deploy/deploy.example.yaml; default
+// ~/.dittospace/deploy.yaml). The Firebase web config is read from the project's web app.
+// The access token is read from stdin and never stored.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const PROJECT = "isycat", SITE = "dittospace";
-const RUN = { serviceId: "dittospace", region: "europe-north1" };
-const apiKey = process.argv[2];
-if (!apiKey) throw new Error("usage: gcloud auth print-access-token | node deploy/hosting.mjs <web API key>");
+const settingsFile = process.argv[2] ?? process.env.DS_DEPLOY_FILE ?? join(homedir(), ".dittospace", "deploy.yaml");
+const settings = Object.fromEntries(readFileSync(settingsFile, "utf8").split(/\r?\n/)
+  .map((l) => l.match(/^(\w+):\s*"?([^"#]*?)"?\s*(?:#.*)?$/)).filter(Boolean).map((m) => [m[1], m[2]]));
+function need(key) {
+  if (!settings[key]) throw new Error(`${key} is not set in ${settingsFile}`);
+  return settings[key];
+}
+const PROJECT = need("gcp_project"), SITE = need("hosting_site");
+const RUN = { serviceId: "dittospace", region: need("region") };
 const token = readFileSync(0, "utf8").trim();
 const dir = fileURLToPath(new URL("../build/dist/js/productionExecutable/", import.meta.url));
 
@@ -24,10 +33,16 @@ async function call(method, url, body, type = "application/json") {
   return text ? JSON.parse(text) : {};
 }
 
+// The web app linked to the Hosting site holds the public Firebase config.
+const site = await call("GET", `projects/${PROJECT}/sites/${SITE}`);
+if (!site.appId) throw new Error(`Hosting site ${SITE} has no linked web app`);
+const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/${PROJECT}/webApps/${site.appId}/config`);
+
 // Same shape as the config.js the backend serves (backend/internal/webapp/static.go).
 const config = {
-  firebase: { apiKey, authDomain: `${SITE}.web.app`, projectId: PROJECT },
-  database: "dittospace", providers: ["google"], project: "sample", projectName: "Sample project",
+  firebase: { apiKey: app.apiKey, authDomain: new URL(need("web_url")).host, projectId: app.projectId },
+  database: need("firestore_db"), providers: ["google"],
+  project: need("default_project"), projectName: need("default_project_name"),
 };
 const files = new Map(); // path -> gzipped content
 for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
@@ -52,4 +67,4 @@ for (const h of up.uploadRequiredHashes ?? []) {
 }
 await call("PATCH", `${version.name}?updateMask=status`, { status: "FINALIZED" });
 await call("POST", `sites/${SITE}/releases?versionName=${version.name}`);
-console.log(`released ${files.size} files to https://${SITE}.web.app`);
+console.log(`released ${files.size} files to ${settings.web_url}`);

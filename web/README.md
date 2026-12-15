@@ -71,13 +71,15 @@ app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 u
 
 ## Publish
 
-Live at https://dittospace.web.app (Firebase Hosting site `dittospace` in `isycat`). Hosting sends `/api/**`, `/img/**`, `/items/**` and
-`/companion/**` to the Cloud Run service in europe-north1. `/mcp` and OAuth stay on the Cloud Run address, because the
-OAuth metadata names that address (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+Firebase Hosting serves the bundle. It sends `/api/**`, `/companion/**`, `/img/**` and `/items/**` to the Cloud Run
+service. `/mcp` and OAuth stay on the Cloud Run address, because the OAuth metadata names that address
+(`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+
+Settings come from `~/.dittospace/deploy.yaml` (see `backend/deploy/deploy.example.yaml`).
 
 ```sh
 ./gradlew jsBrowserDistribution
-gcloud auth print-access-token | node deploy/hosting.mjs <web API key>
+gcloud auth print-access-token | node deploy/hosting.mjs
 ```
 
 Hosting forwards only a cookie named `__session` to Cloud Run

@@ -5,7 +5,6 @@ kind: task
 project: democad
 title: Fillet across coplanar faces
 state: in_progress
-priority: P0
 area: kb
 enum_tags:
   priority: P0
@@ -16,7 +15,7 @@ enum_tags:
 thread: Remove fillet refusals
 roadmap: 'Priority 1: performance'
 done_when: bracket-07 fillets in tests/fillet/regress.
-rank: "000100"
+rank: "60"
 assignees: []
 reporter: ella
 links:
@@ -64,7 +63,6 @@ kind: task
 project: democad
 title: Rolling ball check
 state: review
-priority: P1
 area: kb
 enum_tags:
   priority: P1
@@ -77,7 +75,7 @@ tags:
 thread: queued for "Fillet thread" (after KB-01)
 roadmap: 'Priority 1: performance'
 done_when: the gate passes.
-rank: "000200"
+rank: c0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"
@@ -105,7 +103,6 @@ kind: bug
 project: democad
 title: Inspector sections end clearly
 state: blocked
-priority: P3
 area: br
 enum_tags:
   priority: P3
@@ -116,7 +113,7 @@ enum_tags:
   waiting: owner
 roadmap: after the three priorities
 done_when: she sees it in the exe.
-rank: "000300"
+rank: i0
 assignees: []
 reporter: ella
 links:
@@ -145,7 +142,7 @@ project: democad
 title: Odd field line
 state: backlog
 area: br
-rank: "000400"
+rank: o0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"
@@ -164,7 +161,6 @@ kind: task
 project: democad
 title: Gear tool
 state: done
-priority: P1
 area: own
 enum_tags:
   priority: P1
@@ -173,7 +169,7 @@ enum_tags:
   cheap: "no"
   risk: [owner]
 done_when: a gear is edited in its inspector.
-rank: "000500"
+rank: u0
 assignees: []
 reporter: ella
 created: "2026-12-15T13:00:00Z"

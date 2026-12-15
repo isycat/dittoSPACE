@@ -162,6 +162,7 @@ func Import(src []byte, o Options) (*Result, error) {
 	}
 
 	res := &Result{}
+	m.ranks = evenRanks(len(keep))
 	for i, r := range keep {
 		out, back := m.mapRow(r, i)
 		res.Items = append(res.Items, out)
@@ -174,10 +175,11 @@ func Import(src []byte, o Options) (*Result, error) {
 }
 
 type mapper struct {
-	o    Options
-	rep  *Report
-	ids  map[string]string // legacy id → dittoSPACE id
-	tree *tree
+	o     Options
+	rep   *Report
+	ids   map[string]string // legacy id → dittoSPACE id
+	tree  *tree
+	ranks []string // evenRanks, file order
 }
 
 type section struct{ Heading, Text string }
@@ -215,7 +217,7 @@ func (m *mapper) mapRow(r Row, i int) (Output, Row) {
 	id := m.ids[r.ID]
 	b.fm = FrontMatter{
 		ID: id, Kind: "task", Project: o.Project, Title: strings.TrimSpace(r.Title), Area: r.Area,
-		Rank: fmt.Sprintf("%06d", (i+1)*100), Assignees: []string{}, Reporter: o.Actor,
+		Rank: m.ranks[i], Assignees: []string{}, Reporter: o.Actor,
 		Created: o.Now.UTC().Format(time.RFC3339), Updated: o.Now.UTC().Format(time.RFC3339),
 	}
 	if id != r.ID {
@@ -455,7 +457,7 @@ func (m *mapper) mapYAML(r Row, b *build, warn func(string)) {
 			}
 		case "priority":
 			if b.fm.EnumTags.Priority == "" {
-				m.enum("priority", v, b, func(s string) { b.fm.Priority, b.fm.EnumTags.Priority = s, s })
+				m.enum("priority", v, b, func(s string) { b.fm.EnumTags.Priority = s })
 				continue
 			}
 		case "difficulty":
@@ -566,7 +568,7 @@ func (m *mapper) mapCAD(r Row, b *build, warn func(string)) {
 			m.model(v, b, titleCase)
 			continue
 		case "_P":
-			m.enum("priority", v, b, func(s string) { b.fm.Priority, b.fm.EnumTags.Priority = s, s })
+			m.enum("priority", v, b, func(s string) { b.fm.EnumTags.Priority = s })
 			continue
 		case "_status":
 			m.status(b, v, warn)
@@ -891,4 +893,29 @@ func statusWord(raw string) string {
 		return s
 	}
 	return firstWord.FindString(strings.ToLower(strings.TrimSpace(raw)))
+}
+
+// evenRanks gives n ranks in file order in the backlog engine's rank alphabet
+// (0-9a-z, compared as plain strings), all the same width and evenly spaced,
+// so a later drag can put an item between any two with a short rank.
+// (backlog.InitialRanks steps towards "z" and reaches 100 characters by the
+// 600th item.)
+func evenRanks(n int) []string {
+	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+	width, space := 1, 36
+	for space < 8*(n+1) {
+		width++
+		space *= 36
+	}
+	out := make([]string, n)
+	for i := range out {
+		v := (i + 1) * space / (n + 1)
+		b := make([]byte, width)
+		for k := width - 1; k >= 0; k-- {
+			b[k] = digits[v%36]
+			v /= 36
+		}
+		out[i] = string(b)
+	}
+	return out
 }

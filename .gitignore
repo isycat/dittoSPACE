@@ -1,0 +1,2 @@
+# Private keys never go in git (owner rule: credentials only in the OS store or Secret Manager)
+*.pem

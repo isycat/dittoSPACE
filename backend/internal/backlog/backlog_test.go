@@ -462,3 +462,23 @@ func TestRankBetween(t *testing.T) {
 		hi = m
 	}
 }
+
+func TestInitialRanksAndAppend(t *testing.T) {
+	for _, n := range []int{1, 7, 607, 1236, 40000} {
+		rs := InitialRanks(n)
+		if !slices.IsSorted(rs) || len(slices.Compact(slices.Clone(rs))) != n || len(rs[n-1]) > 4 || len(rs[0]) != len(rs[n-1]) {
+			t.Fatalf("n=%d: first %q last %q", n, rs[0], rs[n-1])
+		}
+	}
+	r := InitialRanks(1236)[1235]
+	for i := 0; i < 5000; i++ {
+		next := RankAfter(r)
+		if next <= r {
+			t.Fatalf("%q after %q", next, r)
+		}
+		r = next
+	}
+	if len(r) != 3 {
+		t.Fatalf("appends grew the rank to %q", r)
+	}
+}

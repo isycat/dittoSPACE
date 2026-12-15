@@ -73,6 +73,7 @@ fun ItemScreen(id: String, s: SessionState.Member) {
 /** The signed-in user's id in the people directory. Spike: matched by name or email. */
 @Composable
 fun me(s: SessionState.Member): String? {
+    s.mid?.let { return it }
     val people = LocalPeople.current
     val keys = listOfNotNull(s.user.displayName, s.user.email?.substringBefore('@'))
     return people.values.firstOrNull { p -> keys.any { it.equals(p.id, true) || it.equals(p.name, true) } }?.id
@@ -161,7 +162,7 @@ private fun Comment(
             Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
         Div({ classes("body") }) { RawHtml(html) }
-        Footer { Reactions(rx, me, onReact) }
+        Footer { Reactions(rx, me, onToggle = onReact) }
     }
 }
 
@@ -275,7 +276,7 @@ private fun Sidebar(item: Item) {
     }
 }
 
-/** https://github.com/isycat/dittoCAD/pull/318 -> dittoCAD#318 */
+/** https://github.com/example/dittoCAD/pull/318 -> dittoCAD#318 */
 private fun githubShort(url: String): String {
     Regex("github\\.com/[^/]+/([^/]+)/(?:pull|issues)/(\\d+)").find(url)?.let { return "${it.groupValues[1]}#${it.groupValues[2]}" }
     Regex("github\\.com/[^/]+/([^/]+)/commit/([0-9a-f]{7})").find(url)?.let { return it.groupValues[2] }

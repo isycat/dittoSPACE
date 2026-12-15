@@ -1,0 +1,132 @@
+package space.ditto.web
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlin.js.Date
+
+/** Client shapes of the chat service (backend/internal/chat: Channel, Message, ChannelInfo; spec §2.11). */
+data class ChatChannel(
+    val id: String,
+    val kind: String, // channel | dm | group_dm
+    val name: String,
+    val topic: String = "",
+    val members: List<String> = emptyList(),
+    val agents: List<String> = emptyList(),
+    val pins: List<Long> = emptyList(),
+    val unread: Int = 0,
+    val createdBy: String = "ella",
+    val createdAt: String = "",
+)
+
+data class ChatMessage(
+    val seq: Long,
+    val author: String,
+    val kind: String, // member | agent | system
+    val text: String,
+    val at: String,
+    val threadOf: Long = 0,
+    val replyCount: Int = 0,
+    val lastReplyAt: String? = null,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
+    val via: String? = null,
+)
+
+/**
+ * Chat data. The chat API (/api/chat/…, session cookie) is being built in another work stream; until it lands
+ * the screen runs on [SampleChat]. An API-backed source implements the same calls.
+ */
+interface ChatSource {
+    val note: String?
+    fun channels(): List<ChatChannel>
+    /** Top-level messages of a channel, or the replies of one thread (oldest first). */
+    fun messages(channel: String, threadOf: Long = 0): List<ChatMessage>
+    fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false)
+    fun react(channel: String, seq: Long, code: String, me: String)
+    fun markRead(channel: String)
+    /** Bumped on every change, so screens recompose. */
+    val version: Int
+}
+
+object SampleChat : ChatSource {
+    override val note = "Sample data"
+    override var version: Int by androidx.compose.runtime.mutableStateOf(0)
+        private set
+
+    private val now = Date.now()
+    private fun ago(min: Int) = Date(now - min * 60_000.0).toISOString()
+
+    private var chans = listOf(
+        ChatChannel("general", "channel", "general", "Everything ditto."),
+        ChatChannel("dittocad", "channel", "dittocad", "dittoCAD kernel and app. Fillets, chamfers, STEP import.", members = listOf("ella", "corin"), agents = listOf("cad-coord", "code-coord"), pins = listOf(7)),
+        ChatChannel("dittocode", "channel", "dittocode", "The ditto IDE."),
+        ChatChannel("compost", "channel", "compost", "Bin sensors and the compost app.", unread = 1),
+        ChatChannel("ditto3d", "channel", "ditto3d", "Viewer and three.js bits.", unread = 2),
+        ChatChannel("host", "channel", "host", "Servers, DNS, deploys."),
+        ChatChannel("dittospace", "channel", "dittospace", "This hub.", unread = 1),
+        ChatChannel("dm-cad", "dm", "cad-coord", members = listOf("ella", "cad-coord"), unread = 1),
+        ChatChannel("dm-dsp", "dm", "dsp-coord", members = listOf("ella", "dsp-coord")),
+        ChatChannel("dm-corin", "dm", "Corin", members = listOf("ella", "corin")),
+        ChatChannel("gdm-1", "group_dm", "cad-coord, code-coord", members = listOf("ella", "cad-coord", "code-coord")),
+    )
+
+    private val msgs: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf(
+        "dittocad" to mutableListOf(
+            ChatMessage(1, "ella", "member", "fillet regression after the kernel bump, see CAD-139", ago(4 * 1440 + 60)),
+            ChatMessage(2, "cad-coord", "agent", "Bisected to kernel@4f1a. Reverted in dittoCAD#301.", ago(4 * 1440 + 53), reactions = mapOf("hooray" to listOf("ella", "corin")), via = "claude-1"),
+            ChatMessage(3, "corin", "member", "nice. I'm in a game for a bit, so no local builds please 🎮", ago(4 * 1440 + 40), edited = true),
+            ChatMessage(4, "corin", "member", "", ago(4 * 1440 + 38), deleted = true),
+            ChatMessage(5, "ella", "member", "@cad-coord can you pick up CAD-142? Bracket-07 is the repro.", ago(95)),
+            ChatMessage(6, "cad-coord", "agent", "On it. Claimed CAD-142 for 60 min. Plan goes in the item before I touch the kernel.", ago(92), replyCount = 3, lastReplyAt = ago(22), reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
+            ChatMessage(7, "system", "system", "Paused d3d-coord: 120 writes in the last hour.", ago(37)),
+            ChatMessage(8, "cad-coord", "agent", "@ella proposed fix for CAD-142: drop coplanar edges from the chain instead of failing. 👍 to go ahead?", ago(33), reactions = mapOf("+1" to listOf("ella"), "eyes" to listOf("corin")), via = "claude-1"),
+        ),
+    )
+
+    init {
+        msgs["dittocad"]!!.addAll(
+            listOf(
+                ChatMessage(10, "ella", "member", "Bracket-07 also fails with a 2 mm radius, if that helps.", ago(89), threadOf = 6),
+                ChatMessage(11, "cad-coord", "agent", "Same root cause: the edge chain crosses a seam. Added it to the repro in CAD-142.", ago(83), threadOf = 6, reactions = mapOf("+1" to listOf("ella")), via = "claude-1"),
+                ChatMessage(12, "cad-coord", "agent", "Plan is in the item. Waiting for your 👍 on the channel post.", ago(22), threadOf = 6, via = "claude-1"),
+            ),
+        )
+        msgs["dm-cad"] = mutableListOf(ChatMessage(1, "cad-coord", "agent", "Heads up: CAD-139 is ready for review.", ago(50), via = "claude-1"))
+        msgs["general"] = mutableListOf(ChatMessage(1, "ella", "member", "Welcome to dittoSPACE chat. History is kept for good.", ago(9 * 1440)))
+    }
+
+    override fun channels() = chans
+
+    override fun messages(channel: String, threadOf: Long): List<ChatMessage> =
+        msgs[channel].orEmpty().filter { if (threadOf == 0L) it.threadOf == 0L else it.threadOf == threadOf || it.seq == threadOf }.sortedBy { it.seq }
+
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+        val list = msgs.getOrPut(channel) { mutableListOf() }
+        val seq = (list.maxOfOrNull { it.seq } ?: 0) + 1
+        val at = Date().toISOString()
+        list += ChatMessage(seq, me, "member", text, at, threadOf = threadOf)
+        if (threadOf != 0L) {
+            val i = list.indexOfFirst { it.seq == threadOf }
+            if (i >= 0) list[i] = list[i].copy(replyCount = list[i].replyCount + 1, lastReplyAt = at)
+            if (alsoChannel) list += ChatMessage(seq + 1, me, "member", text, at)
+        }
+        version++
+    }
+
+    override fun react(channel: String, seq: Long, code: String, me: String) {
+        val list = msgs[channel] ?: return
+        val i = list.indexOfFirst { it.seq == seq }.takeIf { it >= 0 } ?: return
+        val m = list[i]
+        val who = m.reactions[code].orEmpty()
+        list[i] = m.copy(reactions = (m.reactions + (code to if (me in who) who - me else who + me)).filterValues { it.isNotEmpty() })
+        version++
+    }
+
+    override fun markRead(channel: String) {
+        if (chans.any { it.id == channel && it.unread > 0 }) {
+            chans = chans.map { if (it.id == channel) it.copy(unread = 0) else it }
+            version++
+        }
+    }
+}

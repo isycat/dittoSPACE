@@ -241,7 +241,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
             Div({ classes("ttl") }) { Span({ classes("mono") }) { Text(r.path ?: r.id) }; Span({ classes("pill", "err") }) { Text("Can't read") } }
             Div({ classes("meta"); style { property("color", "var(--err)") } }) { Text(r.invalid) }
             Div({ classes("side") }) {
-                r.path?.let { A("https://github.com/isycat/dittospace-data/blob/main/$it", { attr("target", "_blank"); attr("rel", "noopener") }) { Text("Open file") } }
+                r.path?.let { p -> Config.dataRepoUrl?.let { repo -> A("$repo/blob/main/$p", { attr("target", "_blank"); attr("rel", "noopener") }) { Text("Open file") } } }
             }
         }
         return

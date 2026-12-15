@@ -9,3 +9,5 @@ state_bucket: my-gcp-project-dittospace
 data_repo: my-github-user/dittoSPACE-data
 web_url: https://my-site.web.app   # Firebase Hosting site serving the web UI
 hosting_site: my-site
+default_project: my-project       # project the web app opens
+default_project_name: My project

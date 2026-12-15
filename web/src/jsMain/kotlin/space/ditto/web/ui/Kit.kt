@@ -48,7 +48,7 @@ fun Icon(name: String, cls: String = "", fill: Boolean = false) {
     }
 }
 
-const val LOGO_SVG = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path class="bl" d="M9 4.5H5.5v15H9"/><path class="br" d="M15 4.5h3.5v15H15"/></svg>"""
+const val LOGO_SVG = """<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path class="bl" d="M9 4.5H5.5v15H9"/><path class="br" d="M15 4.5h3.5v15H15"/></svg>"""
 
 /** The `[ ]` mark. As a button it toggles the sidebar; the bracket gap follows the sidebar state (CSS). */
 @Composable
@@ -136,7 +136,7 @@ fun Lbl(text: String) {
  * writes go through the web API, which is not part of proof 7.
  */
 @Composable
-fun Reactions(counts: Map<String, List<String>>, me: String?, onToggle: (String) -> Unit = {}) {
+fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean = false, onToggle: (String) -> Unit = {}) {
     Span({ classes("rx") }) {
         val (on, off) = REACTIONS.partition { (code, _) -> (counts[code]?.size ?: 0) > 0 }
         on.forEach { (code, emoji) ->
@@ -147,6 +147,7 @@ fun Reactions(counts: Map<String, List<String>>, me: String?, onToggle: (String)
                 attr("title", "$emoji ${who.joinToString(", ")}"); attr("aria-label", "$emoji ${who.size}: ${who.joinToString(", ")}")
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
+        if (compact) return@Span
         if (on.isNotEmpty() && off.isNotEmpty()) Span({ classes("sepv") })
         off.forEach { (code, emoji) -> Button({ classes("z"); attr("title", emoji); onClick { onToggle(code) } }) { Span({ classes("e") }) { Text(emoji) } } }
     }

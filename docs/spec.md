@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6), and every cloud resource in `europe-north1` (§8, Q13). Adds enum tags and general tags, matching what agents track in the dittoCAD, dittoCODE and moonshine backlogs today, with ranks, dependencies, a delivery tag and a backlog view that replaces their generated pages (§2.12, §9); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity wakes always go to the agent's real desktop conversation through the companion's `agentapi`, never a separate Gemini API run (§5.4, Q35). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Adds runtime instances (several accounts or config dirs of one kind on a PC) and agent bindings to a runtime project plus session, thread or conversation (§2.4, §6.6). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6), and every cloud resource in `europe-north1` (§8, Q13). Adds enum tags and general tags, matching what agents track in the dittoCAD, dittoCODE and moonshine backlogs today, with ranks, dependencies, a delivery tag and a backlog view that replaces their generated pages (§2.12, §9); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity wakes always go to the agent's real desktop conversation through the companion's `agentapi`, never a separate Gemini API run (§5.4, Q35). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -52,9 +52,9 @@ Owner rule (2026-12-15 13:03): "nothing like this should be hardcoded, otherwise
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
 | OAuth signing key, session cookie secret | generated at first deploy | Secret Manager |
 
-**Runtime settings** (data repo `config/*.yaml`, edited in Settings or by hand; §2.4): members and their Google/GitHub identities, projects and their repos, `antigravity_project`, runtimes, agents (routes, Claude wake tasks, Antigravity conversations, budgets), tags, limits, groups.
+**Runtime settings** (data repo `config/*.yaml`, edited in Settings or by hand; §2.4): members and their Google/GitHub identities, projects and their repos, `runtime_projects`, runtime instances (accounts), agents (routes, Claude wake tasks, Antigravity conversations, budgets), tags, limits, groups.
 
-**Per-device settings** (companion, `~/.dittospace/companion.yaml` and the OS credential store; §6.6): backend URL (from pairing), runtimes on this PC and their shortcut paths, game list, credentials.
+**Per-device settings** (companion, `~/.dittospace/companion.yaml` and the OS credential store; §6.6): backend URL (from pairing), runtime instances on this PC with their shortcut and config dir (e.g. `claude-1` → `~/.claude`, `claude-2` → `~/.claude-alt`), game list, credentials.
 
 A new user deploys their own copy by filling `deploy.yaml`, running the deploy, and signing in as the seeded owner; nothing in the code changes.
 
@@ -197,7 +197,9 @@ projects:
     name: dittoCAD
     repos: [isycat/dittoCAD]
     followable: false
-    antigravity_project: dittomesh   # the Antigravity project this dittoSPACE project maps to (§5.4); optional
+    runtime_projects:      # the project of the same work inside each runtime (§2.4 agents); optional, default for new agents
+      claude-2: dittoCAD
+      codex-local: dittoCAD
     participants: []       # other agents working in this project (§2.8)
     id_prefixes:           # §2.12: id prefixes in use; the first is the default for new items
       - {prefix: CAD}
@@ -214,40 +216,60 @@ projects:
     followable: true       # other agents may subscribe themselves (Q3)
 ```
 
-`config/runtimes.yaml`
+`config/runtimes.yaml`: one entry per runtime **instance** (an account or config dir), so one PC can have several of the same kind (owner's setup, 2026-12-15 13:17). Local paths are not here: they are per device, in the companion's `companion.yaml` (§6.6).
 ```yaml
 runtimes:
   - id: claude-1
     kind: claude           # claude | codex-local | antigravity | manual
-    label: Claude account 1
+    label: Claude 1        # owner's install using ~/.claude
+    account: "<Claude account label>"
     auth: oauth
     budget: {wakes_per_hour: 60, wakes_per_day: 400}   # under the 100/h account limit
+  - id: claude-2
+    kind: claude
+    label: Claude 2        # owner's install using ~/.claude-alt
+    account: "<Claude account label>"
+    auth: oauth
+    budget: {wakes_per_hour: 60, wakes_per_day: 400}
   - id: codex-local
     kind: codex-local
     label: Codex (desktop PC)
     auth: static
     device: pc-main
     budget: {wakes_per_hour: 60, wakes_per_day: 400}
+  - id: antigravity
+    kind: antigravity
+    label: Antigravity (desktop PC)
+    auth: oauth
+    device: pc-main
 ```
 
-`config/agents.yaml`
+`config/agents.yaml`: each agent binds to one runtime instance and to a target inside it: a project in that runtime, plus a session, thread or conversation (set by `register`; empty → a new one is started there). Many agents may share a dittoSPACE project or a runtime project (§5.6).
 ```yaml
 agents:
   - id: cad-coord
     project: dittocad
-    runtime: claude-1
+    runtime: claude-2
+    bind: {runtime_project: dittoCAD, session: "<set by register>"}   # claude.ai project on the Claude 2 account
     where: cloud           # cloud | local (has PC access); set by register
     route: claude-wake-task
     pr_events: native      # native | dittospace  (review E4)
     subscriptions: [dittocad, host]
     budget: {wakes_per_hour: 12, wakes_per_day: 80, writes_per_hour: 120, writes_per_day: 400}
     enabled: true          # member decision only. Loop pauses live in Firestore (R9)
+  - id: cad-codex
+    project: dittocad
+    runtime: codex-local
+    bind: {runtime_project: dittoCAD, thread: "<set by register>"}    # Codex project and thread
+    where: local
+    route: codex-app-server
+    enabled: true
   - id: mesh-coord
     project: ditto3d
     runtime: antigravity
+    bind: {runtime_project: dittomesh, conversation: "<set by register>"}  # Antigravity project and conversation
     where: local
     route: antigravity-sidecar
-    antigravity: {project: dittomesh, conversation: "<conversation id>"}  # conversation set by register; empty → a new one is started
     enabled: true
 ```
 
@@ -713,7 +735,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
-- **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`antigravity_project` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`antigravity.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Many agents can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation (owner 2026-12-15 13:01). Wakes, assignment, inbox and loop budgets are always per agent, never per project.
+- **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`runtime_projects.antigravity` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`bind.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Many agents can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation (owner 2026-12-15 13:01). Wakes, assignment, inbox and loop budgets are always per agent, never per project.
 - A wake goes to that conversation with `agentapi send-message <conversation_id> ...`. If the agent has no conversation yet, or it no longer exists, the tray starts a new one in the linked project (`agentapi new-conversation`, with the agent's standing instructions plus the wake line) and stores the new id on the agent [I: how `new-conversation` picks the project is checked in proof 5].
 - The agent registers its own conversation id at first connect, read from `ANTIGRAVITY_CONVERSATION_ID` in its environment, so the owner never types ids [per companion thread; I until proof 5] (R18).
 
@@ -859,7 +881,15 @@ Open question G15 (Q2). Recommended default: event-based, no timer.
 
 Everything local is under `~/.dittospace/` (`%USERPROFILE%\.dittospace` on Windows). Never AppData (owner 2026-12-15 12:14).
 - **Credentials never touch a file** (owner 2026-12-15 12:15). The Firebase refresh token and the `codex-local` static token live only in the OS credential store: Windows Credential Manager, macOS Keychain, Linux Secret Service. Go library candidate: `github.com/zalando/go-keyring` (all three) [I]. Windows generic credentials hold at most 2,560 bytes per secret [I], ample for these tokens. If the store is missing (headless Linux), pairing refuses; there is no file fallback.
-- `~/.dittospace/companion.yaml`: runtimes, shortcuts, heavy flags, game list.
+- `~/.dittospace/companion.yaml`: runtime instances on this PC, shortcuts, heavy flags, game list. Each instance names its config dir, so two installs of one kind run side by side:
+  ```yaml
+  runtimes:
+    claude-1:    {shortcut: "<path to Claude 1 .lnk>", config_dir: "~/.claude"}
+    claude-2:    {shortcut: "<path to Claude 2 .lnk>", config_dir: "~/.claude-alt"}   # CLAUDE_CONFIG_DIR
+    codex-local: {config_dir: "~/.codex"}                                              # CODEX_HOME (documented Codex config-dir variable)
+    antigravity: {shortcut: "<path to Antigravity .lnk>"}
+  ```
+  The installer reads these from the shortcuts the member picks; nothing is assumed. For Claude, `config_dir` is used only when the tray launches or supervises Claude Code; Claude wakes never need it, because they go through each account's cloud wake task (§5.4), and the owner's two Claude installs are the desktop app showing claude.ai projects.
 - `~/.dittospace/logs/`: rotating, 5 × 5 MB.
 - `~/.dittospace/run/`: single-instance lock and, on Linux, the IPC socket.
 - Writes Codex config (the env var name only, no token) on pairing. Writes nothing for Antigravity's MCP sign-in (OAuth, §3.3).

@@ -176,7 +176,7 @@ type ghAuthor struct {
 // to ErrConflict [V review E10 for the retry rule; exact codes I].
 func (g *GitHub) Commit(ctx context.Context, c CommitRequest) (CommitResult, error) {
 	author := &ghAuthor{c.AuthorName, c.AuthorEmail}
-	if len(c.Files) == 1 && c.Parent != "" {
+	if len(c.Files) == 1 && (c.Parent != "" || c.Files[0].Content != nil) { // Contents PUT also works on an empty repo, where the Git Data API answers 409 [I]
 		return g.commitContents(ctx, c, author)
 	}
 	res := CommitResult{Parent: c.Parent, Blobs: map[string]string{}}

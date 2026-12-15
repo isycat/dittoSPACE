@@ -18,6 +18,9 @@ object SampleData : DataSource {
         Person("cad-coord", "cad-coord", true, "dittoCAD"),
         Person("code-coord", "code-coord", true, "dittoCODE"),
         Person("host-coord", "host-coord", true, "host"),
+        Person("cmp-coord", "cmp-coord", true, "compost"),
+        Person("d3d-coord", "d3d-coord", true, "ditto3D"),
+        Person("dsp-coord", "dsp-coord", true, "dittoSPACE"),
     ).associateBy { it.id }
 
     private class Seed(
@@ -55,9 +58,9 @@ object SampleData : DataSource {
             doneWhen = if (detailed) "Fillet succeeds on all 12 parts in tests/fillet/regress" else null,
             assignees = s.assignees, reporter = "ella",
             links = buildList {
-                s.pr?.let { add(Link("pr", "https://github.com/isycat/dittoCAD/pull/$it", if (detailed) "Drop coplanar edges from fillet chains" else null)) }
-                s.issue?.let { add(Link("issue", "https://github.com/isycat/dittoCAD/issues/$it", null)) }
-                if (detailed) add(Link("commit", "https://github.com/isycat/dittoCAD/commit/4e1c9a0", "Add bracket-07 regression case"))
+                s.pr?.let { add(Link("pr", "https://github.com/example/dittoCAD/pull/$it", if (detailed) "Drop coplanar edges from fillet chains" else null)) }
+                s.issue?.let { add(Link("issue", "https://github.com/example/dittoCAD/issues/$it", null)) }
+                if (detailed) add(Link("commit", "https://github.com/example/dittoCAD/commit/4e1c9a0", "Add bracket-07 regression case"))
             },
             created = ago(if (detailed) 15 * 1440 else s.updatedMin + 600), updated = ago(s.updatedMin),
             bodyHtml = if (detailed) CAD142_BODY else "<p>${s.title}.</p>",

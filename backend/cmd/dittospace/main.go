@@ -86,13 +86,15 @@ func run(log *slog.Logger) error {
 	owner := os.Getenv("DS_OWNER_KEY")
 	var dataAppID int64
 	var dataAppKey string
+	var dataHookSecret string
 	var keys *authz.Keys
 	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
 		var sec struct {
-			OwnerKey      string `yaml:"owner_key"`
-			SigningKeyPEM string `yaml:"signing_key_pem"`
-			DataAppID     int64  `yaml:"data_app_id"`
-			DataAppKeyPEM string `yaml:"data_app_key_pem"`
+			OwnerKey       string `yaml:"owner_key"`
+			SigningKeyPEM  string `yaml:"signing_key_pem"`
+			DataAppID      int64  `yaml:"data_app_id"`
+			DataAppKeyPEM  string `yaml:"data_app_key_pem"`
+			DataHookSecret string `yaml:"data_webhook_secret"`
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -106,6 +108,7 @@ func run(log *slog.Logger) error {
 		}
 		owner = sec.OwnerKey
 		dataAppID, dataAppKey = sec.DataAppID, sec.DataAppKeyPEM
+		dataHookSecret = sec.DataHookSecret
 	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
@@ -166,7 +169,7 @@ func run(log *slog.Logger) error {
 	}
 	var chatSvc *chat.Service
 	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, Verifier: ver,
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -220,6 +223,7 @@ type Options struct {
 	Firer          wake.Firer
 	Firestore      *firestore.Client   // nil: chat off
 	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
+	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
 	Verifier       *webapp.Verifier    // session cookie check for the web API; nil: no web API
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
@@ -263,6 +267,20 @@ func NewHandler(o Options) http.Handler {
 
 	mux := http.NewServeMux()
 	webAPI(mux)
+	if bl != nil && o.DataHookSecret != "" {
+		branch := getenv("DS_DATA_BRANCH", "main")
+		mux.Handle("POST /github/webhook", &gitstore.PushHook{Secret: []byte(o.DataHookSecret), Branch: branch,
+			OnPush: func(ctx context.Context, ref, before, after string) {
+				if sy, ok := o.DataRepo.Index.(*indexsync.Sync); ok {
+					if err := sy.HandlePush(ctx, indexsync.PushEvent{Ref: ref, Before: before, After: after}); err != nil {
+						slog.Error("data repo push: index", "err", err)
+					}
+				}
+				if h, _ := bl.Head(ctx); h != after {
+					bl.Reload()
+				}
+			}})
+	}
 	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
 		PublicServer: !isLocal(o.Base)}))
 	if cs != nil && o.Verifier != nil {
