@@ -48,7 +48,10 @@ type Scene struct {
 	Main  *Menu
 	Fly   *Menu // nil when closed
 	FlyAt int   // index of the row in Main that opened it
-	Hover struct {
+	// FlyRight opens flyouts on the right of the main panel (when there is
+	// no room on its left, e.g. a tray at the left of the screen).
+	FlyRight bool
+	Hover    struct {
 		Menu string
 		Row  int
 	}
@@ -57,22 +60,51 @@ type Scene struct {
 // Layout returns the window size in device pixels and where each panel
 // sits. The window is fixed to the size with the flyout open, so opening
 // it never moves the window; the empty part is fully transparent.
-func Layout(main *Menu, flyW, flyH int, scale float64) (size image.Point, mainR, flyR image.Rectangle) {
+func Layout(main *Menu, flyW, flyH int, scale float64, flyRight bool) (size image.Point, mainR, flyR image.Rectangle) {
 	s := func(v int) int { return int(math.Round(float64(v) * scale)) }
 	sp := s(shadowPad)
 	mw, mh := s(main.Width), s(main.Height())
 	fw, fh := s(flyW), s(flyH)
 	w := sp + fw + s(flyGap) + mw + sp
 	h := sp + max(mh, fh) + sp
-	mainR = image.Rect(w-sp-mw, h-sp-mh, w-sp, h-sp)
-	flyR = image.Rect(mainR.Min.X-s(flyGap)-fw, mainR.Min.Y, mainR.Min.X-s(flyGap), mainR.Min.Y+fh)
+	if flyRight {
+		mainR = image.Rect(sp, h-sp-mh, sp+mw, h-sp)
+		flyR = image.Rect(mainR.Max.X+s(flyGap), sp, mainR.Max.X+s(flyGap)+fw, h-sp)
+	} else {
+		mainR = image.Rect(w-sp-mw, h-sp-mh, w-sp, h-sp)
+		flyR = image.Rect(mainR.Min.X-s(flyGap)-fw, sp, mainR.Min.X-s(flyGap), h-sp)
+	}
 	return image.Pt(w, h), mainR, flyR
+}
+
+// FlyRect places an open flyout beside the row that opened it: its first
+// row level with that row, hugging the main panel, and moved up or down
+// only as far as it takes to stay inside area (the flyout band).
+func FlyRect(main, fly *Menu, at int, mainR, area image.Rectangle, scale float64, right bool) image.Rectangle {
+	s := func(v float64) int { return int(math.Round(v * scale)) }
+	y := float64(1 + padMenu)
+	for i := 0; i < at && i < len(main.Rows); i++ {
+		y += float64(rowHeight(main.Rows[i]))
+	}
+	fw, fh := s(float64(fly.Width)), s(float64(fly.Height()))
+	top := mainR.Min.Y + s(y) - s(1+padMenu)
+	if top+fh > area.Max.Y {
+		top = area.Max.Y - fh
+	}
+	if top < area.Min.Y {
+		top = area.Min.Y
+	}
+	x := area.Max.X - fw // hug the main panel on its left
+	if right {
+		x = area.Min.X
+	}
+	return image.Rect(x, top, x+fw, top+fh)
 }
 
 // Render draws the scene into a premultiplied RGBA image of the window size
 // and returns the hit areas.
 func Render(sc *Scene, flyW, flyH int, scale float64, f *Fonts) (*image.RGBA, []Hit) {
-	size, mainR, flyR := Layout(sc.Main, flyW, flyH, scale)
+	size, mainR, flyR := Layout(sc.Main, flyW, flyH, scale, sc.FlyRight)
 	img := image.NewRGBA(image.Rect(0, 0, size.X, size.Y))
 	fc := f.faces(scale)
 	var hits []Hit
@@ -81,8 +113,7 @@ func Render(sc *Scene, flyW, flyH int, scale float64, f *Fonts) (*image.RGBA, []
 		r image.Rectangle
 	}{{sc.Main, mainR}}
 	if sc.Fly != nil {
-		r := flyR
-		r.Max.Y = r.Min.Y + int(math.Round(float64(sc.Fly.Height())*scale))
+		r := FlyRect(sc.Main, sc.Fly, sc.FlyAt, mainR, flyR, scale, sc.FlyRight)
 		panels = append([]struct {
 			m *Menu
 			r image.Rectangle

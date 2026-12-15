@@ -245,7 +245,10 @@ fun connectApps(device: String? = null, label: String = "your apps") {
 /** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect (owner 15:04). */
 @Composable
 private fun Apps() {
-    val rts = useApi("/api/runtimes", 0) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    var tick by remember { mutableStateOf(0) }
+    // Re-read every 15 s so a card flips to Connected by itself after Approve.
+    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(15_000); if (kotlinx.browser.document.asDynamic().visibilityState == "visible") tick++ } }
+    val rts = useApi("/api/runtimes", tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     Sec("s-apps", "Apps", {
         E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }) {
@@ -264,8 +267,56 @@ private fun Apps() {
                 E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
                 E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
                 E("span", "pill $tone") { T(label) }
-                if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T("Connect") }
+                if (cloud && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
+                if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
             }
+            SignInHow(r)
         }
     }
+}
+
+/** One copyable command or address. */
+@Composable
+fun CopyLine(text: String) {
+    E("span", "copyline") {
+        E("code") { T(text) }
+        E("button", "ib s", title = "Copy", onClick = {
+            window.navigator.asDynamic().clipboard?.writeText(text)
+            Ui.toast("Copied")
+        }) { Icon("content_copy") }
+    }
+}
+
+/** "How to sign in" for one app (README "Connect your apps", a8a9d6a). Each app starts its own sign-in; dittoSPACE can't. */
+@Composable
+private fun SignInHow(r: Runtime) {
+    val mcp = Config.backendOrigin.trimEnd('/') + "/mcp/" + r.id
+    E("details", "howto") {
+        E("summary") { T("How to sign in") }
+        E("div", "col small", "gap:8px") {
+            when (r.kind) {
+                "claude" -> {
+                    E("div") { E("b") { T("Claude Code: ") }; T("type /mcp, pick dittospace and sign in. Or in a terminal: "); CopyLine("claude mcp login dittospace") }
+                    E("div") { E("b") { T("claude.ai: ") }; T("press Connect Claude (cloud) above, or add a custom connector with "); CopyLine(mcp) }
+                }
+                "codex", "codex-local" -> E("div") { T("The companion starts it when you press Connect. By hand: "); CopyLine("codex mcp login dittospace") }
+                "antigravity" -> E("div") { T("In Antigravity: Settings (bottom left) › Customizations › Authenticate next to dittospace.") }
+                else -> E("div") { T("Add the MCP server "); CopyLine(mcp); T(" in the app and sign in from there.") }
+            }
+            E("div", "mut") { T("The app opens dittoSPACE's Approve page; press Approve.") }
+        }
+    }
+}
+
+/**
+ * One-button connect for Claude in the cloud (claude.ai and Claude cloud sessions): opens claude.ai's
+ * Add custom connector dialog with name and URL prefilled (documented link, claude.com/docs/connectors/custom/add-unlisted).
+ * She confirms there, claude.ai opens dittoSPACE's Approve page, and the card turns Connected on its own.
+ */
+fun connectClaudeCloud(runtimeId: String) {
+    val enc = js("encodeURIComponent")
+    val mcp = Config.backendOrigin.trimEnd('/') + "/mcp/" + runtimeId
+    val url = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=" + enc("dittospace") + "&connectorUrl=" + enc(mcp)
+    window.open(url, "_blank", "noopener")
+    Ui.toast("Opened claude.ai with dittoSPACE filled in: press Add, then Approve.")
 }

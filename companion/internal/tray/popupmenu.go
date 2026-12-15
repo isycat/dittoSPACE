@@ -95,6 +95,10 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 	}
 
 	apps := &popup.Menu{ID: "apps", Width: 280}
+	if v.Paired {
+		apps.Rows = append(apps.Rows, popup.Row{ID: "connect", Icon: "open_in_new", Label: "Connect apps…"})
+	}
+	var kept []popup.Row
 	for _, r := range v.Runtimes {
 		row := popup.Row{ID: "app:" + r.ID, Label: r.Name, Dot: popup.Grey, Right: "Start"}
 		if r.State == "running" {
@@ -103,14 +107,16 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		if r.Keep {
 			row.Right = "✓ Keep running"
 		}
-		apps.Rows = append(apps.Rows, row)
+		kept = append(kept, row)
+	}
+	if len(kept) > 0 {
+		if len(apps.Rows) > 0 {
+			apps.Rows = append(apps.Rows, popup.Row{Kind: popup.Sep})
+		}
+		apps.Rows = append(apps.Rows, kept...)
 	}
 	if len(apps.Rows) == 0 {
-		apps.Rows = append(apps.Rows, popup.Row{Label: "None set up yet"})
-	}
-	if v.Paired {
-		apps.Rows = append(apps.Rows, popup.Row{Kind: popup.Sep},
-			popup.Row{ID: "connect", Label: "Connect apps to dittoSPACE…"})
+		apps.Rows = append(apps.Rows, popup.Row{Label: "Pair this PC first", RColor: popup.Grey})
 	}
 	return main, map[string]*popup.Menu{"quiet": quiet, "apps": apps}
 }

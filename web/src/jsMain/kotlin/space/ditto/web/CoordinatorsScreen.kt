@@ -73,7 +73,9 @@ fun CoordinatorsScreen() {
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    val runtimes = useApi("/api/runtimes", reload) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    var tick by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(15_000); if (kotlinx.browser.document.asDynamic().visibilityState == "visible") tick++ } }
+    val runtimes = useApi("/api/runtimes", "$reload-$tick") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
     val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
     var selId by remember { mutableStateOf<String?>(null) }
@@ -90,12 +92,15 @@ fun CoordinatorsScreen() {
     val pause = { r: AgentRow -> write("Pause ${r.id}", "/api/coordinators/${r.id}/pause", json("reason" to "Paused from the web")) }
     val resume = { r: AgentRow -> write("Resume ${r.id}", "/api/coordinators/${r.id}/resume") }
 
+    var newOpen by remember { mutableStateOf(false) }
     PageHead("Coordinators", sample = Config.demo && !live) {
+        E("button", "btn tonal", title = "Add a coordinator to a project", onClick = { newOpen = !newOpen }) { Icon("add"); T("New coordinator") }
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
             if (!live) notYet("Pause all coordinators") else todo.forEach(pause)
         }) { Icon("pause"); T("Pause all") }
     }
+    if (newOpen) NewCoordinator { newOpen = false }
     if (coords is Load.Loading) { E("p", "mut") { T("Loading coordinators…") }; return }
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
         Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
@@ -210,9 +215,7 @@ private val SAMPLE_RTS = listOf(
 /** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes: the companion connects the app (connect_apps). */
 private fun signIn(r: Rt) {
     if (!r.cloud) { connectApps(label = r.name); return }
-    val url = Config.backendOrigin + "/mcp/" + r.id
-    window.navigator.asDynamic().clipboard?.writeText(url)
-    Ui.toast("Copied $url. Add it as an MCP server in ${r.name}, and it will ask you to sign in here.")
+    connectClaudeCloud(r.id)
 }
 
 /** Runtime cards say everything in words (owner 14:52): status, how it signs in, which coordinators, wakes this hour. */
@@ -228,7 +231,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
                         org.jetbrains.compose.web.dom.Button({ classes("ib", "s"); attr("title", "More actions"); attr("aria-haspopup", "menu"); onClick { ev ->
                             space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
-                                if (!r.connected) space.ditto.web.ui.MenuItem("login", "Sign in") { signIn(r) } else null,
+                                if (!r.connected) space.ditto.web.ui.MenuItem("login", if (r.cloud) "Connect Claude (cloud)" else "Connect") { signIn(r) } else null,
                                 if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
                                 if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
                                 space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
@@ -264,7 +267,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                     }
                     E("div", "row sp small") { E("span", "mut") { T("Wakes this hour") }; E("span", "num") { T("${r.used} / ${r.max}") } }
                     E("div", "bar") { E("i", style = "width:${(r.used * 100 / r.max.coerceAtLeast(1)).coerceAtMost(100)}%"); E("i", "rest") }
-                    if (!r.connected) E("button", "btn sm tonal", onClick = { signIn(r) }) { Icon("login"); E("span") { T("Sign in") } }
+                    if (r.link.first != "ok") E("button", "btn sm tonal", onClick = { signIn(r) }) { Icon(if (r.cloud) "cloud" else "link"); E("span") { T(if (r.cloud) "Connect Claude (cloud)" else "Connect") } }
                 }
             }
         }
@@ -311,4 +314,23 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
 private fun MeterN(label: String, n: Int, max: Int) {
     val pct = if (n < 0) 0 else (n * 100 / max.coerceAtLeast(1)).coerceAtMost(100)
     Meter(label, "${if (n < 0) "—" else n} / $max", pct, if (pct >= 100) "err" else "")
+}
+
+/** Coordinators register themselves (backend c2218e0): paste this line into the app's primary thread for that project. */
+@Composable
+private fun NewCoordinator(onClose: () -> Unit) {
+    E("section", "card newcoord", "margin-bottom:16px") {
+        E("div", "ch") { E("h3") { T("New coordinator") }; E("button", "ib end", title = "Close", onClick = onClose) { Icon("close") } }
+        E("p", "small mut", "margin:0 0 12px") { T("Sign the app in first (Settings › Apps), then paste the line into the thread or conversation that should coordinate the project.") }
+        val list = Projects.list.filter { !it.hidden }
+        if (list.isEmpty()) { E("p", "mut small") { T("No projects yet.") }; return@E }
+        E("div", "col", "gap:10px") {
+            list.forEach { p ->
+                E("div", "row") {
+                    E("span", style = "min-width:110px") { ProjectWordmark(p.name, "15px") }
+                    CopyLine("Register with dittoSPACE as the coordinator for ${p.name}")
+                }
+            }
+        }
+    }
 }

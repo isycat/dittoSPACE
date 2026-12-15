@@ -259,3 +259,11 @@ a.at { text-decoration: none; }
 .linkbtn:hover { text-decoration-color: currentColor; }
 .rtcard .btn { align-self: flex-start; }
 .linkbtn.off { color: var(--on-sv, inherit); opacity: .6; }
+
+/* Settings › Apps: per-app sign-in steps, copyable lines. */
+#s-apps .howto { margin: -2px 0 10px 52px; }
+#s-apps .howto summary { cursor: pointer; color: var(--pri); font-size: 13px; width: max-content; }
+#s-apps .howto[open] summary { margin-bottom: 8px; }
+.copyline { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; }
+.copyline code { font: 12.5px/1.4 var(--mono, ui-monospace, monospace); background: var(--surf-hi, rgba(255,255,255,.06)); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+.newcoord .row { gap: 10px; flex-wrap: wrap; }

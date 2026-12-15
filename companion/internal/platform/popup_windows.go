@@ -206,7 +206,12 @@ func (winPopup) Show(main *popup.Menu, flyouts map[string]*popup.Menu, onClick f
 		st.flyW = max(st.flyW, f.Width)
 		st.flyH = max(st.flyH, f.Height())
 	}
-	size, mainR, _ := popup.Layout(main, st.flyW, st.flyH, scale)
+	// Flyouts open on the left (the tray is usually at the right); on the
+	// right only when the left side would leave the work area.
+	pwGuess := int32(math.Round(float64(main.Width) * scale))
+	flyGuess := int32(math.Round(float64(st.flyW+12) * scale))
+	st.scene.FlyRight = cur.X-pwGuess/2-flyGuess < mi.Work.L
+	size, mainR, _ := popup.Layout(main, st.flyW, st.flyH, scale, st.scene.FlyRight)
 
 	// Main panel: its bottom sits just above the taskbar (or the mouse),
 	// horizontally centred on the mouse, kept inside the work area.

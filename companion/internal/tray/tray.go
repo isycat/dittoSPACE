@@ -161,6 +161,7 @@ func (t *Tray) build(runtimes []Runtime) {
 	click(t.pause, func() { t.a.Pause(!t.pause.Checked()) })
 
 	rts := systray.AddMenuItem("Apps", "Apps this PC keeps running")
+	click(rts.AddSubMenuItem("Connect apps…", "Set up Claude Code, Codex and Antigravity"), t.a.ConnectApps)
 	for _, r := range runtimes {
 		id := r.ID
 		sub := rts.AddSubMenuItem(r.Name, id)
@@ -171,11 +172,6 @@ func (t *Tray) build(runtimes []Runtime) {
 		click(sub.AddSubMenuItem("Start now", ""), func() { t.a.StartNow(id) })
 		t.rtKeep[id], t.rtState[id] = keep, st
 	}
-	if len(runtimes) == 0 {
-		none := rts.AddSubMenuItem("None set up yet", "")
-		none.Disable()
-	}
-	click(rts.AddSubMenuItem("Connect apps to dittoSPACE…", "Set up Claude Code, Codex and Antigravity"), t.a.ConnectApps)
 	systray.AddSeparator()
 	click(systray.AddMenuItem("Open dittoSPACE", ""), t.a.OpenWeb)
 	click(systray.AddMenuItem("Open logs", ""), t.a.OpenLogs)
