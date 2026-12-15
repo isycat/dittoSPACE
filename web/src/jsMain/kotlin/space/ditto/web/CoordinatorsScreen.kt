@@ -22,7 +22,9 @@ private class AgentRow(
 
 private val AGENTS = listOf(
     AgentRow("cad-coord", "dittoCAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 31, 19, 162),
+    AgentRow("cad-ui-coord", "dittoCAD", "Idle", "", "Last wake 09:30", "claude-2", "Wake task", true, 1, 6, 4, 22),
     AgentRow("code-coord", "dittoCODE", "Idle", "", "Last wake 09:12", "codex-local", "App server", false, 1, 8, 6, 40),
+    AgentRow("lsp-coord", "dittoCODE", "Working", "pri", "CODE-57 · read 10:44", "codex-local", "App server", false, 2, 18, 7, 51),
     AgentRow("cmp-coord", "compost", "Not picked up", "warn", "Sent 10:47 · no read after 10 min", "claude-2", "Wake task", true, 2, 3, 9, 20, "Resend", "refresh"),
     AgentRow("d3d-coord", "ditto3D", "Paused", "err", "Loop guard · 3 events waiting", "antigravity", "Tray", false, 5, 120, 22, 310, "Resume", "play_arrow"),
     AgentRow("host-coord", "host", "Stale", "warn", "No inbox read for 22 min", "claude-1", "Wake task", true, 2, 14, 8, 60, "Wake", "send"),
@@ -34,13 +36,16 @@ private const val WRITES_H = 120
 private const val WAKES_D = 80
 private const val WRITES_D = 400
 
-/** Agents (mockup "agents"): status, runtime and budgets per coordinator, runtimes, and one agent's details. */
+/**
+ * Coordinators (mockup "agents", renamed by the owner 13:24): a project has many coordinators, grouped here under
+ * their project, with status, runtime and budgets, then runtimes, then one coordinator's details.
+ */
 @Composable
-fun AgentsScreen() {
+fun CoordinatorsScreen() {
     var sel by remember { mutableStateOf("cad-coord") }
     val a = AGENTS.first { it.id == sel }
-    PageHead("Agents") {
-        E("button", "btn out", onClick = { notYet("Pause all agents") }) { Icon("pause"); T("Pause all") }
+    PageHead("Coordinators") {
+        E("button", "btn out", onClick = { notYet("Pause all coordinators") }) { Icon("pause"); T("Pause all") }
     }
     AGENTS.filter { it.status == "Paused" }.forEach { p ->
         E("div", "banner err", "margin-bottom:16px") {
@@ -51,11 +56,14 @@ fun AgentsScreen() {
     }
     E("div", "detail", "--side:360px") {
         E("div", "col", "gap:16px") {
+            AGENTS.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
+                E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
                 E("div", "dg", "grid-template-columns:minmax(200px,1.2fr) minmax(150px,1.3fr) minmax(120px,.8fr) auto auto auto") {
-                    E("div", "h") { listOf("Agent", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
-                    AGENTS.forEach { r -> AgentLine(r, r.id == sel) { sel = r.id } }
+                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
+                    rows.forEach { r -> AgentLine(r, r.id == sel) { sel = r.id } }
                 }
+            }
             }
             Runtimes()
         }
@@ -101,10 +109,10 @@ private fun MiniBar(n: Int, max: Int) {
 private fun Runtimes() {
     class Rt(val name: String, val id: String, val cloud: Boolean, val where: String, val used: Int)
     val rts = listOf(
-        Rt("Claude account 1", "claude-1", true, "Connector · 2 agents", 7),
-        Rt("Claude account 2", "claude-2", true, "Connector · 2 agents", 5),
-        Rt("Codex", "codex-local", false, "DESKTOP-ELLA · 1 agent", 1),
-        Rt("Antigravity", "antigravity", false, "DESKTOP-ELLA · 1 agent", 5),
+        Rt("Claude account 1", "claude-1", true, "Connector · 3 coordinators", 7),
+        Rt("Claude account 2", "claude-2", true, "Connector · 3 coordinators", 5),
+        Rt("Codex", "codex-local", false, "DESKTOP-ELLA · 2 coordinators", 1),
+        Rt("Antigravity", "antigravity", false, "DESKTOP-ELLA · 2 coordinators", 5),
     )
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Runtimes") } }
@@ -131,7 +139,7 @@ private fun AgentAside(a: AgentRow) {
             Avatar(a.id, "xl")
             E("div") {
                 E("h2", "mono", "font-variation-settings:normal") { T(a.id) }
-                E("div", "mut") { T("Coordinator · "); ProjectWordmark(a.project, "15px") }
+                E("div", "mut") { T("Coordinator of "); ProjectWordmark(a.project, "15px") }
                 E("div", "row wrap", "gap:6px;margin-top:8px") {
                     E("span", "pill ${a.tone}") { T(a.status) }
                     if (!a.cloud) E("span", "pill ter") { Icon("bedtime", fill = true); T("Quiet PC") }

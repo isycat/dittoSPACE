@@ -73,7 +73,7 @@ private val RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Later("chat"), "forum", "Chat"),
-    Dest(Route.Later("agents"), "smart_toy", "Agents"),
+    Dest(Route.Later("coordinators"), "smart_toy", "Coordinators"),
     Dest(Route.Later("deliveries"), "send", "Deliveries"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
@@ -121,7 +121,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
                     "chat" -> ChatScreen(s)
-                    "agents" -> AgentsScreen()
+                    "coordinators" -> CoordinatorsScreen()
                     "deliveries" -> DeliveriesScreen()
                     "settings" -> SettingsScreen()
                     else -> LaterScreen(route)
@@ -192,7 +192,7 @@ private fun LaterScreen(r: Route.Later) {
     val (icon, title) = when (r.name) {
         "overview" -> "home" to "Overview"
         "chat" -> "forum" to "Chat"
-        "agents" -> "smart_toy" to "Agents"
+        "coordinators" -> "smart_toy" to "Coordinators"
         "deliveries" -> "send" to "Deliveries"
         else -> "tune" to "Settings"
     }

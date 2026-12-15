@@ -16,12 +16,13 @@ sealed interface Route {
     data class Later(val name: String) : Route { override val hash = "#/$name" }
 }
 
-val LATER = listOf("overview", "chat", "agents", "deliveries", "settings")
+val LATER = listOf("overview", "chat", "coordinators", "deliveries", "settings")
 
 fun parseRoute(hash: String): Route {
     val parts = hash.removePrefix("#").trim('/').split('/')
     return when (parts.firstOrNull()) {
         "board" -> Route.Board
+        "agents" -> Route.Later("coordinators") // old link
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Backlog

@@ -76,7 +76,7 @@ private fun People() {
                         E("div", "sub") { T(if (p.agent) p.role else p.role.replaceFirstChar { it.uppercase() }) }
                     }
                     when {
-                        p.agent -> E("span", "pill ter") { T("🤖 Agent") }
+                        p.agent -> E("span", "pill ter") { T("🤖 Coordinator") }
                         p.role == "owner" -> E("span", "pill pri") { T("Owner") }
                         else -> E("span", "pill") { T("Member") }
                     }
@@ -127,7 +127,7 @@ private fun Devices() {
             E("span", "pill ter") { Icon("bedtime", fill = true); T("Quiet") }
             E("button", "btn sm dng", onClick = { notYet("Unpair") }) { T("Unpair") }
         }
-        Toggle("Quiet mode", "Agents keep working but skip heavy local builds", true)
+        Toggle("Quiet mode", "Coordinators keep working but skip heavy local builds", true)
         Toggle("Pause local wakes", "Cloud agents are not affected", false)
     }
 }

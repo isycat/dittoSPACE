@@ -21,6 +21,8 @@ object SampleData : DataSource {
         Person("cmp-coord", "cmp-coord", true, "compost"),
         Person("d3d-coord", "d3d-coord", true, "ditto3D"),
         Person("dsp-coord", "dsp-coord", true, "dittoSPACE"),
+        Person("cad-ui-coord", "cad-ui-coord", true, "dittoCAD"),
+        Person("lsp-coord", "lsp-coord", true, "dittoCODE"),
     ).associateBy { it.id }
 
     private class Seed(

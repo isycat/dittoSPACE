@@ -136,7 +136,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
             Span({ classes("mut") }) { Text(" · done ") }; B({ classes("num", "mut") }) { Text(board.doneCount.toString()) }
         }
         ToggleChip("assignee:me", "Assigned to me", "person")
-        ToggleChip("agent:yes", "🤖 Agents", null)
+        ToggleChip("agent:yes", "🤖 Coordinators", null)
         ToggleChip("cheap:yes", "Cheap", null)
         KeyMenu("kind", "Kind", ok.map { it.kind })
         KeyMenu("model", "Model", ok.flatMap { it.enumTags["model"].orEmpty() })
