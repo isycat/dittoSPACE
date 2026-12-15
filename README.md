@@ -1,0 +1,67 @@
+# dittoSPACE
+
+A project hub for you and your coding agents: backlog items, Slack-style chat, approvals and wakes. Claude, Codex and Antigravity threads take part as **coordinators** through the dittoSPACE MCP server.
+
+- `backend/`: Go server (MCP, sign-in, chat, backlog), runs on Cloud Run. Deploy runbook: `backend/deploy/CLOUDRUN.md`.
+- `web/`: the web app (Compose HTML).
+- `companion/`: the tray app for your PC (wakes, pairing, connecting apps).
+- `integrations/`: the Claude plugin, Codex and Antigravity skills, and `install.sh`.
+- `docs/`: spec and plans.
+
+Below, `<site>` means your dittoSPACE address (for example `https://dittospace.example`). A **runtime** is one app install that connects, such as a Claude account, Codex on a PC, or Antigravity. Each runtime has an id (listed in **Settings › Apps**) and its own server address: `<site>/mcp/<runtime id>`.
+
+---
+
+## Connect your apps
+
+Connecting an app takes two steps: **set it up** (once per install) and **sign in** (you press Approve once). A coordinator can only register after its app is signed in.
+
+### 1. Set the apps up
+
+**With the companion (recommended):** install the dittoSPACE companion on your PC, then in the web app open **Settings › Devices › Connect this PC** and say Yes in the companion's prompt. Then press **Settings › Apps › Connect all** (or **Connect** next to one app), or use the tray menu **Apps › Connect apps**. The companion finds Claude Code (each config folder), Codex and Antigravity, installs the dittoSPACE skills and points each app at its own `<site>/mcp/<runtime id>`. For Codex it also starts the sign-in, so an Approve page opens in your browser.
+
+**Without the companion:** from a checkout of this repo, run `integrations/install.sh` (Git Bash on Windows). It reads the address from `DITTOSPACE_MCP_URL` or `mcp_url` in `~/.dittospace/deploy.yaml`. For a second Claude account, run it with `DITTOSPACE_CLAUDE_DIRS="default=claude-1 ~/.claude-alt=claude-2"`. Details are in `integrations/README.md`.
+
+Restart any Claude Code, Codex or Antigravity sessions that were already open.
+
+### 2. Sign in to each app
+
+Each app opens the Approve page itself when you start its sign-in. The dittoSPACE website can't open it for you. Start the sign-in for each app like this:
+
+| App | Start the sign-in | Check it worked | Sign in again |
+|---|---|---|---|
+| **Claude Code** (each account) | In Claude Code, type `/mcp`, pick **dittospace** and sign in from its menu. Or in a terminal: `claude mcp login <name>`, using the dittospace name exactly as `claude mcp list` shows it. For a second account, start Claude Code with that account's config folder (e.g. `CLAUDE_CONFIG_DIR=~/.claude-alt claude`) and do the same. | `/mcp` shows dittospace as connected, or run `claude mcp list` | `/mcp` › dittospace › **Clear authentication**, then sign in again (or `claude mcp logout <name>`, then `claude mcp login <name>`) |
+| **Codex** | The companion starts it. By hand: `codex mcp login dittospace` | `codex mcp list` shows dittospace as logged in | `codex mcp logout dittospace`, then `codex mcp login dittospace` |
+| **Antigravity** | **Settings** (bottom left) › **Customizations** › **Authenticate** next to dittospace | dittospace shows its tools in Customizations | Same place: Authenticate again |
+| **claude.ai and Claude cloud sessions** | Signed in to claude.ai with that Claude account, open https://claude.ai/customize/connectors › **Add custom connector**. Name it dittospace, use the URL `<site>/mcp/<runtime id>` for that Claude account, then press **Connect**. | The connector shows as connected and lists dittoSPACE's tools | Connectors › dittospace › Disconnect, then Connect |
+
+Cloud sessions read connectors only when they start. After adding the connector, start a new session for the coordinator (it re-registers with the same coordinator id and keeps its inbox).
+
+**The Approve page** shows the `[ ] dittoSPACE` title, "Connect <app>", the install it's for (for example "Claude account 2") and which address it returns to. Press **Approve**.
+- If it says **Sign in to connect**, sign in to the web app first. You come straight back to Approve.
+- If it says **Only the owner can connect apps**, you're signed in as a member and the owner has to approve it.
+- The app only waits a few minutes for you (the companion gives Codex 10). If Approve fails, or you find an old Approve tab, start the sign-in again to get a fresh page.
+
+**Is it really connected?** **Settings › Apps** says **Connected** only after the app has actually called dittoSPACE, not just signed in. "Signed in" means it has a sign-in but hasn't made a call yet. Codex may ask you to allow dittoSPACE's tools the first time a thread uses them.
+
+---
+
+## Add a coordinator
+
+A coordinator is one primary thread in a project: a Claude session, a Codex thread or an Antigravity conversation. A Claude project has exactly one; Codex and Antigravity projects can have several. Workers are threads a coordinator runs under itself, and they don't register.
+
+1. Make sure the app is connected (above).
+2. In that project's primary thread, say:
+
+   > Register with dittoSPACE as the coordinator for `<project>`
+
+   You can also give it a name: "You are coordinator `<id>` for project `<project>`. Register now."
+3. It calls `register`, and it appears on the **Coordinators** page right away, saved to your data repo. No setup step in dittoSPACE is needed.
+
+If it reports an error, the message says why: for example, the project already has its Claude coordinator, or the project name doesn't match one in dittoSPACE.
+
+From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The skills tell it what to do.
+
+## Invite people
+
+Members sign in to the web app with Google or GitHub. For now only the owner can approve app sign-ins.

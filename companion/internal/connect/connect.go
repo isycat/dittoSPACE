@@ -238,25 +238,42 @@ func codex(_ context.Context, e Env) Result {
 	return r
 }
 
-// codexConfig sets mcp_oauth_credentials_store = "keyring" (tokens in the
-// OS keyring, never a file) and [mcp_servers.dittospace] url = …, with no
-// bearer token. Everything else in the file is kept.
+// codexConfig sets mcp_oauth_credentials_store = "keyring" and
+// [features] secret_auth_storage = false, so Codex writes MCP OAuth tokens
+// straight into the OS credential store. (On Windows Codex otherwise keeps
+// them in an encrypted file, ~/.codex/secrets/mcp_oauth.age, with only the
+// file's key in Credential Manager.) It also sets
+// [mcp_servers.dittospace] url = …, with no bearer token. Everything else in
+// the file is kept.
 func codexConfig(path, url string) error {
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	var out []string
-	skip, haveStore := false, false
+	table, haveStore, haveFeatures := "", false, false
 	for _, line := range strings.Split(strings.ReplaceAll(strings.TrimRight(string(b), "\n"), "\r\n", "\n"), "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "[") {
-			skip = t == "[mcp_servers.dittospace]" || strings.HasPrefix(t, "[mcp_servers.dittospace.")
+			table = strings.TrimSpace(strings.Trim(strings.SplitN(t, "#", 2)[0], "[] \t"))
+			if table == "features" {
+				haveFeatures = true
+				out = append(out, line, "secret_auth_storage = false")
+				continue
+			}
 		}
-		if !skip && strings.HasPrefix(t, "mcp_oauth_credentials_store") {
+		key := strings.TrimSpace(strings.SplitN(t, "=", 2)[0])
+		switch {
+		case table == "mcp_servers.dittospace" || strings.HasPrefix(table, "mcp_servers.dittospace."):
+			continue
+		case table == "" && key == "features.secret_auth_storage",
+			table == "features" && key == "secret_auth_storage":
+			continue
+		case table == "" && key == "mcp_oauth_credentials_store":
 			haveStore = true
+			line = `mcp_oauth_credentials_store = "keyring"`
 		}
-		if !skip && !(len(out) == 0 && t == "") {
+		if !(len(out) == 0 && t == "") {
 			out = append(out, line)
 		}
 	}
@@ -265,6 +282,9 @@ func codexConfig(path, url string) error {
 	}
 	for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
 		out = out[:len(out)-1]
+	}
+	if !haveFeatures {
+		out = append(out, "", "[features]", "secret_auth_storage = false")
 	}
 	out = append(out, "", "[mcp_servers.dittospace]", "url = "+strconv.Quote(url))
 	return writeAtomic(path, []byte(strings.Join(out, "\n")+"\n"))
@@ -293,7 +313,7 @@ func antigravity(e Env) Result {
 		return r
 	}
 	r.OK = true
-	r.Detail = "restart Antigravity; it asks you to approve dittoSPACE"
+	r.Detail = "in Antigravity: Settings > Customizations > Authenticate next to dittospace, then Approve"
 	return r
 }
 

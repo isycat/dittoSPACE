@@ -211,3 +211,47 @@ func TestAntigravityCIMDToToken(t *testing.T) {
 		t.Fatalf("token: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// claude.ai custom connectors register with DCR and its hosted callback, then
+// sign in to a per-runtime resource such as /mcp/claude-2.
+func TestClaudeAIConnectorPerRuntime(t *testing.T) {
+	const cb = "https://claude.ai/api/mcp/auth_callback"
+	s, _ := consentServer(t, func(*http.Request) (string, string, error) { return "ella", "owner", nil })
+	rec := httptest.NewRecorder()
+	s.register(rec, httptest.NewRequest("POST", "/oauth/register", strings.NewReader(`{"client_name":"Claude","redirect_uris":["`+cb+`"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}`)))
+	if rec.Code != 201 {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	id := rec.Body.String()
+	id = id[strings.Index(id, `"dcr.`)+1:]
+	id = id[:strings.Index(id, `"`)]
+	res := s.ResourceFor("claude-2")
+	rec = httptest.NewRecorder()
+	s.protectedResource(rec, func() *http.Request {
+		r := httptest.NewRequest("GET", "/.well-known/oauth-protected-resource/mcp/claude-2", nil)
+		r.SetPathValue("rt", "claude-2")
+		return r
+	}())
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), res) {
+		t.Fatalf("metadata: %d %s", rec.Code, rec.Body.String())
+	}
+	form := url.Values{"client_id": {id}, "redirect_uri": {cb}, "code_challenge": {chal}, "state": {"st"}, "resource": {res}}
+	r := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	s.authorizePost(w, r)
+	if w.Code != 302 || !strings.HasPrefix(w.Header().Get("Location"), cb+"?") {
+		t.Fatalf("approve: %d %s %s", w.Code, w.Header().Get("Location"), w.Body.String())
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	tok := url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "client_id": {id},
+		"redirect_uri": {cb}, "code_verifier": {strings.Repeat("v", 50)}, "resource": {res}}
+	r = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(tok.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	s.token(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "refresh_token") {
+		t.Fatalf("token: %d %s", w.Code, w.Body.String())
+	}
+}

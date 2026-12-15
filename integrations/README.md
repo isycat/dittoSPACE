@@ -46,7 +46,7 @@ integrations/install.sh                       # all three
 DITTOSPACE_CLAUDE_DIRS="default=claude-1 ~/.claude-alt=claude-2" integrations/install.sh claude
 ```
 
-Then restart open sessions. Remaining manual steps are only sign-ins: `/mcp` in Claude Code, the Antigravity OAuth prompt, the claude.ai connector, and pairing "Connect this PC" for Codex.
+Then restart open sessions and sign in to each app: the steps, checks and re-sign-in for every app are in the main README, under "Connect your apps".
 
 ## Sources
 

@@ -40,7 +40,7 @@ func TestDetectClaudeDirs(t *testing.T) {
 
 func TestCodexConfig(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
-	old := "model = \"gpt-5\"\r\n\r\n[mcp_servers.dittospace]\r\nurl = \"https://old/mcp\"\r\nbearer_token_env_var = \"DITTOSPACE_TOKEN\"\r\n\r\n[mcp_servers.other]\r\nurl = \"x\"\r\n"
+	old := "model = \"gpt-5\"\r\nmcp_oauth_credentials_store = \"auto\"\r\n\r\n[features]\r\nsecret_auth_storage = true\r\nfoo = true\r\n\r\n[mcp_servers.dittospace]\r\nurl = \"https://old/mcp\"\r\nbearer_token_env_var = \"DITTOSPACE_TOKEN\"\r\n\r\n[mcp_servers.other]\r\nurl = \"x\"\r\n"
 	if err := os.WriteFile(p, []byte(old), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestCodexConfig(t *testing.T) {
 	}
 	b, _ := os.ReadFile(p)
 	s := string(b)
-	for _, w := range []string{`mcp_oauth_credentials_store = "keyring"`, `model = "gpt-5"`, "[mcp_servers.other]", "[mcp_servers.dittospace]\nurl = \"https://ds.example/mcp/codex-local\"\n"} {
+	for _, w := range []string{`mcp_oauth_credentials_store = "keyring"`, `model = "gpt-5"`, "[mcp_servers.other]", "[mcp_servers.dittospace]\nurl = \"https://ds.example/mcp/codex-local\"\n", "[features]\nsecret_auth_storage = false\nfoo = true\n"} {
 		if !strings.Contains(s, w) {
 			t.Fatalf("missing %q in:\n%s", w, s)
 		}
@@ -59,8 +59,17 @@ func TestCodexConfig(t *testing.T) {
 	if strings.Contains(s, "bearer") || strings.Contains(s, "old/mcp") || strings.Count(s, "[mcp_servers.dittospace]") != 1 {
 		t.Fatalf("stale entry kept:\n%s", s)
 	}
-	if !strings.HasPrefix(s, "mcp_oauth") {
-		t.Fatalf("store key must be top-level (before any table):\n%s", s)
+	if strings.Contains(s, "auto") || strings.Contains(s, "= true\nsecret") || strings.Count(s, "secret_auth_storage") != 1 || strings.Count(s, "[features]") != 1 {
+		t.Fatalf("store settings not forced:\n%s", s)
+	}
+	// A fresh file gets both settings, the store key before any table.
+	q := filepath.Join(t.TempDir(), "config.toml")
+	if err := codexConfig(q, "u"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(q)
+	if string(b) != "mcp_oauth_credentials_store = \"keyring\"\n\n[features]\nsecret_auth_storage = false\n\n[mcp_servers.dittospace]\nurl = \"u\"\n" {
+		t.Fatalf("%q", b)
 	}
 }
 
