@@ -26,7 +26,7 @@ func (dir) Kind(id string) string {
 	case "ella", "bob":
 		return "member"
 	case "cad-coord", "code-coord":
-		return "agent"
+		return "coordinator"
 	}
 	return ""
 }

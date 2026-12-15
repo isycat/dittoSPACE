@@ -55,7 +55,7 @@ func untrustedMsg(channel string, m chat.Message) map[string]any {
 // --- chat_channels ---
 
 type chatChannelsIn struct {
-	Agent string `json:"agent"`
+	Agent string `json:"coordinator"`
 }
 
 func (t *tools) chatChannels(ctx context.Context, req *mcp.CallToolRequest, in chatChannelsIn) (*mcp.CallToolResult, any, error) {
@@ -85,7 +85,7 @@ func (t *tools) chatChannels(ctx context.Context, req *mcp.CallToolRequest, in c
 // --- chat_read ---
 
 type chatReadIn struct {
-	Agent     string `json:"agent"`
+	Agent     string `json:"coordinator"`
 	Channel   string `json:"channel" jsonschema:"channel id, e.g. general or dm~a~b"`
 	BeforeSeq int64  `json:"before_seq,omitempty" jsonschema:"older page: messages before this seq"`
 	SinceSeq  int64  `json:"since_seq,omitempty" jsonschema:"newer: messages after this seq"`
@@ -120,7 +120,7 @@ func (t *tools) chatRead(ctx context.Context, req *mcp.CallToolRequest, in chatR
 // --- chat_post ---
 
 type chatPostIn struct {
-	Agent       string `json:"agent"`
+	Agent       string `json:"coordinator"`
 	Channel     string `json:"channel" jsonschema:"channel id, or @<user id> to DM a person or agent"`
 	Text        string `json:"text" jsonschema:"≤4,000 characters; @id mentions wake agents"`
 	ThreadOf    int64  `json:"thread_of,omitempty" jsonschema:"reply in the thread of this message"`
@@ -157,7 +157,7 @@ func (t *tools) chatPost(ctx context.Context, req *mcp.CallToolRequest, in chatP
 // --- reactions ---
 
 type reactionIn struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"coordinator"`
 	Target struct {
 		Channel string `json:"channel,omitempty"`
 		Seq     int64  `json:"seq,omitempty"`
@@ -200,7 +200,7 @@ func (t *tools) reactionRemove(ctx context.Context, req *mcp.CallToolRequest, in
 // --- announcement_ack ---
 
 type annAckIn struct {
-	Agent          string `json:"agent"`
+	Agent          string `json:"coordinator"`
 	AnnouncementID string `json:"announcement_id"`
 }
 
@@ -219,7 +219,7 @@ func (t *tools) announcementAck(ctx context.Context, req *mcp.CallToolRequest, i
 // --- chat_search ---
 
 type chatSearchIn struct {
-	Agent string `json:"agent"`
+	Agent string `json:"coordinator"`
 	Q     string `json:"q" jsonschema:"words plus optional in:#c from:@u before:/after:YYYY-MM-DD has:link"`
 	Limit int    `json:"limit,omitempty" jsonschema:"≤20, default 20"`
 }

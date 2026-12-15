@@ -58,7 +58,9 @@ func TestSearchFiltersAndPrivacy(t *testing.T) {
 	x.Put("dm~ella~sam", &Message{Seq: 1, Author: "sam", Kind: KindMember, Text: "secret fillet plans", At: at})
 	x.Put("general", &Message{Seq: 2, Author: "system", Kind: KindSystem, Text: "fillet paused", At: at})
 	ella, cad := Member("ella"), Agent("cad-coord", "")
-	run := func(a Actor, q string) []Hit { return x.Search(ParseQuery(q), func(c string) bool { return canReadID(a, c) }, 20) }
+	run := func(a Actor, q string) []Hit {
+		return x.Search(ParseQuery(q), func(c string) bool { return canReadID(a, c) }, 20)
+	}
 	if h := run(ella, "fill"); len(h) != 3 || h[0].Channel != "dittocad" {
 		t.Fatalf("prefix: %+v", h)
 	}
@@ -224,7 +226,7 @@ func TestHTTPAPI(t *testing.T) {
 	if code, m := call("POST", "/api/chat/dms", map[string]any{"users": []string{"cad-coord"}}); code != 200 || m["id"] != "dm~cad-coord~ella" {
 		t.Fatalf("dm: %d %v", code, m)
 	}
-	if code, m := call("POST", "/api/announcements", map[string]any{"text": "x", "groups": []string{"all-agents"}, "dry_run": true}); code != 200 || m["agents"].(float64) != 3 {
+	if code, m := call("POST", "/api/announcements", map[string]any{"text": "x", "groups": []string{"all-agents"}, "dry_run": true}); code != 200 || m["coordinators"].(float64) != 3 {
 		t.Fatalf("preview: %d %v", code, m)
 	}
 	code, m := call("POST", "/api/announcements", map[string]any{"kind": "alert", "text": "freeze", "recipients": []string{"sam", "cad-coord"}})

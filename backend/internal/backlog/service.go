@@ -29,7 +29,7 @@ import (
 
 // Directory answers who an id is: the people directory of spec §2.8.
 type Directory interface {
-	Kind(id string) string // "member", "agent" or "" (unknown)
+	Kind(id string) string // "member", "coordinator" or "" (unknown)
 	// ProjectAgents are the agents that get a project's item.created (its
 	// coordinator, plus participants).
 	ProjectAgents(project string) []string
@@ -38,7 +38,7 @@ type Directory interface {
 // Event is an item event for the wake pipeline (spec §5.2).
 type Event struct {
 	Type, Project, Item, Actor, Title, Body string
-	Origin                                  string // "human" or "agent"
+	Origin                                  string // "human" or "coordinator"
 	Targets                                 []string
 	Wake                                    string // agent's wake id, if any
 }
@@ -591,7 +591,7 @@ func (s *Service) emit(ctx context.Context, ev Event) {
 
 func origin(by gitstore.Actor) string {
 	if by.Agent {
-		return "agent"
+		return "coordinator"
 	}
 	return "human"
 }
@@ -599,7 +599,7 @@ func origin(by gitstore.Actor) string {
 func (s *Service) agentsIn(ids []string, except string) []string {
 	var out []string
 	for _, id := range ids {
-		if id != except && s.Dir != nil && s.Dir.Kind(id) == "agent" && !slices.Contains(out, id) {
+		if id != except && s.Dir != nil && s.Dir.Kind(id) == "coordinator" && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}

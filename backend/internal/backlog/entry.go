@@ -83,7 +83,7 @@ type LogLine struct {
 	At        string              `json:"at"`
 	Actor     string              `json:"actor"` // as written: "cad-coord (agent via claude-1, wake w_8f2c)"
 	ActorID   string              `json:"actor_id"`
-	Agent     bool                `json:"agent"`
+	Agent     bool                `json:"coordinator"`
 	What      string              `json:"what"`
 	Body      string              `json:"-"` // comment text, untrusted
 	Reactions map[string][]string `json:"reactions"`

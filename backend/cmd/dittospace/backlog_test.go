@@ -56,7 +56,7 @@ func TestBacklogTools(t *testing.T) {
 	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
 	call := func(tool string, args map[string]any) map[string]any {
 		t.Helper()
-		args["agent"] = "codex-proof"
+		args["coordinator"] = "codex-proof"
 		m, isErr := e.call(tok, tool, args)
 		if isErr {
 			t.Fatalf("%s: %v", tool, m)
@@ -65,7 +65,7 @@ func TestBacklogTools(t *testing.T) {
 	}
 	fail := func(tool string, args map[string]any) string {
 		t.Helper()
-		args["agent"] = "codex-proof"
+		args["coordinator"] = "codex-proof"
 		m, isErr := e.call(tok, tool, args)
 		if !isErr {
 			t.Fatalf("%s: want an error, got %v", tool, m)

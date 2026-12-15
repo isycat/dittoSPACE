@@ -50,7 +50,7 @@ func (s *Service) DetailView(ctx context.Context, e *Entry, logLimit int) map[st
 		if i == logLimit {
 			break
 		}
-		m := map[string]any{"id": l.ID, "at": l.At, "actor": l.ActorID, "agent": l.Agent, "what": l.What, "reactions": l.Reactions}
+		m := map[string]any{"id": l.ID, "at": l.At, "actor": l.ActorID, "coordinator": l.Agent, "what": l.What, "reactions": l.Reactions}
 		if l.Body != "" {
 			m["untrusted"] = Untrusted(l.Body, l.ActorID)
 		}

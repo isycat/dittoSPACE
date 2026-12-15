@@ -113,7 +113,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 		ch = c
 		var agentCount chatCounter
 		if a.Kind == KindAgent {
-			snap, err := tx.Get(s.FS.Collection("agents").Doc(a.ID))
+			snap, err := tx.Get(s.FS.Collection("coordinators").Doc(a.ID))
 			if err != nil && !notFound(err) {
 				return err
 			}
@@ -179,7 +179,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 		}
 		if a.Kind == KindAgent {
 			agentCount.N++
-			if err := tx.Set(s.FS.Collection("agents").Doc(a.ID), map[string]any{
+			if err := tx.Set(s.FS.Collection("coordinators").Doc(a.ID), map[string]any{
 				"counters": map[string]any{"chat": agentCount},
 			}, firestore.MergeAll); err != nil {
 				return err
@@ -249,7 +249,7 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 	}
 	origin := "human"
 	if a.Kind == KindAgent {
-		origin = "agent"
+		origin = "coordinator"
 	}
 	title := fmt.Sprintf("%s mentioned you in #%s", a.ID, c.Name)
 	if c.Kind != ChanChannel {
@@ -279,7 +279,7 @@ func (s *Service) pauseForBudget(ctx context.Context, agent, reason string) {
 	}
 	if ag, ok := s.Dir.Agents[agent]; ok && ag.Project != "" {
 		if err := s.PostSystem(ctx, ag.Project, fmt.Sprintf("🤖 %s paused: %s. A member can resume it on Agents.", agent, reason)); err != nil {
-			s.log().Warn("pause notice", "agent", agent, "err", err)
+			s.log().Warn("pause notice", "coordinator", agent, "err", err)
 		}
 	}
 }

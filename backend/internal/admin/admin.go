@@ -81,7 +81,7 @@ func (a *Admin) staticToken(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) wakeTask(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Agent   string `json:"agent"`
+		Agent   string `json:"coordinator"`
 		FireURL string `json:"fire_url"`
 		Token   string `json:"token"`
 	}
@@ -92,7 +92,7 @@ func (a *Admin) wakeTask(w http.ResponseWriter, r *http.Request) {
 		reply(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	reply(w, 200, map[string]string{"agent": in.Agent, "stored": "encrypted"})
+	reply(w, 200, map[string]string{"coordinator": in.Agent, "stored": "encrypted"})
 }
 
 // event injects a human event, as the web app would (e.g. assigning the
@@ -147,7 +147,7 @@ func (a *Admin) resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Wake.Resume(in.Agent)
-	reply(w, 200, map[string]string{"agent": in.Agent, "resumed": "ok"})
+	reply(w, 200, map[string]string{"coordinator": in.Agent, "resumed": "ok"})
 }
 
 // state shows agents, recent deliveries and grants, without secrets.
@@ -159,7 +159,7 @@ func (a *Admin) state(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{}
 	a.Store.View(func(st *store.State) {
-		out["agents"] = st.Agents
+		out["coordinators"] = st.Agents
 		var ds []*store.Delivery
 		for _, d := range st.Deliveries {
 			cp := *d

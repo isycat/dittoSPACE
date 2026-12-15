@@ -1,6 +1,6 @@
 # Proof agents (spec §12). One per runtime so the cross-runtime check
 # (forbidden_runtime) has something to hit.
-agents:
+coordinators:
   - id: proof-coord
     project: proof
     runtime: claude-1

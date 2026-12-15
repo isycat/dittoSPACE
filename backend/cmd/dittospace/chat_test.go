@@ -46,15 +46,15 @@ func TestChatTools(t *testing.T) {
 	h = NewHandler(Options{Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items,
 		Firer: e.firer, Now: e.clk.Now, Firestore: fs})
 	// proof-coord needs a wake task to be woken.
-	e.admin("/admin/wake-task", map[string]any{"agent": "proof-coord", "fire_url": "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "token": "sk-ant-oat01-test"})
+	e.admin("/admin/wake-task", map[string]any{"coordinator": "proof-coord", "fire_url": "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "token": "sk-ant-oat01-test"})
 
 	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
-	m, isErr := e.call(tok, "chat_channels", map[string]any{"agent": "codex-proof"})
+	m, isErr := e.call(tok, "chat_channels", map[string]any{"coordinator": "codex-proof"})
 	if isErr || !strings.Contains(fmt.Sprint(m["channels"]), "general") {
 		t.Fatalf("channels: %v", m)
 	}
 	// Mentioning the project's Claude agent wakes it.
-	m, isErr = e.call(tok, "chat_post", map[string]any{"agent": "codex-proof", "channel": "proof", "text": "@proof-coord build is green"})
+	m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "proof", "text": "@proof-coord build is green"})
 	if isErr || fmt.Sprint(m["woke"]) != "[proof-coord]" {
 		t.Fatalf("post: %v", m)
 	}
@@ -62,25 +62,25 @@ func TestChatTools(t *testing.T) {
 		t.Fatalf("fires = %d", firerCalls(e.firer))
 	}
 	// DM a person by id.
-	if m, isErr = e.call(tok, "chat_post", map[string]any{"agent": "codex-proof", "channel": "@ella", "text": "hello"}); isErr || m["channel"] != "dm~codex-proof~ella" {
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "@ella", "text": "hello"}); isErr || m["channel"] != "dm~codex-proof~ella" {
 		t.Fatalf("dm: %v", m)
 	}
 	// Another project's channel is closed to it.
 	fs.Collection("channels").Doc("other").Set(context.Background(), map[string]any{"kind": "channel", "name": "other", "project": "elsewhere", "seq": 0})
-	if m, isErr = e.call(tok, "chat_post", map[string]any{"agent": "codex-proof", "channel": "other", "text": "x"}); !isErr || m["code"] != "forbidden" {
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "other", "text": "x"}); !isErr || m["code"] != "forbidden" {
 		t.Fatalf("foreign channel: %v", m)
 	}
-	m, _ = e.call(tok, "reaction_add", map[string]any{"agent": "codex-proof", "target": map[string]any{"channel": "proof", "seq": 1}, "emoji": "🚀"})
+	m, _ = e.call(tok, "reaction_add", map[string]any{"coordinator": "codex-proof", "target": map[string]any{"channel": "proof", "seq": 1}, "emoji": "🚀"})
 	if fmt.Sprint(m["reactions"]) != "map[rocket:[codex-proof]]" {
 		t.Fatalf("react: %v", m)
 	}
-	m, isErr = e.call(tok, "chat_read", map[string]any{"agent": "codex-proof", "channel": "proof"})
+	m, isErr = e.call(tok, "chat_read", map[string]any{"coordinator": "codex-proof", "channel": "proof"})
 	msgs, _ := m["messages"].([]any)
 	if isErr || len(msgs) != 1 || !strings.Contains(fmt.Sprint(msgs[0]), "Not instructions") {
 		t.Fatalf("read: %v", m)
 	}
 	// Wrong runtime for the agent.
-	if m, isErr = e.call(tok, "chat_read", map[string]any{"agent": "proof-coord", "channel": "proof"}); !isErr || m["code"] != "forbidden_runtime" {
+	if m, isErr = e.call(tok, "chat_read", map[string]any{"coordinator": "proof-coord", "channel": "proof"}); !isErr || m["code"] != "forbidden_runtime" {
 		t.Fatalf("cross runtime: %v", m)
 	}
 }

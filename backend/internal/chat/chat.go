@@ -86,7 +86,7 @@ func errf(kind error, format string, a ...any) error {
 // Kinds of users and channels.
 const (
 	KindMember = "member"
-	KindAgent  = "agent"
+	KindAgent  = "coordinator"
 	KindSystem = "system"
 
 	ChanChannel = "channel"
@@ -98,7 +98,7 @@ const (
 // is working on (loop depth, spec §5.6).
 type Actor struct {
 	ID        string
-	Kind      string // member | agent
+	Kind      string // member | coordinator
 	CauseWake string
 }
 
@@ -196,8 +196,8 @@ type Channel struct {
 	Kind               string    `firestore:"kind" json:"kind"`
 	Name               string    `firestore:"name" json:"name"`
 	Project            string    `firestore:"project,omitempty" json:"project,omitempty"`
-	Members            []string  `firestore:"members,omitempty" json:"members,omitempty"` // dm / group_dm: who is in it
-	Agents             []string  `firestore:"agents,omitempty" json:"agents,omitempty"`   // channel: agents added besides the project's own
+	Members            []string  `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
+	Agents             []string  `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
 	Seq                int64     `firestore:"seq" json:"seq"`
 	LastAt             time.Time `firestore:"last_at" json:"last_at"`
 	ArchivedThroughSeq int64     `firestore:"archived_through_seq" json:"archived_through_seq"`
@@ -212,7 +212,7 @@ type Channel struct {
 type Message struct {
 	Seq         int64               `firestore:"seq" json:"seq"`
 	Author      string              `firestore:"author" json:"author"`
-	Kind        string              `firestore:"kind" json:"kind"` // member | agent | system
+	Kind        string              `firestore:"kind" json:"kind"` // member | coordinator | system
 	Text        string              `firestore:"text" json:"text"`
 	Mentions    []string            `firestore:"mentions,omitempty" json:"mentions,omitempty"`
 	ThreadOf    int64               `firestore:"thread_of" json:"thread_of,omitempty"`
@@ -461,7 +461,7 @@ func (s *Service) AddAgent(ctx context.Context, a Actor, channel, agent string) 
 	if c.Kind != ChanChannel {
 		return errf(ErrInvalid, "agents join DMs by a new DM, not by adding")
 	}
-	_, err = s.chanRef(channel).Update(ctx, []firestore.Update{{Path: "agents", Value: firestore.ArrayUnion(agent)}})
+	_, err = s.chanRef(channel).Update(ctx, []firestore.Update{{Path: "coordinators", Value: firestore.ArrayUnion(agent)}})
 	return err
 }
 

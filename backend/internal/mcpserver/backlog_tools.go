@@ -27,7 +27,7 @@ func (c ConfigDirectory) Kind(id string) string {
 		return "member"
 	}
 	if _, ok := c.Config.Agent(id); ok {
-		return "agent"
+		return "coordinator"
 	}
 	return ""
 }
@@ -96,7 +96,6 @@ func bErr(err error) *mcp.CallToolResult {
 	return toolErr(code, err.Error())
 }
 
-
 func (t *tools) row(e *backlog.Entry) map[string]any { return t.d.Backlog.RowView(e) }
 
 func (t *tools) detail(ctx context.Context, e *backlog.Entry, logLimit int) map[string]any {
@@ -106,7 +105,7 @@ func (t *tools) detail(ctx context.Context, e *backlog.Entry, logLimit int) map[
 // --- project_list, people_list, tag_schema ---
 
 type agentIn struct {
-	Agent string `json:"agent"`
+	Agent string `json:"coordinator"`
 }
 
 func (t *tools) projectList(ctx context.Context, req *mcp.CallToolRequest, in agentIn) (*mcp.CallToolResult, any, error) {
@@ -129,8 +128,8 @@ func (t *tools) projectList(ctx context.Context, req *mcp.CallToolRequest, in ag
 }
 
 type peopleIn struct {
-	Agent   string `json:"agent"`
-	Kind    string `json:"kind,omitempty" jsonschema:"member or agent"`
+	Agent   string `json:"coordinator"`
+	Kind    string `json:"kind,omitempty" jsonschema:"member or coordinator"`
 	Project string `json:"project,omitempty"`
 }
 
@@ -139,7 +138,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 		return e, nil, nil
 	}
 	out := []map[string]any{}
-	if in.Kind != "agent" && in.Project == "" {
+	if in.Kind != "coordinator" && in.Project == "" {
 		for _, m := range t.d.Config.Members {
 			out = append(out, map[string]any{"id": m.ID, "kind": "member", "name": m.Name, "icon": ""})
 		}
@@ -149,7 +148,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 			if in.Project != "" && a.Project != in.Project && !slices.Contains(a.Subscriptions, in.Project) {
 				continue
 			}
-			out = append(out, map[string]any{"id": a.ID, "kind": "agent", "name": a.ID, "icon": "🤖",
+			out = append(out, map[string]any{"id": a.ID, "kind": "coordinator", "name": a.ID, "icon": "🤖",
 				"project": a.Project, "runtime": a.Runtime})
 		}
 	}
@@ -157,7 +156,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 }
 
 type tagSchemaIn struct {
-	Agent   string `json:"agent"`
+	Agent   string `json:"coordinator"`
 	Project string `json:"project,omitempty"`
 }
 
@@ -196,7 +195,7 @@ func (t *tools) tagSchema(ctx context.Context, req *mcp.CallToolRequest, in tagS
 // --- task_list, task_get ---
 
 type taskListIn struct {
-	Agent    string         `json:"agent"`
+	Agent    string         `json:"coordinator"`
 	Project  string         `json:"project,omitempty" jsonschema:"project id or key; omit for items assigned to you across projects"`
 	State    string         `json:"state,omitempty"`
 	Kind     string         `json:"kind,omitempty"`
@@ -226,7 +225,7 @@ func (t *tools) taskList(ctx context.Context, req *mcp.CallToolRequest, in taskL
 }
 
 type taskGetBIn struct {
-	Agent    string `json:"agent"`
+	Agent    string `json:"coordinator"`
 	ID       string `json:"id" jsonschema:"CAD-142, or dittocad/KB-27 when the id is in several projects"`
 	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50"`
 }
@@ -245,7 +244,7 @@ func (t *tools) taskGetB(ctx context.Context, req *mcp.CallToolRequest, in taskG
 // --- writes ---
 
 type taskCreateIn struct {
-	Agent     string          `json:"agent"`
+	Agent     string          `json:"coordinator"`
 	WakeID    string          `json:"wake_id,omitempty"`
 	Project   string          `json:"project"`
 	Kind      string          `json:"kind,omitempty" jsonschema:"task, bug, feature or spec (default task)"`
@@ -295,7 +294,7 @@ func (t *tools) update(ctx context.Context, req *mcp.CallToolRequest, agent, wak
 }
 
 type taskSetStateIn struct {
-	Agent   string `json:"agent"`
+	Agent   string `json:"coordinator"`
 	WakeID  string `json:"wake_id,omitempty"`
 	ID      string `json:"id"`
 	BaseSHA string `json:"base_sha"`
@@ -308,7 +307,7 @@ func (t *tools) taskSetState(ctx context.Context, req *mcp.CallToolRequest, in t
 }
 
 type taskSetFieldsIn struct {
-	Agent           string         `json:"agent"`
+	Agent           string         `json:"coordinator"`
 	WakeID          string         `json:"wake_id,omitempty"`
 	ID              string         `json:"id,omitempty"`
 	IDs             []string       `json:"ids,omitempty" jsonschema:"bulk: up to 50 items, no base_sha, field-level merge"`
@@ -379,7 +378,7 @@ func (t *tools) taskSetFields(ctx context.Context, req *mcp.CallToolRequest, in 
 }
 
 type taskAssignIn struct {
-	Agent   string   `json:"agent"`
+	Agent   string   `json:"coordinator"`
 	WakeID  string   `json:"wake_id,omitempty"`
 	ID      string   `json:"id"`
 	BaseSHA string   `json:"base_sha,omitempty"`
@@ -392,7 +391,7 @@ func (t *tools) taskAssign(ctx context.Context, req *mcp.CallToolRequest, in tas
 }
 
 type taskSetBodyIn struct {
-	Agent   string `json:"agent"`
+	Agent   string `json:"coordinator"`
 	WakeID  string `json:"wake_id,omitempty"`
 	ID      string `json:"id"`
 	BaseSHA string `json:"base_sha"`

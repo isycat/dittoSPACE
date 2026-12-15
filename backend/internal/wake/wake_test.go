@@ -56,7 +56,7 @@ func emit(t *testing.T, d *Dispatcher, in EventIn) Outcome {
 func TestNoSelfWake(t *testing.T) {
 	now := time.Now()
 	d, f := newD(t, &now, agent("a", 12))
-	if o := emit(t, d, EventIn{Type: "x", Origin: "agent", Actor: "a", Targets: []string{"a"}}); o.Agent != "" || f.n != 0 {
+	if o := emit(t, d, EventIn{Type: "x", Origin: "coordinator", Actor: "a", Targets: []string{"a"}}); o.Agent != "" || f.n != 0 {
 		t.Fatalf("self wake: %+v", o)
 	}
 }
@@ -73,7 +73,7 @@ func TestDepthLimitStopsPingPong(t *testing.T) {
 		if _, err := d.InboxRead(actor, wake, 10); err != nil {
 			t.Fatal(err)
 		}
-		o = emit(t, d, EventIn{Type: "item.commented", Origin: "agent", Actor: actor, Targets: []string{other}, CauseWake: wake})
+		o = emit(t, d, EventIn{Type: "item.commented", Origin: "coordinator", Actor: actor, Targets: []string{other}, CauseWake: wake})
 		if hop <= 3 && o.Result != "new_wake" {
 			t.Fatalf("hop %d: %+v", hop, o)
 		}
@@ -92,7 +92,7 @@ func TestPairCap(t *testing.T) {
 	now := time.Now()
 	d, _ := newD(t, &now, agent("a", 100), agent("b", 100))
 	for i := 0; i < 4; i++ {
-		o := emit(t, d, EventIn{Type: "c", Origin: "agent", Actor: "a", Targets: []string{"b"}})
+		o := emit(t, d, EventIn{Type: "c", Origin: "coordinator", Actor: "a", Targets: []string{"b"}})
 		if i < 3 && o.Result == "skipped" {
 			t.Fatalf("%d skipped early", i)
 		}
@@ -106,7 +106,7 @@ func TestPairCap(t *testing.T) {
 	emit(t, d, EventIn{Type: "h", Origin: "human", Actor: "ella", Targets: []string{"b"}})
 	_, _ = d.InboxRead("b", "", 20)
 	_, _ = d.InboxRead("b", "", 20)
-	if o := emit(t, d, EventIn{Type: "c", Origin: "agent", Actor: "a", Targets: []string{"b"}}); o.Result == "skipped" {
+	if o := emit(t, d, EventIn{Type: "c", Origin: "coordinator", Actor: "a", Targets: []string{"b"}}); o.Result == "skipped" {
 		t.Fatalf("cap not reset: %+v", o)
 	}
 }

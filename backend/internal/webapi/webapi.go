@@ -2,14 +2,14 @@
 // the overview (spec §9 /api/*, session cookie). Items live in
 // internal/backlog (API there); chat in internal/chat.
 //
-//	GET  /api/agents                      every agent with its live state
-//	GET  /api/agents/{id}                 one agent + recent deliveries + pending inbox count
-//	PUT  /api/agents/{id}/binding         {where, address_kind, address_id}: session / thread / conversation
-//	PUT  /api/agents/{id}/wake-task       {fire_url, token}: Claude wake task (stored encrypted)
-//	POST /api/agents/{id}/pause           {reason}
-//	POST /api/agents/{id}/resume
-//	GET  /api/runtimes                    runtimes, their agents, and whether they are connected
-//	GET  /api/deliveries?agent=&state=&route=&limit=   wake log, newest first
+//	GET  /api/coordinators                      every coordinator with its live state
+//	GET  /api/coordinators/{id}                 one coordinator + recent deliveries + pending inbox count
+//	PUT  /api/coordinators/{id}/binding         {where, address_kind, address_id}: session / thread / conversation
+//	PUT  /api/coordinators/{id}/wake-task       {fire_url, token}: Claude wake task (stored encrypted)
+//	POST /api/coordinators/{id}/pause           {reason}
+//	POST /api/coordinators/{id}/resume
+//	GET  /api/runtimes                    runtimes, their coordinators, and whether they are connected
+//	GET  /api/deliveries?coordinator=&state=&route=&limit=   wake log, newest first
 //	GET  /api/overview                    counts, recent activity, usage vs the bill guard
 package webapi
 
@@ -66,12 +66,12 @@ func (a *API) now() time.Time {
 // Register adds the routes behind wrap (the session check).
 func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
 	h := func(p string, f http.HandlerFunc) { mux.Handle(p, wrap(f)) }
-	h("GET /api/agents", a.agents)
-	h("GET /api/agents/{id}", a.agent)
-	h("PUT /api/agents/{id}/binding", a.binding)
-	h("PUT /api/agents/{id}/wake-task", a.wakeTask)
-	h("POST /api/agents/{id}/pause", a.pause)
-	h("POST /api/agents/{id}/resume", a.resume)
+	h("GET /api/coordinators", a.agents)
+	h("GET /api/coordinators/{id}", a.agent)
+	h("PUT /api/coordinators/{id}/binding", a.binding)
+	h("PUT /api/coordinators/{id}/wake-task", a.wakeTask)
+	h("POST /api/coordinators/{id}/pause", a.pause)
+	h("POST /api/coordinators/{id}/resume", a.resume)
 	h("GET /api/runtimes", a.runtimes)
 	h("GET /api/deliveries", a.deliveries)
 	h("GET /api/overview", a.overview)
@@ -139,7 +139,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 	}
 	_, hasTask := st.WakeTasks[ag.ID]
 	return map[string]any{
-		"id": ag.ID, "kind": "agent", "icon": "🤖", "project": ag.Project,
+		"id": ag.ID, "kind": "coordinator", "icon": "🤖", "project": ag.Project,
 		"runtime": ag.Runtime, "runtime_kind": rt.Kind, "runtime_label": rt.Label,
 		"route": ag.Route, "where": where, "enabled": ag.Enabled,
 		"status": status, "pause_reason": s.PauseReason, "pending_wake": s.PendingWake,
@@ -175,13 +175,13 @@ func (a *API) agents(w http.ResponseWriter, r *http.Request) {
 			out = append(out, a.agentView(st, ag))
 		}
 	})
-	send(w, 200, map[string]any{"agents": out})
+	send(w, 200, map[string]any{"coordinators": out})
 }
 
 func (a *API) agent(w http.ResponseWriter, r *http.Request) {
 	ag, ok := a.Config.Agent(r.PathValue("id"))
 	if !ok {
-		fail(w, 404, "not_found", "no agent "+r.PathValue("id"))
+		fail(w, 404, "not_found", "no coordinator "+r.PathValue("id"))
 		return
 	}
 	var out map[string]any
@@ -195,7 +195,7 @@ func (a *API) agent(w http.ResponseWriter, r *http.Request) {
 func (a *API) binding(w http.ResponseWriter, r *http.Request) {
 	ag, ok := a.Config.Agent(r.PathValue("id"))
 	if !ok {
-		fail(w, 404, "not_found", "no agent")
+		fail(w, 404, "not_found", "no coordinator")
 		return
 	}
 	var in struct {
@@ -229,13 +229,13 @@ func (a *API) wakeTask(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid", err.Error())
 		return
 	}
-	send(w, 200, map[string]any{"agent": r.PathValue("id"), "wake_task_set": true})
+	send(w, 200, map[string]any{"coordinator": r.PathValue("id"), "wake_task_set": true})
 }
 
 func (a *API) pause(w http.ResponseWriter, r *http.Request) {
 	ag, ok := a.Config.Agent(r.PathValue("id"))
 	if !ok {
-		fail(w, 404, "not_found", "no agent")
+		fail(w, 404, "not_found", "no coordinator")
 		return
 	}
 	var in struct {
@@ -257,7 +257,7 @@ func (a *API) pause(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) resume(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.Config.Agent(r.PathValue("id")); !ok {
-		fail(w, 404, "not_found", "no agent")
+		fail(w, 404, "not_found", "no coordinator")
 		return
 	}
 	a.Wake.Resume(r.PathValue("id"))
@@ -290,7 +290,7 @@ func (a *API) runtimes(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{
 				"id": rt.ID, "kind": rt.Kind, "label": rt.Label, "auth": rt.Auth, "device": rt.Device,
 				"connected": grants > 0 || static, "oauth_grants": grants, "static_token": static,
-				"last_used": ts(lastUsed), "agents": nonNil(ags),
+				"last_used": ts(lastUsed), "coordinators": nonNil(ags),
 				"budget": map[string]any{"wakes_per_hour": rt.Budget.WakesPerHour, "wakes_per_day": rt.Budget.WakesPerDay},
 			})
 		}
@@ -323,7 +323,7 @@ func (a *API) deliveryRows(st *store.State, keep func(*store.Delivery) bool, lim
 			}
 		}
 		out = append(out, map[string]any{
-			"wake_id": d.WakeID, "agent": d.Agent, "runtime": d.Runtime, "route": d.Route, "state": d.State,
+			"wake_id": d.WakeID, "coordinator": d.Agent, "runtime": d.Runtime, "route": d.Route, "state": d.State,
 			"attempts": d.Attempts, "last_error": d.LastError, "skip_reason": d.SkipReason, "depth": d.Depth,
 			"events": evs, "created": ts(d.Created), "sent_at": ts(d.SentAt), "acked_at": ts(d.AckedAt),
 			"not_before": ts(d.NotBefore),
@@ -344,7 +344,7 @@ func (a *API) deliveries(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	agent, state, route := q.Get("agent"), q.Get("state"), q.Get("route")
+	agent, state, route := q.Get("coordinator"), q.Get("state"), q.Get("route")
 	var rows []map[string]any
 	a.Store.View(func(st *store.State) {
 		rows = a.deliveryRows(st, func(d *store.Delivery) bool {
@@ -389,7 +389,7 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		rec = append(rec, eventRow(e))
 	}
 	out := map[string]any{
-		"agents":              map[string]any{"total": len(a.Config.Agents), "by_status": agents},
+		"coordinators":        map[string]any{"total": len(a.Config.Agents), "by_status": agents},
 		"deliveries_last_24h": deliveries,
 		"recent":              rec,
 		"items":               nil,

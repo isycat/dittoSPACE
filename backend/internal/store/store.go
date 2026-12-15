@@ -73,7 +73,7 @@ type InboxEntry struct {
 
 type Delivery struct {
 	WakeID      string    `yaml:"wake_id"`
-	Agent       string    `yaml:"agent"`
+	Agent       string    `yaml:"coordinator"`
 	Runtime     string    `yaml:"runtime"`
 	Route       string    `yaml:"route"`
 	State       string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
@@ -94,7 +94,7 @@ type State struct {
 	StaticTokens map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
 	Grants       map[string]*Grant                 `yaml:"grants"`
 	WakeTasks    map[string]*WakeTask              `yaml:"wake_tasks"` // agent -> task
-	Agents       map[string]*AgentState            `yaml:"agents"`
+	Agents       map[string]*AgentState            `yaml:"coordinators"`
 	Events       map[string]*Event                 `yaml:"events"`
 	Inbox        map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
 	Deliveries   map[string]*Delivery              `yaml:"deliveries"`

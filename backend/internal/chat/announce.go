@@ -58,7 +58,7 @@ type Announcement struct {
 // Receipt is announcements/{id}/receipts/{user}: one row of the delivery log.
 type Receipt struct {
 	User       string     `firestore:"-" json:"user"`
-	Kind       string     `firestore:"kind" json:"kind"` // member | agent
+	Kind       string     `firestore:"kind" json:"kind"` // member | coordinator
 	State      string     `firestore:"state" json:"state"`
 	WakeID     string     `firestore:"wake_id,omitempty" json:"wake_id,omitempty"`
 	SkipReason string     `firestore:"skip_reason,omitempty" json:"skip_reason,omitempty"`
@@ -522,7 +522,7 @@ func (s *Service) Resend(ctx context.Context, a Actor, id, agent string) (*Recei
 type Preview struct {
 	Recipients []string `json:"recipients"`
 	People     int      `json:"people"`
-	Agents     int      `json:"agents"`
+	Agents     int      `json:"coordinators"`
 	Paused     []string `json:"paused_agents"`
 	TooMany    bool     `json:"too_many"`
 }

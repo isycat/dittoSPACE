@@ -56,14 +56,14 @@ func call(t *testing.T, mux http.Handler, method, path, body string) (int, map[s
 func TestAgentsDeliveriesOverview(t *testing.T) {
 	mux, _ := setup(t)
 
-	code, m := call(t, mux, "GET", "/api/agents", "")
-	if code != 200 || len(m["agents"].([]any)) != 4 {
+	code, m := call(t, mux, "GET", "/api/coordinators", "")
+	if code != 200 || len(m["coordinators"].([]any)) != 4 {
 		t.Fatalf("agents %d %v", code, m)
 	}
-	if code, _ := call(t, mux, "GET", "/api/agents/nobody", ""); code != 404 {
+	if code, _ := call(t, mux, "GET", "/api/coordinators/nobody", ""); code != 404 {
 		t.Fatalf("unknown agent %d", code)
 	}
-	code, m = call(t, mux, "GET", "/api/agents/proof-coord", "")
+	code, m = call(t, mux, "GET", "/api/coordinators/proof-coord", "")
 	if code != 200 || len(m["deliveries"].([]any)) != 1 {
 		t.Fatalf("agent %d %v", code, m)
 	}
@@ -78,14 +78,14 @@ func TestAgentsDeliveriesOverview(t *testing.T) {
 		t.Fatal("event body leaked into the delivery log")
 	}
 
-	if code, m = call(t, mux, "POST", "/api/agents/codex-proof/pause", `{"reason":"lunch"}`); code != 200 {
+	if code, m = call(t, mux, "POST", "/api/coordinators/codex-proof/pause", `{"reason":"lunch"}`); code != 200 {
 		t.Fatalf("pause %d %v", code, m)
 	}
-	_, m = call(t, mux, "GET", "/api/agents/codex-proof", "")
+	_, m = call(t, mux, "GET", "/api/coordinators/codex-proof", "")
 	if a := m; a["status"] != "paused" || a["pause_reason"] != "lunch" {
 		t.Fatalf("after pause %v", a)
 	}
-	if code, _ = call(t, mux, "POST", "/api/agents/codex-proof/resume", ""); code != 200 {
+	if code, _ = call(t, mux, "POST", "/api/coordinators/codex-proof/resume", ""); code != 200 {
 		t.Fatalf("resume %d", code)
 	}
 
