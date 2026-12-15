@@ -67,7 +67,7 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 
 @Composable
 private fun People() {
-    val people = LocalPeople.current.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
+    val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
     Sec("s-people", "People", { E("button", "btn sm tonal", onClick = { notYet("Add a member") }) { Icon("add"); T("Add member") } }) {
         E("div", "rows", "margin:0 -12px -8px") {
             people.forEach { p ->

@@ -72,6 +72,7 @@ type Machine struct {
 	cooldownEnd  time.Time
 	idleSince    time.Time
 	afkLifted    bool
+	dismissed    bool // owner turned automatic quiet off until the next game starts
 	timers       map[string]Timer
 	cur          State
 }
@@ -113,6 +114,19 @@ func (m *Machine) SetManual(on bool, d time.Duration, source string) {
 		m.cooldownEnd = time.Time{}
 		m.stop("cooldown")
 	}
+	m.publish()
+}
+
+// Dismiss turns automatic quiet (game, Steam, cooldown) off until the next
+// game starts: the owner's "Turn off" while a game runs. Manual quiet is
+// turned off too.
+func (m *Machine) Dismiss() {
+	m.mu.Lock()
+	m.manual, m.manualUntil = false, time.Time{}
+	m.stop("manual")
+	m.dismissed = true
+	m.cooldownEnd = time.Time{}
+	m.stop("cooldown")
 	m.publish()
 }
 
@@ -170,6 +184,9 @@ func (m *Machine) gameRunning() bool { return m.steamApp != 0 || len(m.games) > 
 // holds mu.
 func (m *Machine) afterGameChange(was bool) {
 	now := m.gameRunning()
+	if now && !was {
+		m.dismissed = false // a new game: automatic quiet applies again
+	}
 	if now {
 		m.cooldownEnd = time.Time{}
 		m.stop("cooldown")
@@ -217,7 +234,7 @@ func (m *Machine) compute() State {
 	switch {
 	case m.manual:
 		return State{On: true, Reason: m.manualSource, Until: m.manualUntil}
-	case m.afkLifted:
+	case m.afkLifted, m.dismissed:
 		return State{}
 	case m.steamApp != 0:
 		return State{On: true, Reason: ReasonSteam, Detail: itoa(m.steamApp)}

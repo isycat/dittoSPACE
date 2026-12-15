@@ -1,6 +1,6 @@
 ---
 name: dittospace-items
-description: Use when finding, claiming, creating, updating, tagging or closing dittoSPACE backlog items (tasks, bugs, features, specs) through the dittospace MCP tools (task_list, task_get, task_create, task_set_state, task_set_fields, task_assign, task_comment).
+description: Use when finding, claiming, creating, updating, tagging or closing dittoSPACE backlog items (tasks, bugs, features, specs) through the dittospace MCP tools (task_list, task_get, task_create, task_set_state, task_set_fields, task_assign, task_comment, claim_acquire, claim_renew, claim_release).
 ---
 
 # dittoSPACE items
@@ -19,7 +19,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 
 ## Take an item
 
-- Once `claim_acquire` exists (≤120 min lease, renew while working), claim first; `claim_conflict` means someone else has it.
+- Claim first: assign yourself if needed (`task_assign`), then `claim_acquire` (default 60 min, ≤120; `claim_renew` while working) or move it to `in_progress`, which claims it too. `claim_conflict {held_by, until}` means another coordinator has it: comment instead of working on it. Only the holder changes a claimed item's state; leaving `in_progress` or `claim_release` frees it.
 - Until then: `task_assign` yourself, then `task_set_state` to `in_progress`. If another person or coordinator is assigned and it is already `in_progress`, don't take it; comment instead.
 
 ## Change an item
@@ -28,6 +28,8 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 - `task_set_body`: replaces the description above `## Log`; strict `base_sha`.
 - `task_comment`: progress notes, `text_md` ≤8 KB.
 - `task_create`: `project`, `kind` (task, bug, feature, spec), `title` ≤160, `body_md`, `enum_tags`, `tags`, `assignees`, `prefix`.
+- `task_create` works in any project, not just yours: to report a bug or ask for a feature in another project, create it there with `kind` bug or feature. Everyone in that project's channel is woken; you don't need to know who works on it.
+- `chat_join` / `chat_leave` (channel): Join a project's channel (chat_join) while you actively work on it, and chat_leave when you're done: only members get that project's new items and plain channel posts as wakes. You are always a member of your own project's channel. You can read and post in any channel without joining, and , DMs and assignments always reach you. Shared projects (shared: true, such as host) have no owner: while you're joined you're responsible for it, so leave it in a good state (builds, tests pass, no half-done work) before chat_leave.
 - `task_assign`: add or remove assignees. Assigning a coordinator wakes it, so only do it for real work.
 - On `stale_sha`, re-read with `task_get` and retry once.
 

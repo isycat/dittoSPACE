@@ -1,0 +1,114 @@
+package space.ditto.web.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.browser.window
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.dom.Input
+import org.w3c.dom.Element
+import org.w3c.dom.HTMLElement
+import org.w3c.dom.events.Event
+import space.ditto.web.LocalData
+import space.ditto.web.Ui
+
+/** Who to assign: anchored at the clicked button, for one item, starting from its current assignees. */
+class AssignReq(val left: Double, val top: Double, val bottom: Double, val right: Double, val itemId: String, val current: List<String>)
+
+object AssignPick {
+    var req: AssignReq? by mutableStateOf(null)
+
+    fun open(e: Event, itemId: String, current: List<String>) {
+        e.stopPropagation(); e.preventDefault()
+        val el = (e.target as? Element)?.closest("button") ?: return
+        val r = el.getBoundingClientRect()
+        req = AssignReq(r.left, r.top, r.bottom, r.right, itemId, current)
+    }
+}
+
+private const val W = 300.0
+private const val H = 380.0
+
+/**
+ * Assignee picker (members and coordinators, avatars, search). Each tick writes at once through
+ * PATCH /api/items/{project}/{id} assign_add / assign_remove; the list stays open for more picks.
+ */
+@Composable
+fun AssignLayer() {
+    val p = AssignPick.req ?: return
+    val people = LocalPeople.current
+    val data = LocalData.current
+    val scope = rememberCoroutineScope()
+    var q by remember(p) { mutableStateOf("") }
+    var chosen by remember(p) { mutableStateOf(p.current.toSet()) }
+    var busy by remember(p) { mutableStateOf<String?>(null) }
+    val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
+    val left = (p.right - W).coerceIn(8.0, (vw - W - 8).coerceAtLeast(8.0))
+    val below = p.bottom + 6 + H <= vh - 8
+    val top = if (below) p.bottom + 6 else (p.top - 6 - H).coerceAtLeast(8.0)
+    val all = people.filter { (k, v) -> k == v.id }.values
+        .sortedWith(compareBy({ it.id !in chosen }, { it.agent }, { it.name.lowercase() }))
+    val needle = q.trim().lowercase()
+    val shown = all.filter { needle.isEmpty() || it.name.lowercase().contains(needle) || it.id.lowercase().contains(needle) }
+    fun toggle(id: String) {
+        if (busy != null) return
+        val on = id !in chosen
+        busy = id
+        scope.launch {
+            try {
+                data.assign(p.itemId, if (on) listOf(id) else emptyList(), if (on) emptyList() else listOf(id))
+                chosen = if (on) chosen + id else chosen - id
+            } catch (t: Throwable) {
+                Ui.toast("Couldn't ${if (on) "assign" else "unassign"} ${people[id]?.name ?: id}: ${t.message ?: "the server refused"}")
+            } finally { busy = null }
+        }
+    }
+    E("div", "pickscrim", onClick = { AssignPick.req = null })
+    E("div", "pop assignpick", "left:${left}px;top:${top}px;width:${W}px;max-height:${H}px;transform-origin:${if (below) "top" else "bottom"}",
+        attrs = mapOf("role" to "dialog", "aria-label" to "Assignees")) {
+        E("div", "aphead") {
+            Icon("search", "s")
+            Input(InputType.Search) {
+                classes("apsearch"); placeholder("Assign people or coordinators"); value(q)
+                onInput { q = it.value }
+                ref { el -> (el as HTMLElement).focus(); onDispose { } }
+                onKeyDown { e ->
+                    if (e.key == "Enter") { shown.firstOrNull()?.let { toggle(it.id) }; e.preventDefault() }
+                }
+            }
+        }
+        E("div", "aplist", attrs = mapOf("role" to "listbox", "aria-multiselectable" to "true")) {
+            if (shown.isEmpty()) E("div", "apempty small mut") { T(if (all.isEmpty()) "Nobody in the directory yet" else "No one matches") }
+            shown.forEach { person ->
+                val on = person.id in chosen
+                E("div", "apopt" + (if (on) " on" else "") + (if (busy == person.id) " busy" else ""),
+                    attrs = mapOf("role" to "option", "aria-selected" to on.toString(), "data-nopop" to "", "data-id" to person.id),
+                    onClick = { toggle(person.id) }) {
+                    E("span", "apcheck") { if (on) Icon("check", "s") }
+                    Avatar(person.id, "s")
+                    E("span", "apname" + if (person.agent) " who bot" else "") { T(person.name) }
+                    E("span", "apid small mut") { T(if (person.agent) "coordinator" else "@${person.id}") }
+                }
+            }
+        }
+    }
+}
+
+/** The assignee avatars as a button that opens the picker; an empty item shows a small "assign" icon. */
+@Composable
+fun AssignButton(itemId: String, assignees: List<String>) {
+    val people = LocalPeople.current
+    val label = if (assignees.isEmpty()) "Assign" else "Assignees: " + assignees.joinToString { people[it]?.name ?: it }
+    org.jetbrains.compose.web.dom.Button({
+        classes("asg", "asgbtn"); if (assignees.isEmpty()) classes("none")
+        attr("title", label); attr("aria-label", label); attr("aria-haspopup", "dialog"); attr("data-nopop", "")
+        onClick { e -> AssignPick.open(e.nativeEvent, itemId, assignees) }
+    }) {
+        if (assignees.isEmpty()) Icon("person_add", "s") else Avatars(assignees)
+    }
+}

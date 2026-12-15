@@ -93,47 +93,44 @@ func (winDesktop) LightTaskbar() bool {
 // FindCLI finds claude.exe / codex.exe on PATH, in ~/.local/bin, or for
 // Codex inside the Codex app's package (Get-AppxPackage OpenAI.Codex).
 func (winDesktop) FindCLI(name string) string {
-	if p := findCLI(name, ".exe"); p != "" {
+	if p := findCLI(name); p != "" {
 		return p
 	}
-	if name != "codex" {
-		return ""
+	if pkg := storePackages[name]; pkg != "" {
+		return findInStorePackage(pkg, name+".exe")
 	}
-	return findStoreCodex()
+	return ""
 }
 
-// findStoreCodex finds the Codex CLI of the Microsoft Store (MSIX) Codex
-// app, which is not on PATH: first its App Execution Alias (only read and
-// run, never written), then codex.exe inside the installed package.
-func findStoreCodex() string {
-	if la := os.Getenv("LOCALAPPDATA"); la != "" {
-		p := filepath.Join(la, "Microsoft", "WindowsApps", "codex.exe")
-		if _, err := os.Lstat(p); err == nil {
-			return p
-		}
-	}
+// storePackages are Microsoft Store (MSIX) packages that carry a CLI
+// without an execution alias, by CLI name.
+var storePackages = map[string]string{"codex": "OpenAI.Codex*"}
+
+// findInStorePackage looks for exe inside the newest installed package
+// matching pattern.
+func findInStorePackage(pattern, exe string) string {
 	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		"Get-AppxPackage -Name 'OpenAI.Codex*' | Sort-Object Version -Descending | ForEach-Object { $_.InstallLocation }")
+		"Get-AppxPackage -Name '"+pattern+"' | Sort-Object Version -Descending | ForEach-Object { $_.InstallLocation }")
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	out, err := c.Output()
 	if err != nil {
 		return ""
 	}
 	for _, loc := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if p := findCodexIn(strings.TrimSpace(loc)); p != "" {
+		if p := findExeIn(strings.TrimSpace(loc), exe); p != "" {
 			return p
 		}
 	}
 	return ""
 }
 
-// findCodexIn looks for codex.exe in a package folder: the known places
-// first, then anywhere up to four levels down.
-func findCodexIn(root string) string {
+// findExeIn looks for exe in a package folder: the usual places first,
+// then anywhere up to four levels down.
+func findExeIn(root, exe string) string {
 	if root == "" {
 		return ""
 	}
-	for _, rel := range []string{"codex.exe", `app\resources\codex.exe`, `resources\codex.exe`, `bin\codex.exe`} {
+	for _, rel := range []string{exe, `app\resources\` + exe, `resources\` + exe, `bin\` + exe} {
 		if p := filepath.Join(root, rel); fileExists(p) {
 			return p
 		}
@@ -147,7 +144,7 @@ func findCodexIn(root string) string {
 		if d.IsDir() && strings.Count(p, string(filepath.Separator))-base >= 4 {
 			return filepath.SkipDir
 		}
-		if !d.IsDir() && strings.EqualFold(d.Name(), "codex.exe") {
+		if !d.IsDir() && strings.EqualFold(d.Name(), exe) {
 			found = p
 		}
 		return nil
@@ -163,6 +160,6 @@ func Native() Platform {
 		Instance: winSingle{}, URIScheme: winURI{}, Autostart: winAutostart{},
 		Power: winPower{}, Idle: winIdle{}, Steam: winSteam{}, Foreground: &winForeground{},
 		Notifier: winNotifier{}, Launcher: winLauncher{}, Paths: stdPaths{}, Desktop: winDesktop{},
-		Secrets: keyringStore{}, Popup: winPopup{},
+		Secrets: keyringStore{}, Popup: winPopup{}, Cards: winCards{},
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
 type fakeItems struct{}
@@ -102,5 +103,36 @@ func TestAgentsDeliveriesOverview(t *testing.T) {
 
 	if code, _ = call(t, mux, "GET", "/api/runtimes", ""); code != 200 {
 		t.Fatalf("runtimes %d", code)
+	}
+}
+
+func TestRetryOwnerOnly(t *testing.T) {
+	mux, st := setup(t)
+	as := func(role string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.ServeHTTP(w, r.WithContext(webapp.WithMember(r.Context(), config.Member{ID: "x", Role: role})))
+		})
+	}
+	if code, _ := call(t, as("member"), "POST", "/api/deliveries/w2/retry", ""); code != 403 {
+		t.Fatalf("member: %d", code)
+	}
+	if code, _ := call(t, as("owner"), "POST", "/api/deliveries/nope/retry", ""); code != 404 {
+		t.Fatalf("unknown: %d", code)
+	}
+	code, m := call(t, as("owner"), "POST", "/api/deliveries/w2/retry", "")
+	if code != 200 || m["delivery"].(map[string]any)["wake_id"] != "w2" {
+		t.Fatalf("retry: %d %v", code, m)
+	}
+	st.View(func(s *store.State) {
+		if s.Deliveries["w2"].Attempts != 1 || s.Deliveries["w2"].State != "pending" {
+			t.Fatalf("delivery: %+v", s.Deliveries["w2"])
+		}
+	})
+	r := httptest.NewRequest("POST", "/api/deliveries/w2/retry", nil)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	w := httptest.NewRecorder()
+	as("owner").ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("cross-site: %d", w.Code)
 	}
 }

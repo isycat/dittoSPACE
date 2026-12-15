@@ -181,8 +181,8 @@ private fun Activity() {
 fun ItemKey(id: String) = E("a", "key", href = Route.Item(id).path) { T(id) }
 
 @Composable
-private fun Act(av: @Composable () -> Unit, time: String, text: @Composable () -> Unit) {
-    E("div", style = "align-items:flex-start") {
+private fun Act(av: @Composable () -> Unit, time: String, href: String? = null, text: @Composable () -> Unit) {
+    E(if (href != null) "a" else "div", style = "align-items:flex-start", href = href) {
         av()
         E("div", "grow") { E("span", "mut") { text() } }
         E("span", "time") { T(time) }
@@ -296,8 +296,8 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
                     E("span", "small mut num ovcount") { T("${counts[pid] ?: 0} open") }
                     E("div", "row ovlead hide-c") {
                         if (lead != null) {
-                            E("span", "who bot") { Avatar(lead.id, "s"); T(lead.id) }
-                            if (cs.size > 1) E("span", "small mut") { T("+${cs.size - 1}") }
+                            // All of the project's coordinators as one avatar stack, the lead's full name beside it (no "+1" chip).
+                            E("span", "who bot", title = cs.joinToString { it.id }) { space.ditto.web.ui.Avatars(cs.map { it.id }.take(3)); T(lead.id) }
                             val (tone, label) = statusTone(lead.status)
                             E("span", "pill $tone") { T(label) }
                         } else E("span", "small mut") { T("No coordinator") }
@@ -329,7 +329,7 @@ private fun LiveActivity(events: List<OpsEvent>) {
         E("div", "rows", "margin:0 -12px -8px") {
             events.forEach { ev ->
                 val bot = ev.actor.endsWith("-coord")
-                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at)) {
+                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link) {
                     if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
                     T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
                     ev.item?.let { T(" "); ItemKey(it) }

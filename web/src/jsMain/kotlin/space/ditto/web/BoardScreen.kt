@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.AssignButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +80,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         data.note?.let { Span({ classes("pill", "ter"); attr("title", "The backend does not serve this project's board yet") }) { Icon("bolt"); Text(it) } }
         SortMenu()
     }
+    ProjectFollowers(Config.project)
     if (board is BoardState.Ready) FilterChips(board.board, rows, filter)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
@@ -250,6 +252,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter) {
 /** Two-line row, same height for every row: title line, then id · priority · updated · tags; one right-hand meta cluster. */
 @Composable
 private fun ItemRow(r: BoardRow, focused: Boolean) {
+    val people = LocalPeople.current
     if (r.invalid != null) {
         Div({ classes("it", "bad"); attr("data-row", r.id); if (focused) classes("kf") }) {
             Span({ classes("kind", "bug") }) { Icon("error", fill = true) }
@@ -261,12 +264,18 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         return
     }
-    A(Route.Item(r.id).path, {
-        classes("it"); attr("data-row", r.id); if (focused) classes("kf")
-        onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
+    // A div, not a link: middle-click on a row starts the browser's own autoscroll). The title stays a
+    // real link, so middle-click or Ctrl-click on it still opens the item in a new tab.
+    Div({
+        classes("it", "rowlink"); attr("data-row", r.id); if (focused) classes("kf")
+        onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0 && (e.target as? org.w3c.dom.Element)?.closest("a, button") == null) Ui.openItem(r.id) }
     }) {
         RowKind(r.kind)
-        Div({ classes("ttl") }) { Span({ classes("t") }) { Text(r.title) } }
+        Div({ classes("ttl") }) {
+            A(Route.Item(r.id).path, { classes("t")
+                onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
+            }) { Text(r.title) }
+        }
         Div({ classes("meta") }) {
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
@@ -274,18 +283,19 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         Div({ classes("side") }) {
             if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
-            r.claim?.let { Span({ classes("claim"); attr("title", "Claimed by $it") }) { Icon("lock", fill = true); Text(it) } }
+            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
             r.pr?.let { Span({ classes("cnt"); attr("title", "Pull request #$it") }) { Icon("merge", "s"); Text(it.toString()) } }
             r.issue?.let { Span({ classes("cnt"); attr("title", "GitHub issue #$it") }) { Icon("adjust", "s"); Text(it.toString()) } }
             if (r.approvals > 0) Span({ classes("cnt"); attr("title", "Approvals") }) { Text("👍${r.approvals}") }
             if (r.comments > 0) Span({ classes("cnt"); attr("title", "Comments") }) { Icon("forum", "s"); Text(r.comments.toString()) }
-            Span({ classes("asg") }) { Avatars(r.assignees) }
+            AssignButton(r.id, r.assignees)
         }
     }
 }
 
 @Composable
 private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
+    val people = LocalPeople.current
     DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
@@ -311,12 +321,12 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
                             Span({ classes("end") }) { Prio(r.priority, label = false) }
                         }
                         Div({ classes("ttl") }) { Text(r.title) }
-                        r.claim?.let { Span({ classes("claim") }) { Icon("lock", fill = true); Text(it) } }
+                        r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
                         if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Div({ classes("tags") }) { Tags(r.enumTags, r.tags) }
                         Footer {
                             r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
                             if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                            Span({ classes("end") }) { Avatars(r.assignees) }
+                            Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
                         }
                     }
                 }

@@ -3,12 +3,14 @@ package chat
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"cloud.google.com/go/firestore"
 
+	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
@@ -97,7 +99,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	if in.ThreadOf < 0 {
 		return nil, errf(ErrInvalid, "bad thread_of")
 	}
-	mentions := ParseMentions(text, s.Dir.Resolve)
+	mentions := append(ParseMentions(text, s.Dir.Resolve), MentionGroups(text)...)
 	now := s.now()
 	hour := now.Format("2006010215")
 	var msg Message
@@ -195,6 +197,17 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	}
 	s.remember(ch, written...)
 	s.indexPut(ch.ID, &msg)
+	for _, u := range msg.Mentions {
+		if u == a.ID || s.Dir.Kind(u) != KindMember {
+			continue
+		}
+		n := PCNotice{User: u, Kind: "mention", Title: s.Dir.Name(a.ID) + " mentioned you", Body: msg.Text,
+			Ref: fmt.Sprintf("%s/%d", ch.ID, msg.Seq), Link: fmt.Sprintf("/chat/%s/%d", ch.ID, msg.Seq)}
+		if a.Kind == KindAgent {
+			n.Title, n.Coordinator = a.ID+" mentioned you", a.ID
+		}
+		s.notify(ctx, n)
+	}
 	if s.Archive != nil && msg.Seq-ch.ArchivedThroughSeq >= FlushEvery {
 		if err := s.FlushChannel(ctx, ch.ID); err != nil {
 			s.log().Warn("chat archive flush", "channel", ch.ID, "err", err)
@@ -221,40 +234,112 @@ func notifyUsers(c *Channel, author string, mentions []string) []string {
 	return out
 }
 
-// wakeFor emits chat.mention for the agents a message reaches. Plain
-// channel chat never wakes.
+// wakeFor wakes the coordinators a message reaches. @mentions and DMs wake
+// the coordinators named (chat.mention). In a project channel any plain
+// message, a member's or a coordinator's, also wakes every coordinator that
+// follows the project except the sender (chat.message), unless the channel is
+// set to wake_on: mentions: anyone can just post a bug or request in #project
+//. Loops are held by the wake pipeline: wakes coalesce
+// into a pending wake, depth grows along a chain of wakes (limits max_depth),
+// the per-pair cap and the hourly wake budget.
 func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) (string, []wake.Outcome) {
 	if s.Waker == nil {
 		return "", nil
 	}
-	var targets []string
+	var mentioned []string
 	for _, u := range notifyUsers(c, a.ID, m.Mentions) {
 		if s.Dir.Kind(u) == KindAgent {
-			targets = append(targets, u)
+			mentioned = append(mentioned, u)
 		}
 	}
-	if len(targets) == 0 {
-		return "", nil
+	// Group mentions, members only (groups.go).
+	group := ""
+	var spawnRTs []config.Runtime
+	var notes []string
+	if a.Kind == KindMember && c.Kind == ChanChannel {
+		add := func(ids ...string) {
+			for _, id := range ids {
+				if id != a.ID && !contains(mentioned, id) {
+					mentioned = append(mentioned, id)
+				}
+			}
+		}
+		if contains(m.Mentions, GroupAllRuntimes) {
+			group = GroupAllRuntimes
+			var ids []string
+			ids, spawnRTs, notes = s.runtimeFanOut(c, a.ID)
+			add(ids...)
+		}
+		if contains(m.Mentions, GroupAllCoordinators) {
+			group = GroupAllCoordinators
+			var ids []string
+			for _, ag := range s.Dir.liveAgents() {
+				ids = append(ids, ag.ID)
+			}
+			sort.Strings(ids)
+			add(ids...)
+		}
+	}
+	var followers []string
+	if c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
+		for _, id := range s.Dir.Followers(c.Project) {
+			if id != a.ID && !contains(mentioned, id) {
+				followers = append(followers, id)
+			}
+		}
 	}
 	origin := "human"
 	if a.Kind == KindAgent {
 		origin = "coordinator"
 	}
-	title := fmt.Sprintf("%s mentioned you in #%s", a.ID, c.Name)
-	if c.Kind != ChanChannel {
-		title = fmt.Sprintf("DM from %s", a.ID)
-	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	id, outs, err := s.Waker.Emit(ctx, wake.EventIn{
-		Type: "chat.mention", Project: c.Project, Origin: origin, Actor: a.ID,
-		Title: title, Link: Link(c.ID, m.Seq), Body: m.Text, Targets: targets, CauseWake: a.CauseWake,
-	})
-	if err != nil {
-		s.log().Error("chat wake", "channel", c.ID, "seq", m.Seq, "err", err)
-		return "", nil
+	var (
+		firstID string
+		outs    []wake.Outcome
+	)
+	emit := func(typ, title string, targets []string) {
+		if len(targets) == 0 {
+			return
+		}
+		id, o, err := s.Waker.Emit(ctx, wake.EventIn{
+			Type: typ, Project: c.Project, Origin: origin, Actor: a.ID,
+			Title: title, Link: Link(c.ID, m.Seq), Body: m.Text, Targets: targets, CauseWake: a.CauseWake,
+		})
+		if err != nil {
+			s.log().Error("chat wake", "channel", c.ID, "seq", m.Seq, "type", typ, "err", err)
+			return
+		}
+		if firstID == "" {
+			firstID = id
+		}
+		outs = append(outs, o...)
 	}
-	return id, outs
+	// Titles leave out the sender (the event carries it as Actor) and never say
+	// "you": they show in shared feeds such as Activity, where "you" read as the
+	// member looking at it).
+	at := make([]string, len(mentioned))
+	for i, id := range mentioned {
+		at[i] = "@" + id
+	}
+	title := fmt.Sprintf("mentioned %s in #%s", strings.Join(at, ", "), c.Name)
+	if group != "" {
+		title = fmt.Sprintf("mentioned @%s in #%s", group, c.Name)
+	}
+	if c.Kind != ChanChannel {
+		title = "sent a DM to " + strings.Join(at, ", ")
+	}
+	emit("chat.mention", title, mentioned)
+	emit("chat.message", fmt.Sprintf("wrote in #%s", c.Name), followers)
+	if group == GroupAllRuntimes || len(spawnRTs) > 0 {
+		notes = append(notes, s.spawn(ctx, a, c, m, spawnRTs)...)
+		if len(notes) > 0 {
+			if err := s.PostSystem(context.WithoutCancel(ctx), c.ID, "@all-runtimes:\n- "+strings.Join(notes, "\n- ")); err != nil {
+				s.log().Warn("all-runtimes notice", "channel", c.ID, "err", err)
+			}
+		}
+	}
+	return firstID, outs
 }
 
 // Link is the web path of a message.
@@ -266,6 +351,7 @@ func (s *Service) pauseForBudget(ctx context.Context, agent, reason string) {
 	if s.Agents != nil {
 		s.Agents.Pause(agent, reason)
 	}
+	s.notify(ctx, PausedNotice(agent, reason))
 	if ag, ok := s.Dir.Agents[agent]; ok && ag.Project != "" {
 		if err := s.PostSystem(ctx, ag.Project, fmt.Sprintf("🤖 %s paused: %s. A member can resume it on Agents.", agent, reason)); err != nil {
 			s.log().Warn("pause notice", "coordinator", agent, "err", err)

@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 )
 
@@ -27,6 +28,7 @@ type Options struct {
 	Now      time.Time // created/updated and log time
 	Actor    string    // who imports, default "erin"
 	Renumber bool      // spec §9 R23: give non-numeric ids new <PREFIX>-<n> numbers
+	Key      string    // project key (KILN), for the new ids of a "prose" backlog
 }
 
 // Output is one item file.
@@ -117,6 +119,14 @@ func Import(src []byte, o Options) (*Result, error) {
 		if be != nil {
 			rep.BlockError = fmt.Sprintf("line %d: %s", be.Line, be.Msg)
 		}
+	case "prose":
+		if o.Key == "" {
+			return nil, fmt.Errorf("format prose needs the project key for new ids")
+		}
+		rows = ParseProse(src)
+		for i := range rows {
+			rows[i].ID = fmt.Sprintf("%s-%d", o.Key, i+1)
+		}
 	default:
 		return nil, fmt.Errorf("unknown format %q", o.Format)
 	}
@@ -162,7 +172,7 @@ func Import(src []byte, o Options) (*Result, error) {
 	}
 
 	res := &Result{}
-	m.ranks = evenRanks(len(keep))
+	m.ranks = backlog.InitialRanks(len(keep))
 	for i, r := range keep {
 		out, back := m.mapRow(r, i)
 		res.Items = append(res.Items, out)
@@ -179,7 +189,7 @@ type mapper struct {
 	rep   *Report
 	ids   map[string]string // legacy id → dittoSPACE id
 	tree  *tree
-	ranks []string // evenRanks, file order
+	ranks []string // backlog.InitialRanks, file order
 }
 
 type section struct{ Heading, Text string }
@@ -233,7 +243,9 @@ func (m *mapper) mapRow(r Row, i int) (Output, Row) {
 	if r.Lenient {
 		m.rep.Lenient = append(m.rep.Lenient, Note{ID: r.ID, Line: r.Line, Msg: r.StrictErr})
 	}
-	if o.Format == "cad" {
+	if o.Format == "prose" {
+		m.mapProse(r, b)
+	} else if o.Format == "cad" {
 		m.mapCAD(r, b, warn)
 	} else {
 		m.mapYAML(r, b, warn)
@@ -687,6 +699,10 @@ func (m *mapper) reverse(data []byte, it *gitstore.Item) Row {
 	}
 	desc = strings.TrimSpace(desc)
 
+	if m.o.Format == "prose" {
+		m.reverseProse(&r, fm, desc)
+		return r
+	}
 	if m.o.Format == "cad" {
 		if v, ok := lg("fieldline"); ok {
 			add("_fieldline", fmt.Sprint(v))
@@ -893,29 +909,4 @@ func statusWord(raw string) string {
 		return s
 	}
 	return firstWord.FindString(strings.ToLower(strings.TrimSpace(raw)))
-}
-
-// evenRanks gives n ranks in file order in the backlog engine's rank alphabet
-// (0-9a-z, compared as plain strings), all the same width and evenly spaced,
-// so a later drag can put an item between any two with a short rank.
-// (backlog.InitialRanks steps towards "z" and reaches 100 characters by the
-// 600th item.)
-func evenRanks(n int) []string {
-	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-	width, space := 1, 36
-	for space < 8*(n+1) {
-		width++
-		space *= 36
-	}
-	out := make([]string, n)
-	for i := range out {
-		v := (i + 1) * space / (n + 1)
-		b := make([]byte, width)
-		for k := width - 1; k >= 0; k-- {
-			b[k] = digits[v%36]
-			v /= 36
-		}
-		out[i] = string(b)
-	}
-	return out
 }

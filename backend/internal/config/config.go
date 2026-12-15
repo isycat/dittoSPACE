@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -52,8 +53,11 @@ type Agent struct {
 	// the live state wins over it.
 	Address       string   `yaml:"address,omitempty"`
 	Subscriptions []string `yaml:"subscriptions,omitempty"`
-	Budget        Budget   `yaml:"budget"`
-	Enabled       bool     `yaml:"enabled"`
+	// Aliases are former ids. Their live state moves to ID at startup, and a
+	// call that still uses one is told the new id.
+	Aliases []string `yaml:"aliases,omitempty"`
+	Budget  Budget   `yaml:"budget"`
+	Enabled bool     `yaml:"enabled"`
 }
 
 type Limits struct {
@@ -152,6 +156,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("id %q used twice (%s and agent)", a.ID, k)
 		}
 		seen[a.ID] = "coordinator"
+		for _, x := range a.Aliases {
+			if k, ok := seen[x]; ok {
+				return fmt.Errorf("former id %q of %q is in use (%s)", x, a.ID, k)
+			}
+			seen[x] = "former id of " + a.ID
+		}
 		if !rt[a.Runtime] {
 			return fmt.Errorf("coordinator %q: unknown runtime %q", a.ID, a.Runtime)
 		}
@@ -258,9 +268,41 @@ func (c *Config) checkAgent(a Agent) error {
 		if x.ID == a.ID {
 			return fmt.Errorf("id %q is taken", a.ID)
 		}
+		if slices.Contains(x.Aliases, a.ID) {
+			return fmt.Errorf("id %q is a former id of %s", a.ID, x.ID)
+		}
 		if rt.Kind == "claude" && x.Runtime == a.Runtime && x.Project == a.Project {
 			return fmt.Errorf("a Claude project has only one coordinator: %s already coordinates %s", x.ID, a.Project)
 		}
 	}
 	return nil
+}
+
+// RenamedTo returns the coordinator that lists old among its former ids.
+func (c *Config) RenamedTo(old string) (Agent, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, a := range c.Agents {
+		for _, x := range a.Aliases {
+			if x == old {
+				return a, true
+			}
+		}
+	}
+	return Agent{}, false
+}
+
+// Follows reports whether coordinator a gets project's events like its own:
+// its own project or one it subscribed to (opt-in, per coordinator).
+func (c *Config) Follows(a Agent, project string) bool {
+	if project == "" {
+		return false
+	}
+	return a.Project == project || slices.Contains(a.Subscriptions, project)
+}
+
+// FollowsID is Follows by coordinator id (false for an unknown id).
+func (c *Config) FollowsID(id, project string) bool {
+	a, ok := c.Agent(id)
+	return ok && a.Enabled && c.Follows(a, project)
 }

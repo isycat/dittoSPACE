@@ -82,6 +82,16 @@ func TestConsentOwnerOneClickWithHint(t *testing.T) {
 	if ac := s.codes[HashToken(code)]; ac == nil || ac.Runtime != "claude-2" {
 		t.Fatalf("code runtime: %+v", ac)
 	}
+	// The paired companion can collect it once, for its runtime only.
+	if _, ok := s.TakeCode("codex-local", "st"); ok {
+		t.Fatal("handoff to another runtime")
+	}
+	if c, ok := s.TakeCode("claude-2", "st"); !ok || c != code {
+		t.Fatal("handoff", c, ok)
+	}
+	if _, ok := s.TakeCode("claude-2", "st"); ok {
+		t.Fatal("handoff twice")
+	}
 	// Override to Codex (auth both).
 	form.Set("runtime", "codex-local")
 	if w := post(form, "same-origin"); w.Code != 302 {

@@ -84,6 +84,49 @@ func (s Sender) Send(ctx context.Context, conversationID string) error {
 	return nil
 }
 
+var uuidRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
+// NewConversation starts a new conversation (a new coordinator's primary
+// thread) with prompt as its first message and returns its id.
+// project is the Antigravity project; agentapi has no project flag, so it
+// goes in ANTIGRAVITY_PROJECT_ID, which the binary reads [I: untested; if
+// ignored, the conversation opens in the app's current project].
+func (s Sender) NewConversation(ctx context.Context, project, title, prompt string) (string, error) {
+	daemonDir, exe := Dirs(s.Home)
+	if s.AgentAPI != "" {
+		exe = s.AgentAPI
+	}
+	hub, err := FindHub(daemonDir, s.Alive)
+	if err != nil {
+		return "", err
+	}
+	to := s.Timeout
+	if to == 0 {
+		to = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, to)
+	defer cancel()
+	args := []string{"new-conversation"}
+	if title != "" {
+		args = append(args, "--title", title)
+	}
+	args = append(args, prompt)
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), hub.Env()...)
+	if project != "" {
+		cmd.Env = append(cmd.Env, "ANTIGRAVITY_PROJECT_ID="+project)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("antigravity: agentapi new-conversation: %w: %s", err, truncate(out, 300))
+	}
+	id := uuidRe.FindString(string(out))
+	if id == "" {
+		return "", fmt.Errorf("antigravity: new-conversation printed no conversation id: %s", truncate(out, 300))
+	}
+	return id, nil
+}
+
 func truncate(b []byte, n int) string {
 	if len(b) > n {
 		b = b[:n]

@@ -75,12 +75,35 @@ func (f FirestoreStore) DeviceActive(ctx context.Context, device string) (bool, 
 }
 
 func (f FirestoreStore) MirrorDelivery(ctx context.Context, d MirroredDelivery) error {
-	_, err := f.FS.Collection("deliveries").Doc(d.WakeID).Set(ctx, map[string]any{
+	doc := map[string]any{
 		"coordinator": d.Coordinator, "runtime": d.Runtime, "route": d.Route, "device": d.Device,
 		"state": d.State, "cmd": d.Cmd, "attempts": d.Attempts, "quiet": d.Quiet, "session": d.Session,
 		"created": d.Created.UTC(), "expires": d.Created.UTC().Add(30 * 24 * time.Hour), // TTL field
-	})
+	}
+	if d.Route == RouteNotify {
+		for k, v := range map[string]string{"kind": d.Kind, "title": d.Title, "body": d.Body, "ref": d.Ref, "link": d.Link, "detail": d.Detail} {
+			doc[k] = v
+		}
+	}
+	if d.Route == RouteStartThread {
+		doc["kind"], doc["title"], doc["runtime_project"] = d.Kind, d.Title, d.RuntimeProject
+	}
+	_, err := f.FS.Collection("deliveries").Doc(d.WakeID).Set(ctx, doc)
 	return err
+}
+
+func (f FirestoreStore) GetDelivery(ctx context.Context, wakeID string) (MirroredDelivery, bool, error) {
+	snap, err := f.FS.Collection("deliveries").Doc(wakeID).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return MirroredDelivery{}, false, nil
+	}
+	if err != nil {
+		return MirroredDelivery{}, false, err
+	}
+	str := func(k string) string { v, _ := snap.Data()[k].(string); return v }
+	return MirroredDelivery{WakeID: wakeID, Coordinator: str("coordinator"), Route: str("route"), Device: str("device"),
+		State: str("state"), Kind: str("kind"), Title: str("title"), Body: str("body"), Ref: str("ref"), Link: str("link"),
+		Detail: str("detail")}, true, nil
 }
 
 func (f FirestoreStore) SetDeliveryState(ctx context.Context, wakeID, state string) error {

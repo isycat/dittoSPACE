@@ -10,8 +10,8 @@ Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes
 
 | Path | What |
 |---|---|
-| `skills/` | The canonical skills, in the Agent Skills format (`<name>/SKILL.md` with `name` and `description` front matter), shared by all three runtimes: `dittospace-coordinator` (register, wakes, inbox loop, trust, loop and cost limits), `dittospace-items`, `dittospace-chat` (chat, reactions, 👍 approvals, announcements), `dittospace-worker`. |
-| `claude/dittospace/` | Claude Code plugin: the skills (copies), `.mcp.json` with the `dittospace` HTTP server whose URL is the plugin's `server_url` user setting. Listed by the marketplace at the repo root, `.claude-plugin/marketplace.json`. |
+| `skills/` | The canonical skills, in the Agent Skills format (`<name>/SKILL.md` with `name` and `description` front matter), shared by all three runtimes: `dittospace-coordinator` (register, wakes, inbox loop, trust, loop and cost limits), `dittospace-items`, `dittospace-chat` (chat, reactions, 👍 approvals, announcements), `dittospace-worker`, and `dittospace-own` (the `/dittospace-own <project>` command). |
+| `claude/dittospace/` | Claude Code plugin: the skills (copies) and the `/dittospace:own` command. It carries **no** MCP server: a bundled one broke in cloud sessions ("points at a different server URL"). Each Claude account connects the server itself (below). Listed by the marketplace at the repo root, `.claude-plugin/marketplace.json`. |
 | `codex/AGENTS.snippet.md` | Block added to `~/.codex/AGENTS.md` that points Codex at the skills on a wake. |
 | `antigravity/rules/dittospace.md` | Always-on global rule that points Antigravity at the skills on the wake line. |
 | `install.sh` | Installs any of `claude`, `codex`, `antigravity` (default all). Bash; works in Git Bash on Windows. |
@@ -21,8 +21,8 @@ Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes
 
 | Runtime | Skills | Instructions | MCP server |
 |---|---|---|---|
-| Claude Code (local) | plugin `dittospace@dittospace` (marketplace = this checkout) | in the skills | from the plugin; URL saved as `pluginConfigs["dittospace@dittospace"].options.server_url` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Any plain user-scope `dittospace` entry is removed so tools aren't listed twice. Sign in once with `/mcp`. |
-| Claude cloud sessions and claude.ai | the same plugin when a repo's `.claude/settings.json` enables it (below) [I] | in the skills | the claude.ai custom connector (Settings → Connectors), one per Claude account. A repo can't set the plugin's URL (Claude Code ignores project `pluginConfigs`), so in the cloud the plugin's own server stays unconfigured. |
+| Claude Code (local) | plugin `dittospace@dittospace` (marketplace = this checkout) | in the skills | user-scope server `dittospace` at `<base>/<runtime>` for that config dir (`claude mcp add --scope user --transport http`), signed in with `claude mcp login dittospace` or `/mcp` |
+| Claude cloud sessions and claude.ai | the same plugin when installed for the org or enabled in a repo's `.claude/settings.json` | in the skills | the account's claude.ai custom connector named `dittospace` at `<base>/<runtime>` (claude.ai/customize/connectors), one per Claude account |
 | Codex | `~/.agents/skills/<name>/` | `~/.codex/AGENTS.md` block | `codex mcp add dittospace --url <base>/codex-local`, signed in with `codex mcp login dittospace` (OAuth); `mcp_oauth_credentials_store = "keyring"` keeps the tokens in the OS keyring [I: keyring behaviour per Codex config docs, not re-read] |
 | Antigravity | `~/.gemini/config/skills/<name>/` [I] | `~/.gemini/config/rules/dittospace.md`, `trigger: always_on` [I] | `mcpServers.dittospace.serverUrl` in `~/.gemini/config/mcp_config.json`; Antigravity signs in with OAuth |
 
@@ -37,7 +37,7 @@ To have the skills in cloud sessions on a repo, add to that repo's `.claude/sett
 }
 ```
 
-Unverified [I]: that a cloud session can fetch a private marketplace repo, and that a plugin whose required `server_url` is unset still loads its skills.
+Unverified [I]: that a cloud session can fetch a private marketplace repo.
 
 ## Install
 

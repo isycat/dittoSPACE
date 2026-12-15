@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,7 +102,7 @@ func (nopKeys) Decrypt(s string) (string, error) { return s, nil }
 
 type countFirer struct{ n atomic.Int64 }
 
-func (c *countFirer) Fire(context.Context, string, string) (wake.FireResult, error) {
+func (c *countFirer) Fire(context.Context, string, string, string) (wake.FireResult, error) {
 	c.n.Add(1)
 	return wake.FireResult{Status: 200}, nil
 }
@@ -290,9 +291,9 @@ func TestDMsWakeAndArePrivate(t *testing.T) {
 func TestAgentPostRules(t *testing.T) {
 	r := newRig(t)
 	cad := Agent("cad-coord", "")
-	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "examplecode", Text: "hi"}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("agent posted in another project's channel: %v", err)
-	}
+	// Channels are public: a coordinator can raise something in another
+	// project's channel.
+	r.post(t, cad, "examplecode", "bug report for examplecode", 0)
 	r.post(t, cad, "general", "hello all", 0)
 	r.post(t, cad, "examplecad", "own channel", 0)
 	// A participant may post in the collaborative project's channel.
@@ -496,5 +497,102 @@ func TestAnnouncementDeliveryLog(t *testing.T) {
 	}
 	if _, _, err := r.s.Announce(r.ctx, erin, AnnounceIn{Text: "21st", Recipients: []string{"sam"}}); !errors.Is(err, ErrRate) {
 		t.Fatalf("21st: %v", err)
+	}
+}
+
+func TestChannelPostWakesFollowers(t *testing.T) {
+	r := newRig(t)
+	r.s.Dir.Followers = func(p string) []string {
+		var out []string
+		for id, a := range r.s.Dir.Agents {
+			if a.Project == p || (p == "examplecad" && id == "ag-coord") { // ag-coord subscribes to examplecad
+				out = append(out, id)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	woke := func(res *PostResult) []string {
+		var ids []string
+		for _, o := range res.Wakes {
+			if o.WakeID != "" {
+				ids = append(ids, o.Agent)
+			}
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	// A member's plain post wakes every follower of the project.
+	if got := woke(r.post(t, Member("erin"), "examplecad", "the export is broken", 0)); strings.Join(got, ",") != "ag-coord,cad-coord" {
+		t.Fatalf("member post woke %v", got)
+	}
+	// Another project's coordinator can just post there; it wakes the
+	// followers, never itself.
+	res := r.post(t, Agent("code-coord", ""), "examplecad", "bug: sketch import fails", 0)
+	if len(res.Wakes) == 0 {
+		t.Fatal("coordinator post woke nobody")
+	}
+	for _, o := range res.Wakes {
+		if o.Agent == "code-coord" {
+			t.Fatal("a sender must not wake itself")
+		}
+	}
+	// wake_on: mentions turns plain-post wakes off; mentions still wake.
+	if err := r.s.SetWakeOn(r.ctx, Member("erin"), "examplecad", WakeOnMentions); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.post(t, Member("erin"), "examplecad", "just chatting", 0); len(res.Wakes) != 0 {
+		t.Fatalf("mentions-only channel woke %v", res.Wakes)
+	}
+	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "examplecad", WakeOnAll); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("coordinator changed wake_on: %v", err)
+	}
+}
+
+// Joining a project channel is the "actively working" flag):
+// own coordinators can't leave, others join and leave themselves only.
+func TestJoinLeave(t *testing.T) {
+	r := newRig(t)
+	var calls []string
+	r.s.OnJoin = func(agent, project string, on bool) error {
+		calls = append(calls, fmt.Sprintf("%s|%s|%v", agent, project, on))
+		return nil
+	}
+	if err := r.s.Join(r.ctx, Agent("cad-coord", ""), "examplecad", "", false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("own coordinator left: %v", err)
+	}
+	if err := r.s.Join(r.ctx, Agent("ag-coord", ""), "examplecad", "", true); err != nil {
+		t.Fatal(err)
+	}
+	// A coordinator acts only for itself, whatever id it passes.
+	if err := r.s.Join(r.ctx, Agent("ag-coord", ""), "examplecad", "code-coord", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Join(r.ctx, Member("erin"), "examplecad", "code-coord", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Join(r.ctx, Member("erin"), "examplecad", "nobody", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown coordinator joined: %v", err)
+	}
+	want := "ag-coord|examplecad|true,ag-coord|examplecad|false,code-coord|examplecad|true"
+	if got := strings.Join(calls, ","); got != want {
+		t.Fatalf("joins %s, want %s", got, want)
+	}
+}
+
+// A coordinator's former id still resolves to it, so old @mentions and DMs route).
+func TestResolveRenamed(t *testing.T) {
+	d := testDir()
+	var cur string
+	for id := range d.Agents {
+		cur = id
+		break
+	}
+	d.Renamed = map[string]string{"old-coord": cur}
+	if id, ok := d.Resolve("Old-Coord"); !ok || id != cur {
+		t.Fatalf("old id -> %q %v, want %q", id, ok, cur)
+	}
+	if got := ParseMentions("hi @old-coord", d.Resolve); len(got) != 1 || got[0] != cur {
+		t.Fatalf("mention: %v", got)
 	}
 }

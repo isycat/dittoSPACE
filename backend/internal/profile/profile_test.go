@@ -89,3 +89,51 @@ func TestProfile(t *testing.T) {
 		t.Fatalf("members %d %v", code, m)
 	}
 }
+
+// The GitHub photo is the linked GitHub account's own avatar, not the sign-in (Google) picture, and a later
+// sign-in picture doesn't replace it: "that's not my github photo").
+func TestProviderPhotos(t *testing.T) {
+	cfg := &config.Config{Members: []config.Member{{ID: "gina", Role: "owner", GitHub: "gina-gh"}, {ID: "nogh", Role: "member"}}}
+	st, _ := store.New("")
+	a := &API{Config: cfg, State: st}
+	mux := http.NewServeMux()
+	as, pic := "gina", "https://lh3.example/google-photo"
+	a.Register(mux, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, m := range cfg.Members {
+				if m.ID == as {
+					r = r.WithContext(webapp.WithMember(r.Context(), m))
+				}
+			}
+			r = r.WithContext(webapp.WithSignIn(r.Context(), webapp.SignIn{Picture: pic, Providers: []string{"google.com", "github.com"}}))
+			h.ServeHTTP(w, r)
+		})
+	})
+	call := func(method, body string) (int, map[string]any) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, "/api/me", strings.NewReader(body)))
+		var m map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+		return w.Code, m
+	}
+	_, m := call("GET", "")
+	photos := m["provider_photos"].(map[string]any)
+	if photos["github.com"] != "https://github.com/gina-gh.png" || photos["google.com"] != pic {
+		t.Fatalf("provider_photos %v", photos)
+	}
+	code, m := call("PATCH", `{"avatar":"provider","provider":"github.com"}`)
+	if code != 200 || m["avatar"].(map[string]any)["url"] != "https://github.com/gina-gh.png" {
+		t.Fatalf("github photo %d %v", code, m)
+	}
+	pic = "https://lh3.example/newer-google-photo"
+	if _, m = call("GET", ""); m["avatar"].(map[string]any)["url"] != "https://github.com/gina-gh.png" {
+		t.Fatalf("sign-in picture replaced the chosen GitHub photo: %v", m["avatar"])
+	}
+	if code, m = call("PATCH", `{"avatar":"provider","provider":"google.com"}`); code != 200 || m["avatar"].(map[string]any)["url"] != pic {
+		t.Fatalf("google photo %d %v", code, m)
+	}
+	as = "nogh"
+	if code, _ = call("PATCH", `{"avatar":"provider","provider":"github.com"}`); code != 400 {
+		t.Fatalf("no GitHub linked must be refused: %d", code)
+	}
+}

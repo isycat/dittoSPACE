@@ -20,8 +20,13 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
-// ConfigDirectory is the people directory (spec §2.8) from config.
-type ConfigDirectory struct{ Config *config.Config }
+// ConfigDirectory is the people directory (spec §2.8) from config. Active,
+// when set, gates broadcast wakes for projects a coordinator doesn't own: it
+// gets them only while it is active there.
+type ConfigDirectory struct {
+	Config *config.Config
+	Active func(coordinator, project string) bool
+}
 
 func (c ConfigDirectory) Kind(id string) string {
 	if _, ok := c.Config.Member(id); ok {
@@ -36,7 +41,7 @@ func (c ConfigDirectory) Kind(id string) string {
 func (c ConfigDirectory) ProjectAgents(project string) []string {
 	var out []string
 	for _, a := range c.Config.AgentList() {
-		if a.Project == project && a.Enabled {
+		if a.Enabled && Receives(c.Config, c.Active, a, project) {
 			out = append(out, a.ID)
 		}
 	}
@@ -122,7 +127,7 @@ func (t *tools) projectList(ctx context.Context, req *mcp.CallToolRequest, in ag
 		open, _, _ := t.d.Backlog.List(ctx, backlog.ListIn{Project: p.ID, Limit: backlog.MaxList, Me: in.Agent})
 		mine, _, _ := t.d.Backlog.List(ctx, backlog.ListIn{Project: p.ID, Assignee: "me", Limit: backlog.MaxList, Me: in.Agent})
 		out = append(out, map[string]any{"id": p.ID, "key": p.Key, "name": p.Name, "repos": nonNil(p.Repos),
-			"participants": nonNil(p.Participants), "id_prefixes": p.Prefixes(),
+			"participants": nonNil(p.Participants), "id_prefixes": p.Prefixes(), "shared": p.Shared,
 			"counts": map[string]int{"open": len(open), "mine": len(mine)}})
 	}
 	return nil, map[string]any{"projects": out}, nil
@@ -146,7 +151,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 	}
 	if in.Kind != "member" {
 		for _, a := range t.d.Config.AgentList() {
-			if in.Project != "" && a.Project != in.Project && !slices.Contains(a.Subscriptions, in.Project) {
+			if in.Project != "" && !t.d.Config.Follows(a, in.Project) {
 				continue
 			}
 			out = append(out, map[string]any{"id": a.ID, "kind": "coordinator", "name": a.ID, "icon": "🤖",
@@ -431,4 +436,18 @@ func (t *tools) itemReact(ctx context.Context, req *mcp.CallToolRequest, in reac
 		return bErr(err), nil, nil
 	}
 	return nil, map[string]any{"reactions": r}, nil
+}
+
+// Receives says whether coordinator a gets project's broadcast wakes (new
+// items, channel posts): always for its own project; for another project
+// only while it has joined that project's channel (joined). Mentions, DMs
+// and assignments wake anyone regardless.
+func Receives(cfg *config.Config, joined func(coordinator, project string) bool, a config.Agent, project string) bool {
+	if a.Project == project {
+		return true
+	}
+	if joined == nil {
+		return cfg.Follows(a, project)
+	}
+	return joined(a.ID, project)
 }

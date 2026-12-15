@@ -142,6 +142,15 @@ type Popup interface {
 	Refresh(main *popup.Menu, flyouts map[string]*popup.Menu)
 }
 
+// Cards shows notification cards: the mockup's dark .toast drawn by
+// package popup, stacked above the tray (not the OS's own toasts).
+type Cards interface {
+	// Show displays the card. onClick gets a button's ID, or "" for a click
+	// on the card itself; it is not called when the card times out. Safe
+	// from any goroutine.
+	Show(t popup.Toast, onClick func(id string)) error
+}
+
 // Platform bundles one implementation of each touchpoint.
 type Platform struct {
 	Instance   SingleInstance
@@ -157,4 +166,5 @@ type Platform struct {
 	Paths      Paths
 	Desktop    Desktop
 	Popup      Popup
+	Cards      Cards
 }

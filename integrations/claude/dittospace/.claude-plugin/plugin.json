@@ -1,16 +1,8 @@
 {
   "name": "dittospace",
   "displayName": "dittoSPACE",
-  "version": "0.1.0",
-  "description": "Work as a dittoSPACE coordinator: register, inbox loop, backlog items, chat and approvals, with the dittoSPACE MCP server.",
+  "version": "0.3.0",
+  "description": "Work as a dittoSPACE coordinator: register (/dittospace:own), inbox loop, backlog items, chat and approvals. Uses the dittospace MCP server you connect yourself: the claude.ai connector in cloud sessions, a user-scope server in Claude Code on a PC.",
   "author": { "name": "dittoSPACE" },
-  "keywords": ["dittospace", "backlog", "chat", "coordinator"],
-  "userConfig": {
-    "server_url": {
-      "type": "string",
-      "title": "dittoSPACE MCP URL",
-      "description": "Your dittoSPACE backend's MCP endpoint, ending in /mcp",
-      "required": true
-    }
-  }
+  "keywords": ["dittospace", "backlog", "chat", "coordinator"]
 }

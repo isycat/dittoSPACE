@@ -70,6 +70,12 @@ func (m *memStore) MirrorDelivery(_ context.Context, d MirroredDelivery) error {
 	m.deliveries[d.WakeID] = d
 	return nil
 }
+func (m *memStore) GetDelivery(_ context.Context, w string) (MirroredDelivery, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.deliveries[w]
+	return d, ok, nil
+}
 func (m *memStore) SetDeliveryState(_ context.Context, w, s string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -215,6 +221,16 @@ func TestPairingFlow(t *testing.T) {
 	if w.Code != 200 || got["proof2-coord"] != "idle" || got["codex-proof"] == "" || got["ag-proof"] == "" || got["proof-coord"] != "" {
 		t.Fatalf("coordinators %d %s", w.Code, w.Body.String())
 	}
+	s.TakeCode = func(rt, state string) (string, bool) { return "c0de", rt == "antigravity" && state == "st1" }
+	if w := do("GET", "/companion/oauth-code?runtime=antigravity&state=st1", "", "", bearer); w.Code != 200 || !strings.Contains(w.Body.String(), "c0de") {
+		t.Fatalf("oauth-code %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", "/companion/oauth-code?runtime=antigravity&state=nope", "", "", bearer); w.Code != 404 {
+		t.Fatalf("oauth-code unknown state %d", w.Code)
+	}
+	if w := do("GET", "/companion/oauth-code?runtime=claude-1&state=st1", "", "", bearer); w.Code != 403 {
+		t.Fatalf("oauth-code other runtime %d", w.Code)
+	}
 	rt := res.Runtimes[0]
 	_ = st.Update(func(s *store.State) error {
 		s.Deliveries["w_1"] = &store.Delivery{WakeID: "w_1", Agent: "codex-proof", Runtime: rt, Route: "codex-app-server", State: "pending", Created: time.Now()}
@@ -281,5 +297,44 @@ func TestControlDelivery(t *testing.T) {
 	as = config.Member{ID: "sam", Role: "member"}
 	if w := post(`{"cmd":"connect_apps"}`); w.Code != 403 {
 		t.Fatalf("non-owner %d", w.Code)
+	}
+}
+
+func TestNoticeAction(t *testing.T) {
+	cfg, _ := config.Load("../../testdata/config")
+	st, _ := store.New("")
+	ms := &memStore{codes: map[string]Code{}, devices: map[string]map[string]any{"pc-a": {"revoked": false}}, deliveries: map[string]MirroredDelivery{}}
+	var resumed string
+	s := &Service{Store: ms, Config: cfg, State: st,
+		Actions: NoticeActions{Resume: func(_ context.Context, id string) error { resumed = id; return nil }}}
+	_ = st.Update(func(x *store.State) error { x.DeviceNames["pc-a"] = "Desk"; return nil })
+	s.Notify(context.Background(), Notice{Kind: NoticePaused, Title: "d3d-coord is paused", Ref: "d3d-coord", Coordinator: "d3d-coord"})
+	var id string
+	for k, d := range ms.deliveries {
+		if d.Route == RouteNotify && d.Device == "pc-a" && d.Kind == NoticePaused && d.Title == "d3d-coord is paused" {
+			id = k
+		}
+	}
+	if id == "" {
+		t.Fatalf("no notice delivery: %+v", ms.deliveries)
+	}
+	act := func(device, body string) int {
+		r := httptest.NewRequest("POST", "/companion/action", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.action(w, r, device)
+		return w.Code
+	}
+	if c := act("pc-b", `{"wake_id":"`+id+`","action":"resume"}`); c != 404 {
+		t.Fatalf("other PC acted: %d", c)
+	}
+	if c := act("pc-a", `{"wake_id":"`+id+`","action":"approve"}`); c != 400 {
+		t.Fatalf("wrong action for kind: %d", c)
+	}
+	if c := act("pc-a", `{"wake_id":"`+id+`","action":"resume"}`); c != 204 || resumed != "d3d-coord" {
+		t.Fatalf("resume: %d %q", c, resumed)
+	}
+	if ms.deliveries[id].State != "acked" || !s.ownNotice(context.Background(), id, "pc-a") {
+		t.Fatal("notice state")
 	}
 }

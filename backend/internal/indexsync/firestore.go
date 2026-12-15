@@ -92,7 +92,7 @@ func (f *FirestoreStore) Apply(ctx context.Context, u Update) error {
 func (f *FirestoreStore) prepareRebuild(ctx context.Context, u Update, changes map[string]*projectChange) error {
 	keep := map[string]bool{}
 	for _, d := range u.Upserts {
-		keep[d.ID] = true
+		keep[DocKey(d.Project, d.ID)] = true
 	}
 	refs, err := f.Client.Collection("items").DocumentRefs(ctx).GetAll()
 	if err != nil {
@@ -118,16 +118,16 @@ func (f *FirestoreStore) prepareRebuild(ctx context.Context, u Update, changes m
 	return nil
 }
 
-func (f *FirestoreStore) writeItems(set func(*firestore.DocumentRef, any) error, del func(*firestore.DocumentRef) error, c *projectChange) error {
+func (f *FirestoreStore) writeItems(set func(*firestore.DocumentRef, any) error, del func(*firestore.DocumentRef) error, project string, c *projectChange) error {
 	for _, id := range c.deletes {
 		f.writes.Add(1)
-		if err := del(f.Client.Collection("items").Doc(id)); err != nil {
+		if err := del(f.Client.Collection("items").Doc(DocKey(project, id))); err != nil {
 			return err
 		}
 	}
 	for _, d := range c.upserts {
 		f.writes.Add(1)
-		if err := set(f.Client.Collection("items").Doc(d.ID), d); err != nil {
+		if err := set(f.Client.Collection("items").Doc(DocKey(d.Project, d.ID)), d); err != nil {
 			return err
 		}
 	}
@@ -140,7 +140,7 @@ func (f *FirestoreStore) applyProject(ctx context.Context, project string, c *pr
 		err := f.writeItems(
 			func(r *firestore.DocumentRef, v any) error { _, err := r.Set(ctx, v); return err },
 			func(r *firestore.DocumentRef) error { _, err := r.Delete(ctx); return err },
-			c)
+			project, c)
 		if err != nil {
 			return err
 		}
@@ -164,7 +164,7 @@ func (f *FirestoreStore) applyProject(ctx context.Context, project string, c *pr
 			err := f.writeItems(
 				func(r *firestore.DocumentRef, v any) error { return tx.Set(r, v) },
 				func(r *firestore.DocumentRef) error { return tx.Delete(r) },
-				c)
+				project, c)
 			if err != nil {
 				return err
 			}

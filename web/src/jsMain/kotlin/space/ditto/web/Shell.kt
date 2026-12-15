@@ -38,6 +38,7 @@ val LocalData = compositionLocalOf<DataSource> { FirestoreData }
 @Composable
 fun Workspace(s: SessionState.Member) {
     LaunchedEffect(Unit) { Projects.start() }
+    LaunchedEffect(Unit) { space.ditto.web.ui.PersonPop.install() }
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
@@ -62,6 +63,14 @@ fun Workspace(s: SessionState.Member) {
             if (names.isNotEmpty()) people = people.mapValues { (id, p) -> names[id]?.let { p.copy(name = it) } ?: p } +
                 names.filterKeys { it !in people }.mapValues { (id, n) -> Person(id, n, false, "member") }
         } catch (_: Throwable) { /* keep directory names */ }
+        if (!Config.demo || Config.demoApi) try {
+            val cs = CoordDir.load()
+            val ids = cs.map { it.id }.toSet()
+            // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped).
+            people = people.filterValues { !it.agent || it.id in ids } + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
+            // Former ids point at the renamed coordinator).
+            people = people + cs.flatMap { c -> c.aliases.mapNotNull { old -> people[c.id]?.let { old to it } } }
+        } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }
     }
 
     CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {
@@ -70,6 +79,8 @@ fun Workspace(s: SessionState.Member) {
         KeysSheet()
         space.ditto.web.ui.RxPicker()
         space.ditto.web.ui.MenuLayer()
+        space.ditto.web.ui.AssignLayer()
+        space.ditto.web.ui.PersonPopLayer()
         ItemModal(s)
         ProfileDialog(s)
         NewItemDialog(s)
@@ -174,9 +185,10 @@ fun ProjectWordmark(name: String, size: String = "18px") {
     }
 }
 
+/** The project's letter tile ("C" for exampleCAD), also used by chat for project channels. */
 @Composable
-private fun ProjectMark() {
-    Span({ classes("mark", "sm") }) { B { Text(Config.projectName.removePrefix("ditto").take(1).uppercase()) } }
+fun ProjectMark(name: String = Config.projectName, size: String = "sm") {
+    Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
 }
 
 @Composable
@@ -200,6 +212,10 @@ private fun TopLeft(route: Route) {
             }
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
+    }
+    // Every project has its main chat channel (channels/{project id}); one click from its pages).
+    if (route == Route.Backlog || route == Route.Board || route is Route.Item) {
+        A("/chat/${Config.project}", { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
     }
 }
 
@@ -227,13 +243,13 @@ private fun UserMenu(s: SessionState.Member) {
     val name = myName(s)
     Div({ classes("anchor", "row"); style { property("gap", "4px") } }) {
         Button({ classes("ib"); attr("title", name); attr("aria-haspopup", "menu"); attr("aria-expanded", Ui.menu.toString()); onClick { Ui.menu = !Ui.menu } }) {
-            Span({ classes("av") }) { Text(name.take(1).uppercase()) }
+            space.ditto.web.ui.MeAvatar(me(s), name)
         }
         if (Ui.menu) {
             Div({ classes("scrim-clear"); onClick { Ui.menu = false } })
             Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "48px"); property("width", "280px") } }) {
                 Div({ classes("row"); style { property("padding", "8px 12px 12px"); property("gap", "12px") } }) {
-                    Span({ classes("av", "l") }) { Text(name.take(1).uppercase()) }
+                    space.ditto.web.ui.MeAvatar(me(s), name, "l")
                     Div {
                         Div({ style { property("font-weight", "600") } }) { Text(name) }
                         Div({ classes("small", "mut") }) { Text(s.role.replaceFirstChar { it.uppercase() } + " · " + providerLabel(s)) }

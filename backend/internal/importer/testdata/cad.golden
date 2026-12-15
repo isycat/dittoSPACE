@@ -15,7 +15,7 @@ enum_tags:
 thread: Remove fillet refusals
 roadmap: 'Priority 1: performance'
 done_when: bracket-07 fillets in tests/fillet/regress.
-rank: "60"
+rank: "30"
 assignees: []
 reporter: erin
 links:
@@ -75,7 +75,7 @@ tags:
 thread: queued for "Fillet thread" (after KB-01)
 roadmap: 'Priority 1: performance'
 done_when: the gate passes.
-rank: c0
+rank: "60"
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"
@@ -113,7 +113,7 @@ enum_tags:
   waiting: owner
 roadmap: after the three priorities
 done_when: they sees it in the exe.
-rank: i0
+rank: "90"
 assignees: []
 reporter: erin
 links:
@@ -142,7 +142,7 @@ project: democad
 title: Odd field line
 state: backlog
 area: br
-rank: o0
+rank: c0
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"
@@ -169,7 +169,7 @@ enum_tags:
   cheap: "no"
   risk: [owner]
 done_when: a gear is edited in its inspector.
-rank: u0
+rank: f0
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"

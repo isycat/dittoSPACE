@@ -63,6 +63,6 @@ func Native() Platform {
 		Instance: otherSingle{}, URIScheme: noURIScheme{}, Autostart: noAutostart{},
 		Power: noPower{}, Idle: noIdle{}, Steam: noSteam{}, Foreground: noForeground{},
 		Notifier: logNotifier{}, Launcher: otherLauncher{}, Paths: stdPaths{}, Desktop: otherDesktop{},
-		Secrets: keyringStore{}, Popup: noPopup{},
+		Secrets: keyringStore{}, Popup: noPopup{}, Cards: logCards{},
 	}
 }

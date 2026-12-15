@@ -103,10 +103,14 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 			}
 		case strings.HasPrefix(g, GroupParticipants):
 			p := strings.TrimPrefix(g, GroupParticipants)
+			// The project's own coordinators plus its channel members (4a90af8).
 			for id, ag := range s.Dir.Agents {
 				if ag.Project == p {
 					all = append(all, id)
 				}
+			}
+			if s.Dir.Followers != nil {
+				all = append(all, s.Dir.Followers(p)...)
 			}
 			all = append(all, s.Dir.Participants[p]...)
 		case strings.HasPrefix(g, GroupRuntime):
@@ -233,6 +237,20 @@ func (s *Service) Announce(ctx context.Context, a Actor, in AnnounceIn) (*Announ
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, r := range receipts {
+		if r.Kind != KindAgent && r.User != a.ID {
+			title := "Announcement from " + s.Dir.Name(a.ID)
+			if ann.Kind == AnnAlert {
+				title = "Alert from " + s.Dir.Name(a.ID)
+			}
+			detail := ""
+			if ann.AckRequired || ann.Kind == AnnAlert {
+				detail = "ack"
+			}
+			s.notify(ctx, PCNotice{User: r.User, Kind: "announcement", Title: title, Body: ann.Text, Ref: ann.ID,
+				Link: "/overview", Detail: detail})
+		}
 	}
 	if len(agents) == 0 {
 		return ann, receipts, nil

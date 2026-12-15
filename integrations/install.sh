@@ -70,11 +70,13 @@ install_claude() {
     ( if [ "$d" = default ]; then unset CLAUDE_CONFIG_DIR; cfg="$HOME/.claude"; else d=${d/#\~/$HOME}; export CLAUDE_CONFIG_DIR="$d"; cfg="$d"; fi
       mkdir -p "$cfg"
       "$claude" plugin marketplace add "$ROOT" >/dev/null 2>&1 || "$claude" plugin marketplace update dittospace >/dev/null
-      json_set "$cfg/settings.json" "$url/$rt" pluginConfigs "dittospace@dittospace" options server_url
-      "$claude" plugin install dittospace@dittospace
-      # The plugin now provides the dittospace server; drop a plain user-scope entry of the same name.
-      "$claude" mcp remove --scope user dittospace >/dev/null 2>&1 && echo "  removed the old plain user-scope dittospace MCP entry" || true
-      echo "  MCP: $url/$rt (sign in: /mcp in Claude Code)"
+      "$claude" plugin install dittospace@dittospace >/dev/null 2>&1; "$claude" plugin update dittospace@dittospace >/dev/null 2>&1 || true
+      # The plugin carries no MCP server: a bundled one breaks in cloud sessions,
+      # which use the account's claude.ai connector. On a PC the server is a
+      # user-scope entry with this account's own URL.
+      "$claude" mcp remove --scope user dittospace >/dev/null 2>&1 || true
+      "$claude" mcp add --scope user --transport http dittospace "$url/$rt" >/dev/null
+      echo "  MCP: $url/$rt (sign in: claude mcp login dittospace, or /mcp)"
     )
   done
 }

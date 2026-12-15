@@ -70,10 +70,13 @@ func Code(err error) string {
 	var e *Error
 	var be *BadEnumError
 	var se *gitstore.StaleError
+	var ce *ClaimConflictError
 	var ie *gitstore.ErrInvalid
 	switch {
 	case err == nil:
 		return ""
+	case errors.As(err, &ce):
+		return CodeClaimConflict
 	case errors.As(err, &e):
 		return e.Code
 	case errors.As(err, &be):
@@ -109,14 +112,19 @@ type Service struct {
 	Dir    Directory
 	Events Emitter
 	Log    *slog.Logger
+	// Claims keeps item leases (nil: in memory). Now is the clock (nil: time.Now).
+	Claims ClaimStore
+	Now    func() time.Time
 
-	mu       sync.Mutex
-	loaded   bool
-	head     string
-	schema   *Schema
-	projects []Project
-	items    map[string]*Entry // by Key()
-	issued   map[string]int    // "project/PREFIX" → highest number handed out
+	mu        sync.Mutex
+	claimMu   sync.Mutex
+	claimOnce sync.Once
+	loaded    bool
+	head      string
+	schema    *Schema
+	projects  []Project
+	items     map[string]*Entry // by Key()
+	issued    map[string]int    // "project/PREFIX" → highest number handed out
 }
 
 // New makes a service on a started writer.
@@ -844,6 +852,9 @@ func (s *Service) Update(ctx context.Context, by gitstore.Actor, ref, base strin
 	if in.State != nil {
 		if !slices.Contains(validStates, *in.State) {
 			return nil, errf(CodeInvalid, "unknown state %s", *in.State)
+		}
+		if err := s.checkClaim(by, e, *in.State); err != nil {
+			return nil, err
 		}
 		ops = append(ops, gitstore.SetState{State: *in.State, Note: in.StateNote})
 	}

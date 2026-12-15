@@ -246,3 +246,8 @@ func SignInFrom(ctx context.Context) SignIn {
 func WithMember(ctx context.Context, m config.Member) context.Context {
 	return context.WithValue(ctx, memberKey{}, m)
 }
+
+// WithSignIn puts sign-in details in the context as Require does (tests).
+func WithSignIn(ctx context.Context, si SignIn) context.Context {
+	return context.WithValue(ctx, signInKey{}, si)
+}

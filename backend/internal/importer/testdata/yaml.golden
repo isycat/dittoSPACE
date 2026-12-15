@@ -13,7 +13,7 @@ enum_tags:
 thread: CSV table view thread (12-15)
 roadmap: P2 IDE (code editors)
 done_when: 100 k rows filtered in under 1 s.
-rank: "60"
+rank: "30"
 assignees: []
 reporter: erin
 links:
@@ -60,7 +60,7 @@ enum_tags:
   model: sonnet
   difficulty: D3
 done_when: The installed exe formats a file.
-rank: c0
+rank: "60"
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"
@@ -87,7 +87,7 @@ enum_tags:
   priority: P0
   model: opus
   difficulty: D5
-rank: i0
+rank: "90"
 assignees: []
 reporter: erin
 links:
@@ -131,7 +131,7 @@ enum_tags:
   delivery: built
 thread: language modules thread (12-14)
 needs: the owner's go-ahead
-rank: o0
+rank: c0
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"
@@ -171,7 +171,7 @@ title: A row with a status nobody uses
 state: backlog
 enum_tags:
   priority: P2
-rank: u0
+rank: f0
 assignees: []
 reporter: erin
 created: "2026-12-15T13:00:00Z"

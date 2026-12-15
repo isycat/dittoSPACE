@@ -83,6 +83,9 @@ type Config struct {
 	// ClaudeDirs maps each Claude Code config dir found on this PC to its
 	// dittoSPACE runtime id (claude-1, claude-2, …), kept stable once given.
 	ClaudeDirs map[string]string `yaml:"claude_dirs,omitempty"`
+	// CLI overrides where an app's command-line tool is (claude, codex),
+	// for installs the lookup doesn't find.
+	CLI map[string]string `yaml:"cli,omitempty"`
 	// AppliedAssets is the connect.AssetsHash last set up in the apps.
 	AppliedAssets string `yaml:"applied_assets,omitempty"`
 }

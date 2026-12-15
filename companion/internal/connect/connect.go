@@ -73,6 +73,12 @@ type Env struct {
 	// Background starts a long-running command (a sign-in that waits for
 	// the browser); nil runs nothing.
 	Background func(*exec.Cmd) error
+	// AGSignIn asks the running Antigravity to start the OAuth sign-in for
+	// an MCP server and returns the page to open (ErrAppNotRunning when it
+	// isn't open). nil skips sign-in (quiet refresh after an update).
+	AGSignIn func(server string) (string, error)
+	// OpenURL opens a page in the default browser.
+	OpenURL func(string) error
 }
 
 // Result is one app's outcome, for the toast and the log.
@@ -215,11 +221,6 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 			return r
 		}
 	}
-	url := e.MCPBase + "/" + rt
-	if err := jsonSet(filepath.Join(dir, "settings.json"), url, "pluginConfigs", "dittospace@dittospace", "options", "server_url"); err != nil {
-		r.Detail = err.Error()
-		return r
-	}
 	if out, err := cl("plugin", "install", "dittospace@dittospace"); err != nil {
 		r.Detail = "installing the plugin failed: " + short(out)
 		return r
@@ -228,9 +229,17 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 		r.Detail = "updating the plugin to " + ver + " failed: " + short(out)
 		return r
 	}
-	_, _ = cl("mcp", "remove", "--scope", "user", "dittospace") // the plugin provides it now
+	// The plugin carries no MCP server (a bundled one breaks in cloud sessions,
+	// which use the account's claude.ai connector). On a PC the server is a
+	// user-scope entry with this account's own URL.
+	url := e.MCPBase + "/" + rt
+	_, _ = cl("mcp", "remove", "--scope", "user", "dittospace")
+	if out, err := cl("mcp", "add", "--scope", "user", "--transport", "http", "dittospace", url); err != nil {
+		r.Detail = "adding the dittospace MCP server failed: " + short(out)
+		return r
+	}
 	r.OK = true
-	r.Detail = "in Claude Code, type /mcp, pick dittospace and Authenticate (" + rt + ")"
+	r.Detail = "sign in: claude mcp login dittospace, or /mcp in Claude Code (" + rt + ")"
 	return r
 }
 
@@ -357,9 +366,43 @@ func antigravity(e Env) Result {
 		return r
 	}
 	r.OK = true
-	r.Detail = "in Antigravity: Settings > Customizations > Authenticate next to dittospace, then Approve"
+	if e.AGSignIn == nil {
+		r.Detail = agManual
+		return r
+	}
+	// Ask the running Antigravity to start its sign-in; it may need a few
+	// seconds to pick up the server we just added.
+	var signErr error
+	for i := 0; i < 8; i++ {
+		var authURL string
+		if authURL, signErr = e.AGSignIn("dittospace"); signErr == nil {
+			if e.OpenURL != nil {
+				signErr = e.OpenURL(authURL)
+			}
+			if signErr == nil {
+				r.Detail = "approve the page that opened in your browser"
+				return r
+			}
+			break
+		}
+		if errors.Is(signErr, ErrAppNotRunning) {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if errors.Is(signErr, ErrAppNotRunning) {
+		r.Detail = "open Antigravity, then press Connect apps again to sign it in"
+	} else {
+		r.Detail = "couldn't start Antigravity's sign-in (" + signErr.Error() + "); " + agManual
+	}
 	return r
 }
+
+// agManual is the by-hand sign-in path in Antigravity 2.38 (verified in its UI).
+const agManual = "in Antigravity: left sidebar Plugins > Installed > MCP Servers > Authenticate next to dittospace, Approve, then paste the code and Submit"
+
+// ErrAppNotRunning: the app must be open for this step.
+var ErrAppNotRunning = errors.New("the app is not running")
 
 // ---------------------------------------------------------------- files
 

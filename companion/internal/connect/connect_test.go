@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,5 +165,34 @@ func TestStampPluginVersion(t *testing.T) {
 	b, _ := os.ReadFile(p)
 	if v2 != "0.1.4600" || !strings.Contains(string(b), `"version": "0.1.4600"`) || !strings.Contains(string(b), `"name": "dittospace"`) {
 		t.Fatal(v2, string(b))
+	}
+}
+
+// Every skill in the repo's integrations/skills (own, join, leave, ...)
+// reaches Codex and Antigravity, so no command needs a manual install.
+func TestAllRepoSkillsInstalled(t *testing.T) {
+	repo := os.DirFS(filepath.Join("..", "..", ".."))
+	ents, err := fs.ReadDir(repo, "integrations/skills")
+	if err != nil || len(ents) == 0 {
+		t.Skip("repo integrations not found:", err)
+	}
+	home := t.TempDir()
+	for _, dest := range []string{filepath.Join(home, ".agents", "skills"), filepath.Join(home, ".gemini", "config", "skills")} {
+		if err := unpackSkills(repo, dest); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			if !e.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(dest, e.Name(), "SKILL.md")); err != nil {
+				t.Fatalf("%s missing in %s", e.Name(), dest)
+			}
+		}
+	}
+	for _, want := range []string{"dittospace-own", "dittospace-join", "dittospace-leave"} {
+		if _, err := fs.Stat(repo, "integrations/skills/"+want+"/SKILL.md"); err != nil {
+			t.Fatalf("skill %s missing from the repo", want)
+		}
 	}
 }

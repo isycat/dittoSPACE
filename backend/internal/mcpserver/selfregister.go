@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
@@ -92,4 +94,56 @@ func (t *tools) saveCoordinator(ctx context.Context, a config.Agent) *mcp.CallTo
 	}
 	slog.Info("coordinator self-registered", "coordinator", a.ID, "project", a.Project, "runtime", a.Runtime)
 	return nil
+}
+
+// coordinatorAt finds the caller's runtime's coordinator that lives in the
+// thread or conversation addr (its configured or registered address).
+func (t *tools) coordinatorAt(req *mcp.CallToolRequest, addr string) string {
+	id, ok := identity(req)
+	if !ok || addr == "" {
+		return ""
+	}
+	sessions := map[string]string{}
+	if t.d.Store != nil {
+		t.d.Store.View(func(s *store.State) {
+			for aid, st := range s.Agents {
+				if st != nil {
+					sessions[aid] = st.Session
+				}
+			}
+		})
+	}
+	for _, a := range t.d.Config.AgentsOn(id.Runtime) {
+		if a.Address == addr || sessions[a.ID] == addr {
+			return a.ID
+		}
+	}
+	return ""
+}
+
+// autoRegister makes a coordinator on its first call to any tool, without a
+// register call first: "where is our autocreate?"). The project
+// comes from the id: "library-codex" belongs to project library, trying the
+// longest known prefix first ("example-cad-codex" can be example-cad). An id whose
+// prefix names no project is refused with how to register.
+func (t *tools) autoRegister(req *mcp.CallToolRequest, agent string) *mcp.CallToolResult {
+	hint := toolErr("not_found", "unknown coordinator "+agent+": call register with your project name first")
+	if t.d.SaveCoordinator == nil || t.d.ResolveProject == nil || !coordIDRe.MatchString(agent) {
+		return hint
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	parts := strings.Split(agent, "-")
+	for n := len(parts) - 1; n >= 1; n-- {
+		p, ok := t.d.ResolveProject(ctx, strings.Join(parts[:n], "-"))
+		if !ok {
+			continue
+		}
+		a, e := t.newCoordinator(req, registerIn{Agent: agent, Project: p})
+		if e != nil {
+			return e
+		}
+		return t.saveCoordinator(ctx, a)
+	}
+	return hint
 }

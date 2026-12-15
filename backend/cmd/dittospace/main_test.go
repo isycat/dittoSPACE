@@ -41,7 +41,7 @@ type fakeFirer struct {
 	res   wake.FireResult
 }
 
-func (f *fakeFirer) Fire(ctx context.Context, u, tok string) (wake.FireResult, error) {
+func (f *fakeFirer) Fire(ctx context.Context, u, tok, coordinator string) (wake.FireResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -459,5 +459,14 @@ func TestPerRuntimeMCPURL(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode == 401 {
 		t.Fatal("unknown runtime path served MCP")
+	}
+}
+
+func TestNotFoundNoStore(t *testing.T) {
+	h := noStore404(http.NotFoundHandler())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/companion/nope", nil))
+	if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("got %d %q", w.Code, w.Header().Get("Cache-Control"))
 	}
 }

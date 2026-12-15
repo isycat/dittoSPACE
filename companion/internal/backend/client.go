@@ -65,6 +65,11 @@ func (c *Client) Ack(ctx context.Context, a Ack) error {
 	return c.post(ctx, "/companion/ack", a)
 }
 
+// Action posts /companion/action: a button on a notification card.
+func (c *Client) Action(ctx context.Context, wakeID, action string) error {
+	return c.post(ctx, "/companion/action", map[string]string{"wake_id": wakeID, "action": action})
+}
+
 // Presence posts /companion/presence.
 func (c *Client) Presence(ctx context.Context, p Presence) error {
 	return c.post(ctx, "/companion/presence", p)
@@ -97,6 +102,23 @@ func (c *Client) Coordinators(ctx context.Context, claude []string) ([]Coordinat
 	}
 	err := c.do(ctx, http.MethodGet, path, nil, &out)
 	return out.Coordinators, err
+}
+
+// ErrNotYet: the owner hasn't approved yet (404).
+var ErrNotYet = errors.New("not approved yet")
+
+// OAuthCode collects, once, the code the owner just approved for runtime
+// with this OAuth state (GET /companion/oauth-code).
+func (c *Client) OAuthCode(ctx context.Context, runtime, state string) (string, error) {
+	var out struct {
+		Code string `json:"code"`
+	}
+	q := url.Values{"runtime": {runtime}, "state": {state}}
+	err := c.do(ctx, http.MethodGet, "/companion/oauth-code?"+q.Encode(), nil, &out)
+	if err != nil && strings.Contains(err.Error(), "HTTP 404") {
+		return "", ErrNotYet
+	}
+	return out.Code, err
 }
 
 // TokenHash posts the SHA-256 of a new static runtime token (spec §3.3, R14).

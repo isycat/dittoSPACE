@@ -271,10 +271,88 @@ a.at { text-decoration: none; }
 
 /* Overview › Projects rows): name in full, count in its own right column, coordinator takes what's left. */
 .rows:has(> a.ovprow) { container-type: inline-size; }
-.rows > a.ovprow { display: grid; grid-template-columns: minmax(0, 1fr) 76px 250px 24px; align-items: center; column-gap: 12px; }
-@container (max-width: 560px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) 76px 24px; } .ovprow .ovlead { display: none !important; } }
+.rows > a.ovprow { display: grid; grid-template-columns: minmax(96px, 1fr) 76px 340px 24px; align-items: center; column-gap: 12px; }
+@container (max-width: 640px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) 76px 24px; } .ovprow .ovlead { display: none !important; } }
 .ovprow .ovname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovprow .ovname > * { white-space: nowrap; }
 .ovprow .ovcount { justify-self: end; white-space: nowrap; }
 .ovprow .ovlead { justify-content: flex-end; flex-wrap: nowrap; gap: 8px; min-width: 0; overflow: hidden; }
-.ovprow .ovlead .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ovprow .ovlead .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; }
+.ovprow .ovlead .who .avs { flex: none; }
+
+/* Names, avatars and @mentions open a profile popover). */
+[data-pid] { cursor: pointer; }
+.msg .hd b[data-pid]:hover, .who[data-pid]:hover, .at[data-pid]:hover { text-decoration: underline; text-underline-offset: 2px; }
+.pop.personpop { position: fixed; z-index: 1001; padding: 16px; border-radius: 20px; }
+.personpop .pp-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 12px 0 0; }
+.personpop .pp-dl dt { color: var(--mut); }
+.personpop .pp-dl dd { margin: 0; }
+
+/* Coordinator avatar = runtime brand mark + our 🤖 badge). */
+.av.brand { position: relative; background: var(--sc-hh, #242330); overflow: visible; }
+.av.brand > .raw { position: absolute; inset: 18%; display: block; }
+.av.brand > .raw > svg { width: 100%; height: 100%; display: block; }
+.av.brand .botbadge { position: absolute; right: -4px; bottom: -4px; font-size: 11px; line-height: 1; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--bg); }
+.av.brand.xs .botbadge { font-size: 8px; width: 11px; height: 11px; right: -3px; bottom: -3px; }
+.av.brand.s .botbadge { font-size: 9px; width: 13px; height: 13px; }
+.av.brand.l .botbadge, .av.brand.xl .botbadge { font-size: 14px; width: 20px; height: 20px; }
+.avwrap { position: relative; display: inline-grid; flex: none; }
+.avwrap > .st { position: absolute; right: -2px; top: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg); background: var(--outline); }
+.avwrap > .st.ok { background: var(--ok); } .avwrap > .st.warn { background: var(--warn); } .avwrap > .st.err { background: var(--err); } .avwrap > .st.pri { background: var(--pri); }
+/* Grouped rows at Slack density, "this spacing is bad"): follow-ups sit one line-height apart, like a wrapped line, no stream gap,
+   and the head row of a group loses its bottom padding when a follow-up comes right after it. */
+.chat .stream { gap: 0; }
+.stream .msg:has(+ .msg.cont) { padding-bottom: 0; }
+.stream .msg.cont { padding-top: 0; padding-bottom: 0; }
+.stream .msg:not(.cont) { padding-top: 8px; }
+
+
+/* Project channels): the project's tile and name in the chat sidebar, and a link to its backlog in the header. */
+.rooms a.projroom .mark { border-radius: 6px; }
+.chat .thread > header .projlink { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); text-decoration: none; margin-top: 2px; border-radius: 8px; padding: 1px 6px 1px 0; }
+.chat .thread > header .projlink:hover { color: var(--on-s); }
+.chat .thread > header .projlink .mark { border-radius: 5px; }
+.top .projchat { margin-left: 2px; }
+/* A message opened from a link flashes once (notification / activity click). */
+.stream .msg.flash { background: color-mix(in srgb, var(--pri) 18%, transparent); transition: background 1.2s; }
+
+/* Member pictures fill the avatar circle). */
+.av > img.avimg { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+
+/* Avatars never change size, whatever is inside: a missing logo blew one up to a giant square). */
+.av { box-sizing: border-box; min-width: 0; min-height: 0; overflow: visible; }
+.av > .raw { position: absolute; inset: 18%; display: block; overflow: hidden; }
+.av > .raw > svg { width: 100%; height: 100%; display: block; }
+.av > img.avimg { position: absolute; inset: 0; }
+.it.rowlink { cursor: pointer; }
+.it.rowlink .ttl a.t { color: inherit; text-decoration: none; }
+.it.rowlink .ttl a.t:hover { text-decoration: underline; }
+
+/* Assignee picker. */
+.asgbtn { all: unset; display: inline-flex; align-items: center; cursor: pointer; border-radius: 999px; padding: 2px; min-height: 24px; }
+.asgbtn:hover, .asgbtn:focus-visible { background: var(--sc-hh, #242330); outline: none; }
+.asgbtn.none { color: var(--mut); opacity: 0; transition: opacity .12s; }
+.it:hover .asgbtn.none, .tc:hover .asgbtn.none, .asgbtn.none:focus-visible { opacity: 1; }
+@media (hover: none) { .asgbtn.none { opacity: 1; } }
+.sbhead { align-items: center; } .sbhead h4 { margin: 0; }
+.assignpick { position: fixed; z-index: 1200; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.assignpick .aphead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--hair, #363545); color: var(--mut); }
+.assignpick .apsearch { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--on-s); font: inherit; }
+.assignpick .aplist { overflow-y: auto; padding: 6px; }
+.assignpick .apopt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; cursor: pointer; }
+.assignpick .apopt:hover { background: var(--sc-hh, #242330); }
+.assignpick .apopt.busy { opacity: .55; }
+.assignpick .apcheck { width: 18px; display: inline-grid; place-items: center; color: var(--pri); flex: none; }
+.assignpick .apname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assignpick .apid { flex: none; }
+.assignpick .apempty { padding: 12px; }
+
+/* Follows (project subscriptions). */
+.follows, .projfollow { gap: 6px; align-items: center; }
+.projfollow { margin: -4px 0 10px; }
+.follows .chip, .projfollow .chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 10px; }
+.follows .chip.fixed, .projfollow .chip.fixed { padding-right: 10px; background: var(--sc-hh, #242330); }
+.follows .chip .x, .projfollow .chip .x { all: unset; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; cursor: pointer; color: var(--mut); }
+.follows .chip .x:hover, .projfollow .chip .x:hover { background: var(--sc-hhh, #322E63); color: var(--on-s); }
+.follows .chip.add, .projfollow .chip.add { cursor: pointer; padding-right: 10px; color: var(--pri); }
+.projfollow .chip .av { margin-left: -4px; }

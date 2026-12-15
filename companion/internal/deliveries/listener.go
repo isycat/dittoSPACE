@@ -33,6 +33,13 @@ const (
 	RouteCodex       = "codex-app-server"
 	RouteAntigravity = "antigravity-sidecar" // name kept for the backend; delivered by the tray, no sidecar
 	RouteControl     = "control"
+	RouteNotify      = "notify" // a notification card for the owner (no coordinator is woken)
+	// RouteStartThread starts a new primary thread (a new coordinator) in a
+	// runtime project on this PC (spec §5.8, @all-runtimes). Kind is the
+	// runtime kind (codex | antigravity), RuntimeProject the app's project,
+	// Title the thread title, Cmd the first message. The ack's address is
+	// the new thread or conversation id.
+	RouteStartThread = "start-thread"
 )
 
 // Delivery is the part of deliveries/{wake_id} the companion needs.
@@ -48,6 +55,16 @@ type Delivery struct {
 	Quiet       bool      `firestore:"quiet"`
 	Session     string    `firestore:"session"` // route address: Codex thread id, Antigravity conversation id
 	Created     time.Time `firestore:"created"`
+
+	// RouteNotify only: what the card says. Text is shown, never run.
+	Kind   string `firestore:"kind"` // announcement | mention | paused
+	Title  string `firestore:"title"`
+	Body   string `firestore:"body"`
+	Ref    string `firestore:"ref"`
+	Link   string `firestore:"link"`   // web app path
+	Detail string `firestore:"detail"` // announcement: "ack" when it asks to be acknowledged
+
+	RuntimeProject string `firestore:"runtime_project"` // RouteStartThread
 }
 
 // Key identifies one attempt: Resend reuses the wake id with attempts+1.

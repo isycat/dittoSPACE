@@ -53,6 +53,9 @@ type Dispatcher struct {
 	// route (not the Claude wake task, not manual) after it is stored, so the
 	// companion's Firestore listener sees it (spec §2.5).
 	Mirror func(ctx context.Context, dl store.Delivery)
+	// OnPaused, when set, is told about a coordinator this dispatcher just
+	// paused (wake budget), so the owner's PC can show it.
+	OnPaused func(ctx context.Context, agent, reason string)
 
 	pairMu sync.Mutex
 	pairs  map[string][]time.Time // "A>B" -> wake times in the last hour
@@ -95,6 +98,8 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 	State  string `json:"delivery_state,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	justPaused bool // this event paused the coordinator (OnPaused)
 }
 
 type sendJob struct {
@@ -180,6 +185,9 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 		}
 	}
 	for _, o := range outs {
+		if o.justPaused && d.OnPaused != nil {
+			d.OnPaused(ctx, o.Agent, o.Reason)
+		}
 		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "coordinator", o.Agent,
 			"result", o.Result, "wake_id", o.WakeID, "reason", o.Reason, "state", o.State, "err", o.Error)
 	}
@@ -279,7 +287,7 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 	// Budget (spec §5.6): wakes per hour for the target agent.
 	if !d.takeWakeBudget(a, cfg, now) {
 		a.Status, a.PauseReason = "paused", "wake budget exceeded"
-		o.Result, o.Reason = "paused", a.PauseReason
+		o.Result, o.Reason, o.justPaused = "paused", a.PauseReason, true
 		return o, nil
 	}
 	dl = &store.Delivery{WakeID: newID("w_"), Agent: target, Runtime: cfg.Runtime, Route: cfg.Route,
@@ -298,7 +306,7 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 func (d *Dispatcher) resend(st *store.State, a *store.AgentState, dl *store.Delivery, ev *store.Event, cfg config.Agent, now time.Time, o Outcome) (Outcome, *sendJob) {
 	if !d.takeWakeBudget(a, cfg, now) { // re-sends count against budgets
 		a.Status, a.PauseReason = "paused", "wake budget exceeded"
-		o.Result, o.Reason = "paused", a.PauseReason
+		o.Result, o.Reason, o.justPaused = "paused", a.PauseReason, true
 		return o, nil
 	}
 	dl.Events = append(dl.Events, ev.ID)
@@ -329,6 +337,11 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 	}
 	wt := st.WakeTasks[dl.Agent]
 	if wt == nil {
+		if a, ok := d.Config.Agent(dl.Agent); ok {
+			wt = st.RuntimeWakeTasks[a.Runtime]
+		}
+	}
+	if wt == nil {
 		dl.State, dl.LastError = "failed", "no wake task configured"
 		return nil
 	}
@@ -340,7 +353,7 @@ func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	tok, err := d.Keys.Decrypt(j.tokenEnc)
 	var res FireResult
 	if err == nil {
-		res, err = d.Firer.Fire(ctx, j.fireURL, tok)
+		res, err = d.Firer.Fire(ctx, j.fireURL, tok, WakeText(j.agent))
 	}
 	now := d.now()
 	_ = d.Store.Update(func(st *store.State) error {
@@ -382,11 +395,36 @@ func (d *Dispatcher) SetWakeTask(agent, fireURL, token string) error {
 	})
 }
 
+// SetRuntimeWakeTask stores the one relay routine of a Claude runtime (an
+// account): every coordinator on it without its own wake task is woken through
+// it, the fire naming the coordinator. The token is made by hand on claude.ai.
+func (d *Dispatcher) SetRuntimeWakeTask(runtime, fireURL, token string) error {
+	rt, ok := d.Config.Runtime(runtime)
+	if !ok || rt.Kind != "claude" {
+		return errors.New("not a Claude runtime")
+	}
+	if !ValidFireURL(fireURL) {
+		return errors.New("fire URL must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire")
+	}
+	if token == "" {
+		return errors.New("token required")
+	}
+	enc, err := d.Keys.Encrypt(token)
+	if err != nil {
+		return err
+	}
+	return d.Store.Update(func(st *store.State) error {
+		st.RuntimeWakeTasks[runtime] = &store.WakeTask{FireURL: fireURL, TokenEnc: enc}
+		return nil
+	})
+}
+
 // --- Tool-side operations ---
 
 type Relay struct {
 	WakeID          *string `json:"wake_id"`
 	TargetSessionID string  `json:"target_session_id,omitempty"`
+	TargetProjectID string  `json:"target_project_id,omitempty"` // claude.ai project: deliver to its current coordinator, whatever session that is
 	Sentence        string  `json:"sentence"`
 	Self            bool    `json:"self"`
 }
@@ -404,6 +442,7 @@ func (d *Dispatcher) WakeRelay(agent, callerSession string) (Relay, error) {
 		w := dl.WakeID
 		r.WakeID = &w
 		r.TargetSessionID = a.Session
+		r.TargetProjectID = a.ClaudeProject
 		r.Sentence = Sentence(w, false) // quiet state comes from the companion (not in this slice)
 		r.Self = callerSession != "" && callerSession == a.Session
 		if dl.State == "pending" || dl.State == "sent" || dl.State == "failed" {
@@ -528,7 +567,7 @@ func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 		return errors.New("invalid: where must be cloud or local")
 	}
 	switch addrKind {
-	case "claude_session", "codex_thread", "antigravity_conversation":
+	case "claude_session", "claude_project", "codex_thread", "antigravity_conversation":
 	default:
 		return errors.New("invalid: address.kind")
 	}
@@ -537,7 +576,12 @@ func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 	}
 	return d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
-		a.Session = addrID
+		if addrKind == "claude_project" {
+			// The project outlives its sessions; keep the last session id too.
+			a.ClaudeProject = addrID
+		} else {
+			a.Session = addrID
+		}
 		if where != "" {
 			a.Where = where
 		}
@@ -558,3 +602,58 @@ func (d *Dispatcher) Resume(agent string) {
 		return nil
 	})
 }
+
+// Retry sends an existing delivery again (a member's Retry on the deliveries
+// screen). It counts against the coordinator's wake budget like any re-send,
+// and is refused while the coordinator is paused or disabled.
+func (d *Dispatcher) Retry(ctx context.Context, wakeID string) (Outcome, error) {
+	var (
+		o      Outcome
+		job    *sendJob
+		mirror *store.Delivery
+	)
+	err := d.Store.Update(func(st *store.State) error {
+		dl := st.Deliveries[wakeID]
+		if dl == nil {
+			return ErrNoDelivery
+		}
+		cfg, ok := d.Config.Agent(dl.Agent)
+		if !ok || !cfg.Enabled {
+			return errors.New("coordinator " + dl.Agent + " is not active")
+		}
+		a := st.Agent(dl.Agent)
+		if a.Status == "paused" {
+			return errors.New("coordinator " + dl.Agent + " is paused: " + a.PauseReason)
+		}
+		now := d.now()
+		if !d.takeWakeBudget(a, cfg, now) {
+			return errors.New("wake budget used up for this hour")
+		}
+		dl.Attempts++
+		dl.State, dl.LastError, dl.NotBefore = "pending", "", time.Time{}
+		a.PendingWake, a.Status, a.LastWake = dl.WakeID, "woken", now
+		o = Outcome{Agent: dl.Agent, WakeID: dl.WakeID, Result: "resent", State: "pending"}
+		job = d.job(st, dl)
+		if dl.Route != RouteClaude && dl.Route != RouteManual {
+			c := *dl
+			mirror = &c
+		}
+		o.State, o.Error = dl.State, dl.LastError
+		return nil
+	})
+	if err != nil {
+		return o, err
+	}
+	if mirror != nil && d.Mirror != nil {
+		d.Mirror(ctx, *mirror)
+	}
+	if job != nil {
+		r := d.send(ctx, *job)
+		o.State, o.Error = r.State, r.Error
+	}
+	d.log().Info("retry", "coordinator", o.Agent, "wake_id", o.WakeID, "state", o.State, "err", o.Error)
+	return o, nil
+}
+
+// ErrNoDelivery: Retry got an unknown wake id.
+var ErrNoDelivery = errors.New("no such delivery")

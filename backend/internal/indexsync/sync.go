@@ -304,3 +304,8 @@ func BuildDoc(project, id, path string, content []byte, blobSHA, commit string) 
 	}
 	return d
 }
+
+// DocKey is an item's Firestore doc id, items/{project}~{id}. Ids are unique
+// per project only (examplemesh and exampleCAD both have PERF-01), so the project
+// is part of the key; "~" can't occur in a project id or an item id.
+func DocKey(project, id string) string { return project + "~" + id }

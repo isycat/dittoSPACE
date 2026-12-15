@@ -73,22 +73,46 @@ fun Kbd(vararg keys: String) {
     keys.forEach { k -> TagElement<HTMLElement>("kbd", null) { Text(k) } }
 }
 
+fun isCoordinator(id: String, people: Map<String, space.ditto.web.Person>): Boolean =
+    people[id]?.agent == true || id in space.ditto.web.CoordDir.kinds || (people[id] == null && space.ditto.web.CoordDir.looksLikeCoordinator(id))
+
+/** Coordinators: their runtime's brand mark with our 🤖 badge on top); people: their initial. */
 @Composable
 fun Avatar(id: String, size: String = "") {
     val p = LocalPeople.current[id]
-    val agent = p?.agent ?: id.endsWith("-coord")
+    val agent = isCoordinator(id, LocalPeople.current)
     val name = p?.name ?: id
+    val logo = if (agent) space.ditto.web.CoordDir.kinds[id]?.let { BRAND_SVG[it] } else null
     Span({
-        classes("av"); if (size.isNotEmpty()) classes(size); if (agent) classes("bot")
-        attr("title", if (agent) "$name (agent)" else name)
-    }) { Text(if (agent) "🤖" else name.take(1).uppercase()) }
+        classes("av"); if (size.isNotEmpty()) classes(size); if (agent) classes("bot"); if (logo != null) classes("brand")
+        attr("title", if (agent) "$name (coordinator)" else name); attr("data-pid", id)
+    }) {
+        when {
+            logo != null -> { RawHtml(logo); Span({ classes("botbadge"); attr("aria-hidden", "true") }) { Text("🤖") } }
+            agent -> Text("🤖")
+            else -> space.ditto.web.MemberAvatars.urls[id]?.let { AvImg(it) } ?: Text(space.ditto.web.initialOf(name))
+        }
+    }
+}
+
+/** A member's chosen picture inside an .av circle. */
+@Composable
+fun AvImg(url: String) {
+    org.jetbrains.compose.web.dom.Img(url, "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
+}
+
+/** The signed-in member's own avatar (top bar, menu): same source as everywhere else. */
+@Composable
+fun MeAvatar(id: String?, name: String, size: String = "") {
+    val url = space.ditto.web.Profile.me?.pictureUrl ?: id?.let { space.ditto.web.MemberAvatars.urls[it] }
+    Span({ classes("av"); if (size.isNotEmpty()) classes(size); attr("title", name) }) { if (url != null) AvImg(url) else Text(space.ditto.web.initialOf(name)) }
 }
 
 @Composable
 fun Who(id: String, avatar: Boolean = true) {
     val p = LocalPeople.current[id]
-    val agent = p?.agent ?: id.endsWith("-coord")
-    Span({ classes("who"); if (agent) classes("bot") }) {
+    val agent = isCoordinator(id, LocalPeople.current)
+    Span({ classes("who"); if (agent) classes("bot"); attr("data-pid", id) }) {
         if (avatar) Avatar(id, "s")
         Text(p?.name ?: id)
     }

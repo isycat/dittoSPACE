@@ -37,15 +37,16 @@ type WakeTask struct {
 }
 
 type AgentState struct {
-	Status      string      `yaml:"status"` // idle | woken | working | paused
-	PendingWake string      `yaml:"pending_wake,omitempty"`
-	LastWake    time.Time   `yaml:"last_wake,omitempty"`
-	LastAck     time.Time   `yaml:"last_ack,omitempty"`
-	LastRead    time.Time   `yaml:"last_read,omitempty"`
-	Session     string      `yaml:"session,omitempty"` // route address (Claude session id, ...)
-	Where       string      `yaml:"where,omitempty"`
-	PauseReason string      `yaml:"pause_reason,omitempty"`
-	WakesHour   []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
+	Status        string      `yaml:"status"` // idle | woken | working | paused
+	PendingWake   string      `yaml:"pending_wake,omitempty"`
+	LastWake      time.Time   `yaml:"last_wake,omitempty"`
+	LastAck       time.Time   `yaml:"last_ack,omitempty"`
+	LastRead      time.Time   `yaml:"last_read,omitempty"`
+	Session       string      `yaml:"session,omitempty"`        // route address (Claude session id, ...)
+	ClaudeProject string      `yaml:"claude_project,omitempty"` // claude.ai project (chan_...) a Claude coordinator lives in: stable across session swaps
+	Where         string      `yaml:"where,omitempty"`
+	PauseReason   string      `yaml:"pause_reason,omitempty"`
+	WakesHour     []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
 }
 
 type Event struct {
@@ -96,22 +97,26 @@ type Profile struct {
 	Avatar     string    `yaml:"avatar,omitempty"`      // initial | provider | upload
 	AvatarHash string    `yaml:"avatar_hash,omitempty"` // of the uploaded image
 	Photo      string    `yaml:"photo,omitempty"`       // last provider photo URL seen
+	PhotoFrom  string    `yaml:"photo_from,omitempty"`  // whose photo Photo is: google.com (sign-in picture) or github.com
 	Updated    time.Time `yaml:"updated,omitempty"`
 }
 
 // State is everything the stub keeps. Maps are never nil after New.
 type State struct {
-	StaticTokens   map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
-	Grants         map[string]*Grant                 `yaml:"grants"`
-	WakeTasks      map[string]*WakeTask              `yaml:"wake_tasks"` // agent -> task
-	Agents         map[string]*AgentState            `yaml:"coordinators"`
-	Events         map[string]*Event                 `yaml:"events"`
-	Inbox          map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
-	Deliveries     map[string]*Delivery              `yaml:"deliveries"`
-	RuntimeDevices map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
-	DeviceNames    map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
-	Profiles       map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
-	Seen           map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
+	StaticTokens     map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
+	Grants           map[string]*Grant                 `yaml:"grants"`
+	WakeTasks        map[string]*WakeTask              `yaml:"wake_tasks"`                   // agent -> task
+	RuntimeWakeTasks map[string]*WakeTask              `yaml:"runtime_wake_tasks,omitempty"` // Claude runtime -> its one relay routine (used when a coordinator has none of its own)
+	Agents           map[string]*AgentState            `yaml:"coordinators"`
+	Events           map[string]*Event                 `yaml:"events"`
+	Inbox            map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
+	Deliveries       map[string]*Delivery              `yaml:"deliveries"`
+	RuntimeDevices   map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
+	DeviceNames      map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
+	Profiles         map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
+	Seen             map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
+	Claims           map[string]*ItemClaim             `yaml:"claims,omitempty"`          // "project/id" -> lease (backlog claims)
+	Joined           map[string]bool                   `yaml:"joined,omitempty"`          // "coordinator|project": joined that project's channel
 }
 
 func (s *State) init() {
@@ -123,6 +128,9 @@ func (s *State) init() {
 	}
 	if s.WakeTasks == nil {
 		s.WakeTasks = map[string]*WakeTask{}
+	}
+	if s.RuntimeWakeTasks == nil {
+		s.RuntimeWakeTasks = map[string]*WakeTask{}
 	}
 	if s.Agents == nil {
 		s.Agents = map[string]*AgentState{}
@@ -147,6 +155,12 @@ func (s *State) init() {
 	}
 	if s.Seen == nil {
 		s.Seen = map[string]time.Time{}
+	}
+	if s.Claims == nil {
+		s.Claims = map[string]*ItemClaim{}
+	}
+	if s.Joined == nil {
+		s.Joined = map[string]bool{}
 	}
 }
 
@@ -276,3 +290,14 @@ func (s *Store) saveLocked() error {
 	}
 	return s.per.Save(b)
 }
+
+// ItemClaim is a coordinator's lease on an item (spec: claim_acquire).
+type ItemClaim struct {
+	By    string    `yaml:"by"`
+	Until time.Time `yaml:"until"`
+}
+
+// JoinKey is the Joined map key. A coordinator that joined a project's
+// channel is actively working on that project and gets its broadcast wakes
+//.
+func JoinKey(coordinator, project string) string { return coordinator + "|" + project }

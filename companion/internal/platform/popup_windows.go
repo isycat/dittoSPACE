@@ -149,7 +149,11 @@ var (
 	popCursor windows.Handle
 )
 
+var popFontsMu sync.Mutex
+
 func popupFonts() *popup.Fonts {
+	popFontsMu.Lock() // the tray thread and the card thread both draw
+	defer popFontsMu.Unlock()
 	if popFonts != nil {
 		return popFonts
 	}
@@ -181,6 +185,7 @@ func popupFonts() *popup.Fonts {
 	)
 	if cf, err := popup.LoadColorFont(filepath.Join(sys, "seguiemj.ttf")); err == nil {
 		popFonts.Emoji = func(dst *image.RGBA, r image.Rectangle) { cf.Draw(dst, r, '🤖') }
+		popFonts.Glyph = cf.Draw
 	}
 	return popFonts
 }
@@ -325,6 +330,12 @@ func closePopup() {
 func (st *popupState) paint() {
 	img, hits := popup.Render(&st.scene, st.flyW, st.flyH, st.scale, popupFonts())
 	st.hits = hits
+	paintLayered(st, img)
+}
+
+// paintLayered puts img (premultiplied RGBA) into the layered window
+// st.hwnd at st.pos.
+func paintLayered(st *popupState, img *image.RGBA) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	screen, _, _ := procGetDC.Call(0)
 	defer procReleaseDC.Call(0, screen)

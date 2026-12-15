@@ -72,6 +72,8 @@ type Store interface {
 	DeviceActive(ctx context.Context, device string) (bool, error)
 	MirrorDelivery(ctx context.Context, d MirroredDelivery) error
 	SetDeliveryState(ctx context.Context, wakeID, state string) error
+	// GetDelivery reads deliveries/{wake_id}; ok false if there is none.
+	GetDelivery(ctx context.Context, wakeID string) (MirroredDelivery, bool, error)
 }
 
 // MirroredDelivery is deliveries/{wake_id} as the companion reads it
@@ -88,6 +90,11 @@ type MirroredDelivery struct {
 	Quiet       bool
 	Session     string
 	Created     time.Time
+
+	// Route "notify" only: a notification card on the PC (notify.go).
+	Kind, Title, Body, Ref, Link, Detail string
+	// Route "start-thread" only (also Kind, Title): the project as the app knows it.
+	RuntimeProject string
 }
 
 // Signer signs a Firebase custom token.
@@ -104,8 +111,13 @@ type Service struct {
 	Config   *config.Config
 	State    *store.Store
 	Seen     *seen.Tracker // companion presence and acks count as real use
-	Log      *slog.Logger
-	Now      func() time.Time
+	// TakeCode hands a just-approved OAuth code to the companion of a
+	// runtime it serves, once (authz.Server.TakeCode); nil turns it off.
+	TakeCode func(runtime, state string) (string, bool)
+	// Actions carries out notification-card buttons (notify.go).
+	Actions NoticeActions
+	Log     *slog.Logger
+	Now     func() time.Time
 
 	mu       sync.Mutex
 	controls map[string]string // control wake id -> device (in memory; acks only)
@@ -133,6 +145,8 @@ func (s *Service) Register(mux *http.ServeMux, limit func(http.Handler) http.Han
 	mux.Handle("POST /companion/ack", limit(s.companion(s.ack)))
 	mux.Handle("POST /companion/presence", limit(s.companion(s.presence)))
 	mux.Handle("GET /companion/coordinators", limit(s.companion(s.coordinators)))
+	mux.Handle("GET /companion/oauth-code", limit(s.companion(s.oauthCode)))
+	mux.Handle("POST /companion/action", limit(s.companion(s.action)))
 	// /companion/token (static runtime tokens) is gone: every runtime signs
 	// in with OAuth now, Codex included.
 }
@@ -457,6 +471,27 @@ func (s *Service) savePresence(ctx context.Context, device string, p presenceIn)
 	}})
 }
 
+// oauthCode gives the companion the code the owner just approved for one
+// of its runtimes (?runtime=&state=), so it can finish an app's sign-in
+// that would otherwise ask the user to paste the code. 404 until approved.
+func (s *Service) oauthCode(w http.ResponseWriter, r *http.Request, device string) {
+	rt, state := r.URL.Query().Get("runtime"), r.URL.Query().Get("state")
+	if s.TakeCode == nil || rt == "" || state == "" || len(state) > 512 {
+		fail(w, 400, "invalid")
+		return
+	}
+	if !s.serves(device, rt) {
+		fail(w, 403, "not_this_device")
+		return
+	}
+	code, ok := s.TakeCode(rt, state)
+	if !ok {
+		fail(w, 404, "not_yet")
+		return
+	}
+	reply(w, 200, map[string]string{"code": code})
+}
+
 // Coordinator is one coordinator on a runtime this companion serves, for
 // the tray menu.
 type Coordinator struct {
@@ -527,7 +562,7 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		fail(w, 400, "invalid")
 		return
 	}
-	if s.takeControl(in.WakeID, device) {
+	if s.takeControl(in.WakeID, device) || s.ownNotice(r.Context(), in.WakeID, device) || s.ownStart(r.Context(), in.WakeID, device) {
 		state := map[string]string{"sent": "sent", "failed": "failed"}[in.Result]
 		_ = s.Store.SetDeliveryState(r.Context(), in.WakeID, state)
 		w.WriteHeader(204)

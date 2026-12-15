@@ -4,18 +4,36 @@
 // Protocol, checked against the openai/codex source on 2026-12-15
 // (codex-rs/app-server-protocol/src/protocol/common.rs, v1.rs, v2/turn.rs,
 // v2/thread.rs, rpc.rs):
+//
 //   - One JSON message per line on stdin/stdout. JSON-RPC 2.0 shaped, but
 //     without the "jsonrpc" field ("We do not do true JSON-RPC 2.0", rpc.rs).
+//
 //   - initialize {clientInfo:{name,title,version}} then the "initialized"
 //     notification.
+//
 //   - thread/start {cwd?, approvalPolicy?, ...} -> {thread:{id}, ...}
+//
 //   - thread/resume {threadId} -> {thread:{id}, ...}
+//
 //   - turn/start {threadId, input:[{type:"text", text}]} -> {turn:{id}}
+//
 //   - turn/steer {threadId, input, expectedTurnId} -> {turnId}
+//
 //   - notifications turn/started and turn/completed {threadId, turn:{id}}
+//
 //   - server requests such as item/commandExecution/requestApproval expect
 //     {decision}. Nobody is at the keyboard for a wake, so the companion
 //     declines; a proof-4 run that hits one fails (approval policy, Q9).
+//
+//   - thread/resume on a thread another process writes (the Codex desktop
+//     app) fails with -32600 "... already has an active writer". Then the
+//     wake goes on the thread's durable queue: thread/queue/add {threadId,
+//     input, clientUserMessageId} (experimental: initialize must send
+//     capabilities.experimentalApi). clientUserMessageId is the wake id, and
+//     thread/queue/list is checked first so a re-sent wake isn't doubled.
+//
+//   - Start prefers `codex app-server proxy`, which relays to the running
+//     app's control socket, so the wake reaches the owning session directly.
 //
 // [I] Not run against a real Codex yet: that is proof 4 on the owner's PC.
 // app-server is for personal local use only [V review E6].
@@ -29,7 +47,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
+	"time"
 )
 
 // Client is one app-server connection.
@@ -223,6 +243,9 @@ func (c *Client) ActiveTurn(threadID string) string {
 func (c *Client) Initialize(ctx context.Context, version string) error {
 	err := c.Call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{"name": "dittospace_companion", "title": "dittoSPACE companion", "version": version},
+		// thread/queue/* (used when another Codex process owns the thread)
+		// is experimental and needs this opt-in.
+		"capabilities": map[string]any{"experimentalApi": true},
 	}, nil)
 	if err != nil {
 		return err
@@ -243,7 +266,7 @@ func textInput(s string) []map[string]any {
 // Wake delivers the wake sentence to the agent's thread. With threadID empty
 // it starts a new bridge-owned thread. It returns the thread id, which the
 // companion sends back in the ack as the agent's address (spec §5.4).
-func (c *Client) Wake(ctx context.Context, threadID, sentence string, opts ThreadOptions) (string, error) {
+func (c *Client) Wake(ctx context.Context, threadID, sentence, wakeID string, opts ThreadOptions) (string, error) {
 	var th struct {
 		Thread struct {
 			ID string `json:"id"`
@@ -257,7 +280,19 @@ func (c *Client) Wake(ctx context.Context, threadID, sentence string, opts Threa
 	} else if c.ActiveTurn(threadID) == "" {
 		// Load it into this app-server process (no-op cost if loaded).
 		if err := c.Call(ctx, "thread/resume", map[string]any{"threadId": threadID}, &th); err != nil {
-			return threadID, fmt.Errorf("thread/resume: %w", err)
+			if !IsActiveWriter(err) {
+				return threadID, fmt.Errorf("thread/resume: %w", err)
+			}
+			// Another Codex process (usually the Codex desktop app) owns
+			// the thread. Put the wake on the thread's durable queue, which
+			// the owner runs when its current turn ends. This is only a
+			// receipt: the backend keeps the wake open until the
+			// coordinator reads its inbox, and re-sends it (same wake id)
+			// if that doesn't happen, which Enqueue de-duplicates.
+			if qerr := c.Enqueue(ctx, threadID, sentence, wakeID); qerr != nil {
+				return threadID, fmt.Errorf("thread owned by another Codex app (%v); queueing failed: %w", err, qerr)
+			}
+			return threadID, nil
 		}
 	}
 	if turn := c.ActiveTurn(threadID); turn != "" {
@@ -277,4 +312,71 @@ func (c *Client) Wake(ctx context.Context, threadID, sentence string, opts Threa
 		return threadID, fmt.Errorf("turn/start: %w", err)
 	}
 	return threadID, nil
+}
+
+// IsActiveWriter reports the app-server error for a thread that another
+// Codex process (such as the desktop app) is writing.
+func IsActiveWriter(err error) bool {
+	var re *RPCError
+	return errors.As(err, &re) && strings.Contains(re.Message, "active writer")
+}
+
+// QueuedSubmission is one entry on a thread's durable queue.
+type QueuedSubmission struct {
+	ID                  string `json:"id"`
+	ClientUserMessageID string `json:"clientUserMessageId"`
+}
+
+// Queued lists the thread's durable queue.
+func (c *Client) Queued(ctx context.Context, threadID string) ([]QueuedSubmission, error) {
+	var all []QueuedSubmission
+	cursor := ""
+	for page := 0; page < 20; page++ {
+		params := map[string]any{"threadId": threadID, "limit": 100}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var res struct {
+			Data       []QueuedSubmission `json:"data"`
+			NextCursor *string            `json:"nextCursor"`
+		}
+		if err := c.Call(ctx, "thread/queue/list", params, &res); err != nil {
+			return nil, fmt.Errorf("thread/queue/list: %w", err)
+		}
+		all = append(all, res.Data...)
+		if res.NextCursor == nil || *res.NextCursor == "" {
+			break
+		}
+		cursor = *res.NextCursor
+	}
+	return all, nil
+}
+
+// Enqueue adds the wake to the thread's durable queue once: a wake whose id
+// is already queued is left alone, so a re-sent wake is not doubled.
+func (c *Client) Enqueue(ctx context.Context, threadID, sentence, wakeID string) error {
+	q, err := c.Queued(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	for _, s := range q {
+		if wakeID != "" && s.ClientUserMessageID == wakeID {
+			c.Log.Info("codex: wake already queued", "thread", threadID, "wake", wakeID, "submission", s.ID)
+			return nil
+		}
+	}
+	id := wakeID
+	if id == "" {
+		id = fmt.Sprintf("dittospace-%d", time.Now().UnixNano())
+	}
+	var res struct {
+		QueuedSubmission QueuedSubmission `json:"queuedSubmission"`
+	}
+	if err := c.Call(ctx, "thread/queue/add", map[string]any{
+		"threadId": threadID, "input": textInput(sentence), "clientUserMessageId": id,
+	}, &res); err != nil {
+		return fmt.Errorf("thread/queue/add: %w", err)
+	}
+	c.Log.Info("codex: thread owned by another Codex app; wake queued", "thread", threadID, "wake", wakeID, "submission", res.QueuedSubmission.ID)
+	return nil
 }

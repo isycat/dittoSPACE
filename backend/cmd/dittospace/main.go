@@ -32,6 +32,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"log/slog"
 	"net/http"
 	"os"
@@ -182,6 +184,7 @@ func run(log *slog.Logger) error {
 		return nil
 	})
 	if remote != nil {
+		moveRenamedCoordinators(st, cfg, log)
 		pruneUnknownCoordinators(st, cfg, log)
 	}
 	// Chat needs Firestore: DS_FIRESTORE_PROJECT (database DS_FIRESTORE_DB,
@@ -304,7 +307,17 @@ func NewHandler(o Options) http.Handler {
 	if o.Firestore != nil {
 		dir := chat.DirectoryFrom(o.Config)
 		dir.NameOf = func(id string) string { return profile.DisplayName(o.Config, o.Store, id) }
+		dir.Followers = func(project string) []string {
+			var out []string
+			for _, a := range o.Config.AgentList() {
+				if a.Enabled && mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
+					out = append(out, a.ID)
+				}
+			}
+			return out
+		}
 		cs = &chat.Service{FS: o.Firestore, Dir: dir, Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
+		cs.OnJoin = wd.SetJoined
 		cs.IndexBlob = o.ChatIndex
 		if o.DataRepo != nil {
 			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
@@ -315,7 +328,14 @@ func NewHandler(o Options) http.Handler {
 	}
 	var bl *backlog.Service
 	if o.DataRepo != nil {
-		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config, Active: wd.IsJoined}, mcpserver.WakeEmitter{Wake: wd})
+		if o.Store != nil {
+			bl.Claims = storeClaims{o.Store}
+		}
+		if cs != nil {
+			// Every project has its main channel, linked by channel.project).
+			go ensureProjectChannels(cs, bl, o.Log)
+		}
 	}
 	webAPI := func(mux *http.ServeMux) {
 		if bl != nil && o.Verifier != nil {
@@ -349,8 +369,57 @@ func NewHandler(o Options) http.Handler {
 	webAPI(mux)
 	if o.Firestore != nil && o.Verifier != nil && o.Signer != nil {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
-			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now}
+			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now, TakeCode: az.TakeCode}
 		wd.Mirror = ps.Mirror
+		if cs != nil {
+			// @all-runtimes: a runtime with no coordinator for the project gets
+			// a new Codex thread / Antigravity conversation via its PC.
+			cs.Spawn = func(ctx context.Context, r chat.SpawnRequest) (string, error) {
+				rt, ok := o.Config.Runtime(r.Runtime)
+				if !ok {
+					return "", fmt.Errorf("unknown runtime %q", r.Runtime)
+				}
+				kind := map[string]string{"codex-local": "codex", "codex": "codex", "antigravity": "antigravity"}[rt.Kind]
+				name := r.Project
+				if bl != nil {
+					if projs, err := bl.Projects(ctx); err == nil {
+						if p, ok := backlog.ResolveProject(projs, r.Project); ok && p.Name != "" {
+							name = p.Name
+						}
+					}
+				}
+				return ps.StartThread(ctx, r.Runtime, kind, name, name+" coordinator", chat.SpawnPrompt(r))
+			}
+		}
+		// Notification cards on the owner's PC (announcements, mentions,
+		// paused coordinators); the PCs belong to the owner.
+		owner := ""
+		for _, m := range o.Config.Members {
+			if m.Role == "owner" {
+				owner = m.ID
+				break
+			}
+		}
+		toPC := func(ctx context.Context, n chat.PCNotice) {
+			if owner == "" || (n.User != "" && n.User != owner) {
+				return
+			}
+			ps.Notify(ctx, pairing.Notice{Kind: n.Kind, Title: n.Title, Body: n.Body, Ref: n.Ref, Link: n.Link,
+				Coordinator: n.Coordinator, Detail: n.Detail})
+		}
+		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
+		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if cs != nil && owner != "" {
+			cs.Notify = toPC
+			ps.Actions.AckAnnouncement = func(ctx context.Context, id string) error {
+				_, err := cs.MarkAnnouncement(ctx, chat.Member(owner), id, chat.RcptAcked)
+				return err
+			}
+			ps.Actions.Approve = func(ctx context.Context, ch string, seq int64) error {
+				_, err := cs.React(ctx, chat.Member(owner), ch, seq, "👍", true)
+				return err
+			}
+		}
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
 		ps.RegisterWeb(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
 	}
@@ -382,6 +451,14 @@ func NewHandler(o Options) http.Handler {
 			p, ok := backlog.ResolveProject(ps, name)
 			return p.ID, ok
 		}
+		mcpDeps.SharedProject = func(ctx context.Context, id string) bool {
+			ps, err := bl.Projects(ctx)
+			if err != nil {
+				return false
+			}
+			p, ok := backlog.ResolveProject(ps, id)
+			return ok && p.Shared
+		}
 		mcpDeps.SimilarProject = func(ctx context.Context, name string) (string, bool) {
 			ps, err := bl.Projects(ctx)
 			if err != nil {
@@ -406,6 +483,11 @@ func NewHandler(o Options) http.Handler {
 				return "", err
 			}
 			bl.Reload()
+			if cs != nil {
+				if err := cs.EnsureProjectChannel(ctx, p.ID); err != nil {
+					slog.Warn("chat: project channel", "project", p.ID, "err", err)
+				}
+			}
 			slog.Info("project created on register", "project", p.ID, "name", p.Name, "key", p.Key)
 			return p.ID, nil
 		}
@@ -441,8 +523,32 @@ func NewHandler(o Options) http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
-	return mux
+	return noStore404(mux)
 }
+
+// noStore404 marks 404s no-store. Firebase Hosting caches a 404 without it for
+// 10 min, so a client that asked for a route just before it was deployed kept
+// getting "404 page not found" after it went live.
+func noStore404(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(&notFoundWriter{ResponseWriter: w}, r) })
+}
+
+type notFoundWriter struct{ http.ResponseWriter }
+
+func (w *notFoundWriter) WriteHeader(code int) {
+	if code == http.StatusNotFound && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *notFoundWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *notFoundWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // withWeb adds the web app and its sign-in check in front of the API routes.
 func withWeb(api http.Handler, dir string, cfg *config.Config, log *slog.Logger) (http.Handler, error) {
@@ -504,7 +610,7 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	for _, a := range cfg.AgentList() {
 		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
 			seen[a.Project] = true
-			if err := cs.EnsureChannel(ctx, a.Project, a.Project, ""); err != nil {
+			if err := cs.EnsureProjectChannel(ctx, a.Project); err != nil {
 				log.Warn("chat: ensure channel", "channel", a.Project, "err", err)
 			}
 		}
@@ -789,11 +895,110 @@ func pruneFirestoreCoordinators(fs *firestore.Client, cfg *config.Config, log *s
 	}
 	for _, r := range refs {
 		if _, ok := cfg.Agent(r.ID); !ok {
+			if n, renamed := cfg.RenamedTo(r.ID); renamed {
+				// Keep a renamed coordinator's doc under its new id.
+				if snap, err := r.Get(ctx); err == nil {
+					if _, err := fs.Collection("coordinators").Doc(n.ID).Create(ctx, snap.Data()); err != nil && status.Code(err) != codes.AlreadyExists {
+						log.Warn("prune coordinators: move renamed", "from", r.ID, "to", n.ID, "err", err)
+						continue
+					}
+				}
+			}
 			if _, err := r.Delete(ctx); err != nil {
 				log.Warn("prune coordinators: delete", "id", r.ID, "err", err)
 				continue
 			}
 			log.Info("removed coordinator doc no longer in config", "id", r.ID)
+		}
+	}
+}
+
+// moveRenamedCoordinators moves the live state kept under a coordinator's
+// former ids (config aliases) to its current id, before the prune would drop
+// it as unknown.
+func moveRenamedCoordinators(st *store.Store, cfg *config.Config, log *slog.Logger) {
+	to := map[string]string{}
+	for _, a := range cfg.AgentList() {
+		for _, old := range a.Aliases {
+			to[old] = a.ID
+		}
+	}
+	if len(to) == 0 {
+		return
+	}
+	moved := map[string]bool{}
+	_ = st.Update(func(s *store.State) error {
+		for old, id := range to {
+			if v, ok := s.Agents[old]; ok {
+				if s.Agents[id] == nil {
+					s.Agents[id] = v
+				}
+				delete(s.Agents, old)
+				moved[old] = true
+			}
+			if v, ok := s.WakeTasks[old]; ok {
+				if _, have := s.WakeTasks[id]; !have {
+					s.WakeTasks[id] = v
+				}
+				delete(s.WakeTasks, old)
+				moved[old] = true
+			}
+			if v, ok := s.Inbox[old]; ok {
+				if s.Inbox[id] == nil {
+					s.Inbox[id] = v
+				} else {
+					for k, e := range v {
+						s.Inbox[id][k] = e
+					}
+				}
+				delete(s.Inbox, old)
+				moved[old] = true
+			}
+			if t, ok := s.Seen["coordinator:"+old]; ok {
+				if t.After(s.Seen["coordinator:"+id]) {
+					s.Seen["coordinator:"+id] = t
+				}
+				delete(s.Seen, "coordinator:"+old)
+			}
+		}
+		for _, d := range s.Deliveries {
+			if id, ok := to[d.Agent]; ok {
+				d.Agent = id
+			}
+		}
+		for _, e := range s.Events {
+			if id, ok := to[e.Actor]; ok {
+				e.Actor = id
+			}
+			for i, t := range e.Targets {
+				if id, ok := to[t]; ok {
+					e.Targets[i] = id
+				}
+			}
+		}
+		return nil
+	})
+	for old := range moved {
+		log.Info("moved state of renamed coordinator", "from", old, "to", to[old])
+	}
+}
+
+// ensureProjectChannels gives every project in the data repo its main chat
+// channel (spec §2.11), at start-up, in the background.
+func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ps, err := bl.Projects(ctx)
+	if err != nil {
+		log.Warn("chat: project channels", "err", err)
+		return
+	}
+	for _, p := range ps {
+		if err := cs.EnsureProjectChannel(ctx, p.ID); err != nil {
+			log.Warn("chat: project channel", "project", p.ID, "err", err)
 		}
 	}
 }

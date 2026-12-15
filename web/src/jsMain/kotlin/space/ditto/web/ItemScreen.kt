@@ -215,7 +215,13 @@ private fun Sidebar(item: Item) {
     val people = LocalPeople.current
     Aside({ classes("card", "r20", "sb"); style { property("padding", "4px 16px") } }) {
         Section {
-            H4 { Text("Assignees") }
+            Div({ classes("row", "sbhead") }) {
+                H4({ classes("grow") }) { Text("Assignees") }
+                org.jetbrains.compose.web.dom.Button({
+                    classes("ib", "s"); attr("title", "Assign"); attr("aria-label", "Assign people or coordinators"); attr("aria-haspopup", "dialog")
+                    onClick { e -> space.ditto.web.ui.AssignPick.open(e.nativeEvent, item.id, item.assignees) }
+                }) { Icon("person_add") }
+            }
             Div({ classes("col"); style { property("gap", "10px") } }) {
                 if (item.assignees.isEmpty()) Span({ classes("mut", "small") }) { Text("Nobody yet") }
                 item.assignees.forEach { a ->
@@ -225,7 +231,7 @@ private fun Sidebar(item: Item) {
                         if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
                     }
                 }
-                item.claim?.let { Span({ classes("claim") }) { Icon("lock", fill = true); Text("Claimed by ${people[it]?.name ?: it}") } }
+                item.claim?.let { Span({ classes("claim") }) { Icon("lock", fill = true); Text(claimText(people[it]?.name ?: it, item.claimUntil)) } }
             }
         }
         Section {

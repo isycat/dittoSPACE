@@ -34,6 +34,8 @@ object ChatUi {
     var rooms: Boolean by mutableStateOf(false)
     /** Text to drop into a composer ("main" or "thread"), e.g. a quote; the box consumes it. */
     var insert: Pair<String, String>? by mutableStateOf(null)
+    /** A message to scroll to and flash once it renders (from a link /chat/{channel}/{seq}). */
+    var focus: Long by mutableStateOf(0)
 }
 
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
@@ -41,6 +43,7 @@ object ChatUi {
 fun ChatScreen(s: SessionState.Member) {
     // Real chat API; the sample only in the local demo preview (never on the live site).
     if (!Config.demo) ApiChat.start()
+    Projects.start()
     val src: ChatSource = if (Config.demo) SampleChat else ApiChat
     @Suppress("UNUSED_VARIABLE") val v = src.version // recompose on change
     val me = me(s) ?: s.user.uid
@@ -48,7 +51,15 @@ fun ChatScreen(s: SessionState.Member) {
     if (src === ApiChat && ApiChat.available == null) { E("div", "card empty") { E("span", "mut") { T("Loading chat…") } }; return }
     val ch = chans.firstOrNull { it.id == ChatUi.channel } ?: chans.firstOrNull { it.kind == "channel" } ?: chans.firstOrNull()
     if (ch == null) { E("div", "card empty") { E("span", "mut") { T("No channels yet.") } }; return }
-    DisposableEffect(ch.id) { src.markRead(ch.id); onDispose { } }
+    // The open channel stays read while the tab is visible: on open, on every new message, and when the tab comes back.
+    var shown by remember { mutableStateOf(kotlinx.browser.document.asDynamic().visibilityState != "hidden") }
+    DisposableEffect(Unit) {
+        val l: (org.w3c.dom.events.Event) -> Unit = { shown = kotlinx.browser.document.asDynamic().visibilityState != "hidden" }
+        kotlinx.browser.document.addEventListener("visibilitychange", l)
+        onDispose { kotlinx.browser.document.removeEventListener("visibilitychange", l) }
+    }
+    DisposableEffect(ch.id, shown) { src.viewing(if (shown) ch.id else null); onDispose { src.viewing(null) } }
+    androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown) { if (shown) src.markRead(ch.id) }
 
     E("div", "pagehead chathead") {
         E("h1", "hide-c") { T("Chat") }
@@ -64,6 +75,9 @@ fun ChatScreen(s: SessionState.Member) {
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
                 E("div", "grow", "min-width:0") {
                     E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name) }
+                    if (ch.project.isNotEmpty()) E("a", "projlink small", href = "/p/${ch.project}/items", title = "Open the project's backlog") {
+                        ProjectMark(projectName(ch.project), "xs"); E("span") { T(projectName(ch.project)) }; E("span", "mut hide-c") { T("· Backlog") }
+                    }
                     if (ch.topic.isNotEmpty()) E("div", "topic small mut ell hide-c") { T(ch.topic) }
                 }
                 E("span", "row", "gap:2px") {
@@ -77,7 +91,7 @@ fun ChatScreen(s: SessionState.Member) {
             SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
         }
         if (ChatUi.side != null) E("aside", "people side") {
-            if (ChatUi.side == "details") Details(ch) else ThreadPane(src, ch, me)
+            if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
         }
     } }
 }
@@ -86,15 +100,27 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     fun open(id: String) { ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
-    E("nav", "rooms") {
+    E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
         E("a", href = "/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
         E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
         E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
-        chans.filter { it.kind == "channel" }.forEach { c ->
+        // #general always sits at the top); the rest keep their order.
+        chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+            }
+        }
+        // Each project's main channel, under the project's own tile and name).
+        val projChans = chans.filter { it.kind == "channel" && it.project.isNotEmpty() }
+        if (projChans.isNotEmpty()) {
+            E("div", "h") { T("Projects") }
+            projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
+                E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+                    ProjectMark(pname, "xs"); E("span", if (c.unread > 0) "unr" else "") { T(pname) }
+                    if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+                }
             }
         }
         E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { notYet("New message") }) { Icon("add") } }
@@ -168,13 +194,13 @@ private val CHAN_REF = Regex("(^|[\\s(])#([a-z0-9][a-z0-9_-]*)")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
 /** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
-private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet()): String {
+private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
-        "<span class=\"$cls\">@${if (agents(id)) "🤖 " else ""}$id</span>"
+        "<span class=\"$cls\"${if (known(id)) " data-pid=\"$id\"" else ""}>@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
     h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
@@ -182,7 +208,9 @@ private fun render(text: String, me: String, agents: (String) -> Boolean, channe
 }
 
 @Composable
-private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
+private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
+    // A renamed coordinator's old messages and @mentions show under its current id, name and avatar).
+    val m = if (CoordDir.renamed.isEmpty()) raw else raw.copy(author = CoordDir.canon(raw.author), text = CoordDir.canonText(raw.text))
     val people = LocalPeople.current
     val isAgent = { id: String -> people[id]?.agent ?: id.endsWith("-coord") }
     if (m.deleted) {
@@ -197,13 +225,21 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
         !inThread && ChatUi.thread == m.seq && ChatUi.side == "thread" -> "msg open"
         else -> "msg"
     } + (if (cont) " cont" else "") + (m.status?.let { " $it" } ?: "")
-    E("div", cls, attrs = mapOf("tabindex" to "-1")) {
+    if (!inThread && ChatUi.focus == m.seq) androidx.compose.runtime.LaunchedEffect(m.seq) {
+        // Opened from a link to this message (notification, activity): bring it into view and flash it.
+        kotlinx.browser.document.getElementById("m-${m.seq}")?.let { el ->
+            el.asDynamic().scrollIntoView(kotlin.js.json("block" to "center"))
+            el.classList.add("flash"); kotlinx.coroutines.delay(2000); el.classList.remove("flash")
+        }
+        ChatUi.focus = 0
+    }
+    E("div", cls, attrs = if (inThread) mapOf("tabindex" to "-1") else mapOf("tabindex" to "-1", "id" to "m-${m.seq}")) {
         if (cont) E("time", "gut") { T(hm(m.at)) }
         else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
         E("div") {
             if (!cont) E("div", "hd") {
                 if (m.kind == "system") E("b") { T("dittoSPACE") }
-                else E("b", if (isAgent(m.author)) "who bot" else "") { T(people[m.author]?.name ?: m.author) }
+                else E("b", if (isAgent(m.author)) "who bot" else "", attrs = mapOf("data-pid" to m.author)) { T(people[m.author]?.name ?: m.author) }
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
                 if (pinged && m.kind == "coordinator" && approvers.isNotEmpty()) E("span", "verdict") {
@@ -211,7 +247,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
                 }
             }
             E("div", "tx") {
-                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }))
+                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) || it in GROUP_MENTIONS })
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
@@ -305,7 +341,7 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
                 if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
             }
         }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
+        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
             matches.forEachIndexed { i, c ->
                 E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
                     if (c.sigil == "#") Icon("tag") else Avatar(c.id, "s")
@@ -349,7 +385,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
 }
 
 @Composable
-private fun Details(ch: ChatChannel) {
+private fun Details(src: ChatSource, ch: ChatChannel) {
     val people = LocalPeople.current
     E("div", "pane") {
         E("header", "ph") {
@@ -357,6 +393,15 @@ private fun Details(ch: ChatChannel) {
             E("button", "ib end", title = "Close", onClick = { ChatUi.side = null }) { Icon("close") }
         }
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
+            if (ch.project.isNotEmpty()) {
+                // Backend a868687: a plain message here wakes the coordinators following the project, unless set to mentions only.
+                E("div", "lab", "margin-bottom:6px") { T("Wake coordinators on") }
+                E("div", "seg sm", "margin-bottom:16px", attrs = mapOf("role" to "group", "aria-label" to "Wake coordinators on")) {
+                    listOf("all" to "Every message", "mentions" to "@mentions only").forEach { (v, label) ->
+                        E("button", attrs = mapOf("aria-pressed" to (ch.wakeOn == v).toString()), onClick = { if (ch.wakeOn != v) src.setWakeOn(ch.id, v) }) { T(label) }
+                    }
+                }
+            }
             if (ch.topic.isNotEmpty()) {
                 E("div", "lab", "margin-bottom:6px") { T("Topic") }
                 E("p", "small", "margin-bottom:16px") { T(ch.topic) }
@@ -396,5 +441,16 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
         MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: id.endsWith("-coord"))
     }.sortedWith(compareBy({ it.id !in ch.members && it.id !in ch.agents }, { it.bot }, { it.label.lowercase() }))
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
-    return ppl + hashes
+    // Group mentions (backend groups.go), channels only; members only on the server.
+    val groups = if (ch.kind != "channel") emptyList() else listOf(
+        MentionCand("@", "all-coordinators", "All coordinators", bot = true),
+        MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true),
+    )
+    return ppl + groups + hashes
 }
+
+/** A project's display name from /api/projects (its id until that has loaded). */
+private fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
+
+/** \@all-coordinators (alias \@all-agents) and \@all-runtimes). */
+private val GROUP_MENTIONS = setOf("all-coordinators", "all-agents", "all-runtimes")

@@ -200,14 +200,33 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 			t.Fatalf("project %v created by a refused register", id)
 		}
 	}
+	// Another id for a thread that already coordinates rebinds it.
+	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "cad-other-name", "project": "proof",
+		"address": map[string]any{"kind": "codex_thread", "id": "thread-cad-codex"}}); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "cad-codex" {
+		t.Fatalf("same thread, other id should rebind: %v", m)
+	}
 	// new_project overrides the near-miss check.
 	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "prof-codex", "project": "prof", "new_project": true,
 		"address": map[string]any{"kind": "codex_thread", "id": "thread-prof"}}); isErr || m["coordinator"].(map[string]any)["project"] != "prof" {
 		t.Fatalf("new_project: %v", m)
 	}
-	// One argument is enough: project in any case, no coordinator id.
-	if m, isErr = reg("", "PROOF"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["project"] != "proof" {
-		t.Fatalf("empty id should reuse this runtime's coordinator of the project: %v", m)
+	// One argument is enough: project in any case, no coordinator id. The
+	// same thread gets its coordinator back; another Codex thread gets a new
+	// one with the next free id (Codex may have many per project).
+	ownIn := func(thread string) (map[string]any, bool) {
+		return e.call(tok, "register", map[string]any{"project": "PROOF", "address": map[string]any{"kind": "codex_thread", "id": thread}})
+	}
+	if m, isErr = ownIn("thread-cad-codex"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "cad-codex" {
+		t.Fatalf("same thread should rebind: %v", m)
+	}
+	if m, isErr = ownIn("thread-second"); isErr || m["created"] != true || m["coordinator"].(map[string]any)["id"] != "proof-codex" {
+		t.Fatalf("second thread should get its own coordinator: %v", m)
+	}
+	if m, isErr = ownIn("thread-third"); isErr || m["coordinator"].(map[string]any)["id"] != "proof-codex-2" {
+		t.Fatalf("third thread: %v", m)
+	}
+	if m, isErr = ownIn("thread-second"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "proof-codex" {
+		t.Fatalf("second thread again should rebind: %v", m)
 	}
 	// It can work as that coordinator right away, and it was saved.
 	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "cad-codex", "project": "proof", "title": "From a new thread"}); isErr {
@@ -228,5 +247,69 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 		return nil, config.ErrMissing
 	}, false); err != nil {
 		t.Fatalf("saved file must load: %v", err)
+	}
+}
+
+// A coordinator's first call to any tool registers it when its id starts
+// with a known project ("proof-auto" -> proof), with no register call.
+func TestCoordinatorAutoRegistersOnFirstCall(t *testing.T) {
+	e, _ := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	if m, isErr := e.call(tok, "project_list", map[string]any{"coordinator": "proof-auto"}); isErr {
+		t.Fatalf("first call should auto-register: %v", m)
+	}
+	if m, isErr := e.call(tok, "task_create", map[string]any{"coordinator": "proof-auto", "project": "proof", "title": "Hi"}); isErr {
+		t.Fatalf("works after: %v", m)
+	}
+	if m, isErr := e.call(tok, "project_list", map[string]any{"coordinator": "nowhere-codex"}); !isErr || !strings.Contains(fmt.Sprint(m["message"]), "call register") {
+		t.Fatalf("unknown project prefix should say how to register: %v", m)
+	}
+}
+
+func TestClaims(t *testing.T) {
+	e, _ := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	for _, id := range []string{"claim-a", "claim-b"} {
+		if m, isErr := e.call(tok, "register", map[string]any{"coordinator": id, "project": "proof",
+			"address": map[string]any{"kind": "codex_thread", "id": "thread-" + id}}); isErr {
+			t.Fatalf("register %s: %v", id, m)
+		}
+	}
+	it, isErr := e.call(tok, "task_create", map[string]any{"coordinator": "claim-a", "project": "proof", "title": "Shared work"})
+	if isErr {
+		t.Fatalf("create: %v", it)
+	}
+	id := it["id"].(string)
+	// Both may be assigned; a coordinator can assign itself.
+	for _, c := range []string{"claim-a", "claim-b"} {
+		if m, isErr := e.call(tok, "task_assign", map[string]any{"coordinator": c, "id": id, "add": []string{c}}); isErr {
+			t.Fatalf("self-assign %s: %v", c, m)
+		}
+	}
+	// Moving to in_progress takes the claim.
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-a", "id": id, "base_sha": "", "state": "in_progress"}); isErr {
+		t.Fatalf("in_progress: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-b", "id": id}); !isErr || m["code"] != "claim_conflict" || m["held_by"] != "claim-a" {
+		t.Fatalf("second claim: %v", m)
+	}
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-b", "id": id, "base_sha": "", "state": "review"}); !isErr || m["code"] != "claim_conflict" {
+		t.Fatalf("non-holder moved state: %v", m)
+	}
+	if g, _ := e.call(tok, "task_get", map[string]any{"coordinator": "claim-b", "id": id}); g["claim"].(map[string]any)["held_by"] != "claim-a" {
+		t.Fatalf("task_get claim: %v", g["claim"])
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-a", "id": id, "minutes": 500}); !isErr {
+		t.Fatalf("over 120 min: %v", m)
+	}
+	// Leaving in_progress releases it; then the other can claim.
+	if m, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "claim-a", "id": id, "base_sha": "", "state": "review"}); isErr {
+		t.Fatalf("review: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_acquire", map[string]any{"coordinator": "claim-b", "id": id, "minutes": 30}); isErr || m["held_by"] != "claim-b" {
+		t.Fatalf("claim after release: %v", m)
+	}
+	if m, isErr := e.call(tok, "claim_release", map[string]any{"coordinator": "claim-b", "id": id}); isErr || m["released"] != true {
+		t.Fatalf("release: %v", m)
 	}
 }

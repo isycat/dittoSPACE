@@ -8,6 +8,7 @@
 //	PUT  /api/coordinators/{id}/wake-task       {fire_url, token}: Claude wake task (stored encrypted)
 //	POST /api/coordinators/{id}/pause           {reason}
 //	POST /api/coordinators/{id}/resume
+//	PUT  /api/runtimes/{id}/wake-task         {fire_url, token}: a Claude account's relay routine (owner)
 //	GET  /api/runtimes                    runtimes, their coordinators, and whether they are connected
 //	GET  /api/deliveries?coordinator=&state=&route=&limit=   wake log, newest first
 //	GET  /api/overview                    counts, recent activity, usage vs the bill guard
@@ -16,7 +17,9 @@ package webapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,6 +30,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
 // Items is what the overview needs from the backlog (nil: no item counts).
@@ -75,7 +79,9 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("POST /api/coordinators/{id}/pause", a.pause)
 	h("POST /api/coordinators/{id}/resume", a.resume)
 	h("GET /api/runtimes", a.runtimes)
+	h("PUT /api/runtimes/{id}/wake-task", a.runtimeWakeTask)
 	h("GET /api/deliveries", a.deliveries)
+	h("POST /api/deliveries/{id}/retry", a.retry)
 	h("GET /api/overview", a.overview)
 }
 
@@ -140,6 +146,9 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		}
 	}
 	_, hasTask := st.WakeTasks[ag.ID]
+	if !hasTask {
+		_, hasTask = st.RuntimeWakeTasks[ag.Runtime]
+	}
 	return map[string]any{
 		"id": ag.ID, "kind": "coordinator", "icon": "🤖", "project": ag.Project,
 		"runtime": ag.Runtime, "runtime_kind": rt.Kind, "runtime_label": rt.Label,
@@ -149,6 +158,8 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"address":       map[string]any{"kind": addressKind(rt.Kind), "id": s.Session},
 		"wake_task_set": hasTask, "inbox_pending": pending,
 		"subscriptions":   nonNil(ag.Subscriptions),
+		"aliases":         nonNil(ag.Aliases),
+		"follows":         follows(st, ag),
 		"budget":          map[string]any{"wakes_per_hour": ag.Budget.WakesPerHour, "wakes_per_day": ag.Budget.WakesPerDay, "writes_per_hour": ag.Budget.WritesPerHour, "writes_per_day": ag.Budget.WritesPerDay},
 		"wakes_last_hour": hour,
 		"last_seen":       ts(a.Seen.LastIn(st, "coordinator:"+ag.ID)),
@@ -173,7 +184,7 @@ func (a *API) agents(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	a.Store.View(func(st *store.State) {
 		for _, ag := range a.Config.AgentList() {
-			if project != "" && ag.Project != project && !slices.Contains(ag.Subscriptions, project) {
+			if project != "" && ag.Project != project && !st.Joined[store.JoinKey(ag.ID, project)] {
 				continue
 			}
 			out = append(out, a.agentView(st, ag))
@@ -293,7 +304,7 @@ func (a *API) runtimes(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, map[string]any{
 				"id": rt.ID, "kind": rt.Kind, "label": rt.Label, "auth": rt.Auth, "device": deviceName(st, rt), "device_id": deviceID(st, rt),
-				"signed_in": grants > 0 || static, "oauth_grants": grants, "static_token": static,
+				"signed_in": grants > 0 || static, "oauth_grants": grants, "static_token": static, "wake_task_set": st.RuntimeWakeTasks[rt.ID] != nil,
 				"last_used": ts(lastUsed), "last_seen": ts(a.Seen.LastIn(st, "runtime:"+rt.ID)), "state": a.useState(st, "runtime:"+rt.ID, rt.ID), "coordinators": nonNil(ags),
 				"budget": map[string]any{"wakes_per_hour": rt.Budget.WakesPerHour, "wakes_per_day": rt.Budget.WakesPerDay},
 			})
@@ -457,4 +468,90 @@ func deviceName(st *store.State, rt config.Runtime) string {
 		return n
 	}
 	return id
+}
+
+// retry re-sends a delivery (owner only). Response: {"delivery": Outcome}.
+func (a *API) retry(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can re-send a wake")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	out, err := a.Wake.Retry(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, wake.ErrNoDelivery):
+		fail(w, 404, "not_found", "no such delivery")
+	case err != nil:
+		fail(w, 409, "refused", err.Error())
+	default:
+		send(w, 200, map[string]any{"delivery": out})
+	}
+}
+
+// sameSite blocks cross-site posts (the session cookie rides on them): the
+// browser's Sec-Fetch-Site, else Origin against the host or forwarded host.
+func sameSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "":
+	default:
+		return false
+	}
+	o := r.Header.Get("Origin")
+	if o == "" {
+		return true // not a browser cross-site request
+	}
+	u, err := url.Parse(o)
+	return err == nil && (u.Host == r.Host || u.Host == r.Header.Get("X-Forwarded-Host"))
+}
+
+// follows lists the projects whose broadcast wakes a coordinator gets: its
+// own, then the project channels it joined.
+func follows(st *store.State, ag config.Agent) []string {
+	out := []string{ag.Project}
+	var joined []string
+	for k := range st.Joined {
+		if p, ok := strings.CutPrefix(k, ag.ID+"|"); ok {
+			joined = append(joined, p)
+		}
+	}
+	slices.Sort(joined)
+	for _, p := range joined {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// runtimeWakeTask stores a Claude account's relay routine (owner only):
+// {fire_url, token} from claude.ai/code/routines. One per runtime wakes all
+// its coordinators.
+func (a *API) runtimeWakeTask(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can set a wake routine")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	var in struct {
+		FireURL string `json:"fire_url"`
+		Token   string `json:"token"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := a.Wake.SetRuntimeWakeTask(r.PathValue("id"), strings.TrimSpace(in.FireURL), strings.TrimSpace(in.Token)); err != nil {
+		fail(w, 400, "invalid", err.Error())
+		return
+	}
+	send(w, 200, map[string]any{"runtime": r.PathValue("id"), "wake_task_set": true})
 }

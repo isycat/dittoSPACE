@@ -181,6 +181,19 @@ func (s *Server) authorizePost(w http.ResponseWriter, r *http.Request) {
 		ClientID: p.ClientID, ClientName: c.Name, Redirect: p.Redirect, Challenge: p.Challenge,
 		Runtime: rtID, Resource: p.Resource, Exp: s.now().Add(CodeTTL),
 	}
+	if p.State != "" {
+		if s.handoff == nil {
+			s.handoff = map[string]handoffCode{}
+		}
+		for k, v := range s.handoff {
+			if s.now().After(v.exp) {
+				delete(s.handoff, k)
+			}
+		}
+		if len(s.handoff) < 100 {
+			s.handoff[rtID+"\x00"+p.State] = handoffCode{code: code, exp: s.now().Add(CodeTTL)}
+		}
+	}
 	s.mu.Unlock()
 	s.log().Info("oauth consent", "runtime", rtID, "client", c.Name, "by", who)
 	q := url.Values{"code": {code}, "iss": {s.Base}}

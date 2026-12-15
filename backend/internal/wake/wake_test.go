@@ -19,7 +19,7 @@ func (nopKeys) Decrypt(s string) (string, error) { return s, nil }
 
 type countFirer struct{ n int }
 
-func (c *countFirer) Fire(context.Context, string, string) (FireResult, error) {
+func (c *countFirer) Fire(context.Context, string, string, string) (FireResult, error) {
 	c.n++
 	return FireResult{Status: 200}, nil
 }
@@ -191,18 +191,55 @@ func TestHTTPFirerSendsEmptyBody(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
 			`{"type":"routine_fire","claude_code_session_id":"session_01X","claude_code_session_url":"https://claude.ai/code/session_01X"}`))}, nil
 	})}
-	res, err := HTTPFirer{Client: c}.Fire(context.Background(), "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "sk-ant-oat01-x")
+	res, err := HTTPFirer{Client: c}.Fire(context.Background(), "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "sk-ant-oat01-x", WakeText("examplecad-claude-1"))
 	if err != nil || res.SessionID != "session_01X" {
 		t.Fatal(res, err)
 	}
-	if seen.Method != "POST" || seen.Header.Get("Authorization") != "Bearer sk-ant-oat01-x" || seen.Header.Get("anthropic-version") == "" || len(body) != 0 {
+	if seen.Method != "POST" || seen.Header.Get("Authorization") != "Bearer sk-ant-oat01-x" || seen.Header.Get("anthropic-version") == "" || string(body) != `{"text":"dittoSPACE wake for coordinator: examplecad-claude-1"}` {
 		t.Fatalf("request: %v %v body=%q", seen.Method, seen.Header, body)
 	}
 	c.Transport = rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"120"}}, Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"rate_limit_error"}}`))}, nil
 	})
-	res, err = HTTPFirer{Client: c}.Fire(context.Background(), "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "t")
+	res, err = HTTPFirer{Client: c}.Fire(context.Background(), "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "t", "")
 	if err == nil || res.RetryAfter != 2*time.Minute {
 		t.Fatal(res, err)
+	}
+}
+
+// A coordinator without its own wake task is woken through its runtime's
+// relay routine.
+func TestRuntimeWakeTask(t *testing.T) {
+	now := time.Now()
+	st, _ := store.New("")
+	f := &countFirer{}
+	d := &Dispatcher{Store: st, Keys: nopKeys{}, Firer: f, Now: func() time.Time { return now },
+		Config: &config.Config{Agents: []config.Agent{agent("a", 12)}, Runtimes: []config.Runtime{{ID: "claude-1", Kind: "claude"}}, Limits: config.DefaultLimits()}}
+	if err := d.SetRuntimeWakeTask("claude-9", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err == nil {
+		t.Fatal("unknown runtime accepted")
+	}
+	if err := d.SetRuntimeWakeTask("claude-1", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if o := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "erin", Targets: []string{"a"}}); o.Agent != "a" || f.n != 1 {
+		t.Fatalf("runtime wake task not used: %+v fires=%d", o, f.n)
+	}
+}
+
+// A claude.ai project coordinator is addressed by its project, which outlives
+// session swaps; the last session id is kept alongside.
+func TestRegisterClaudeProject(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 12))
+	if err := d.Register("a", "cloud", "claude_session", "session_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Register("a", "cloud", "claude_project", "chan_X"); err != nil {
+		t.Fatal(err)
+	}
+	emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "erin", Targets: []string{"a"}})
+	r, err := d.WakeRelay("a", "session_relay")
+	if err != nil || r.TargetProjectID != "chan_X" || r.TargetSessionID != "session_1" {
+		t.Fatalf("relay: %+v %v", r, err)
 	}
 }

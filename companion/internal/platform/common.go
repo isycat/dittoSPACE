@@ -2,8 +2,8 @@ package platform
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 )
 
 // stdPaths keeps everything of the companion's own in ~/.dittospace
@@ -46,17 +46,9 @@ func (stdPaths) GeminiConfigDir() (string, error) {
 	return filepath.Join(home, ".gemini", "config"), err
 }
 
-// findCLI looks on PATH and in ~/.local/bin.
-func findCLI(name string, exts ...string) string {
-	if p, err := exec.LookPath(name); err == nil {
-		return p
-	}
+// findCLI finds an app's command-line tool on this machine: PATH first,
+// then every common install location for the OS (see cliCandidates).
+func findCLI(name string, _ ...string) string {
 	home, _ := os.UserHomeDir()
-	for _, ext := range append([]string{""}, exts...) {
-		p := filepath.Join(home, ".local", "bin", name+ext)
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
-		}
-	}
-	return ""
+	return lookupCLI(runtime.GOOS, name, os.Getenv, home, os.Getenv("PATH"))
 }

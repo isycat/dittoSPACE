@@ -1,6 +1,6 @@
 {
   "name": "dittospace",
-  "description": "dittoSPACE plugins for Claude Code: the coordinator skills and the dittoSPACE MCP server.",
+  "description": "dittoSPACE plugins for Claude Code: the coordinator skills and the own command. The MCP server is connected per Claude account, not bundled.",
   "owner": { "name": "dittoSPACE" },
   "plugins": [
     {

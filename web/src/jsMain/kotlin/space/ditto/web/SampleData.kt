@@ -146,6 +146,12 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun assign(itemId: String, add: List<String>, remove: List<String>) {
+        val i = items[itemId] ?: return
+        items[itemId] = i.copy(assignees = (i.assignees - remove.toSet() + add).distinct())
+        changed(itemId)
+    }
+
     override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"

@@ -68,7 +68,8 @@ type App struct {
 	lastErr      string
 	coordinators []tray.Coordinator // from the server, with live status
 	coordErr     bool               // the last fetch failed
-	codexPath    string             // found Codex CLI ("" = not found yet)
+	lastQuiet    quiet.State        // for the "Quiet mode on" card
+	cliFound     map[string]string  // CLI name -> found path
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -143,7 +144,8 @@ func (a *App) RunTray(args []string) error {
 // init builds the platform-free core (quiet mode, supervisor).
 func (a *App) init(ctx context.Context) {
 	a.ctx = ctx
-	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(quiet.State) {
+	a.quiet = quiet.New(a.cfg.Quiet.Cooldown, a.cfg.Quiet.AFKAfter, nil, func(s quiet.State) {
+		a.quietCard(s)
 		a.refresh()
 		a.postPresence("online")
 	})
@@ -194,7 +196,7 @@ func (a *App) actions() tray.Actions {
 		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
 		Unpair:      a.unpair,
 		Quit:        a.quit,
-		QuietOff:    func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
+		QuietOff:    a.quietOff,
 		QuietOn:     func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
 		QuietFor:    func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
 		AutoSteam: func(on bool) {
@@ -389,7 +391,7 @@ func (a *App) connectApps(quiet bool) {
 		MCPBase:        strings.TrimRight(backendURL, "/") + "/mcp",
 		Data:           data,
 		Assets:         connect.Assets(),
-		ClaudeCLI:      a.os.Desktop.FindCLI("claude"),
+		ClaudeCLI:      a.cliPath("claude"),
 		CodexCLI:       a.codexExe(),
 		ClaudeRuntimes: dirs,
 		CodexRuntime:   RuntimeCodex,
@@ -399,6 +401,22 @@ func (a *App) connectApps(quiet bool) {
 	}
 	if quiet {
 		env.Background = nil
+	} else {
+		env.OpenURL = a.os.Desktop.Open
+		env.AGSignIn = func(server string) (string, error) {
+			daemon, _ := antigravity.Dirs(home)
+			hub, err := antigravity.FindHub(daemon, a.os.Launcher.Alive)
+			if err != nil {
+				return "", connect.ErrAppNotRunning
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			u, err := antigravity.StartSignIn(ctx, hub, server)
+			if err == nil {
+				go a.finishAntigravitySignIn(hub, server, u)
+			}
+			return u, err
+		}
 	}
 	res := connect.Run(context.Background(), env)
 	for _, r := range res {
@@ -421,6 +439,53 @@ func (a *App) connectApps(quiet bool) {
 	if !quiet || failed {
 		a.toast("dittoSPACE: apps connected", connect.Summary(res))
 	}
+}
+
+// finishAntigravitySignIn waits for the owner to approve on the dittoSPACE
+// page, collects the code from the server and hands it to Antigravity, so
+// nobody pastes it.
+func (a *App) finishAntigravitySignIn(hub antigravity.Hub, server, authURL string) {
+	u, err := url.Parse(authURL)
+	state := ""
+	if err == nil {
+		state = u.Query().Get("state")
+	}
+	if state == "" {
+		a.Log.Warn("antigravity sign-in: no state in the sign-in link")
+		return
+	}
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		time.Sleep(2 * time.Second)
+		a.mu.Lock()
+		be := a.be
+		a.mu.Unlock()
+		if be == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		code, err := be.OAuthCode(ctx, RuntimeAntigravity, state)
+		cancel()
+		if errors.Is(err, backend.ErrNotYet) {
+			continue
+		}
+		if err != nil {
+			a.Log.Warn("antigravity sign-in: collect code", "err", err)
+			continue
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		err = antigravity.CompleteSignIn(ctx, hub, server, code)
+		cancel()
+		if err != nil {
+			a.Log.Warn("antigravity sign-in: complete", "err", err)
+			a.toast("dittoSPACE", "Antigravity didn't accept the sign-in: "+err.Error())
+			return
+		}
+		a.Log.Info("antigravity sign-in: done")
+		a.toast("dittoSPACE", "Antigravity is signed in to dittoSPACE.")
+		return
+	}
+	a.Log.Info("antigravity sign-in: not approved within 10 minutes")
 }
 
 // background runs a sign-in command that waits for the browser, and kills
@@ -502,7 +567,7 @@ func (a *App) connect(c Creds) {
 	lctx, cancel := context.WithCancel(a.ctx)
 	l := &deliveries.Listener{
 		Client: fs, Device: c.Device, Log: a.Log,
-		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl},
+		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl, deliveries.RouteNotify, deliveries.RouteStartThread},
 		Handler: a.handleDelivery,
 		OnAuthError: func(err error) {
 			ts.Invalidate()
@@ -628,13 +693,17 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			ack.Address, err = a.wakeCodex(ctx, d)
 		case deliveries.RouteAntigravity:
 			err = a.wakeAntigravity(ctx, d)
+		case deliveries.RouteNotify:
+			err = a.showNotice(d)
+		case deliveries.RouteStartThread:
+			ack.Address, err = a.startThread(ctx, d)
 		default:
 			err = fmt.Errorf("route %q not handled by the tray", d.Route)
 		}
 		if err != nil {
 			ack.Result, ack.Error = "failed", err.Error()
 			a.Log.Warn("delivery failed", "wake", d.WakeID, "route", d.Route, "err", err)
-			if d.Route != deliveries.RouteControl {
+			if d.Route != deliveries.RouteControl && d.Route != deliveries.RouteNotify {
 				a.toast("dittoSPACE: wake failed", d.Coordinator+": "+err.Error())
 			}
 		}
@@ -669,7 +738,7 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	a.mu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	thread, err := p.Wake(wctx, d.Session, WakeSentence(d.WakeID, a.quiet.State().On),
+	thread, err := p.Wake(wctx, d.Session, WakeSentence(d.WakeID, a.quiet.State().On), d.WakeID,
 		codex.ThreadOptions{Cwd: a.cfg.Codex.Cwd, ApprovalPolicy: a.cfg.Codex.ApprovalPolicy})
 	if err == nil {
 		a.mu.Lock()
@@ -706,15 +775,33 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 // PATH, else the Microsoft Store app's alias or package (found once).
 func (a *App) codexExe() string {
 	a.mu.Lock()
+	exe := a.cfg.Codex.Exe
+	a.mu.Unlock()
+	if exe != "" {
+		return exe
+	}
+	return a.cliPath("codex")
+}
+
+// cliPath finds an app's CLI: companion.yaml cli.<name> if set, else every
+// common install location for this OS (platform FindCLI). Found paths are
+// remembered until the next start.
+func (a *App) cliPath(name string) string {
+	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cfg.Codex.Exe != "" {
-		return a.cfg.Codex.Exe
+	if p := a.cfg.CLI[name]; p != "" {
+		return p
 	}
-	if a.codexPath == "" {
-		a.codexPath = a.os.Desktop.FindCLI("codex")
-		a.Log.Info("codex CLI", "path", a.codexPath)
+	if p, ok := a.cliFound[name]; ok && p != "" {
+		return p
 	}
-	return a.codexPath
+	p := a.os.Desktop.FindCLI(name)
+	if a.cliFound == nil {
+		a.cliFound = map[string]string{}
+	}
+	a.cliFound[name] = p
+	a.Log.Info("app CLI lookup", "name", name, "path", p)
+	return p
 }
 
 // ensureCodex keeps one `codex app-server` child (spec §6.1). It is light,

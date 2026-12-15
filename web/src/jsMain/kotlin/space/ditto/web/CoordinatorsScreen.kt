@@ -76,7 +76,7 @@ fun CoordinatorsScreen() {
     val runtimes = useApi("/api/runtimes", "$reload-${RuntimeRefresh.tick}") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
     val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
-    var selId by remember { mutableStateOf<String?>(null) }
+    var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
 
@@ -135,7 +135,7 @@ fun CoordinatorsScreen() {
                     active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
-        AgentAside(a, { if (a.paused) resume(a) else pause(a) })
+        AgentAside(a, { if (a.paused) resume(a) else pause(a) }, { reload++ })
     }
 }
 
@@ -143,7 +143,7 @@ fun CoordinatorsScreen() {
 private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAction: () -> Unit) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px") {
-            E("span", "av bot") { T("🤖"); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
+            E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
             E("div") {
                 E("div", "who bot", "font-weight:600") { T(r.id) }
                 E("div", "small mut row", "gap:6px") { ProjectWordmark(r.project, "13px") }
@@ -274,7 +274,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
 
 
 @Composable
-private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
+private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit = {}) {
     E("aside", "card col", "gap:16px") {
         E("div", "row", "gap:16px") {
             Avatar(a.id, "xl")
@@ -294,7 +294,11 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
             E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.cloud) " · cloud" else " · this PC") }
-            E("dt") { T("Follows") }; E("dd", "row wrap", "gap:4px") { (a.subscriptions.ifEmpty { listOf(a.project.lowercase()) }).forEach { s -> E("span", "lbl") { T(s) } } }
+        }
+        E("div") {
+            E("div", "lab", "margin-bottom:8px") { T("Follows") }
+            if (a.live) FollowsEditor(a.id, a.project, Follows.coords.firstOrNull { it.id == a.id }?.subscriptions ?: a.subscriptions, onChanged)
+            else E("div", "row wrap", "gap:4px") { (listOf(a.project) + a.subscriptions).distinct().forEach { s -> E("span", "lbl") { T(s) } } }
         }
         E("div") {
             E("div", "lab", "margin-bottom:10px") { T("Budgets") }
@@ -330,7 +334,7 @@ private fun NewCoordinator(onClose: () -> Unit) {
                         E("span", "mut small", title = "Claude cloud session; or type /own and pick claude.ai dittospace:own (MCP)") { T("Claude (cloud)") }; CopyLine("/mcp__claude_ai_dittospace__own ${p.id}")
                         E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:own ${p.id}")
                         E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
-                        E("span", "mut small") { T("Antigravity") }; CopyLine("dittospace own ${p.id}")
+                        E("span", "mut small") { T("Antigravity") }; CopyLine("/dittospace-own ${p.id}")
                         E("span", "mut small") { T("Anywhere") }; CopyLine("dittospace own ${p.id}")
                     }
                 }
