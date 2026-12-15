@@ -8,30 +8,53 @@ import kotlinx.browser.localStorage
 import kotlinx.browser.window
 
 sealed interface Route {
-    val hash: String
-    data object Backlog : Route { override val hash = "#/backlog" }
-    data object Board : Route { override val hash = "#/board" }
-    data class Item(val id: String) : Route { override val hash = "#/item/$id" }
-    /** Screens of the approved design that are not built yet (overview, chat, agents, deliveries, settings). */
-    data class Later(val name: String) : Route { override val hash = "#/$name" }
+    /** Clean app path (History API). Project screens live under /p/{project}/; the Hosting rewrites own /api, /companion, /img and /items. */
+    val path: String
+    data object Backlog : Route { override val path get() = "/p/${Config.project}/items" }
+    data object Board : Route { override val path get() = "/p/${Config.project}/board" }
+    data class Item(val id: String) : Route { override val path get() = "/p/${Config.project}/items/$id" }
+    /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
+    data class Later(val name: String) : Route { override val path get() = "/$name" }
 }
 
 val LATER = listOf("overview", "chat", "coordinators", "deliveries", "settings")
 
-fun parseRoute(hash: String): Route {
-    val parts = hash.removePrefix("#").trim('/').split('/')
+/** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
+fun isAppPath(p: String): Boolean {
+    val first = p.trim('/').substringBefore('/')
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents"
+}
+
+fun parseRoute(path: String): Route {
+    // Old hash links (#/item/CAD-1, #/chat) still work.
+    val parts = path.removePrefix("#").trim('/').split('/')
     return when (parts.firstOrNull()) {
+        "p" -> when (parts.getOrNull(2)) {
+            "board" -> Route.Board
+            "items" -> parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
+            else -> Route.Backlog
+        }
+        "backlog" -> Route.Backlog
         "board" -> Route.Board
-        "agents" -> Route.Later("coordinators") // old link
+        "agents" -> Route.Later("coordinators")
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Backlog
     }
 }
 
+/** Current location as an app path: a legacy #/… hash wins, so old links keep working. */
+private fun currentPath(): String = window.location.hash.takeIf { it.startsWith("#/") } ?: window.location.pathname
+
+/** /chat/{channel}[/{seq}] opens that channel. */
+private fun applyChatPath(p: String) {
+    val parts = p.removePrefix("#").trim('/').split('/')
+    if (parts.firstOrNull() == "chat") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { ChatUi.channel = it }
+}
+
 /** UI state that is not data: route, sidebar, overlays, keyboard focus. */
 object Ui {
-    var route: Route by mutableStateOf(parseRoute(window.location.hash))
+    var route: Route by mutableStateOf(parseRoute(currentPath()))
         private set
     /** Desktop/tablet: the standard rail is shown; closed hides it completely. Remembered per browser. */
     var railOpen: Boolean by mutableStateOf(localStorage.getItem("ds-rail").let { it != "0" && it != "closed" })
@@ -57,15 +80,41 @@ object Ui {
     private var snackTimer = 0
 
     init {
-        window.addEventListener("hashchange", {
-            route = parseRoute(window.location.hash)
+        val start = currentPath()
+        applyChatPath(start)
+        // Legacy hash link or bare "/": rewrite the address bar to the clean path without a new history entry.
+        val clean = if (start.startsWith("#/") || start == "/" || start.isEmpty()) route.path else null
+        if (clean != null) window.history.replaceState(null, "", clean + window.location.search)
+        window.addEventListener("popstate", {
+            val p = currentPath()
+            applyChatPath(p)
+            route = parseRoute(p)
             drawer = false
+        })
+        // Shallow navigation: same-origin links to app paths update the route without a page load.
+        document.addEventListener("click", { e ->
+            val me = e as org.w3c.dom.events.MouseEvent
+            if (me.defaultPrevented || me.button.toInt() != 0 || me.ctrlKey || me.metaKey || me.shiftKey || me.altKey) return@addEventListener
+            val a = (e.target as? org.w3c.dom.Element)?.closest("a[href]") as? org.w3c.dom.HTMLAnchorElement ?: return@addEventListener
+            if (a.target.isNotEmpty() || a.hasAttribute("download") || a.origin != window.location.origin) return@addEventListener
+            val raw = a.getAttribute("href") ?: return@addEventListener
+            val p = if (raw.startsWith("#/")) raw else a.pathname
+            if (!raw.startsWith("#/") && !isAppPath(p)) return@addEventListener
+            e.preventDefault()
+            navigate(if (raw.startsWith("#/")) parseRoute(raw).path else p + a.search)
         })
     }
 
-    fun go(r: Route) {
-        if (window.location.hash != r.hash) window.location.hash = r.hash else route = r
+    /** Push [p] (an app path) and show it. */
+    fun navigate(p: String) {
+        if (window.location.pathname + window.location.search != p) window.history.pushState(null, "", p)
+        applyChatPath(p)
+        route = parseRoute(p.substringBefore('?'))
+        drawer = false
+        window.scrollTo(0.0, 0.0)
     }
+
+    fun go(r: Route) = navigate(r.path)
 
     fun compact() = window.matchMedia("(max-width: 599px)").matches
 

@@ -1,5 +1,7 @@
 # Coordinator onboarding prompt
 
+**Prefer the installable packages in `integrations/` (see integrations/README.md): they carry this same content as skills, so a coordinator only needs "You are dittoSPACE coordinator <id> for project <project>. Register now." This file stays as the fallback for a runtime without them.**
+
 Copy-paste prompt for every dittoSPACE coordinator: Claude (one per Claude project), Codex and Antigravity (any number of primary threads per runtime project). Hierarchy: **project → coordinators → workers** (spec §1). Workers are threads a coordinator runs under itself; they never get this prompt and never register.
 
 Backend MCP URL (the only deployment value in this file): `https://dittospace-46479494854.europe-north1.run.app/mcp`

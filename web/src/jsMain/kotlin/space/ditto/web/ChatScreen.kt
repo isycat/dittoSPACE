@@ -85,12 +85,12 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     fun open(id: String) { ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
     E("nav", "rooms") {
-        E("a", href = "#/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
-        E("a", href = "#/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
-        E("a", href = "#/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
+        E("a", href = "/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
+        E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
+        E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
         chans.filter { it.kind == "channel" }.forEach { c ->
-            E("a", href = "#/chat", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
             }
@@ -99,7 +99,7 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
             val others = c.members.filter { it != "ella" }
-            E("a", href = "#/chat", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: others[0].endsWith("-coord"))
                 E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null).joinToString(" ")) { T(c.name) }
@@ -167,7 +167,7 @@ private fun render(text: String, me: String, agents: (String) -> Boolean): Strin
         val cls = if (id == me) "at me" else "at"
         "<span class=\"$cls\">@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
-    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"#/item/${m.groupValues[1]}\">${m.groupValues[1]}</a>" }
+    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
     return h
 }

@@ -103,7 +103,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         Div({ classes("scrim"); onClick { Ui.drawer = false } })
         Header({ classes("top") }) {
             LogoButton("Toggle sidebar", sidebarOpen) { Ui.toggleSidebar() }
-            A(Route.Backlog.hash, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
+            A(Route.Backlog.path, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
             TopLeft(route)
             Div({
                 classes("searchbar"); attr("role", "search"); attr("tabindex", "0"); attr("title", "Search and commands (Ctrl+Space)")
@@ -143,7 +143,7 @@ private fun newItem() { Ui.newItem = true }
 
 @Composable
 private fun DestLink(d: Dest, active: Boolean) {
-    A(d.route.hash, {
+    A(d.route.path, {
         classes("dest"); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
     }) {
         Span({ classes("ind") }) {
@@ -174,14 +174,14 @@ private fun ProjectMark() {
 private fun TopLeft(route: Route) {
     when (route) {
         is Route.Item -> Div({ classes("row"); style { property("gap", "4px") } }) {
-            A(Route.Backlog.hash, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
-            A(Route.Backlog.hash, { classes("row", "hide-c"); style { property("gap", "8px"); property("color", "inherit"); property("text-decoration", "none") } }) {
+            A(Route.Backlog.path, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
+            A(Route.Backlog.path, { classes("row", "hide-c"); style { property("gap", "8px"); property("color", "inherit"); property("text-decoration", "none") } }) {
                 ProjectMark(); ProjectWordmark(Config.projectName)
             }
             Span({ classes("faint", "hide-c") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
-        Route.Backlog, Route.Board -> A(Route.Backlog.hash, {
+        Route.Backlog, Route.Board -> A(Route.Backlog.path, {
             classes("row", "projpill"); attr("title", Config.projectName)
         }) { ProjectMark(); ProjectWordmark(Config.projectName) }
         else -> {}
@@ -202,7 +202,7 @@ private fun LaterScreen(r: Route.Later) {
     Div({ classes("card", "empty", "later") }) {
         Span({ classes("kind", "spec", "big-kind") }) { Icon(icon, "l") }
         P({ classes("mut") }) { Text("Coming soon") }
-        A(Route.Backlog.hash, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
+        A(Route.Backlog.path, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
     }
 }
 

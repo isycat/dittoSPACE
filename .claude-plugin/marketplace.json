@@ -1,0 +1,12 @@
+{
+  "name": "dittospace",
+  "description": "dittoSPACE plugins for Claude Code: the coordinator skills and the dittoSPACE MCP server.",
+  "owner": { "name": "dittoSPACE" },
+  "plugins": [
+    {
+      "name": "dittospace",
+      "source": "./integrations/claude/dittospace",
+      "description": "Work as a dittoSPACE coordinator: register, inbox loop, backlog items, chat, approvals."
+    }
+  ]
+}

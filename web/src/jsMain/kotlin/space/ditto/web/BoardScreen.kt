@@ -55,8 +55,8 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
 
     Div({ classes("pagehead"); style { property("gap", "10px") } }) {
         Div({ classes("seg") }) {
-            A(Route.Backlog.hash, { if (listView) attr("aria-current", "page") }) { Icon("list"); Text("List") }
-            A(Route.Board.hash, { if (!listView) attr("aria-current", "page") }) { Icon("view_kanban"); Text("Board") }
+            A(Route.Backlog.path, { if (listView) attr("aria-current", "page") }) { Icon("list"); Text("List") }
+            A(Route.Board.path, { if (!listView) attr("aria-current", "page") }) { Icon("view_kanban"); Text("Board") }
         }
         FilterInput()
         Span({ classes("grow", "hide-c") })
@@ -246,7 +246,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         return
     }
-    A(Route.Item(r.id).hash, { classes("it"); attr("data-row", r.id); if (focused) classes("kf") }) {
+    A(Route.Item(r.id).path, { classes("it"); attr("data-row", r.id); if (focused) classes("kf") }) {
         KindBadge(r.kind)
         Div({ classes("ttl") }) { Span({ classes("t") }) { Text(r.title) } }
         Div({ classes("meta") }) {
@@ -279,7 +279,7 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
                 }
                 lane.forEach { r ->
-                    A(Route.Item(r.id).hash, { classes("tc"); attr("data-row", r.id); if (ordered.indexOf(r) == Ui.focus) classes("kf") }) {
+                    A(Route.Item(r.id).path, { classes("tc"); attr("data-row", r.id); if (ordered.indexOf(r) == Ui.focus) classes("kf") }) {
                         Div({ classes("row") }) {
                             KindBadge(r.kind)
                             Span({ classes("key") }) { Text(r.id) }

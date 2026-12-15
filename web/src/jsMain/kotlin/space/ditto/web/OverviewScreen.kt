@@ -64,7 +64,7 @@ private fun NeedsYou() {
                     E("div", "t") { T("Reconnect timeout of 30 s for the bin sensor?") }
                     E("div", "sub") {
                         E("span", "who bot") { T("cmp-coord") }; T(" asked for approval on ")
-                        E("a", "key", href = Route.Item("CMP-33").hash) { T("CMP-33") }; T(" · 10:49 ")
+                        E("a", "key", href = Route.Item("CMP-33").path) { T("CMP-33") }; T(" · 10:49 ")
                         if (approved != null) E("span", "verdict" + if (approved == "-1") " no" else "") {
                             Icon(if (approved == "-1") "cancel" else "check_circle", fill = true)
                             E("span") { T(if (approved == "-1") "You said no" else "You approved") }
@@ -132,7 +132,7 @@ private fun Projects() {
         E("div", "ch") { E("h3") { T("Projects") }; E("button", "btn sm txt", onClick = { notYet("New project") }) { Icon("add"); T("New") } }
         E("div", "rows", "margin:0 -12px") {
             PROJECTS.forEach { p ->
-                E("a", href = Route.Backlog.hash) {
+                E("a", href = Route.Backlog.path) {
                     if (p.mark == "[]") E("span", "mark logo") { RawHtml(LOGO_SVG) }
                     else E("span", "mark", p.accent?.let { "color:$it" }) { E("b", style = "font:700 22px/1 var(--md-sys-typescale-font)") { T(p.mark) } }
                     E("div", "grow") {
@@ -177,7 +177,7 @@ private fun Activity() {
 }
 
 @Composable
-fun ItemKey(id: String) = E("a", "key", href = Route.Item(id).hash) { T(id) }
+fun ItemKey(id: String) = E("a", "key", href = Route.Item(id).path) { T(id) }
 
 @Composable
 private fun Act(av: @Composable () -> Unit, time: String, text: @Composable () -> Unit) {
@@ -257,13 +257,13 @@ private fun LiveAttention(coords: List<Coord>, o: Overview) {
         E("div", "rows", "margin:0 -12px") {
             trouble.forEach { c ->
                 val (tone, label) = statusTone(c.status)
-                E("a", href = Route.Later("coordinators").hash) {
+                E("a", href = Route.Later("coordinators").path) {
                     Avatar(c.id, "s")
                     E("div", "grow") { E("div", "t who bot") { T(c.id) }; E("div", "sub") { T(c.pauseReason ?: "${c.project} · ${c.runtimeLabel}") } }
                     E("span", "pill $tone") { T(label) }
                 }
             }
-            if (failed > 0) E("a", href = Route.Later("deliveries").hash) {
+            if (failed > 0) E("a", href = Route.Later("deliveries").path) {
                 E("span", "kind bug") { Icon("error", fill = true) }
                 E("div", "grow") { E("div", "t") { T("$failed failed wake${if (failed == 1) "" else "s"} in the last 24 h") } }
                 Icon("chevron_right")
@@ -283,7 +283,7 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
             names.forEach { name ->
                 val cs = byProject[name].orEmpty()
                 val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
-                E("a", href = Route.Backlog.hash) {
+                E("a", href = Route.Backlog.path) {
                     E("div", "grow") {
                         E("div", "row sp") {
                             ProjectWordmark(name, "17px")

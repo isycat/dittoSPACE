@@ -165,7 +165,7 @@ private fun DeliveryAside(d: Delivery) {
             E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
             E("div", "rows", "margin:0 -12px") {
                 evs.forEach { ev ->
-                    E("a", href = ev.item?.let { Route.Item(it).hash } ?: ev.link ?: Route.Later("chat").hash) {
+                    E("a", href = ev.item?.let { Route.Item(it).path } ?: ev.link ?: Route.Later("chat").path) {
                         E("span", "kind spec") { Icon(if (ev.type.contains("mention")) "alternate_email" else "bolt") }
                         E("div", "grow") { E("div", "t") { T(ev.title.ifEmpty { ev.type.replace('_', ' ') }) }; E("div", "sub") { T(listOfNotNull(ev.item, "by ${ev.actor}".takeIf { ev.actor.isNotEmpty() }).joinToString(" · ")) } }
                         E("span", "time") { T(hhmm(ev.at)) }
@@ -177,8 +177,8 @@ private fun DeliveryAside(d: Delivery) {
             E("div") {
                 E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
                 E("div", "rows", "margin:0 -12px") {
-                    E("a", href = Route.Item("CMP-33").hash) { KindBadge("bug"); E("div", "grow") { E("div", "t") { T("Item created") }; E("div", "sub key") { T("CMP-33") } }; E("span", "time") { T("10:20") } }
-                    E("a", href = Route.Later("chat").hash) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #compost") }; E("div", "sub") { T("by ella") } }; E("span", "time") { T("10:46") } }
+                    E("a", href = Route.Item("CMP-33").path) { KindBadge("bug"); E("div", "grow") { E("div", "t") { T("Item created") }; E("div", "sub key") { T("CMP-33") } }; E("span", "time") { T("10:20") } }
+                    E("a", href = Route.Later("chat").path) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #compost") }; E("div", "sub") { T("by ella") } }; E("span", "time") { T("10:46") } }
                 }
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }

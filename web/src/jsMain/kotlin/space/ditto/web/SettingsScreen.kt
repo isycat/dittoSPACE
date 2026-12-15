@@ -41,7 +41,7 @@ fun SettingsScreen() {
     E("div", "settings") {
         E("nav", "snav") {
             SECTIONS.forEach { (id, v) ->
-                E("a", href = "#/settings", attrs = buildMap {
+                E("a", href = "/settings", attrs = buildMap {
                     put("role", "tab"); put("aria-selected", (id == current).toString()); if (id == current) put("aria-current", "page")
                 }, onClick = {
                     current = id

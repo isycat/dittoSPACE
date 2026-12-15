@@ -76,7 +76,7 @@ object Hotkeys {
     }
 
     fun copyLink(id: String) {
-        val url = window.location.origin + window.location.pathname + Route.Item(id).hash
+        val url = window.location.origin + Route.Item(id).path
         window.navigator.asDynamic().clipboard?.writeText(url)
         Ui.toast("Link to $id copied")
     }

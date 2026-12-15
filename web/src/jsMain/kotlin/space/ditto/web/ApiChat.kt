@@ -8,12 +8,6 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.await
 import kotlinx.coroutines.launch
 import org.w3c.fetch.RequestInit
-import space.ditto.web.fb.collection
-import space.ditto.web.fb.limit
-import space.ditto.web.fb.onQuerySnapshot
-import space.ditto.web.fb.orderBy
-import space.ditto.web.fb.query
-import space.ditto.web.fb.where
 import kotlin.js.json
 
 /** JSON call to the backend web API (same origin, `__session` cookie). Throws with the API's message on error. */
@@ -35,7 +29,7 @@ class ApiError(val status: Int, message: String) : Exception(message)
 
 /**
  * Chat on the real backend (backend/internal/chat/http.go). Reads of the open channel come from a Firestore
- * listener on channels/{c}/msgs (in_channel == true, newest 50), so new messages arrive live with no polling;
+ * listener on the newest chunk doc channels/{c}/chunks/{n} (backend 60688f8), so new messages arrive live with no polling;
  * threads, the channel list and every write go through /api/chat.
  */
 object ApiChat : ChatSource {
@@ -116,23 +110,50 @@ object ApiChat : ChatSource {
         return (live + sent[channel].orEmpty().filter { it.seq !in seen }).sortedBy { it.seq } + pending[channel].orEmpty()
     }
 
+    /** Older chunk under the live one, fetched once so a fresh chunk still shows history. */
+    private val older = mutableMapOf<String, List<ChatMessage>>()
+    private val current = mutableMapOf<String, List<ChatMessage>>()
+    private var stopChunk: (() -> Unit)? = null
+    private var chunkN = -1
+
+    /**
+     * Live view (backend 60688f8): messages live in chunk docs channels/{c}/chunks/{n:06d}, ~200 each. Listen to the
+     * channel doc for its `chunks` list and to the newest chunk only; move when a new chunk appears.
+     */
     private fun listen(channel: String) {
-        stop?.invoke()
+        stop?.invoke(); stopChunk?.invoke(); stopChunk = null; chunkN = -1
         listening = channel
-        val q = query(
-            collection(Session.db, "channels", channel, "msgs"),
-            where("in_channel", "==", true), orderBy("seq", "desc"), limit(50),
-        )
-        stop = onQuerySnapshot(q, { snap ->
-            top[channel] = snap.docs.map { msg(it.data()) }.sortedBy { it.seq }
-            problem = null
-            version++
-        }, { err ->
+        val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err ->
             console.error("chat listener", channel, err)
             problem = "Live updates are off: ${err.message}"
             version++
-        })
+        }
+        stop = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel), { snap ->
+            val chunks = snap.data()?.chunks as Array<dynamic>?
+            val last = chunks?.lastOrNull()?.n as Number?
+            val n = last?.toInt() ?: return@onSnapshot
+            if (n == chunkN) return@onSnapshot
+            chunkN = n
+            stopChunk?.invoke()
+            stopChunk = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", n.toString().padStart(6, '0')), { cs ->
+                current[channel] = chunkMsgs(cs.data())
+                top[channel] = (older[channel].orEmpty() + current[channel].orEmpty()).distinctBy { it.seq }.sortedBy { it.seq }
+                problem = null
+                version++
+            }, fail)
+            if (n > 0) scope.launch {
+                try {
+                    val od = space.ditto.web.fb.getDoc(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", (n - 1).toString().padStart(6, '0'))).await()
+                    older[channel] = chunkMsgs(od.data())
+                    top[channel] = (older[channel].orEmpty() + current[channel].orEmpty()).distinctBy { it.seq }.sortedBy { it.seq }
+                    version++
+                } catch (e: Throwable) { console.warn("older chunk", e) }
+            } else older.remove(channel)
+        }, fail)
     }
+
+    private fun chunkMsgs(d: dynamic): List<ChatMessage> =
+        if (d == null) emptyList() else (d.msgs as Array<dynamic>?).orEmpty().filter { it.in_channel == true || (it.thread_of == null || it.thread_of == 0) }.map { msg(it) }
 
     private fun loadThread(channel: String, root: Long) {
         scope.launch {

@@ -214,7 +214,7 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
             }
         }
         E("div", "row") {
-            E("a", "btn sm tonal grow", href = Route.Later("chat").hash) { Icon("forum"); T("Message") }
+            E("a", "btn sm tonal grow", href = Route.Later("chat").path) { Icon("forum"); T("Message") }
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         E("dl", "kv") {
@@ -235,7 +235,7 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
             E("div", "lab", "margin-bottom:4px") { T("Assigned") }
             E("div", "rows", "margin:0 -12px") {
                 listOf(Triple("CAD-142", "bug", "Fillet fails on coplanar faces") to "in_progress", Triple("CAD-139", "feature", "Variable-radius fillets") to "review").forEach { (t, st) ->
-                    E("a", href = Route.Item(t.first).hash) {
+                    E("a", href = Route.Item(t.first).path) {
                         KindBadge(t.second)
                         E("div", "grow") { E("div", "t ell") { T(t.third) }; E("div", "sub key") { T(t.first) } }
                         StateIcon(st)
