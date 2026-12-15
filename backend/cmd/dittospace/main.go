@@ -32,6 +32,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"log/slog"
 	"net/http"
 	"os"
@@ -182,6 +184,7 @@ func run(log *slog.Logger) error {
 		return nil
 	})
 	if remote != nil {
+		moveRenamedCoordinators(st, cfg, log)
 		pruneUnknownCoordinators(st, cfg, log)
 	}
 	// Chat needs Firestore: DS_FIRESTORE_PROJECT (database DS_FIRESTORE_DB,
@@ -789,11 +792,90 @@ func pruneFirestoreCoordinators(fs *firestore.Client, cfg *config.Config, log *s
 	}
 	for _, r := range refs {
 		if _, ok := cfg.Agent(r.ID); !ok {
+			if n, renamed := cfg.RenamedTo(r.ID); renamed {
+				// Keep a renamed coordinator's doc under its new id.
+				if snap, err := r.Get(ctx); err == nil {
+					if _, err := fs.Collection("coordinators").Doc(n.ID).Create(ctx, snap.Data()); err != nil && status.Code(err) != codes.AlreadyExists {
+						log.Warn("prune coordinators: move renamed", "from", r.ID, "to", n.ID, "err", err)
+						continue
+					}
+				}
+			}
 			if _, err := r.Delete(ctx); err != nil {
 				log.Warn("prune coordinators: delete", "id", r.ID, "err", err)
 				continue
 			}
 			log.Info("removed coordinator doc no longer in config", "id", r.ID)
 		}
+	}
+}
+
+// moveRenamedCoordinators moves the live state kept under a coordinator's
+// former ids (config aliases) to its current id, before the prune would drop
+// it as unknown.
+func moveRenamedCoordinators(st *store.Store, cfg *config.Config, log *slog.Logger) {
+	to := map[string]string{}
+	for _, a := range cfg.AgentList() {
+		for _, old := range a.Aliases {
+			to[old] = a.ID
+		}
+	}
+	if len(to) == 0 {
+		return
+	}
+	moved := map[string]bool{}
+	_ = st.Update(func(s *store.State) error {
+		for old, id := range to {
+			if v, ok := s.Agents[old]; ok {
+				if s.Agents[id] == nil {
+					s.Agents[id] = v
+				}
+				delete(s.Agents, old)
+				moved[old] = true
+			}
+			if v, ok := s.WakeTasks[old]; ok {
+				if _, have := s.WakeTasks[id]; !have {
+					s.WakeTasks[id] = v
+				}
+				delete(s.WakeTasks, old)
+				moved[old] = true
+			}
+			if v, ok := s.Inbox[old]; ok {
+				if s.Inbox[id] == nil {
+					s.Inbox[id] = v
+				} else {
+					for k, e := range v {
+						s.Inbox[id][k] = e
+					}
+				}
+				delete(s.Inbox, old)
+				moved[old] = true
+			}
+			if t, ok := s.Seen["coordinator:"+old]; ok {
+				if t.After(s.Seen["coordinator:"+id]) {
+					s.Seen["coordinator:"+id] = t
+				}
+				delete(s.Seen, "coordinator:"+old)
+			}
+		}
+		for _, d := range s.Deliveries {
+			if id, ok := to[d.Agent]; ok {
+				d.Agent = id
+			}
+		}
+		for _, e := range s.Events {
+			if id, ok := to[e.Actor]; ok {
+				e.Actor = id
+			}
+			for i, t := range e.Targets {
+				if id, ok := to[t]; ok {
+					e.Targets[i] = id
+				}
+			}
+		}
+		return nil
+	})
+	for old := range moved {
+		log.Info("moved state of renamed coordinator", "from", old, "to", to[old])
 	}
 }

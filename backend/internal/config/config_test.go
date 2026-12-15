@@ -38,3 +38,21 @@ func TestOneCoordinatorPerClaudeProject(t *testing.T) {
 		t.Fatalf("codex may have many: %v", err)
 	}
 }
+
+func TestAliases(t *testing.T) {
+	c := &Config{Runtimes: []Runtime{{ID: "claude-1", Kind: "claude"}},
+		Agents: []Agent{{ID: "p-claude-1", Project: "p", Runtime: "claude-1", Aliases: []string{"p-coord"}}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := c.RenamedTo("p-coord"); !ok || a.ID != "p-claude-1" {
+		t.Fatalf("renamed: %v %v", a, ok)
+	}
+	if err := c.CheckAgent(Agent{ID: "p-coord", Project: "q", Runtime: "claude-1"}); err == nil {
+		t.Fatal("a former id must not be reused")
+	}
+	c.Agents = append(c.Agents, Agent{ID: "p-coord", Project: "q", Runtime: "claude-1"})
+	if err := c.Validate(); err == nil {
+		t.Fatal("former id clash not caught")
+	}
+}

@@ -129,6 +129,9 @@ func (t *tools) checkAgent(req *mcp.CallToolRequest, agent string) (config.Agent
 	}
 	a, ok := t.d.Config.Agent(agent)
 	if !ok {
+		if n, renamed := t.d.Config.RenamedTo(agent); renamed {
+			return a, toolErr("not_found", "coordinator "+agent+" was renamed to "+n.ID+"; use "+n.ID)
+		}
 		return a, toolErr("not_found", "unknown agent")
 	}
 	if a.Runtime != id.Runtime {
@@ -213,6 +216,15 @@ func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in regis
 	if in.Agent == "" {
 		if e := t.defaultAgent(req, &in); e != nil {
 			return e, nil, nil
+		}
+	}
+	if _, ok := t.d.Config.Agent(in.Agent); !ok {
+		// A former id, or another id for a thread that already coordinates,
+		// rebinds that coordinator instead of making a duplicate.
+		if n, renamed := t.d.Config.RenamedTo(in.Agent); renamed {
+			in.Agent = n.ID
+		} else if have := t.coordinatorAt(req, in.Address.ID); have != "" {
+			in.Agent = have
 		}
 	}
 	created := false

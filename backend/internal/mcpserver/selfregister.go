@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
@@ -92,4 +93,29 @@ func (t *tools) saveCoordinator(ctx context.Context, a config.Agent) *mcp.CallTo
 	}
 	slog.Info("coordinator self-registered", "coordinator", a.ID, "project", a.Project, "runtime", a.Runtime)
 	return nil
+}
+
+// coordinatorAt finds the caller's runtime's coordinator that lives in the
+// thread or conversation addr (its configured or registered address).
+func (t *tools) coordinatorAt(req *mcp.CallToolRequest, addr string) string {
+	id, ok := identity(req)
+	if !ok || addr == "" {
+		return ""
+	}
+	sessions := map[string]string{}
+	if t.d.Store != nil {
+		t.d.Store.View(func(s *store.State) {
+			for aid, st := range s.Agents {
+				if st != nil {
+					sessions[aid] = st.Session
+				}
+			}
+		})
+	}
+	for _, a := range t.d.Config.AgentsOn(id.Runtime) {
+		if a.Address == addr || sessions[a.ID] == addr {
+			return a.ID
+		}
+	}
+	return ""
 }

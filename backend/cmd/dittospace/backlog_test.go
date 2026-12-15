@@ -200,6 +200,11 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 			t.Fatalf("project %v created by a refused register", id)
 		}
 	}
+	// Another id for a thread that already coordinates rebinds it.
+	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "cad-other-name", "project": "proof",
+		"address": map[string]any{"kind": "codex_thread", "id": "thread-cad-codex"}}); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "cad-codex" {
+		t.Fatalf("same thread, other id should rebind: %v", m)
+	}
 	// new_project overrides the near-miss check.
 	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "prof-codex", "project": "prof", "new_project": true,
 		"address": map[string]any{"kind": "codex_thread", "id": "thread-prof"}}); isErr || m["coordinator"].(map[string]any)["project"] != "prof" {
