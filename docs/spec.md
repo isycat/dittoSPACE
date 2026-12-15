@@ -655,7 +655,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 ### 5.4 Routes per runtime
 
 **Claude (`claude-wake-task`), cloud, PC may be off.**
-- Each coordinator has one wake task (a routine in its Claude project) with an API trigger. The coordinator creates the task itself; the member adds the API trigger in the claude.ai web UI (only place tokens are made [O]), and pastes the full fire URL and the token on Agents → cad-coord → Wake token (the web UI shows both [V review-2 fire page]). Stored encrypted in `sys/auth` (R2).
+- Each Claude agent (coordinator or not) has its own wake task (a routine in its Claude project) with an API trigger. The coordinator creates the task itself; the member adds the API trigger in the claude.ai web UI (only place tokens are made [O]), and pastes the full fire URL and the token on Agents → cad-coord → Wake token (the web UI shows both [V review-2 fire page]). Stored encrypted in `sys/auth` (R2).
 - Fire: `POST https://api.anthropic.com/v1/claude_code/routines/{trig_id}/fire` with `Authorization: Bearer <token>` and `anthropic-version` header [V review E3], **empty body** (no `text`).
   - Owner tests 2026-12-15 [O]: an API fire with text started a new run that posted in project chat; Run now without text landed in the bound session. An API fire with an empty body is untested [I]: the body is optional, and the page also says each successful request creates a new session [V review-2 fire page]. The route works either way: the run calls `wake_relay`, then either acts itself (it landed in the coordinator's session) or sends one send_message (R1).
 - The wake task's saved prompt (owner wording to be final):
@@ -727,6 +727,15 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
   - Self-wake, depth > 3, pair cap: the wake is skipped (delivery `skipped` with `skip_reason`); nobody is paused.
   - Budget exceeded: the actor agent (writes, chat) or the target agent (wakes) gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Agents. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all agents paused the same way.
+
+**Scale: many agents on one project** (owner 2026-12-15 13:01-13:02: "I could have 10 Claudes working on dittoCAD").
+- **Identity and routing:** every agent is its own record with its own wake target: a Claude agent has its own wake task and registered session, an Antigravity agent its own conversation, a Codex agent its own thread. Ten agents on dittoCAD are ten records, ten targets, ten inboxes.
+- **No double work:** an agent must hold the item's claim (`claim_acquire`, lease up to 120 min, renewed while working) before moving it to `in_progress`; a second agent gets `claim_conflict {held_by, until}`. Assigning several agents to one item is allowed, but only the claim holder moves its state. Leases expire, so a stalled agent frees the item.
+- **Fan-out:** an event on a project wakes only the agents it concerns (assignees, mentioned agents, subscribers whose filter matches), not all ten. Unassigned new items wake the coordinator only, which then assigns them.
+- **Mixed runtimes in one project** (owner 13:02: Codex and Claude both work on dittoCAD today). Agents of any runtime can share a project; each keeps its own route (Claude wake task, Codex app-server thread, Antigravity conversation). Claims, assignment, the board and the log are the same records for all of them, so a Codex agent's claim blocks a Claude agent and the other way round.
+- **Worked example (onboarding):** dittoCAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). She creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. Her 👍 on the review comment is the approval (§2.7).
+- **Limits stay per agent** (budgets above). The per-runtime cap is shared: ten Claudes on one account share the account's 100 fires/hour [V review E3], so `runtimes.yaml` sets the per-runtime cap (default 60/h) and a wake over it waits as `pending` with `not_before`, rather than pausing anyone. Spread agents over `claude-1` and `claude-2` for more headroom.
+- **Bill guard at 10× [I]:** at the default per-agent budget (80 wakes/day), ten agents are at most 800 wakes/day. At roughly 10 Firestore writes and 15 reads per wake (§2.6), that is about 8k writes and 12k reads a day, inside the free tier (20k / 50k) and under the global breaker (15k writes / 40k reads), with the 500 SEK guard behind it. The Claude usage itself is billed to the owner's Claude plans, not GCP.
 
 ### 5.7 Trust
 

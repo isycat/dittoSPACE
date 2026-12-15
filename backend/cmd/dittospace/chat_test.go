@@ -38,7 +38,7 @@ func TestChatTools(t *testing.T) {
 	}
 	defer fs.Close()
 	st, _ := store.New("")
-	e := &tenv{t: t, clk: &clock{t: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}, firer: &fakeFirer{res: wake.FireResult{Status: 200}},
+	e := &tenv{t: t, clk: &clock{t: testStart()}, firer: &fakeFirer{res: wake.FireResult{Status: 200}},
 		items: items.NewMemory(items.ProofItem())}
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))

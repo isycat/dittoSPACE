@@ -70,7 +70,7 @@ func newEnv(t *testing.T) *tenv {
 		t.Fatal(err)
 	}
 	st, _ := store.New("")
-	e := &tenv{t: t, clk: &clock{t: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}, firer: &fakeFirer{res: wake.FireResult{Status: 200, SessionID: "session_relay"}},
+	e := &tenv{t: t, clk: &clock{t: testStart()}, firer: &fakeFirer{res: wake.FireResult{Status: 200, SessionID: "session_relay"}},
 		items: items.NewMemory(items.ProofItem())}
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
@@ -431,3 +431,8 @@ func TestCompanionConfig(t *testing.T) {
 		t.Fatalf("%v", m)
 	}
 }
+
+// testStart is the fake clock's start. It must be the real time: the MCP
+// SDK's bearer middleware checks token expiry against time.Now, so a fixed
+// date makes every token look expired once the wall clock passes it.
+func testStart() time.Time { return time.Now().UTC().Truncate(time.Second) }
