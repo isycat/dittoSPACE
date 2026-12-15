@@ -1,0 +1,23 @@
+runtimes:
+  - id: claude-1
+    kind: claude
+    label: Claude account 1
+    auth: oauth
+    budget: {wakes_per_hour: 60, wakes_per_day: 400}
+  - id: claude-2
+    kind: claude
+    label: Claude account 2
+    auth: oauth
+    budget: {wakes_per_hour: 60, wakes_per_day: 400}
+  - id: codex-local
+    kind: codex-local
+    label: Codex (desktop PC)
+    auth: static
+    device: pc-main
+    budget: {wakes_per_hour: 60, wakes_per_day: 400}
+  - id: antigravity
+    kind: antigravity
+    label: Antigravity (desktop PC)
+    auth: static
+    device: pc-main
+    budget: {wakes_per_hour: 60, wakes_per_day: 400}

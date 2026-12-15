@@ -1,0 +1,6 @@
+members:
+  - id: erin
+    name: Erin
+    role: owner
+    github_id: 1000001
+    github: my-gcp-project
