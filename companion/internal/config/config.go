@@ -56,13 +56,29 @@ type Firebase struct {
 	FirestoreEmulator string `yaml:"firestore_emulator,omitempty"`
 }
 
+// Codex configures the codex-app-server route (spec §5.4).
+type Codex struct {
+	Exe            string `yaml:"exe,omitempty"`             // default "codex" on PATH
+	Cwd            string `yaml:"cwd,omitempty"`             // workspace for bridge-owned threads
+	ApprovalPolicy string `yaml:"approval_policy,omitempty"` // passed to thread/start (Q9)
+	ConfigPath     string `yaml:"config_path,omitempty"`     // default ~/.codex/config.toml
+}
+
+// Antigravity configures the antigravity-sidecar route (spec §5.4).
+type Antigravity struct {
+	AgentAPI      string `yaml:"agentapi,omitempty"`        // default "agentapi" on PATH
+	MCPConfigPath string `yaml:"mcp_config_path,omitempty"` // [I] location on Windows, proof 5
+}
+
 // Config is the whole companion.yaml.
 type Config struct {
-	Backend  string    `yaml:"backend"` // e.g. https://dittospace-xyz.run.app
-	Device   string    `yaml:"device,omitempty"`
-	Firebase Firebase  `yaml:"firebase"`
-	Runtimes []Runtime `yaml:"runtimes,omitempty"`
-	Quiet    Quiet     `yaml:"quiet"`
+	Backend     string      `yaml:"backend"` // e.g. https://dittospace-xyz.run.app
+	Device      string      `yaml:"device,omitempty"`
+	Firebase    Firebase    `yaml:"firebase"`
+	Runtimes    []Runtime   `yaml:"runtimes,omitempty"`
+	Quiet       Quiet       `yaml:"quiet"`
+	Codex       Codex       `yaml:"codex,omitempty"`
+	Antigravity Antigravity `yaml:"antigravity,omitempty"`
 }
 
 // Default returns the settings used when no file exists yet.
