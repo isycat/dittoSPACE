@@ -65,3 +65,18 @@ app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 u
   1.7.3 crashed at startup (ClassCastException in the snapshot system). No app code changed in the upgrade.
 - Firebase JS SDK 13.5.1, modular imports (`firebase/app`, `firebase/auth`, `firebase/firestore`) only.
 - `config.js` carries the Firebase web config and the emulator block; the backend serves the production one.
+
+## Publish
+
+Live at https://dittospace.web.app (Firebase Hosting site `dittospace` in `isycat`). Hosting sends `/api/**` and
+`/companion/**` to the Cloud Run service in europe-north1. `/mcp` and OAuth stay on the Cloud Run address, because the
+OAuth metadata names that address (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+
+```sh
+./gradlew jsBrowserDistribution
+gcloud auth print-access-token | node deploy/hosting.mjs <web API key>
+```
+
+Hosting forwards only a cookie named `__session` to Cloud Run
+[V: https://firebase.google.com/docs/hosting/manage-cache], so the `__Host-ds_session` cookie of spec §3.1 will not
+reach the backend through this address. Nothing reads that cookie yet; it needs a new name before `/img/*` does.

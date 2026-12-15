@@ -443,7 +443,7 @@ projects:
 - GitHub sign-in in Firebase needs a GitHub OAuth client id/secret [I]. See Q8 for which one.
 - After sign-in the web app POSTs the ID token to `/api/session`. The backend checks the user against `members.yaml` (Google email, or GitHub numeric id from `providerData`), then:
   - sets custom claim `member: true` (and `role`) if missing; the client refreshes its ID token once;
-  - sets a Firebase session cookie `__Host-ds_session` (HttpOnly, Secure, SameSite=Lax, 14 days) for `/img/*`, `/items/*.md` and the web API [V today: https://firebase.google.com/docs/auth/admin/manage-cookies].
+  - sets a Firebase session cookie named `__session` (HttpOnly, Secure, SameSite=Lax, 14 days, Path=/). The name is forced: Firebase Hosting passes only a cookie called `__session` through to Cloud Run [O: web deploy c42ce5f; see https://firebase.google.com/docs/hosting/manage-cache]. Used for `/img/*`, `/items/*.md` and the web API [V today: https://firebase.google.com/docs/auth/admin/manage-cookies].
 - Non-members see "Not on the member list" and nothing else. The backend never sets their claim, so rules deny every read. Nothing to clean up.
 - Every web request checks the uid against the in-memory member list after verifying the cookie signature, so removal takes effect at once for the backend (R22).
 - Removing a member: edit `members.yaml` (via Settings), backend revokes refresh tokens and clears the claim. Firestore reads by a removed member can continue until their ID token expires (up to 1 h) [I]; accepted.
@@ -919,9 +919,16 @@ From day one (plan).
 
 ## 11. Backend surface
 
+**Hosting (web deploy, dev c42ce5f) [O]:**
+- The web UI is served by Firebase Hosting at `https://dittospace.web.app`. Hosting rewrites only `/api/**` and `/companion/**` to the Cloud Run service; everything else is static files.
+- **Also needed:** `/img/**` and `/items/**` must be rewritten to Cloud Run too, or moved under `/api/`. Otherwise images and item downloads in the web UI fail, because the `__session` cookie only goes to the web.app origin and the CSP allows images only from `'self'` (§8).
+- MCP clients, OAuth metadata (`DS_PUBLIC_URL`) and GitHub webhooks keep using the Cloud Run `run.app` URL.
+- Hosting's static files are served from Google's global CDN with no region setting. This is the one exception to the `europe-north1` rule (Q13); no data lives there, only the app bundle.
+
+
 | Path | Auth | Purpose |
 |---|---|---|
-| `/` , `/app/*` | sign-in page public, app needs claim | static Compose HTML bundle |
+| `/` , `/app/*` | sign-in page public, app needs claim | static Compose HTML bundle, on Firebase Hosting (not Cloud Run) |
 | `/api/session` | Firebase ID token | allow-list check, claim, session cookie |
 | `/api/*` | session cookie | web writes (items, chat, settings, triage, resend, pause/resume) |
 | `/api/announcements` | session cookie, member | send an announcement, mark read/acked |
@@ -1073,13 +1080,13 @@ Each has a recommended default that this spec already assumes.
 | Q10 | When does long AFK lift quiet mode? | When the user has been away for 30 min (session locked, idle, or display off; event-driven, one-shot timer). Long AFK lifts automatic quiet (Steam, game list, cooldown) and timed manual quiet ("on for 1 h"), but keeps "On until I turn it off". Decided by default (owner left it to us, 2026-12-15 11:51). |
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
-| Q13 | GCP region? | Decided (owner 2026-12-15 12:25): `europe-north1` (Finland) for everything: Cloud Run, the `dittospace` Firestore database, the image bucket, Pub/Sub and the budget function. Cost: the Storage free tier is US-only [V today: https://cloud.google.com/storage/pricing-summary/], so images are billed (§8). Whether the Cloud Run and Firestore free tiers apply in europe-north1 is to be checked on their pricing pages before deploy [I]. |
+| Q13 | GCP region? | Decided (owner 2026-12-15 12:25): `europe-north1` (Finland) for everything: Cloud Run, the `dittospace` Firestore database, the image bucket, Pub/Sub and the budget function. Cost: the Storage free tier is US-only [V today: https://cloud.google.com/storage/pricing-summary/], so images are billed (§8). Whether the Cloud Run and Firestore free tiers apply in europe-north1 is to be checked on their pricing pages before deploy [I]. Exception: Firebase Hosting serves the static web bundle from its global CDN, with no region setting (§11). |
 | Q14 | Budget and kill switch threshold? | Decided (owner 2026-12-15 11:55): project `isycat`, 500 SEK/month (about USD 50), alerts at 10/50/90/100%, ingress off at 250 SEK, dittoSPACE hard-stopped at 500 SEK, billing stays on (Q33). |
 | Q32 | Does isycat already have a Firestore database? | Resolved (2026-12-15): no, so `dittospace` gets the free quota. Any other Firestore database added to isycat later pays for every read and write. |
 | Q33 | Should the 100% step detach billing from all of isycat? | Decided (owner 2026-12-15 12:11): no. At 500 SEK stop only dittoSPACE (§10 Hard stop) and keep billing on for isycat. |
 | Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now (owner 2026-12-15 12:19): Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
 | Q35 | Cloud Antigravity: which route? | Decided (owner 2026-12-15 12:27): the Gemini API Antigravity agent, called from the Go backend (§5.4); separate from the desktop app and billed per use. No Python. Remote Agents not used. |
-| Q15 | Custom domain? | Use the Cloud Run `run.app` URL until proof 7 passes; add a custom domain later only if sign-in needs it. |
+| Q15 | Custom domain? | Decided by the deploy: web UI on `dittospace.web.app` (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
 | Q16 | `@all` or `@here` in chat? | Not supported for agents (no mass wakes from chat); members only get a badge. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |
 | Q18 | Who can approve an OAuth connector or pair a device? | Owner only. |
