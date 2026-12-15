@@ -12,6 +12,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"github.com/isycat/dittoSPACE/companion/internal/popup"
 	"os/exec"
 
 	"github.com/isycat/dittoSPACE/companion/internal/config"
@@ -126,6 +127,17 @@ type Desktop interface {
 	// LightTaskbar reports a light taskbar/panel, so the tray draws the
 	// dark variant of the mark. Unknown means false (dark).
 	LightTaskbar() bool
+	// FindCLI finds an app's command-line tool ("claude", "codex"), also
+	// where the app bundles it; "" if not found.
+	FindCLI(name string) string
+}
+
+// Popup is the custom-drawn tray popup (docs/mockups/companion.html).
+// Where it is not supported the tray falls back to the native menu.
+type Popup interface {
+	Supported() bool
+	// Show opens it near the mouse; call from the tray's click callback.
+	Show(main *popup.Menu, flyouts map[string]*popup.Menu, onClick func(id string)) error
 }
 
 // Platform bundles one implementation of each touchpoint.
@@ -142,4 +154,5 @@ type Platform struct {
 	Launcher   Launcher
 	Paths      Paths
 	Desktop    Desktop
+	Popup      Popup
 }

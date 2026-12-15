@@ -151,3 +151,48 @@ func TestBacklogTools(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorSelfRegisters(t *testing.T) {
+	e, repo := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	reg := func(id, project string) (map[string]any, bool) {
+		return e.call(tok, "register", map[string]any{"coordinator": id, "project": project,
+			"address": map[string]any{"kind": "codex_thread", "id": "thread-" + id}})
+	}
+	m, isErr := reg("cad-codex", "proof")
+	if isErr || m["created"] != true {
+		t.Fatalf("self-register: %v", m)
+	}
+	if m, isErr = reg("cad-codex", "proof"); isErr || m["created"] != false {
+		t.Fatalf("second register binds, not creates: %v", m)
+	}
+	if m, isErr = reg("Bad Id", "proof"); !isErr {
+		t.Fatalf("bad id accepted: %v", m)
+	}
+	if m, isErr = reg("other", "nope"); !isErr || m["code"] != "not_found" {
+		t.Fatalf("unknown project: %v", m)
+	}
+	if m, isErr = reg("ella", "proof"); !isErr {
+		t.Fatalf("member id taken: %v", m)
+	}
+	// It can work as that coordinator right away, and it was saved.
+	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "cad-codex", "project": "proof", "title": "From a new thread"}); isErr {
+		t.Fatalf("new coordinator works: %v", m)
+	}
+	head, _ := repo.Head(context.Background())
+	b, _, err := repo.ReadFile(context.Background(), head, "config/coordinators.yaml")
+	if err != nil || !strings.Contains(string(b), "id: cad-codex") || !strings.Contains(string(b), "route: codex-app-server") {
+		t.Fatalf("saved: %v\n%s", err, b)
+	}
+	if _, err := config.LoadFrom(func(n string) ([]byte, error) {
+		switch n {
+		case "coordinators.yaml":
+			return b, nil
+		case "runtimes.yaml":
+			return []byte("runtimes: [{id: codex-local, kind: codex-local, auth: both}]"), nil
+		}
+		return nil, config.ErrMissing
+	}, false); err != nil {
+		t.Fatalf("saved file must load: %v", err)
+	}
+}

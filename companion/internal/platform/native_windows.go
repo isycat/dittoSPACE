@@ -4,7 +4,10 @@ package platform
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -87,12 +90,35 @@ func (winDesktop) LightTaskbar() bool {
 	return err == nil && v == 1
 }
 
+// FindCLI finds claude.exe / codex.exe on PATH, in ~/.local/bin, or for
+// Codex inside the Codex app's package (Get-AppxPackage OpenAI.Codex).
+func (winDesktop) FindCLI(name string) string {
+	if p := findCLI(name, ".exe"); p != "" {
+		return p
+	}
+	if name != "codex" {
+		return ""
+	}
+	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation")
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	out, err := c.Output()
+	if err != nil {
+		return ""
+	}
+	p := filepath.Join(strings.TrimSpace(string(out)), "app", "resources", "codex.exe")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	return ""
+}
+
 // Native returns the Windows implementations.
 func Native() Platform {
 	return Platform{
 		Instance: winSingle{}, URIScheme: winURI{}, Autostart: winAutostart{},
 		Power: winPower{}, Idle: winIdle{}, Steam: winSteam{}, Foreground: &winForeground{},
 		Notifier: winNotifier{}, Launcher: winLauncher{}, Paths: stdPaths{}, Desktop: winDesktop{},
-		Secrets: keyringStore{},
+		Secrets: keyringStore{}, Popup: winPopup{},
 	}
 }

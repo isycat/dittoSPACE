@@ -12,7 +12,8 @@ RUN test -f /web/index.html && gzip -9 -k /web/app.js
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /dittospace /dittospace
 COPY --from=build /web /web
-COPY testdata/config /config
-ENV DS_CONFIG_DIR=/config DS_WEB_DIR=/web
+# Config (members, runtimes, coordinators) comes from the data repo's config/
+# folder (DS_DATA_REPO); no sample config is baked in.
+ENV DS_WEB_DIR=/web
 USER nonroot:nonroot
 ENTRYPOINT ["/dittospace"]

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"github.com/isycat/dittoSPACE/companion/internal/popup"
 	"log/slog"
 )
 
@@ -43,4 +44,12 @@ func (logNotifier) Register(string, []byte) error { return nil }
 func (logNotifier) Toast(title, body string) error {
 	slog.Info("toast", "title", title, "body", body)
 	return nil
+}
+
+// noPopup: the tray keeps its native menu.
+type noPopup struct{}
+
+func (noPopup) Supported() bool { return false }
+func (noPopup) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
+	return ErrUnsupported
 }

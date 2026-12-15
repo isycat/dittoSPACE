@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -20,6 +22,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
+	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
@@ -28,11 +31,17 @@ const MaxBody = 2 << 20 // spec §10: /mcp bodies ≤ 2 MB
 
 type Deps struct {
 	Version string
-	Config  *config.Config
-	Store   *store.Store
-	Items   items.Store
-	Wake    *wake.Dispatcher
-	Auth    *authz.Server
+	Seen    *seen.Tracker // nil: not recorded
+	// SaveCoordinator persists a self-registered coordinator (data repo
+	// config/coordinators.yaml). nil: self-registration is off.
+	SaveCoordinator func(ctx context.Context, a config.Agent) error
+	// KnownProject reports whether a project id exists (nil: any).
+	KnownProject func(ctx context.Context, id string) bool
+	Config       *config.Config
+	Store        *store.Store
+	Items        items.Store
+	Wake         *wake.Dispatcher
+	Auth         *authz.Server
 	// Chat enables the chat tools (nil: Firestore not configured).
 	Chat *chat.Service
 	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
@@ -120,6 +129,7 @@ func (t *tools) checkAgent(req *mcp.CallToolRequest, agent string) (config.Agent
 	if !a.Enabled {
 		return a, toolErr("forbidden", "agent disabled")
 	}
+	t.d.Seen.Coordinator(a.ID)
 	return a, nil
 }
 
@@ -159,8 +169,8 @@ func (t *tools) whoami(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 // --- register ---
 
 type registerIn struct {
-	Agent   string `json:"coordinator" jsonschema:"agent id"`
-	Project string `json:"project,omitempty" jsonschema:"project id (must match the agent's project)"`
+	Agent   string `json:"coordinator" jsonschema:"your coordinator id; an id not seen before registers a new coordinator of project on your runtime"`
+	Project string `json:"project,omitempty" jsonschema:"project id: required for a new coordinator, else must match its project"`
 	Where   string `json:"where,omitempty" jsonschema:"cloud or local"`
 	Address struct {
 		Kind string `json:"kind" jsonschema:"claude_session, codex_thread or antigravity_conversation"`
@@ -169,6 +179,13 @@ type registerIn struct {
 }
 
 func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in registerIn) (*mcp.CallToolResult, any, error) {
+	created := false
+	if _, ok := t.d.Config.Agent(in.Agent); !ok {
+		if e := t.selfRegister(ctx, req, in); e != nil {
+			return e, nil, nil
+		}
+		created = true
+	}
 	a, e := t.checkAgent(req, in.Agent)
 	if e != nil {
 		return e, nil, nil
@@ -181,7 +198,7 @@ func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in regis
 	}
 	return nil, map[string]any{
 		"coordinator":   map[string]any{"id": a.ID, "project": a.Project, "runtime": a.Runtime, "route": a.Route, "where": in.Where, "address": in.Address},
-		"created":       false,
+		"created":       created,
 		"subscriptions": nonNil(a.Subscriptions),
 	}, nil
 }
@@ -337,4 +354,54 @@ func (t *tools) taskComment(ctx context.Context, req *mcp.CallToolRequest, in ta
 		return toolErr("unavailable", err.Error()), nil, nil
 	}
 	return nil, map[string]any{"sha": sha, "entry_id": eid, "event_id": evID}, nil
+}
+
+var coordIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,39}$`)
+
+// MaxCoordinatorsPerRuntime caps self-registration.
+const MaxCoordinatorsPerRuntime = 30
+
+// selfRegister creates a coordinator the first time a runtime's thread or
+// conversation registers (owner 2026-12-15 13:20: each conversation
+// self-registers). It becomes the coordinator of the named project on the
+// caller's runtime, and is saved to the data repo so it survives restarts.
+func (t *tools) selfRegister(ctx context.Context, req *mcp.CallToolRequest, in registerIn) *mcp.CallToolResult {
+	id, ok := identity(req)
+	if !ok {
+		return toolErr("forbidden", "no identity")
+	}
+	if t.d.SaveCoordinator == nil {
+		return toolErr("not_found", "unknown coordinator, and self-registration is off")
+	}
+	if !coordIDRe.MatchString(in.Agent) {
+		return toolErr("invalid", "coordinator id: 2-40 characters, a-z, 0-9 and -")
+	}
+	if in.Project == "" {
+		return toolErr("invalid", "project is required to register a new coordinator")
+	}
+	if t.d.KnownProject != nil && !t.d.KnownProject(ctx, in.Project) {
+		return toolErr("not_found", "unknown project "+in.Project+" (see project_list)")
+	}
+	rt, ok := t.d.Config.Runtime(id.Runtime)
+	if !ok {
+		return toolErr("forbidden", "unknown runtime")
+	}
+	if len(t.d.Config.AgentsOn(rt.ID)) >= MaxCoordinatorsPerRuntime {
+		return toolErr("limit", "this runtime already has the most coordinators allowed")
+	}
+	route := map[string]string{"claude": wake.RouteClaude, "codex-local": "codex-app-server", "antigravity": "antigravity-sidecar"}[rt.Kind]
+	if route == "" {
+		route = wake.RouteManual
+	}
+	a := config.Agent{ID: in.Agent, Project: in.Project, Runtime: rt.ID, Route: route, Address: in.Address.ID, Enabled: true,
+		Budget: config.Budget{WakesPerHour: 12, WakesPerDay: 80, WritesPerHour: 120, WritesPerDay: 400}}
+	if err := t.d.Config.AddAgent(a); err != nil {
+		return toolErr("invalid", err.Error())
+	}
+	if err := t.d.SaveCoordinator(ctx, a); err != nil {
+		// Kept for this run; logged so the owner can see it wasn't saved.
+		slog.Error("self-registration: save to data repo", "coordinator", a.ID, "err", err)
+	}
+	slog.Info("coordinator self-registered", "coordinator", a.ID, "project", a.Project, "runtime", a.Runtime)
+	return nil
 }

@@ -35,7 +35,7 @@ func (c ConfigDirectory) Kind(id string) string {
 
 func (c ConfigDirectory) ProjectAgents(project string) []string {
 	var out []string
-	for _, a := range c.Config.Agents {
+	for _, a := range c.Config.AgentList() {
 		if a.Project == project && a.Enabled {
 			out = append(out, a.ID)
 		}
@@ -145,7 +145,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 		}
 	}
 	if in.Kind != "member" {
-		for _, a := range t.d.Config.Agents {
+		for _, a := range t.d.Config.AgentList() {
 			if in.Project != "" && a.Project != in.Project && !slices.Contains(a.Subscriptions, in.Project) {
 				continue
 			}

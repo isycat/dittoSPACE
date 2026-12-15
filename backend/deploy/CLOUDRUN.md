@@ -140,6 +140,8 @@ OWNER_GOOGLE=$(gcloud config get-value account)
 #    Owner's numeric GitHub id (kept out of git) and the sign-in buttons to show (auth_providers in deploy.yaml):
 OWNER_GITHUB_ID=$(gh api user -q .id)
 AUTH_PROVIDERS=$(sed -n 's/^auth_providers:[[:space:]]*\([^#]*\).*/\1/p' "$DS_DEPLOY_FILE" | tr -d ' \r"' | tr ',' ';')   # ; because gcloud splits env vars on commas
+# Use `run deploy --source` (stages in run-sources-<project>-$R). If you ever run `gcloud builds submit`
+# instead, pass `--region $R --gcs-source-staging-dir gs://run-sources-$P-$R/source`: its default is a US bucket (<project>_cloudbuild).
 gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \

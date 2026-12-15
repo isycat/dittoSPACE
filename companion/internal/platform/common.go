@@ -2,6 +2,7 @@ package platform
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 )
 
@@ -43,4 +44,19 @@ func (stdPaths) CodexConfig() (string, error) {
 func (stdPaths) GeminiConfigDir() (string, error) {
 	home, err := os.UserHomeDir()
 	return filepath.Join(home, ".gemini", "config"), err
+}
+
+// findCLI looks on PATH and in ~/.local/bin.
+func findCLI(name string, exts ...string) string {
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	for _, ext := range append([]string{""}, exts...) {
+		p := filepath.Join(home, ".local", "bin", name+ext)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }

@@ -26,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -39,6 +38,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/seen"
+	"github.com/isycat/dittoSPACE/backend/internal/serverpage"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
@@ -101,6 +102,7 @@ type Service struct {
 	IDTokens *webapp.Verifier // KeysURL = webapp.IDTokenKeysURL
 	Config   *config.Config
 	State    *store.Store
+	Seen     *seen.Tracker // companion presence and acks count as real use
 	Log      *slog.Logger
 	Now      func() time.Time
 }
@@ -163,11 +165,7 @@ type pageData struct {
 }
 
 func (s *Service) render(w http.ResponseWriter, code int, d pageData) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' dittospace:; base-uri 'none'; frame-ancestors 'none'")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	serverpage.Header(w, "dittospace:")
 	w.WriteHeader(code)
 	_ = pageTmpl.Execute(w, d)
 }
@@ -178,9 +176,14 @@ func (s *Service) page(w http.ResponseWriter, r *http.Request) {
 		s.render(w, 400, pageData{Title: "Can't connect", Error: err.Error()})
 		return
 	}
-	if _, err := s.Sessions.Member(r); err != nil {
+	m, err := s.Sessions.Member(r)
+	if err != nil {
 		s.render(w, 401, pageData{Title: "Sign in first", Text: "Sign in to dittoSPACE, then come back to this page to connect " + p.Name + ".",
 			SignIn: "/?next=" + url.QueryEscape(r.URL.RequestURI())})
+		return
+	}
+	if m.Role != "owner" {
+		s.render(w, 403, pageData{Title: "Ask the owner", Error: "Only the owner of this dittoSPACE can connect a PC."})
 		return
 	}
 	s.render(w, 200, pageData{Title: "Connect " + p.Name + "?", Text: "This PC will be able to receive wakes for your coordinators and report back. You can remove it later.", Pair: p, Ask: true})
@@ -211,6 +214,11 @@ func (s *Service) approve(w http.ResponseWriter, r *http.Request) {
 	m, err := s.Sessions.Member(r)
 	if err != nil {
 		s.render(w, 401, pageData{Title: "Sign in first", Text: "Your sign-in ran out. Sign in again and restart pairing from the companion.", SignIn: "/"})
+		return
+	}
+	// Only the owner approves a pairing (spec §3.4, R16).
+	if m.Role != "owner" {
+		s.render(w, 403, pageData{Title: "Ask the owner", Error: "Only the owner of this dittoSPACE can connect a PC."})
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -343,6 +351,7 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 	_ = s.State.Update(func(st *store.State) error {
 		for _, rt := range rts {
 			st.RuntimeDevices[rt] = in.Device
+			st.DeviceNames[in.Device] = c.Name
 		}
 		return nil
 	})
@@ -423,6 +432,9 @@ func (s *Service) savePresence(ctx context.Context, device string, p presenceIn)
 	}
 	rts := map[string]string{}
 	for k, v := range p.Runtimes {
+		if v == "running" && s.serves(device, k) {
+			s.Seen.Runtime(k)
+		}
 		if len(rts) < 20 && s.serves(device, k) {
 			rts[k] = clip(v, 16)
 		}
@@ -467,6 +479,7 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		fail(w, 400, "invalid")
 		return
 	}
+	var ackRuntime string
 	now := s.now()
 	err := s.State.Update(func(st *store.State) error {
 		d := st.Deliveries[in.WakeID]
@@ -486,6 +499,7 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		if in.Address != "" {
 			st.Agent(d.Agent).Session = in.Address
 		}
+		ackRuntime = d.Runtime
 		return nil
 	})
 	switch {
@@ -498,6 +512,9 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 	case err != nil:
 		fail(w, 500, "unavailable")
 		return
+	}
+	if in.Result == "sent" {
+		s.Seen.Runtime(ackRuntime)
 	}
 	state := map[string]string{"sent": "sent", "failed": "failed"}[in.Result]
 	if err := s.Store.SetDeliveryState(r.Context(), in.WakeID, state); err != nil {
@@ -563,31 +580,13 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 	}
 }
 
-var pageTmpl = template.Must(template.New("pair").Parse(`<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark"><title>{{.Title}} · dittoSPACE</title>
-<style>
-:root{--p:#5d50a8;--op:#fff;--s:#fcf8ff;--sc:#f0ecf6;--os:#1c1b22;--osv:#48454f;--ol:#79767f;--e:#ba1a1a}
-@media (prefers-color-scheme:dark){:root{--p:#bcb1f1;--op:#1f1650;--s:#111118;--sc:#1d1c28;--os:#ecebf5;--osv:#a9a7c1;--ol:#76748d;--e:#f2b8b5}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--s);color:var(--os);
-font:16px/1.5 "Roboto Flex",Roboto,system-ui,sans-serif;padding:16px}
-.card{background:var(--sc);border-radius:28px;padding:28px;max-width:420px;width:100%;
-animation:pop .5s cubic-bezier(.34,1.56,.64,1)}
-@keyframes pop{from{transform:scale(.92);opacity:0}to{transform:none;opacity:1}}
-.logo{font-weight:700;letter-spacing:.02em;color:var(--osv);margin-bottom:20px}.logo b{color:var(--p)}
-h1{font-size:28px;line-height:36px;font-weight:500;margin:0 0 8px}p{color:var(--osv);margin:0 0 24px}
-.err{color:var(--e)}.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
-button,a.btn{font:inherit;font-weight:500;border:0;border-radius:20px;height:40px;padding:0 24px;cursor:pointer;
-display:inline-flex;align-items:center;text-decoration:none;transition:transform .2s cubic-bezier(.34,1.56,.64,1),border-radius .2s}
-button:active,a.btn:active{transform:scale(.94);border-radius:12px}
-.fill{background:var(--p);color:var(--op)}.text{background:none;color:var(--p)}
-</style></head><body><main class="card">
-<div class="logo"><b>[ ]</b> dittoSPACE</div>
+var pageTmpl = serverpage.Page("pair", `{{template "head" .Title}}{{template "pclink"}}
 <h1>{{.Title}}</h1>
-{{if .Error}}<p class="err">{{.Error}}</p>{{end}}{{if .Text}}<p>{{.Text}}</p>{{end}}
-{{if .Ask}}<form method="post" action="/pair/approve" class="row">
+{{if .Text}}<p>{{.Text}}</p>{{end}}
+{{if .Error}}<p class="err" role="alert">{{.Error}}</p>{{end}}
+{{if .Ask}}<form method="post" action="/pair/approve" class="acts">
 <input type="hidden" name="device" value="{{.Pair.Device}}"><input type="hidden" name="challenge" value="{{.Pair.Challenge}}"><input type="hidden" name="name" value="{{.Pair.Name}}">
-<button class="text" name="action" value="cancel">Cancel</button><button class="fill" name="action" value="approve" autofocus>Connect</button>
+<button class="btn fill" name="action" value="approve" autofocus>Connect</button><button class="btn" name="action" value="cancel">Cancel</button>
 </form>{{end}}
-{{if .SignIn}}<div class="row"><a class="btn fill" href="{{.SignIn}}">Sign in</a></div>{{end}}
-</main></body></html>`))
+{{if .SignIn}}<div class="acts"><a class="btn fill" href="{{.SignIn}}">Sign in</a></div>{{end}}
+{{template "foot"}}`)

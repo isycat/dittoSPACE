@@ -30,7 +30,10 @@ func consentServer(t *testing.T, member func(*http.Request) (string, string, err
 	return s, id[:strings.Index(id, `"`)]
 }
 
-var chal = func() string { s := sha256.Sum256([]byte(strings.Repeat("v", 50))); return base64.RawURLEncoding.EncodeToString(s[:]) }()
+var chal = func() string {
+	s := sha256.Sum256([]byte(strings.Repeat("v", 50)))
+	return base64.RawURLEncoding.EncodeToString(s[:])
+}()
 
 func authzQuery(client, resource string) url.Values {
 	return url.Values{"response_type": {"code"}, "client_id": {client}, "redirect_uri": {"http://localhost:7/callback"},
@@ -112,5 +115,35 @@ func TestPerRuntimeResourceMetadata(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/.well-known/oauth-protected-resource/mcp/nope", nil))
 	if rec.Code != 404 {
 		t.Fatal(rec.Code)
+	}
+}
+
+// A per-runtime resource (/mcp/<runtime>) must also pass at the token endpoint,
+// not only on the approve page (bug 2026-12-15: "unknown resource" after Approve).
+func TestPerRuntimeResourceTokenExchange(t *testing.T) {
+	s, id := consentServer(t, func(*http.Request) (string, string, error) { return "ella", "owner", nil })
+	res := s.ResourceFor("claude-2")
+	form := url.Values{"client_id": {id}, "redirect_uri": {"http://localhost:7/callback"}, "code_challenge": {chal}, "state": {"st"}, "resource": {res}}
+	r := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	s.authorizePost(w, r)
+	if w.Code != 302 {
+		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	tok := url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "client_id": {id},
+		"redirect_uri": {"http://localhost:7/callback"}, "code_verifier": {strings.Repeat("v", 50)}, "resource": {res}}
+	r = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(tok.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	s.token(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "access_token") {
+		t.Fatalf("token: %d %s", w.Code, w.Body.String())
+	}
+	// An unknown runtime is still refused.
+	if _, ok := s.resourceRuntime(s.Resource() + "/nope"); ok {
+		t.Fatal("unknown runtime accepted")
 	}
 }

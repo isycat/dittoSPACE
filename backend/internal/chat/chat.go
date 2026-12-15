@@ -137,7 +137,7 @@ func DirectoryFrom(c *config.Config) Directory {
 		d.Members[m.ID] = true
 		d.Names[m.ID] = m.Name
 	}
-	for _, a := range c.Agents {
+	for _, a := range c.AgentList() {
 		if a.Enabled {
 			d.Agents[a.ID] = a
 		}

@@ -56,9 +56,19 @@ func PNG(state IconState, size int, theme Theme) []byte {
 	if state == Offline {
 		mark = outline
 	}
-	// Geometry sits on even units, so at 16 px (2 units per pixel) and
-	// 32 px every edge lands on a pixel boundary: a crisp 1 px / 2 px stroke.
-	w := 2.0
+	// The web app's [ ] mark (web Kit.kt LOGO_SVG, viewBox 24, stroke 2.1,
+	// brackets in their open, wide position: x 2.3..5.8 and 18.2..21.7,
+	// y 4.5..19.5), snapped to whole pixels at each size so it stays crisp.
+	fs := float64(size)
+	pxw := math.Max(1, math.Round(2.1*fs/24))
+	snap := func(v24 float64) float64 { return math.Round(v24*fs/24 - pxw/2) }
+	L := snap(2.3)
+	T := snap(4.5)
+	B := snap(19.5) + pxw
+	A := snap(5.8) + pxw
+	R := fs - L
+	ua := 32 / fs // pixels -> 32-unit grid
+	w := pxw * ua
 	type shape func(x, y float64) bool
 	box := func(x0, y0, x1, y1 float64) shape {
 		return func(x, y float64) bool { return x >= x0 && x < x1 && y >= y0 && y < y1 }
@@ -71,10 +81,11 @@ func PNG(state IconState, size int, theme Theme) []byte {
 		c   color.NRGBA
 		cut bool // clears what is under it (gap around a badge)
 	}
-	const top, bot, lx, rx, arm = 4.0, 28.0, 6.0, 26.0, 6.0
+	top, bot, lx, rx, armR := T*ua, B*ua, L*ua, R*ua, A*ua
+	armL := (fs - A) * ua
 	layers := []layer{{c: mark, in: []shape{
-		box(lx, top, lx+w, bot), box(lx, top, lx+arm, top+w), box(lx, bot-w, lx+arm, bot),
-		box(rx-w, top, rx, bot), box(rx-arm, top, rx, top+w), box(rx-arm, bot-w, rx, bot),
+		box(lx, top, lx+w, bot), box(lx, top, armR, top+w), box(lx, bot-w, armR, bot),
+		box(rx-w, top, rx, bot), box(armL, top, rx, top+w), box(armL, bot-w, rx, bot),
 	}}}
 	switch state {
 	case Quiet:

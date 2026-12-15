@@ -30,6 +30,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 )
 
@@ -63,6 +64,8 @@ type Server struct {
 	HTTP      *http.Client // for CIMD; nil = default with timeout
 	Log       *slog.Logger
 	Now       func() time.Time
+	// Seen records each verified call as a real use of the runtime.
+	Seen *seen.Tracker
 	// Member returns the signed-in dittoSPACE member (web session cookie).
 	// nil: no web sign-in configured; the consent page then asks for the
 	// owner key (headless/local use).
@@ -532,7 +535,7 @@ func (s *Server) tokenFromCode(w http.ResponseWriter, f url.Values) {
 		oauthErr(w, 400, "invalid_grant", "PKCE verification failed")
 		return
 	}
-	if res := f.Get("resource"); res != "" && res != s.Resource() {
+	if _, ok := s.resourceRuntime(f.Get("resource")); !ok {
 		oauthErr(w, 400, "invalid_target", "unknown resource")
 		return
 	}
@@ -685,6 +688,7 @@ func (s *Server) Verify(_ context.Context, tok string, _ *http.Request) (*auth.T
 		if r, ok := s.Config.Runtime(rt); !ok || !r.Static() {
 			return nil, auth.ErrInvalidToken
 		}
+		s.Seen.Runtime(rt)
 		return &auth.TokenInfo{
 			UserID: rt, Expiration: s.now().Add(24 * time.Hour), // static tokens do not expire; satisfies the SDK check
 			Extra: map[string]any{"identity": Identity{Runtime: rt, Auth: "static"}},
@@ -706,6 +710,7 @@ func (s *Server) Verify(_ context.Context, tok string, _ *http.Request) (*auth.T
 	if r, ok := s.Config.Runtime(c.Subject); !ok || !r.OAuth() {
 		return nil, auth.ErrInvalidToken
 	}
+	s.Seen.Runtime(c.Subject)
 	return &auth.TokenInfo{
 		UserID: c.Subject, Scopes: strings.Fields(c.Scope), Expiration: c.ExpiresAt.Time,
 		Extra: map[string]any{"identity": Identity{Runtime: c.Subject, Auth: "oauth", Grant: c.GID}},

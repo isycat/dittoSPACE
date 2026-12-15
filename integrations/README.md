@@ -4,7 +4,7 @@ Installable packages that make Claude, Codex and Antigravity threads into dittoS
 
 > You are dittoSPACE coordinator `<coordinator id>` for project `<project id>`. Register now.
 
-Nothing deployment-specific is in this folder (spec §0). The MCP URL comes from `mcp_url` in `~/.dittospace/deploy.yaml` or `$DITTOSPACE_MCP_URL`. No tokens are written by anything here.
+Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes from `mcp_url` in `~/.dittospace/deploy.yaml` or `$DITTOSPACE_MCP_URL`; each install uses `<base>/<runtime id>` (e.g. `/mcp/claude-1`), so the approve page opens with the runtime already chosen and needs one click. No tokens are written by anything here.
 
 ## What's in it
 
@@ -23,7 +23,7 @@ Nothing deployment-specific is in this folder (spec §0). The MCP URL comes from
 |---|---|---|---|
 | Claude Code (local) | plugin `dittospace@dittospace` (marketplace = this checkout) | in the skills | from the plugin; URL saved as `pluginConfigs["dittospace@dittospace"].options.server_url` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). Any plain user-scope `dittospace` entry is removed so tools aren't listed twice. Sign in once with `/mcp`. |
 | Claude cloud sessions and claude.ai | the same plugin when a repo's `.claude/settings.json` enables it (below) [I] | in the skills | the claude.ai custom connector (Settings → Connectors), one per Claude account. A repo can't set the plugin's URL (Claude Code ignores project `pluginConfigs`), so in the cloud the plugin's own server stays unconfigured. |
-| Codex | `~/.agents/skills/<name>/` | `~/.codex/AGENTS.md` block | `[mcp_servers.dittospace]` in `~/.codex/config.toml`, written by the companion; token only in the `codex app-server` child's environment |
+| Codex | `~/.agents/skills/<name>/` | `~/.codex/AGENTS.md` block | `codex mcp add dittospace --url <base>/codex-local`, signed in with `codex mcp login dittospace` (OAuth); `mcp_oauth_credentials_store = "keyring"` keeps the tokens in the OS keyring [I: keyring behaviour per Codex config docs, not re-read] |
 | Antigravity | `~/.gemini/config/skills/<name>/` [I] | `~/.gemini/config/rules/dittospace.md`, `trigger: always_on` [I] | `mcpServers.dittospace.serverUrl` in `~/.gemini/config/mcp_config.json`; Antigravity signs in with OAuth |
 
 ### Cloud sessions (Claude)
@@ -43,7 +43,7 @@ Unverified [I]: that a cloud session can fetch a private marketplace repo, and t
 
 ```sh
 integrations/install.sh                       # all three
-DITTOSPACE_CLAUDE_DIRS="default ~/.claude-alt" integrations/install.sh claude
+DITTOSPACE_CLAUDE_DIRS="default=claude-1 ~/.claude-alt=claude-2" integrations/install.sh claude
 ```
 
 Then restart open sessions. Remaining manual steps are only sign-ins: `/mcp` in Claude Code, the Antigravity OAuth prompt, the claude.ai connector, and pairing "Connect this PC" for Codex.

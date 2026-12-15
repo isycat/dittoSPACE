@@ -80,6 +80,9 @@ type Config struct {
 	Quiet       Quiet       `yaml:"quiet"`
 	Codex       Codex       `yaml:"codex,omitempty"`
 	Antigravity Antigravity `yaml:"antigravity,omitempty"`
+	// ClaudeDirs maps each Claude Code config dir found on this PC to its
+	// dittoSPACE runtime id (claude-1, claude-2, …), kept stable once given.
+	ClaudeDirs map[string]string `yaml:"claude_dirs,omitempty"`
 }
 
 // Default returns the settings used when no file exists yet.

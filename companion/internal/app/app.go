@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/isycat/dittoSPACE/companion/internal/backend"
 	"github.com/isycat/dittoSPACE/companion/internal/codex"
 	"github.com/isycat/dittoSPACE/companion/internal/config"
+	"github.com/isycat/dittoSPACE/companion/internal/connect"
 	"github.com/isycat/dittoSPACE/companion/internal/deliveries"
 	"github.com/isycat/dittoSPACE/companion/internal/fbauth"
 	"github.com/isycat/dittoSPACE/companion/internal/pairing"
@@ -122,7 +124,7 @@ func (a *App) RunTray(args []string) error {
 	for _, r := range a.cfg.Runtimes {
 		rts = append(rts, tray.Runtime{ID: r.ID, Name: r.Name, State: "stopped", Keep: r.KeepRunning})
 	}
-	tray.Run(a.actions(), rts, func(t *tray.Tray) {
+	tray.Run(a.actions(), rts, a.os.Popup, func(t *tray.Tray) {
 		a.tray = t
 		a.refresh()
 		go a.start(ctx, args)
@@ -174,15 +176,16 @@ func (a *App) start(ctx context.Context, args []string) {
 
 func (a *App) actions() tray.Actions {
 	return tray.Actions{
-		Pair:      a.beginPairing,
-		OpenWeb:   func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
-		OpenLogs:  func() { _ = a.os.Desktop.Open(a.LogDir) },
-		EditGames: func() { _ = a.os.Desktop.Open(a.CfgPath) },
-		Unpair:    a.unpair,
-		Quit:      a.quit,
-		QuietOff:  func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
-		QuietOn:   func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
-		QuietFor:  func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
+		Pair:        a.beginPairing,
+		ConnectApps: func() { go a.connectApps() },
+		OpenWeb:     func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
+		OpenLogs:    func() { _ = a.os.Desktop.Open(a.LogDir) },
+		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
+		Unpair:      a.unpair,
+		Quit:        a.quit,
+		QuietOff:    func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
+		QuietOn:     func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
+		QuietFor:    func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
 		AutoSteam: func(on bool) {
 			a.cfg.Quiet.AutoSteam = on
 			_ = config.Save(a.CfgPath, a.cfg)
@@ -340,82 +343,83 @@ func (a *App) finishPairing(uri string) {
 	a.pending = nil
 	a.mu.Unlock()
 	a.connect(c)
-	if err := a.rotateTokens(ctx); err != nil {
-		a.setErr("runtime tokens: " + err.Error())
-	}
-	a.toast("dittoSPACE", "This PC is paired as "+res.Device+".")
+	a.toast("dittoSPACE", "This PC is paired as "+res.Device+". Connecting your apps…")
+	go a.connectApps()
 }
 
-// rotateTokens mints new static tokens for the paired runtimes, sends only
-// their hashes, and rewrites the runtime configs (spec §3.3, R14).
-func (a *App) rotateTokens(ctx context.Context) error {
+// connectApps sets up every app found on this PC (Claude Code in each
+// config dir, Codex, Antigravity) to use this dittoSPACE, then starts each
+// app's own sign-in so the user only clicks Approve. Each app keeps its
+// OAuth tokens in its own store; the companion holds none.
+func (a *App) connectApps() {
 	a.mu.Lock()
-	c := a.creds
-	be := a.be
+	backendURL := a.cfg.Backend
+	known := a.cfg.ClaudeDirs
 	a.mu.Unlock()
-	if be == nil {
-		return errors.New("not connected")
+	if backendURL == "" {
+		a.toast("dittoSPACE", "Pair this PC first: open your dittoSPACE and press \"Connect this PC\".")
+		return
 	}
-	if c.Tokens == nil {
-		c.Tokens = map[string]string{}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		a.setErr("connect apps: " + err.Error())
+		return
 	}
-	for _, rt := range c.Runtimes {
-		if rt == RuntimeAntigravity {
-			// OAuth, no static token: only the server entry is written.
-			if err := a.writeRuntimeConfig(rt, ""); err != nil {
-				a.Log.Warn("runtime config", "runtime", rt, "err", err)
-			}
-			continue
-		}
-		if rt != RuntimeCodex {
-			continue
-		}
-		tok, err := pairing.NewStaticToken(rt)
-		if err != nil {
-			return err
-		}
-		if err := be.TokenHash(ctx, rt, pairing.Hash(tok)); err != nil {
-			return err
-		}
-		c.Tokens[rt] = tok
-		if err := saveCreds(a.os.Secrets, c); err != nil {
-			return err
-		}
-		if err := a.writeRuntimeConfig(rt, tok); err != nil {
-			a.Log.Warn("runtime config", "runtime", rt, "err", err)
-		}
+	data, err := a.os.Paths.ConfigDir()
+	if err != nil {
+		a.setErr("connect apps: " + err.Error())
+		return
+	}
+	dirs := connect.DetectClaudeDirs(home, known)
+	env := connect.Env{
+		Home:           home,
+		MCPBase:        strings.TrimRight(backendURL, "/") + "/mcp",
+		Data:           data,
+		Assets:         connect.Assets(),
+		ClaudeCLI:      a.os.Desktop.FindCLI("claude"),
+		CodexCLI:       firstNonEmpty(a.cfg.Codex.Exe, a.os.Desktop.FindCLI("codex")),
+		ClaudeRuntimes: dirs,
+		CodexRuntime:   RuntimeCodex,
+		AGRuntime:      RuntimeAntigravity,
+		Prepare:        a.os.Desktop.HideConsole,
+		Background:     a.background,
+	}
+	res := connect.Run(context.Background(), env)
+	for _, r := range res {
+		a.Log.Info("connect", "app", r.App, "ok", r.OK, "detail", r.Detail)
 	}
 	a.mu.Lock()
-	a.creds = c
-	if a.codexProc != nil { // restart with the new token on the next wake
-		_ = a.codexProc.Stop()
-		a.codexProc = nil
-	}
+	a.cfg.ClaudeDirs = dirs
+	cfg := a.cfg
 	a.mu.Unlock()
+	if err := config.Save(a.CfgPath, cfg); err != nil {
+		a.Log.Warn("save config", "err", err)
+	}
+	a.toast("dittoSPACE: apps connected", connect.Summary(res))
+}
+
+// background runs a sign-in command that waits for the browser, and kills
+// it if nobody approves within ten minutes.
+func (a *App) background(c *exec.Cmd) error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	go func() {
+		t := time.AfterFunc(10*time.Minute, func() { _ = c.Process.Kill() })
+		err := c.Wait()
+		t.Stop()
+		a.Log.Info("sign-in finished", "cmd", filepath.Base(c.Path), "err", err)
+	}()
 	return nil
 }
 
-func (a *App) writeRuntimeConfig(rt, tok string) error {
-	mcpURL := strings.TrimRight(a.cfg.Backend, "/") + "/mcp"
-	switch rt {
-	case RuntimeCodex:
-		p := a.cfg.Codex.ConfigPath
-		if p == "" {
-			var err error
-			if p, err = a.os.Paths.CodexConfig(); err != nil {
-				return err
-			}
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
 		}
-		return codex.SetMCPServer(p, mcpURL) // token goes only into the child's env
-	case RuntimeAntigravity:
-		// No token: Antigravity signs in over OAuth (see package antigravity).
-		dir, err := a.os.Paths.GeminiConfigDir()
-		if err != nil {
-			return err
-		}
-		return antigravity.SetMCPServer(filepath.Join(dir, "mcp_config.json"), mcpURL)
 	}
-	return nil
+	return ""
 }
 
 func (a *App) unpair() {
@@ -637,13 +641,9 @@ func (a *App) ensureCodex(ctx context.Context) error {
 			return nil
 		}
 	}
-	tok := a.creds.Tokens[RuntimeCodex]
-	if tok == "" {
-		return errors.New("no codex-local token; pair again")
-	}
 	sctx, cancel := context.WithTimeout(ctx, 120*time.Second) // spec §6.3 ready timeout
 	defer cancel()
-	p, err := codex.Start(sctx, a.cfg.Codex.Exe, codex.TokenEnv, tok, a.Version, a.Log, a.os.Desktop.HideConsole)
+	p, err := codex.Start(sctx, a.cfg.Codex.Exe, a.Version, a.Log, a.os.Desktop.HideConsole)
 	if err != nil {
 		return err
 	}
@@ -662,8 +662,8 @@ func (a *App) control(ctx context.Context, cmd string) error {
 		a.setPaused(true)
 	case "resume":
 		a.setPaused(false)
-	case "rotate":
-		return a.rotateTokens(ctx)
+	case "connect_apps", "rotate":
+		go a.connectApps()
 	default:
 		return fmt.Errorf("unknown control %q", cmd)
 	}

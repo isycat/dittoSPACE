@@ -10,6 +10,13 @@ SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
 NUM="${VERSION%%-*}"        # 0.1.0
 OUT="${OUT:-dist}"
 mkdir -p "$OUT"
+# The integration files (plugin, skills, rules) ship inside the exe, so
+# "Connect apps" works without a checkout.
+A=internal/connect/assets
+find "$A" -mindepth 1 ! -name README.md -exec rm -rf {} + 2>/dev/null || true
+cp -r ../integrations "$A/integrations"
+cp -r ../.claude-plugin "$A/.claude-plugin"
+rm -f "$A/integrations/install.sh"
 go run ./cmd/genicon winres
 go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json \
   --out cmd/dittospace-companion/rsrc \

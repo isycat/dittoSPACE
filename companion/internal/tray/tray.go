@@ -44,13 +44,13 @@ type Coordinator struct {
 
 // Actions are called from menu clicks.
 type Actions struct {
-	Pair, OpenWeb, OpenLogs, EditGames, Unpair, Quit func()
-	QuietOff, QuietOn                                func()
-	QuietFor                                         func(time.Duration)
-	AutoSteam, AutoGames                             func(bool)
-	Pause                                            func(bool)
-	KeepRunning                                      func(id string, on bool)
-	StartNow                                         func(id string)
+	Pair, ConnectApps, OpenWeb, OpenLogs, EditGames, Unpair, Quit func()
+	QuietOff, QuietOn                                             func()
+	QuietFor                                                      func(time.Duration)
+	AutoSteam, AutoGames                                          func(bool)
+	Pause                                                         func(bool)
+	KeepRunning                                                   func(id string, on bool)
+	StartNow                                                      func(id string)
 }
 
 // Tray owns the systray menu.
@@ -79,9 +79,24 @@ type Tray struct {
 
 // Run blocks running the tray on the calling goroutine (the main thread).
 // runtimes fixes the Runtimes submenu.
-func Run(a Actions, runtimes []Runtime, onReady func(*Tray)) {
+// pop, when supported, replaces the native menu with the custom popup.
+func Run(a Actions, runtimes []Runtime, pop Popup, onReady func(*Tray)) {
 	t := &Tray{a: a, rtKeep: map[string]*systray.MenuItem{}, rtState: map[string]*systray.MenuItem{}}
-	systray.Run(func() { t.build(runtimes); onReady(t) }, func() {})
+	systray.Run(func() {
+		t.build(runtimes)
+		if pop != nil && pop.Supported() {
+			show := func() {
+				t.mu.Lock()
+				v := t.view
+				t.mu.Unlock()
+				main, fly := PopupMenus(v, time.Now())
+				_ = pop.Show(main, fly, t.dispatch)
+			}
+			systray.SetOnTapped(show)
+			systray.SetOnSecondaryTapped(show)
+		}
+		onReady(t)
+	}, func() {})
 }
 
 // Quit ends Run.
@@ -160,6 +175,7 @@ func (t *Tray) build(runtimes []Runtime) {
 		none := rts.AddSubMenuItem("None set up yet", "")
 		none.Disable()
 	}
+	click(rts.AddSubMenuItem("Connect apps to dittoSPACE…", "Set up Claude Code, Codex and Antigravity"), t.a.ConnectApps)
 	systray.AddSeparator()
 	click(systray.AddMenuItem("Open dittoSPACE", ""), t.a.OpenWeb)
 	click(systray.AddMenuItem("Open logs", ""), t.a.OpenLogs)

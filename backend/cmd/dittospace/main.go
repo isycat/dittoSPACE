@@ -6,7 +6,8 @@
 //
 //	DS_PUBLIC_URL   public origin, e.g. https://example.trycloudflare.com (required)
 //	DS_OWNER_KEY    owner secret for consent and /admin (required, ≥ 16 chars; stub only)
-//	DS_CONFIG_DIR   members/runtimes/agents YAML (default testdata/config)
+//	DS_CONFIG_DIR   local runs only: members/runtimes/coordinators YAML (the
+//	                deployed service reads config/ from the data repo)
 //	DS_STATE_DIR    signing key + state snapshot (default ./.dsstate)
 //	DS_SECRETS_FILE YAML with owner_key and signing_key_pem (Cloud Run: a
 //	                mounted Secret Manager secret); overrides DS_OWNER_KEY
@@ -57,6 +58,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/pairing"
 	"github.com/isycat/dittoSPACE/backend/internal/profile"
+	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
@@ -121,7 +123,15 @@ func run(log *slog.Logger) error {
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
 	}
-	cfg, err := config.Load(getenv("DS_CONFIG_DIR", "testdata/config"))
+	remote, err := dataRemote(dataAppID, dataAppKey)
+	if err != nil {
+		return err
+	}
+	var cfgRemote gitstore.Remote
+	if remote != nil {
+		cfgRemote = remote
+	}
+	cfg, err := loadConfig(cfgRemote, log)
 	if err != nil {
 		return err
 	}
@@ -162,6 +172,15 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Seed each coordinator's primary address from config until it registers one.
+	_ = st.Update(func(s *store.State) error {
+		for _, a := range cfg.AgentList() {
+			if a.Address != "" && s.Agent(a.ID).Session == "" {
+				s.Agent(a.ID).Session = a.Address
+			}
+		}
+		return nil
+	})
 	// Chat needs Firestore: DS_FIRESTORE_PROJECT (database DS_FIRESTORE_DB,
 	// default "dittospace"). Unset: chat tools are off.
 	var fs *firestore.Client
@@ -171,7 +190,7 @@ func run(log *slog.Logger) error {
 		}
 		defer fs.Close()
 	}
-	data, err := openDataRepo(dataAppID, dataAppKey, fs, log)
+	data, err := openDataRepo(remote, fs, log)
 	if err != nil {
 		return err
 	}
@@ -264,7 +283,9 @@ type Options struct {
 
 // NewHandler wires every route. Exported shape kept small so tests can use it.
 func NewHandler(o Options) http.Handler {
+	sn := &seen.Tracker{Store: o.Store, Now: o.Now}
 	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
+	az.Seen = sn
 	if v := o.Verifier; v != nil {
 		az.Member = func(r *http.Request) (string, string, error) {
 			m, err := v.Member(r)
@@ -306,7 +327,7 @@ func NewHandler(o Options) http.Handler {
 			pa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 		if o.Verifier != nil {
-			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Now: o.Now}
+			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Seen: sn, Now: o.Now}
 			if bl != nil {
 				wa.Items = bl
 			}
@@ -322,7 +343,7 @@ func NewHandler(o Options) http.Handler {
 	webAPI(mux)
 	if o.Firestore != nil && o.Verifier != nil && o.Signer != nil {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
-			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Log: o.Log, Now: o.Now}
+			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now}
 		wd.Mirror = ps.Mirror
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
 	}
@@ -341,7 +362,24 @@ func NewHandler(o Options) http.Handler {
 			}})
 	}
 	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
-		PublicServer: !isLocal(o.Base)}
+		PublicServer: !isLocal(o.Base), Seen: sn}
+	if o.DataRepo != nil {
+		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
+	}
+	if bl != nil {
+		mcpDeps.KnownProject = func(ctx context.Context, id string) bool {
+			ps, err := bl.Projects(ctx)
+			if err != nil {
+				return false
+			}
+			for _, p := range ps {
+				if p.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+	}
 	mux.Handle("/mcp", mcpserver.Handler(mcpDeps))
 	// /mcp/<runtime>: the same server; the URL tells the consent page which
 	// install is connecting.
@@ -433,7 +471,7 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
 		log.Warn("chat: ensure #general", "err", err)
 	}
-	for _, a := range cfg.Agents {
+	for _, a := range cfg.AgentList() {
 		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
 			seen[a.Project] = true
 			if err := cs.EnsureChannel(ctx, a.Project, a.Project, ""); err != nil {
@@ -457,7 +495,30 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 // data GitHub App: id from DS_DATA_APP_ID (or data_app_id in the secrets
 // file), private key from the secrets file only. Unset: nil (backlog tools off).
 // With Firestore, the board index is kept in step (internal/indexsync).
-func openDataRepo(appID int64, keyPEM string, fs *firestore.Client, log *slog.Logger) (*gitstore.Writer, error) {
+func openDataRepo(remote *gitstore.GitHub, fs *firestore.Client, log *slog.Logger) (*gitstore.Writer, error) {
+	if remote == nil {
+		return nil, nil
+	}
+	w := &gitstore.Writer{Remote: remote}
+	if fs != nil {
+		sy := &indexsync.Sync{Remote: remote, Store: &indexsync.FirestoreStore{Client: fs}, Branch: remote.Branch}
+		w.Index = sy
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := sy.ColdStart(ctx); err != nil {
+				log.Error("data repo index cold start", "err", err)
+			}
+		}()
+	}
+	w.Start(context.Background())
+	log.Info("data repo", "repo", remote.Owner+"/"+remote.Repo, "branch", remote.Branch, "index", fs != nil)
+	return w, nil
+}
+
+// dataRemote is the data repo named by DS_DATA_REPO=owner/name (nil when
+// unset), authenticated as the data App.
+func dataRemote(appID int64, keyPEM string) (*gitstore.GitHub, error) {
 	repo := os.Getenv("DS_DATA_REPO")
 	if repo == "" {
 		return nil, nil
@@ -480,24 +541,38 @@ func openDataRepo(appID int64, keyPEM string, fs *firestore.Client, log *slog.Lo
 	if err != nil {
 		return nil, fmt.Errorf("data_app_key_pem: %w", err)
 	}
-	branch := getenv("DS_DATA_BRANCH", "main")
 	app := &gitstore.AppAuth{AppID: appID, Key: key, Owner: owner, Repo: name}
-	remote := &gitstore.GitHub{Owner: owner, Repo: name, Branch: branch, Token: app.Token}
-	w := &gitstore.Writer{Remote: remote}
-	if fs != nil {
-		sy := &indexsync.Sync{Remote: remote, Store: &indexsync.FirestoreStore{Client: fs}, Branch: branch}
-		w.Index = sy
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			if err := sy.ColdStart(ctx); err != nil {
-				log.Error("data repo index cold start", "err", err)
+	return &gitstore.GitHub{Owner: owner, Repo: name, Branch: getenv("DS_DATA_BRANCH", "main"), Token: app.Token}, nil
+}
+
+// loadConfig reads members, runtimes, coordinators and limits from the data
+// repo's config/ folder, or from DS_CONFIG_DIR for local runs. With neither,
+// the config is empty: the app shows empty states, never sample entries.
+func loadConfig(remote gitstore.Remote, log *slog.Logger) (*config.Config, error) {
+	if remote != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("data repo config: %w", err)
+		}
+		cfg, err := config.LoadFrom(func(name string) ([]byte, error) {
+			b, _, err := remote.ReadFile(ctx, head, "config/"+name)
+			if errors.Is(err, gitstore.ErrNotFound) {
+				return nil, config.ErrMissing
 			}
-		}()
+			return b, err
+		}, false)
+		if err == nil {
+			log.Info("config from data repo", "commit", head, "members", len(cfg.Members), "runtimes", len(cfg.Runtimes), "coordinators", len(cfg.AgentList()))
+		}
+		return cfg, err
 	}
-	w.Start(context.Background())
-	log.Info("data repo", "repo", repo, "branch", branch, "index", fs != nil)
-	return w, nil
+	if dir := os.Getenv("DS_CONFIG_DIR"); dir != "" {
+		return config.Load(dir)
+	}
+	log.Warn("no DS_DATA_REPO or DS_CONFIG_DIR: empty config")
+	return &config.Config{Limits: config.DefaultLimits()}, nil
 }
 
 // guardFromEnv reads the bill guard shown on the overview: DS_BUDGET like
@@ -545,4 +620,45 @@ func authProviders(s string) []string {
 		out = []string{"google"}
 	}
 	return out
+}
+
+// saveCoordinator appends a self-registered coordinator to the data repo's
+// config/coordinators.yaml, keeping the file's comments and order.
+func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent) error {
+	const path = "config/coordinators.yaml"
+	entry, err := yaml.Marshal([]config.Agent{a})
+	if err != nil {
+		return err
+	}
+	block := "  " + strings.ReplaceAll(strings.TrimRight(string(entry), "\n"), "\n", "\n  ") + "\n"
+	for try := 0; try < 3; try++ {
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return err
+		}
+		old, blob, err := remote.ReadFile(ctx, head, path)
+		if errors.Is(err, gitstore.ErrNotFound) {
+			old, err = []byte("# Coordinators register themselves when they first connect.\ncoordinators:\n"), nil
+		}
+		if err != nil {
+			return err
+		}
+		body := string(old)
+		if !strings.HasSuffix(body, "\n") {
+			body += "\n"
+		}
+		if strings.Contains(body, "coordinators: []") {
+			body = strings.Replace(body, "coordinators: []", "coordinators:", 1)
+		}
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: "config: coordinator " + a.ID + " registered (" + a.Project + ", " + a.Runtime + ")",
+			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
+			Files: []gitstore.FileChange{{Path: path, Content: []byte(body + block), BaseBlob: blob}}})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gitstore.ErrConflict) {
+			return err
+		}
+	}
+	return errors.New("data repo kept moving; coordinator not saved")
 }

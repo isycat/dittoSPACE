@@ -81,13 +81,13 @@ object Session {
     var state: SessionState by mutableStateOf(SessionState.Loading)
         private set
 
-    /** Where to go after sign-in (MCP approve page). Only same-origin /oauth/authorize? is allowed, so ?next= is no open redirect. Read once at load, before the router rewrites the URL. */
+    /** Where to go after sign-in (MCP approve page). Only same-origin /oauth/authorize? and /pair are allowed, so ?next= is no open redirect. Read once at load, before the router rewrites the URL. */
     private val next: String? = safeNext(js("new URLSearchParams(window.location.search)").get("next") as String?)
 
     private fun safeNext(raw: String?): String? {
-        if (raw == null || !raw.startsWith("/oauth/authorize?") || raw.contains('\\')) return null
+        if (raw == null || !(raw.startsWith("/oauth/authorize?") || raw == "/pair" || raw.startsWith("/pair?")) || raw.contains('\\')) return null
         val u: dynamic = try { js("new URL(raw, window.location.origin)") } catch (_: Throwable) { return null }
-        return if (u.origin == window.location.origin && u.pathname == "/oauth/authorize") "${u.pathname}${u.search}" else null
+        return if (u.origin == window.location.origin && (u.pathname == "/oauth/authorize" || u.pathname == "/pair")) "${u.pathname}${u.search}" else null
     }
     var busy: String? by mutableStateOf(null)
         private set

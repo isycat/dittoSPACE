@@ -114,7 +114,7 @@ func TestPairingFlow(t *testing.T) {
 	ms := &memStore{codes: map[string]Code{}, devices: map[string]map[string]any{}, deliveries: map[string]MirroredDelivery{}}
 	sg := &fakeSigner{}
 	s := &Service{Store: ms, Signer: sg, Config: cfg, State: st,
-		Sessions: &webapp.Verifier{Project: "example-project", KeysURL: ks.URL, Members: []config.Member{{ID: "ella", Google: "ella@example.com"}}},
+		Sessions: &webapp.Verifier{Project: "example-project", KeysURL: ks.URL, Members: []config.Member{{ID: "ella", Role: "owner", Google: "ella@example.com"}, {ID: "sam", Role: "member", Google: "sam@example.com"}}},
 		IDTokens: &webapp.Verifier{Project: "example-project", KeysURL: ks.URL}}
 	mux := http.NewServeMux()
 	s.Register(mux, func(h http.Handler) http.Handler { return h })
@@ -149,11 +149,19 @@ func TestPairingFlow(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Connect Desk &lt;PC&gt;?") {
 		t.Fatalf("page %d %s", w.Code, w.Body.String())
 	}
+	sam := mint("https://session.firebase.google.com/example-project", map[string]any{"email": "sam@example.com", "email_verified": true,
+		"firebase": map[string]any{"identities": map[string]any{"google.com": []any{"2"}}}})
+	if w := do("GET", "/pair?"+q.Encode(), "", "", map[string]string{"cookie": sam}); w.Code != 403 {
+		t.Fatalf("non-owner page %d", w.Code)
+	}
 	if w := do("GET", "/pair?device=x&challenge=short", "", "", map[string]string{"cookie": session}); w.Code != 400 {
 		t.Fatalf("bad link %d", w.Code)
 	}
 	form := url.Values{"device": {"pc-example"}, "challenge": {ch}, "name": {"Desk"}, "action": {"approve"}}.Encode()
 	formCT := "application/x-www-form-urlencoded"
+	if w := do("POST", "/pair/approve", form, formCT, map[string]string{"cookie": sam, "Sec-Fetch-Site": "same-origin"}); w.Code != 403 || len(ms.codes) != 0 {
+		t.Fatalf("non-owner approve %d", w.Code)
+	}
 	if w := do("POST", "/pair/approve", form, formCT, map[string]string{"cookie": session, "Sec-Fetch-Site": "cross-site"}); w.Code != 403 {
 		t.Fatalf("cross-site approve %d", w.Code)
 	}

@@ -252,3 +252,10 @@ a.at { text-decoration: none; }
 .ilist > .it { transition: background .15s, border-radius .22s var(--spring), transform .15s var(--spring); }
 .itemmodal { animation-duration: .3s; }
 .itemmodal .imbody, .chat .stream { overscroll-behavior: contain; }
+
+/* Runtime cards spell things out (owner 14:52). */
+.rtcard .rtcoords { line-height: 1.6; }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--pri); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+.linkbtn:hover { text-decoration-color: currentColor; }
+.rtcard .btn { align-self: flex-start; }
+.linkbtn.off { color: var(--on-sv, inherit); opacity: .6; }

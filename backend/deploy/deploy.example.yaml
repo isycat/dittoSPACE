@@ -14,4 +14,4 @@ custom_domain:                     # optional: own domain for the web UI (Hostin
 auth_providers: google              # sign-in buttons, comma list: google,github (github needs the GitHub provider in Firebase Auth)
 default_project: my-project       # project the web app opens
 default_project_name: My project
-mcp_url: https://my-backend.example.run.app/mcp   # MCP endpoint coordinators connect to (integrations/install.sh)
+mcp_url: https://my-site.example/mcp   # MCP base; each install connects to <mcp_url>/<runtime id> (integrations/install.sh)

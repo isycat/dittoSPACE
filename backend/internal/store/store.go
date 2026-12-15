@@ -109,7 +109,9 @@ type State struct {
 	Inbox          map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
 	Deliveries     map[string]*Delivery              `yaml:"deliveries"`
 	RuntimeDevices map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
+	DeviceNames    map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
 	Profiles       map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
+	Seen           map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
 }
 
 func (s *State) init() {
@@ -134,11 +136,17 @@ func (s *State) init() {
 	if s.Deliveries == nil {
 		s.Deliveries = map[string]*Delivery{}
 	}
+	if s.DeviceNames == nil {
+		s.DeviceNames = map[string]string{}
+	}
 	if s.RuntimeDevices == nil {
 		s.RuntimeDevices = map[string]string{}
 	}
 	if s.Profiles == nil {
 		s.Profiles = map[string]*Profile{}
+	}
+	if s.Seen == nil {
+		s.Seen = map[string]time.Time{}
 	}
 }
 
