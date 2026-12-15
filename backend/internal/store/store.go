@@ -143,27 +143,67 @@ func (s *State) InboxOf(agent string) map[string]*InboxEntry {
 	return m
 }
 
-type Store struct {
-	mu   sync.Mutex
-	st   State
-	path string
+// Persister saves and loads the YAML snapshot. Load returns nil, nil when
+// there is no snapshot yet.
+type Persister interface {
+	Load() ([]byte, error)
+	Save([]byte) error
 }
 
-// New opens a store. path may be empty (memory only).
+type Store struct {
+	mu  sync.Mutex
+	st  State
+	per Persister
+	now func() time.Time
+}
+
+// New opens a store backed by a local file. path may be empty (memory only).
 func New(path string) (*Store, error) {
-	s := &Store{path: path}
-	if path != "" {
-		b, err := os.ReadFile(path)
-		if err == nil {
+	if path == "" {
+		return Open(nil)
+	}
+	return Open(FilePersister(path))
+}
+
+// Open opens a store with any persister (nil = memory only).
+func Open(p Persister) (*Store, error) {
+	s := &Store{per: p, now: time.Now}
+	if p != nil {
+		b, err := p.Load()
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
 			if err := yaml.Unmarshal(b, &s.st); err != nil {
 				return nil, err
 			}
-		} else if !os.IsNotExist(err) {
-			return nil, err
 		}
 	}
 	s.st.init()
 	return s, nil
+}
+
+// FilePersister keeps the snapshot in a local file (0600, atomic rename).
+type FilePersister string
+
+func (f FilePersister) Load() ([]byte, error) {
+	b, err := os.ReadFile(string(f))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return b, err
+}
+
+func (f FilePersister) Save(b []byte) error {
+	path := string(f)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // View runs f with read access. f must not keep references.
@@ -185,20 +225,28 @@ func (s *Store) Update(f func(*State) error) error {
 	return s.saveLocked()
 }
 
+// Retention stands in for Firestore TTL (spec §2.5): events and deliveries
+// older than this are dropped on save, so the snapshot stays small.
+const Retention = 3 * 24 * time.Hour
+
 func (s *Store) saveLocked() error {
-	if s.path == "" {
+	if s.per == nil {
 		return nil
+	}
+	cut := s.now().Add(-Retention)
+	for id, e := range s.st.Events {
+		if e.At.Before(cut) {
+			delete(s.st.Events, id)
+		}
+	}
+	for id, d := range s.st.Deliveries {
+		if d.Created.Before(cut) {
+			delete(s.st.Deliveries, id)
+		}
 	}
 	b, err := yaml.Marshal(&s.st)
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return s.per.Save(b)
 }

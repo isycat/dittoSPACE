@@ -8,12 +8,18 @@
 //	DS_OWNER_KEY    owner secret for consent and /admin (required, ≥ 16 chars; stub only)
 //	DS_CONFIG_DIR   members/runtimes/agents YAML (default testdata/config)
 //	DS_STATE_DIR    signing key + state snapshot (default ./.dsstate)
+//	DS_SECRETS_FILE YAML with owner_key and signing_key_pem (Cloud Run: a
+//	                mounted Secret Manager secret); overrides DS_OWNER_KEY
+//	                and the key file in DS_STATE_DIR
+//	DS_STATE_GCS    bucket/object for the state snapshot instead of a file
+//	                (Cloud Run: the local disk is lost on scale to zero)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,6 +28,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/isycat/dittoSPACE/backend/internal/admin"
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
@@ -56,6 +64,24 @@ func run(log *slog.Logger) error {
 		return errors.New("DS_PUBLIC_URL must be https:// (or http://localhost for local tests)")
 	}
 	owner := os.Getenv("DS_OWNER_KEY")
+	var keys *authz.Keys
+	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
+		var sec struct {
+			OwnerKey      string `yaml:"owner_key"`
+			SigningKeyPEM string `yaml:"signing_key_pem"`
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		if err := yaml.Unmarshal(b, &sec); err != nil {
+			return fmt.Errorf("secrets file: %w", err)
+		}
+		if keys, err = authz.ParseKeysPEM([]byte(sec.SigningKeyPEM)); err != nil {
+			return fmt.Errorf("secrets file signing_key_pem: %w", err)
+		}
+		owner = sec.OwnerKey
+	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
 	}
@@ -64,14 +90,21 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	stateDir := getenv("DS_STATE_DIR", ".dsstate")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return err
+	if keys == nil {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return err
+		}
+		if keys, err = authz.LoadOrCreateKeys(filepath.Join(stateDir, "signing-key.pem")); err != nil {
+			return err
+		}
 	}
-	keys, err := authz.LoadOrCreateKeys(filepath.Join(stateDir, "signing-key.pem"))
-	if err != nil {
-		return err
+	var per store.Persister = store.FilePersister(filepath.Join(stateDir, "state.yaml"))
+	if g := os.Getenv("DS_STATE_GCS"); g != "" {
+		if per, err = store.ParseGCS(g); err != nil {
+			return err
+		}
 	}
-	st, err := store.New(filepath.Join(stateDir, "state.yaml"))
+	st, err := store.Open(per)
 	if err != nil {
 		return err
 	}
