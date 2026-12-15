@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -148,4 +149,31 @@ func (t *tools) subscribe(ctx context.Context, req *mcp.CallToolRequest, in subs
 	}
 	return nil, map[string]any{"coordinator": n.ID, "subscriptions": nonNil(n.Subscriptions),
 		"follows": p, "on": t.d.Config.Follows(n, p)}, nil
+}
+
+// autoRegister makes a coordinator on its first call to any tool, without a
+// register call first (owner 16:13: "where is our autocreate?"). The project
+// comes from the id: "compost-codex" belongs to project compost, trying the
+// longest known prefix first ("ditto-cad-codex" can be ditto-cad). An id whose
+// prefix names no project is refused with how to register.
+func (t *tools) autoRegister(req *mcp.CallToolRequest, agent string) *mcp.CallToolResult {
+	hint := toolErr("not_found", "unknown coordinator "+agent+": call register with your project name first")
+	if t.d.SaveCoordinator == nil || t.d.ResolveProject == nil || !coordIDRe.MatchString(agent) {
+		return hint
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	parts := strings.Split(agent, "-")
+	for n := len(parts) - 1; n >= 1; n-- {
+		p, ok := t.d.ResolveProject(ctx, strings.Join(parts[:n], "-"))
+		if !ok {
+			continue
+		}
+		a, e := t.newCoordinator(req, registerIn{Agent: agent, Project: p})
+		if e != nil {
+			return e
+		}
+		return t.saveCoordinator(ctx, a)
+	}
+	return hint
 }

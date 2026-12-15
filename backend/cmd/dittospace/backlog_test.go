@@ -276,3 +276,19 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 		t.Fatalf("unsubscribe: %v", m)
 	}
 }
+
+// A coordinator's first call to any tool registers it when its id starts
+// with a known project ("proof-auto" -> proof), with no register call.
+func TestCoordinatorAutoRegistersOnFirstCall(t *testing.T) {
+	e, _ := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	if m, isErr := e.call(tok, "project_list", map[string]any{"coordinator": "proof-auto"}); isErr {
+		t.Fatalf("first call should auto-register: %v", m)
+	}
+	if m, isErr := e.call(tok, "task_create", map[string]any{"coordinator": "proof-auto", "project": "proof", "title": "Hi"}); isErr {
+		t.Fatalf("works after: %v", m)
+	}
+	if m, isErr := e.call(tok, "project_list", map[string]any{"coordinator": "nowhere-codex"}); !isErr || !strings.Contains(fmt.Sprint(m["message"]), "call register") {
+		t.Fatalf("unknown project prefix should say how to register: %v", m)
+	}
+}

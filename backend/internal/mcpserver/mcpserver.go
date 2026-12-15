@@ -138,6 +138,12 @@ func (t *tools) checkAgent(req *mcp.CallToolRequest, agent string) (config.Agent
 		if n, renamed := t.d.Config.RenamedTo(agent); renamed {
 			return a, toolErr("not_found", "coordinator "+agent+" was renamed to "+n.ID+"; use "+n.ID)
 		}
+		if e := t.autoRegister(req, agent); e != nil {
+			return a, e
+		}
+		a, _ = t.d.Config.Agent(agent)
+	}
+	if a.ID == "" {
 		return a, toolErr("not_found", "unknown agent")
 	}
 	if a.Runtime != id.Runtime {
