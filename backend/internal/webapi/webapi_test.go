@@ -1,0 +1,106 @@
+package webapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/store"
+	"github.com/isycat/dittoSPACE/backend/internal/wake"
+)
+
+type fakeItems struct{}
+
+func (fakeItems) OpenCounts(context.Context) (map[string]int, map[string]int, error) {
+	return map[string]int{"alpha": 2, "beta": 1}, map[string]int{"todo": 2, "doing": 1}, nil
+}
+
+func setup(t *testing.T) (*http.ServeMux, *store.Store) {
+	t.Helper()
+	cfg, err := config.Load("../../testdata/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := store.New("")
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	_ = st.Update(func(s *store.State) error {
+		s.Events["e1"] = &store.Event{ID: "e1", Type: "item.assigned", Project: "alpha", Title: "t", Body: "secret body", At: now.Add(-time.Hour)}
+		s.Deliveries["w1"] = &store.Delivery{WakeID: "w1", Agent: "proof-coord", Route: "claude_routine", State: "acked", Events: []string{"e1"}, Created: now.Add(-time.Hour)}
+		s.Deliveries["w2"] = &store.Delivery{WakeID: "w2", Agent: "codex-proof", Route: "pull", State: "pending", Created: now.Add(-48 * time.Hour)}
+		return nil
+	})
+	wd := &wake.Dispatcher{Store: st, Config: cfg, Now: func() time.Time { return now }}
+	a := &API{Config: cfg, Store: st, Wake: wd, Items: fakeItems{}, Now: func() time.Time { return now },
+		Guard: func() Guard { return Guard{Currency: "XYZ", Budget: 100, SoftStop: 50, HardStop: 100} }}
+	mux := http.NewServeMux()
+	a.Register(mux, func(h http.Handler) http.Handler { return h })
+	return mux, st
+}
+
+func call(t *testing.T, mux http.Handler, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	var m map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &m)
+	return w.Code, m
+}
+
+func TestAgentsDeliveriesOverview(t *testing.T) {
+	mux, _ := setup(t)
+
+	code, m := call(t, mux, "GET", "/api/agents", "")
+	if code != 200 || len(m["agents"].([]any)) != 4 {
+		t.Fatalf("agents %d %v", code, m)
+	}
+	if code, _ := call(t, mux, "GET", "/api/agents/nobody", ""); code != 404 {
+		t.Fatalf("unknown agent %d", code)
+	}
+	code, m = call(t, mux, "GET", "/api/agents/proof-coord", "")
+	if code != 200 || len(m["deliveries"].([]any)) != 1 {
+		t.Fatalf("agent %d %v", code, m)
+	}
+
+	code, m = call(t, mux, "GET", "/api/deliveries?state=acked", "")
+	ds := m["deliveries"].([]any)
+	if code != 200 || len(ds) != 1 {
+		t.Fatalf("deliveries %d %v", code, m)
+	}
+	ev := ds[0].(map[string]any)["events"].([]any)[0].(map[string]any)
+	if _, has := ev["body"]; has {
+		t.Fatal("event body leaked into the delivery log")
+	}
+
+	if code, m = call(t, mux, "POST", "/api/agents/codex-proof/pause", `{"reason":"lunch"}`); code != 200 {
+		t.Fatalf("pause %d %v", code, m)
+	}
+	_, m = call(t, mux, "GET", "/api/agents/codex-proof", "")
+	if a := m; a["status"] != "paused" || a["pause_reason"] != "lunch" {
+		t.Fatalf("after pause %v", a)
+	}
+	if code, _ = call(t, mux, "POST", "/api/agents/codex-proof/resume", ""); code != 200 {
+		t.Fatalf("resume %d", code)
+	}
+
+	code, m = call(t, mux, "GET", "/api/overview", "")
+	if code != 200 {
+		t.Fatalf("overview %d", code)
+	}
+	if m["deliveries_last_24h"].(map[string]any)["acked"] != float64(1) || m["deliveries_last_24h"].(map[string]any)["pending"] != nil {
+		t.Fatalf("24h counts %v", m["deliveries_last_24h"])
+	}
+	if m["items"].(map[string]any)["open"] != float64(3) || m["guard"].(map[string]any)["budget"] != float64(100) {
+		t.Fatalf("overview %v", m)
+	}
+
+	if code, _ = call(t, mux, "GET", "/api/runtimes", ""); code != 200 {
+		t.Fatalf("runtimes %d", code)
+	}
+}

@@ -53,6 +53,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
@@ -169,7 +170,7 @@ func run(log *slog.Logger) error {
 	}
 	var chatSvc *chat.Service
 	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver,
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(),
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -225,6 +226,7 @@ type Options struct {
 	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
 	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
 	Verifier       *webapp.Verifier    // session cookie check for the web API; nil: no web API
+	Guard          func() webapi.Guard // bill guard for /api/overview; nil: not shown
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
 	Log            *slog.Logger
@@ -258,6 +260,13 @@ func NewHandler(o Options) http.Handler {
 				return gitstore.Actor{ID: m.ID}, ok
 			}}
 			api.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil {
+			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Now: o.Now}
+			if bl != nil {
+				wa.Items = bl
+			}
+			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 	}
 
@@ -423,4 +432,34 @@ func openDataRepo(appID int64, keyPEM string, fs *firestore.Client, log *slog.Lo
 	w.Start(context.Background())
 	log.Info("data repo", "repo", repo, "branch", branch, "index", fs != nil)
 	return w, nil
+}
+
+// guardFromEnv reads the bill guard shown on the overview: DS_BUDGET like
+// "500SEK" (the same value as budget in deploy.yaml), DS_BUDGET_SOFT_STOP
+// (default half the budget). Unset: no guard shown.
+func guardFromEnv() func() webapi.Guard {
+	g, ok := parseBudget(os.Getenv("DS_BUDGET"))
+	if !ok {
+		return nil
+	}
+	g.SoftStop = g.Budget / 2
+	if s := os.Getenv("DS_BUDGET_SOFT_STOP"); s != "" {
+		if v, err := strconv.ParseFloat(s, 64); err == nil {
+			g.SoftStop = v
+		}
+	}
+	return func() webapi.Guard { return g }
+}
+
+func parseBudget(s string) (webapi.Guard, bool) {
+	s = strings.TrimSpace(s)
+	i := strings.IndexFunc(s, func(r rune) bool { return (r < '0' || r > '9') && r != '.' })
+	if i <= 0 {
+		return webapi.Guard{}, false
+	}
+	v, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil || v <= 0 {
+		return webapi.Guard{}, false
+	}
+	return webapi.Guard{Currency: strings.ToUpper(strings.TrimSpace(s[i:])), Budget: v, HardStop: v}, true
 }

@@ -1116,3 +1116,20 @@ func (s *Service) React(ctx context.Context, by gitstore.Actor, ref, target, emo
 }
 
 func asBadEnum(err error, out **BadEnumError) bool { return errors.As(err, out) }
+
+// OpenCounts returns open items (not done or dropped) per project and per state.
+func (s *Service) OpenCounts(ctx context.Context) (map[string]int, map[string]int, error) {
+	if err := s.ensure(ctx); err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byP, byS := map[string]int{}, map[string]int{}
+	for _, e := range s.items {
+		if e.Open() {
+			byP[e.Project]++
+			byS[e.Meta.State]++
+		}
+	}
+	return byP, byS, nil
+}
