@@ -117,7 +117,10 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
                 is Route.Item -> ItemScreen(route.id, s)
-                is Route.Later -> LaterScreen(route)
+                is Route.Later -> when (route.name) {
+                    "overview" -> OverviewScreen()
+                    else -> LaterScreen(route)
+                }
             }
         }
         Nav({ classes("bottom"); attr("aria-label", "Main") }) {

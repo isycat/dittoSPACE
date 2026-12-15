@@ -18,7 +18,9 @@ var names = strings.Fields(`search list view_kanban home forum smart_toy send tu
 bug_report task_alt star description inbox radio_button_unchecked adjust pending visibility block check_circle
 cancel keyboard_double_arrow_up keyboard_arrow_up drag_handle keyboard_arrow_down lock merge error close link
 content_copy open_in_new person bolt more_horiz history warning thumb_up add_reaction light_mode commit filter_list
-schedule expand_more edit image alternate_email code check done_all campaign notifications sync`)
+schedule expand_more edit image alternate_email code check done_all campaign notifications sync
+pause play_arrow bedtime computer shield hub chevron_right cloud more_vert sports_esports do_not_disturb_on tag group
+info key folder refresh download attach_file account_tree`)
 
 var filled = map[string]bool{"bug_report": true, "star": true, "check_circle": true, "pending": true, "lock": true,
 	"error": true, "home": true, "list": true, "view_kanban": true, "forum": true, "smart_toy": true, "send": true,
@@ -54,10 +56,13 @@ func main() {
 	for _, n := range names {
 		p, ok := paths[n]
 		if !ok {
+			p, ok = paths[n+"-f"] // some icons exist only filled in the sprite
+		}
+		if !ok {
 			fail(fmt.Errorf("icon %q is not in the mockup sprite", n))
 		}
 		fmt.Fprintf(&b, "    %q to %q,\n", n, p)
-		if filled[n] {
+		if _, has := paths[n+"-f"]; filled[n] || has {
 			f, ok := paths[n+"-f"]
 			if !ok {
 				fail(fmt.Errorf("filled icon %q is not in the mockup sprite", n))

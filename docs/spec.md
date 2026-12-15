@@ -15,6 +15,7 @@ Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Na
 
 ## Contents
 
+0. [Principle: nothing owner-specific is hard-coded](#0-principle-nothing-owner-specific-is-hard-coded)
 1. [Glossary](#1-glossary)
 2. [Data model](#2-data-model)
 3. [Auth](#3-auth)
@@ -28,6 +29,34 @@ Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Na
 11. [Backend surface](#11-backend-surface)
 12. [Must prove first: pass/fail tests](#12-must-prove-first-passfail-tests)
 13. [Open questions](#13-open-questions)
+
+---
+
+## 0. Principle: nothing owner-specific is hard-coded
+
+Owner rule (2026-12-15 13:03): "nothing like this should be hardcoded, otherwise no one else can use the app". Code, images and the companion exe hold no owner data: no repo names, GCP or Firebase ids, regions, emails, GitHub ids, Claude routines, conversation ids, paths or prices. Every such value is configuration, in one of three places. Names in this spec (`isycat`, `dittoCAD`, `ella`) are this deployment's values, used as examples. Code review and CI reject owner literals: a test greps the source tree for this deployment's known values.
+
+**Deploy-time settings** (Cloud Run env vars, Secret Manager for secrets; set by the deploy script from one `deploy.yaml` kept outside the code repo):
+
+| Setting | This deployment | Where |
+|---|---|---|
+| `DS_PUBLIC_URL` | the Cloud Run `run.app` URL | env |
+| `DS_WEB_URL` | `https://dittospace.web.app` | env |
+| `DS_GCP_PROJECT`, `DS_REGION` | `isycat`, `europe-north1` | env |
+| `DS_FIRESTORE_DB` | `dittospace` | env |
+| `DS_DATA_REPO` | `isycat/dittoSPACE-data` (branch `main`) | env |
+| `DS_IMAGE_BUCKET` | per deployment | env |
+| `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
+| `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
+| Budget: amount, currency, soft and hard stop % | 500 SEK, 50%, 100% | env of the budget function |
+| GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
+| OAuth signing key, session cookie secret | generated at first deploy | Secret Manager |
+
+**Runtime settings** (data repo `config/*.yaml`, edited in Settings or by hand; §2.4): members and their Google/GitHub identities, projects and their repos, `antigravity_project`, runtimes, agents (routes, Claude wake tasks, Antigravity conversations, budgets), tags, limits, groups.
+
+**Per-device settings** (companion, `~/.dittospace/companion.yaml` and the OS credential store; §6.6): backend URL (from pairing), runtimes on this PC and their shortcut paths, game list, credentials.
+
+A new user deploys their own copy by filling `deploy.yaml`, running the deploy, and signing in as the seeded owner; nothing in the code changes.
 
 ---
 
@@ -1076,7 +1105,7 @@ Each has a recommended default that this spec already assumes.
 
 | # | Question | Recommended default |
 |---|---|---|
-| Q1 | Where does the data repo live? | A separate private repo `isycat/dittoSPACE-data`, so the data app never touches code and the code repo stays clean. |
+| Q1 | Where does the data repo live? | Decided: a separate private repo, for this deployment `isycat/dittoSPACE-data` (owner 13:03), set by `DS_DATA_REPO` (§0), never hard-coded. |
 | Q2 | Companion presence: heartbeat or event-based (G15, open in review)? | Event-based (connect, suspend, resume, pause, quit, quiet, every ack) plus UI "not responding" when a local delivery waits > 60 s. No timer. |
 | Q3 | The plan has agents self-register and subscribe, and also says agents can't change agents or subscriptions. How do both hold? | `register` may create the agent record only when the project has none, and afterwards only updates `where` and `address`. `subscribe` changes only the caller's own subscriptions, only to `followable` projects. Budgets, status, runtime and other agents stay member-only. Every such change is logged in chat. |
 | Q4 | Ack timeout and working timeout? | Ack 10 min (sent, never acked); working 15 min since the last `inbox_read` (R3). |

@@ -1,0 +1,39 @@
+package space.ditto.web.ui
+
+import androidx.compose.runtime.Composable
+import org.jetbrains.compose.web.dom.TagElement
+import org.jetbrains.compose.web.dom.Text
+import org.w3c.dom.HTMLElement
+
+/**
+ * Small element helper for screens that follow the mockup markup closely: `E("div", "row sp", "gap:6px") { … }`.
+ * Class names and inline styles are the mockup's own, so a screen can be checked against docs/mockups by eye.
+ */
+@Composable
+fun E(
+    tag: String,
+    cls: String = "",
+    style: String? = null,
+    title: String? = null,
+    href: String? = null,
+    attrs: Map<String, String> = emptyMap(),
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit = {},
+) {
+    TagElement<HTMLElement>(tag, {
+        cls.split(' ').filter { it.isNotEmpty() }.let { if (it.isNotEmpty()) classes(*it.toTypedArray()) }
+        style?.let { attr("style", it) }
+        title?.let { attr("title", it) }
+        href?.let { attr("href", it) }
+        attrs.forEach { (k, v) -> attr(k, v) }
+        onClick?.let { f -> onClick { f() } }
+    }) { content() }
+}
+
+/** Text node shorthand. */
+@Composable
+fun T(s: String) = Text(s)
+
+/** Bold inline text. */
+@Composable
+fun Bold(s: String, style: String? = null) = E("b", style = style) { Text(s) }
