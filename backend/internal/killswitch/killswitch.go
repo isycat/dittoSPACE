@@ -143,8 +143,12 @@ func (h *Handler) doJSON(ctx context.Context, method, url string, body, out any)
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(body)
-	req, _ := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequestWithContext(ctx, method, url, rd)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.client().Do(req)
@@ -199,7 +203,7 @@ func (h *Handler) hardStop(ctx context.Context) error {
 		Etag    string `json:"etag,omitempty"`
 		Version int    `json:"version,omitempty"`
 	}
-	if err := h.doJSON(ctx, "POST", svc+":getIamPolicy", map[string]any{}, &pol); err != nil {
+	if err := h.doJSON(ctx, "GET", svc+":getIamPolicy", nil, &pol); err != nil { // v2 getIamPolicy is GET
 		return err
 	}
 	changed := false

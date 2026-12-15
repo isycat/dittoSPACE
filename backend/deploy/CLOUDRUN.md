@@ -53,8 +53,8 @@ gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$S
 #    no credentials in flat files). The owner key lives only in Secret Manager; read it
 #    when needed with her gcloud sign-in:
 #    gcloud secrets versions access latest --secret dittospace-secrets | grep owner_key
-OK=$(openssl rand -base64 32 | tr -d '\n')
-KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)
+OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
+KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | tr -d '\r')
 { echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
   | gcloud secrets create dittospace-secrets --replication-policy=automatic --data-file=-
 unset OK KEY
@@ -113,9 +113,9 @@ gcloud run services add-iam-policy-binding dittospace --region $R --member=servi
 gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.yaml"
 
 # 7. Smoke test
-curl -s $URL/healthz
+curl -s $URL/health
 curl -s $URL/.well-known/oauth-authorization-server | head -c 200; echo
-curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp     # expect 401
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' $URL/mcp     # expect 401
 ```
 
 Turn dittoSPACE back on after a stop:

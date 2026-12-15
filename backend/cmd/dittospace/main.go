@@ -173,7 +173,8 @@ func NewHandler(o Options) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key})
 	})))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	// Not /healthz: Google's front end intercepts that path on Cloud Run.
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
 	return mux

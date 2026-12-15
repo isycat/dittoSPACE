@@ -69,7 +69,7 @@ Watch the state at any time: `curl -s -H "$K" $H/admin/state`.
    consent page) [I].
 6. From each: call `whoami`. **Pass:** each returns its own `runtime`
    (`claude-1`, `claude-2`, `claude-1`, `codex-local`, `antigravity`). Static tokens exist for `codex-local` only.
-7. From a Claude **cloud** session (claude.ai/code), run `curl -sI $H/healthz`.
+7. From a Claude **cloud** session (claude.ai/code), run `curl -sI $H/health`.
    **Pass:** 200 (the cloud environment can reach the host; needed for
    `image_upload_url`, R13).
 8. Wait 70 minutes, call `whoami` again from each Claude client and Antigravity. **Pass:** works

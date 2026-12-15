@@ -61,8 +61,8 @@ func TestThresholds(t *testing.T) {
 	}
 	push(h, Notification{BudgetDisplayName: "dittoSPACE", CostAmount: 10.5, BudgetAmount: 10})
 	// 100 %: ingress again, then public access removed. Billing is never touched.
-	if len(r.calls) != 4 || !strings.Contains(r.calls[1], "update_mask=ingress") || !strings.Contains(r.calls[2], ":getIamPolicy") ||
-		!strings.Contains(r.calls[3], "services/dittospace:setIamPolicy") || strings.Contains(r.calls[3], "allUsers") ||
+	if len(r.calls) != 4 || !strings.Contains(r.calls[1], "update_mask=ingress") || !strings.HasPrefix(r.calls[2], "GET ") || !strings.Contains(r.calls[2], ":getIamPolicy") ||
+		!strings.HasPrefix(r.calls[3], "POST ") || !strings.Contains(r.calls[3], "services/dittospace:setIamPolicy") || strings.Contains(r.calls[3], "allUsers") ||
 		!strings.Contains(r.calls[3], "serviceAccount:x@y") || !strings.Contains(r.calls[3], `"etag":"E1"`) {
 		t.Fatalf("100%%: %v", r.calls)
 	}
