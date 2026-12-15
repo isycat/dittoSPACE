@@ -72,7 +72,7 @@ func TestSession(t *testing.T) {
 			if w.Code != c.code || claims != c.claims {
 				t.Fatalf("code %d claims %q, want %d %q", w.Code, claims, c.code, c.claims)
 			}
-			if got := strings.Contains(w.Header().Get("Set-Cookie"), "__Host-ds_session=cookie"); got != (c.code == 200) {
+			if got := strings.Contains(w.Header().Get("Set-Cookie"), "__session=cookie"); got != (c.code == 200) {
 				t.Fatalf("cookie set = %v", got)
 			}
 		})

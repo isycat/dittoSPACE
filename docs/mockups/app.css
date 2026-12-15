@@ -39,7 +39,7 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 * { scrollbar-width: thin; scrollbar-color: var(--sc-hh) transparent; }
 
 /* ---------- Shell ---------- */
-.app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
+.app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "top top" "rail page"; }
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0 12px; }
 .mark { width: 44px; height: 44px; border-radius: 22%; background: var(--sc); border: 1px solid var(--line); display: grid; place-items: center; color: var(--pri); flex: none; }
 .mark svg { width: 62%; height: 62%; }
@@ -495,11 +495,8 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 .fab .fabl { display: none; }
 .scrim { display: none; }
 .rhead .rw { display: none; }
-.top > button.mark.logo { display: none !important; }
 .app.rail-closed { grid-template-columns: 0 minmax(0, 1fr); }
 .app.rail-closed .rail { visibility: hidden; overflow: hidden; padding: 0; }
-.app.rail-closed .top { padding-left: 16px; }
-.app.rail-closed .top > button.mark.logo { display: grid !important; }
 .app.rail-closed .page { padding-left: 20px; }
 @media (max-width: 599px) {
   .top > button.mark.logo { display: grid !important; width: 40px; height: 40px; }
@@ -518,10 +515,10 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 @keyframes br-wide { 0% { transform: translateX(1px); } 55% { transform: translateX(4.6px); } 78% { transform: translateX(2.8px); } 100% { transform: translateX(3.2px); } }
 .toggled.rail-closed .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
 .toggled.rail-closed .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
-.toggled:not(.rail-closed) .rail button.mark.logo .bl { animation: bl-wide .6s ease-out; }
-.toggled:not(.rail-closed) .rail button.mark.logo .br { animation: br-wide .6s ease-out; }
-.toggled.drawer .rail button.mark.logo .bl { animation: bl-wide .6s ease-out; }
-.toggled.drawer .rail button.mark.logo .br { animation: br-wide .6s ease-out; }
+.toggled:not(.rail-closed) .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+.toggled:not(.rail-closed) .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
+.toggled.drawer .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+.toggled.drawer .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
 /* sidebar open/close: springy width, slide and staggered destinations */
 .app { transition: grid-template-columns .5s var(--spring); }
 .rail { transition: transform .5s var(--spring), opacity .25s, visibility 0s; }
@@ -533,7 +530,6 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 .toggled .rail .dest:nth-of-type(5) { animation-delay: .18s; } .toggled .rail .dest:nth-of-type(6) { animation-delay: .21s; }
 .toggled .rail .dest:nth-of-type(7) { animation-delay: .24s; }
 @keyframes dest-in { from { transform: translateX(-24px) scale(.85); opacity: 0; } }
-.toggled.rail-closed .top > button.mark.logo { animation: mark-in .55s var(--spring); }
 @keyframes mark-in { from { transform: translateX(40px) scale(.7); } }
 .page { transition: padding .5s var(--spring); }
 
@@ -569,4 +565,13 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
   .it .meta .tags, .it .meta .upd { display: none; }
   .it .ttl .t { white-space: normal; }
   .it .side { justify-content: flex-start; gap: 12px; }
+}
+/* top bar never moves: it spans the full width above the rail; the [ ] mark sits over the rail column */
+@media (min-width: 600px) { .top { padding-left: 26px; } }
+.top > button.mark.logo { display: grid; margin-right: 12px; }
+.top > button.mark.logo + .wordmark { margin-left: 0; }
+.rail { padding-top: 6px; }
+@media (max-width: 599px) {
+  .app.drawer .rail { top: 60px; border-radius: 0 28px 0 0; }
+  .app.drawer .scrim { top: 60px; }
 }

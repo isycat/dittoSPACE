@@ -91,7 +91,8 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "session cookie", err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "__Host-ds_session", Value: c.SessionCookie, Path: "/",
+	// Firebase Hosting forwards only a cookie with this name to Cloud Run.
+	http.SetCookie(w, &http.Cookie{Name: "__session", Value: c.SessionCookie, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: sessionDays * 24 * 3600})
 	reply(w, http.StatusOK, map[string]any{"member": true, "id": m.ID, "role": m.Role})
 }

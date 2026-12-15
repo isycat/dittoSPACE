@@ -42,7 +42,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 const version = await call("POST", `sites/${SITE}/versions`, {
   config: {
     headers: [{ glob: "**", headers: { "Cache-Control": "no-cache" } }],
-    rewrites: ["/api/**", "/companion/**"].map((glob) => ({ glob, run: RUN })),
+    rewrites: ["/api/**", "/companion/**", "/img/**", "/items/**"].map((glob) => ({ glob, run: RUN })),
   },
 });
 const hashes = Object.fromEntries([...files].map(([p, b]) => [p, sha(b)]));

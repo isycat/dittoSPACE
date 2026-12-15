@@ -1,0 +1,497 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+
+	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/store"
+	"github.com/isycat/dittoSPACE/backend/internal/wake"
+)
+
+// --- pure functions ---
+
+func TestParseMentions(t *testing.T) {
+	known := func(id string) bool { return id == "ella" || id == "cad-coord" || id == "code.coord" }
+	got := ParseMentions("hi @ella, ping @cad-coord. mail a@ella.com @nobody @ella @code.coord.", known)
+	want := []string{"ella", "cad-coord", "code.coord"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestNormalizeEmoji(t *testing.T) {
+	for in, want := range map[string]string{"👍": "+1", "+1": "+1", ":tada:": "hooray", "❤️": "heart", "🦖": "🦖", "👍🏽": "👍🏽"} {
+		if got, ok := NormalizeEmoji(in); !ok || got != want {
+			t.Errorf("%q: got %q %v want %q", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "abc", "👍 👍", "<script>", "1"} {
+		if _, ok := NormalizeEmoji(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestDMIDAndNames(t *testing.T) {
+	if id, k := DMID([]string{"b", "a", "b"}); id != "dm~a~b" || k != ChanDM {
+		t.Fatal(id, k)
+	}
+	if id, k := DMID([]string{"c", "a", "b"}); id != "gdm~a~b~c" || k != ChanGroupDM {
+		t.Fatal(id, k)
+	}
+	for n, ok := range map[string]bool{"general": true, "ditto-cad_2": true, "": false, "Caps": false, "dm~x": false, "a b": false} {
+		if ValidChannelName(n) != ok {
+			t.Errorf("%q", n)
+		}
+	}
+}
+
+func testDir() Directory {
+	ag := func(id, project, rt string) config.Agent {
+		return config.Agent{ID: id, Project: project, Runtime: rt, Route: wake.RouteClaude, Enabled: true, Budget: config.Budget{WakesPerHour: 50}}
+	}
+	return Directory{
+		Members: map[string]bool{"ella": true, "sam": true},
+		Agents: map[string]config.Agent{
+			"cad-coord": ag("cad-coord", "dittocad", "claude-1"), "code-coord": ag("code-coord", "dittocode", "claude-1"),
+			"ag-coord": ag("ag-coord", "moonshine", "antigravity"),
+		},
+		Groups:       map[string][]string{"cad-team": {"ella", "cad-coord", "code-coord", "ghost"}},
+		Participants: map[string][]string{"dittocad": {"code-coord"}},
+	}
+}
+
+func TestExpand(t *testing.T) {
+	s := &Service{Dir: testDir()}
+	got, err := s.Expand("ella", []string{"sam"}, []string{"cad-team", GroupRuntime + "antigravity"})
+	if err != nil || strings.Join(got, ",") != "ag-coord,cad-coord,code-coord,sam" {
+		t.Fatal(got, err)
+	}
+	got, _ = s.Expand("ella", nil, []string{GroupEveryone})
+	if len(got) != 4 { // everyone but the author
+		t.Fatal(got)
+	}
+	got, _ = s.Expand("ella", nil, []string{GroupParticipants + "dittocad"})
+	if strings.Join(got, ",") != "cad-coord,code-coord" {
+		t.Fatal(got)
+	}
+	if _, err := s.Expand("ella", []string{"ghost"}, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+// --- Firestore emulator ---
+
+type nopKeys struct{}
+
+func (nopKeys) Encrypt(s string) (string, error) { return s, nil }
+func (nopKeys) Decrypt(s string) (string, error) { return s, nil }
+
+type countFirer struct{ n atomic.Int64 }
+
+func (c *countFirer) Fire(context.Context, string, string) (wake.FireResult, error) {
+	c.n.Add(1)
+	return wake.FireResult{Status: 200}, nil
+}
+
+type rig struct {
+	s     *Service
+	d     *wake.Dispatcher
+	st    *store.Store
+	fire  *countFirer
+	ctx   context.Context
+	clock *time.Time
+}
+
+var projSeq atomic.Int64
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set")
+	}
+	ctx := context.Background()
+	// A fresh project per test keeps tests apart on one emulator.
+	pid := fmt.Sprintf("demo-chat-%d-%d", time.Now().UnixNano(), projSeq.Add(1))
+	fs, err := firestore.NewClientWithDatabase(ctx, pid, "dittospace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fs.Close() })
+	dir := testDir()
+	var agents []config.Agent
+	for _, a := range dir.Agents {
+		agents = append(agents, a)
+	}
+	clock := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	st, _ := store.New("")
+	f := &countFirer{}
+	d := &wake.Dispatcher{Store: st, Keys: nopKeys{}, Firer: f, Now: now,
+		Config: &config.Config{Agents: agents, Runtimes: []config.Runtime{{ID: "claude-1"}, {ID: "antigravity"}}, Limits: config.DefaultLimits()}}
+	for _, a := range agents {
+		if err := d.SetWakeTask(a.ID, "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Service{FS: fs, Dir: dir, Waker: d, Agents: StoreAgents{st}, Now: now}
+	for _, c := range [][2]string{{"general", ""}, {"dittocad", "dittocad"}, {"dittocode", "dittocode"}} {
+		if err := s.EnsureChannel(ctx, c[0], c[1], ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &rig{s: s, d: d, st: st, fire: f, ctx: ctx, clock: &clock}
+}
+
+func (r *rig) post(t *testing.T, a Actor, ch, text string, thread int64) *PostResult {
+	t.Helper()
+	res, err := r.s.Post(r.ctx, a, PostIn{Channel: ch, Text: text, ThreadOf: thread})
+	if err != nil {
+		t.Fatalf("post %q: %v", text, err)
+	}
+	return res
+}
+
+func (r *rig) agentStatus(id string) (status, reason string) {
+	r.st.View(func(st *store.State) {
+		if a := st.Agents[id]; a != nil {
+			status, reason = a.Status, a.PauseReason
+		}
+	})
+	return
+}
+
+func TestHistoryThreadsAndPaging(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	for i := 1; i <= 60; i++ {
+		r.post(t, ella, "general", fmt.Sprintf("msg %d", i), 0)
+	}
+	// Thread on message 5: two replies, one also sent to the channel.
+	r.post(t, Member("sam"), "general", "reply a", 5)
+	if _, err := r.s.Post(r.ctx, ella, PostIn{Channel: "general", Text: "reply b", ThreadOf: 5, AlsoChannel: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.Post(r.ctx, ella, PostIn{Channel: "general", Text: "nested", ThreadOf: 61}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("reply to a reply: %v", err)
+	}
+	p, err := r.s.Read(r.ctx, ella, ReadIn{Channel: "general"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Messages) != 50 || !p.More || p.HeadSeq != 62 {
+		t.Fatalf("page: %d more=%v head=%d", len(p.Messages), p.More, p.HeadSeq)
+	}
+	last := p.Messages[len(p.Messages)-1]
+	if last.Text != "reply b" || !last.AlsoChannel { // reply a stays in the thread
+		t.Fatalf("last = %+v", last)
+	}
+	if p.Messages[0].Seq >= p.Messages[1].Seq {
+		t.Fatal("not oldest first")
+	}
+	older, _ := r.s.Read(r.ctx, ella, ReadIn{Channel: "general", BeforeSeq: p.Messages[0].Seq})
+	if len(older.Messages) != 11 || older.More || older.Messages[0].Seq != 1 {
+		t.Fatalf("older: %d more=%v", len(older.Messages), older.More)
+	}
+	th, _ := r.s.Read(r.ctx, ella, ReadIn{Channel: "general", ThreadOf: 5})
+	if len(th.Messages) != 3 || th.Messages[0].ReplyCount != 2 || th.Messages[0].LastReplyAt == nil || th.Messages[2].Text != "reply b" {
+		t.Fatalf("thread: %+v", th.Messages)
+	}
+	newer, _ := r.s.Read(r.ctx, ella, ReadIn{Channel: "general", SinceSeq: 59})
+	if len(newer.Messages) != 2 { // 60 and 62 (61 is thread-only)
+		t.Fatalf("since: %+v", newer.Messages)
+	}
+}
+
+func TestPlainChatNeverWakesMentionDoes(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	if res := r.post(t, ella, "dittocad", "talking about cad-coord without a mention", 0); res.EventID != "" {
+		t.Fatal("plain message made an event")
+	}
+	res := r.post(t, ella, "dittocad", "@cad-coord please look, cc @sam", 0)
+	if len(res.Wakes) != 1 || res.Wakes[0].Agent != "cad-coord" || res.Wakes[0].Result != "new_wake" {
+		t.Fatalf("wakes: %+v", res.Wakes)
+	}
+	if r.fire.n.Load() != 1 {
+		t.Fatalf("fires %d", r.fire.n.Load())
+	}
+	// The agent reads its inbox and sees the message as untrusted data.
+	ib, err := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
+	if err != nil || len(ib.Events) != 1 || ib.Events[0].Type != "chat.mention" {
+		t.Fatalf("inbox: %+v %v", ib, err)
+	}
+	// sam has a mention badge until they read the channel.
+	chans, _ := r.s.Channels(r.ctx, Member("sam"))
+	var cad ChannelInfo
+	for _, c := range chans {
+		if c.ID == "dittocad" {
+			cad = c
+		}
+	}
+	if cad.Mentions != 1 || cad.Unread != 2 {
+		t.Fatalf("sam's dittocad row: %+v", cad)
+	}
+	if err := r.s.MarkRead(r.ctx, Member("sam"), "dittocad", 0); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ = r.s.Channels(r.ctx, Member("sam"))
+	for _, c := range chans {
+		if c.ID == "dittocad" && (c.Mentions != 0 || c.Unread != 0) {
+			t.Fatalf("after read: %+v", c)
+		}
+	}
+}
+
+func TestDMsWakeAndArePrivate(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	dm, err := r.s.OpenDM(r.ctx, ella, []string{"cad-coord"})
+	if err != nil || dm.ID != "dm~cad-coord~ella" {
+		t.Fatal(dm, err)
+	}
+	again, _ := r.s.OpenDM(r.ctx, Agent("cad-coord", ""), []string{"ella"})
+	if again.ID != dm.ID {
+		t.Fatal("same pair, different DM")
+	}
+	res := r.post(t, ella, dm.ID, "no mention needed in a DM", 0)
+	if len(res.Wakes) != 1 || res.Wakes[0].Agent != "cad-coord" {
+		t.Fatalf("DM did not wake: %+v", res.Wakes)
+	}
+	if _, err := r.s.Read(r.ctx, Member("sam"), ReadIn{Channel: dm.ID}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("outsider read DM: %v", err)
+	}
+	if _, err := r.s.Read(r.ctx, Agent("code-coord", ""), ReadIn{Channel: dm.ID}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("other agent read DM: %v", err)
+	}
+	// The agent's channel list: its project channel, general, the DM; not dittocode.
+	chans, _ := r.s.Channels(r.ctx, Agent("cad-coord", ""))
+	var ids []string
+	for _, c := range chans {
+		ids = append(ids, c.ID)
+	}
+	if strings.Join(ids, ",") != "dittocad,general,dm~cad-coord~ella" {
+		t.Fatalf("agent channels: %v", ids)
+	}
+}
+
+func TestAgentPostRules(t *testing.T) {
+	r := newRig(t)
+	cad := Agent("cad-coord", "")
+	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "dittocode", Text: "hi"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("agent posted in another project's channel: %v", err)
+	}
+	r.post(t, cad, "general", "hello all", 0)
+	r.post(t, cad, "dittocad", "own channel", 0)
+	// A participant may post in the collaborative project's channel.
+	r.post(t, Agent("code-coord", ""), "dittocad", "participant here", 0)
+	// A member can add an agent to a channel.
+	if err := r.s.AddAgent(r.ctx, Member("ella"), "dittocode", "cad-coord"); err != nil {
+		t.Fatal(err)
+	}
+	r.post(t, cad, "dittocode", "now allowed", 0)
+	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "general", Text: strings.Repeat("x", MaxText+1)}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over cap: %v", err)
+	}
+	if _, err := r.s.CreateChannel(r.ctx, cad, "botland", "", ""); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("agent created channel: %v", err)
+	}
+}
+
+func TestAgentPingPongIsCapped(t *testing.T) {
+	r := newRig(t)
+	cad, code := Agent("cad-coord", ""), Agent("code-coord", "")
+	var last *PostResult
+	for i := 0; i < 4; i++ {
+		last = r.post(t, cad, "general", "@code-coord again", 0)
+	}
+	if last.Wakes[0].Result != "skipped" || last.Wakes[0].Reason != "pair_cap" {
+		t.Fatalf("4th agent-to-agent mention: %+v", last.Wakes)
+	}
+	// Self-mention never wakes.
+	if res := r.post(t, code, "general", "note to @code-coord", 0); len(res.Wakes) != 0 {
+		t.Fatalf("self wake: %+v", res.Wakes)
+	}
+}
+
+func TestAgentChatBudgetPauses(t *testing.T) {
+	r := newRig(t)
+	cad := Agent("cad-coord", "")
+	for i := 0; i < AgentPostsPerHour; i++ {
+		r.post(t, cad, "dittocad", fmt.Sprintf("post %d", i), 0)
+	}
+	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "dittocad", Text: "one too many"}); !errors.Is(err, ErrBudget) {
+		t.Fatalf("61st post: %v", err)
+	}
+	if st, why := r.agentStatus("cad-coord"); st != "paused" || !strings.Contains(why, "chat budget") {
+		t.Fatalf("status %s %s", st, why)
+	}
+	p, _ := r.s.Read(r.ctx, Member("ella"), ReadIn{Channel: "dittocad", Limit: 1})
+	if m := p.Messages[0]; m.Kind != KindSystem || !strings.Contains(m.Text, "cad-coord paused") {
+		t.Fatalf("no system notice: %+v", m)
+	}
+	if _, err := r.s.Post(r.ctx, cad, PostIn{Channel: "dittocad", Text: "still?"}); !errors.Is(err, ErrPaused) {
+		t.Fatalf("paused agent posted: %v", err)
+	}
+	// A member resumes it; next hour the counter starts again.
+	r.d.Resume("cad-coord")
+	*r.clock = r.clock.Add(time.Hour)
+	r.post(t, cad, "dittocad", "back", 0)
+}
+
+func TestReactionsAndApproval(t *testing.T) {
+	r := newRig(t)
+	cad := Agent("cad-coord", "")
+	m := r.post(t, cad, "dittocad", "Shall I merge the fillet fix?", 0).Message
+	// Agent reactions are social only.
+	res, err := r.s.React(r.ctx, Agent("code-coord", ""), "dittocad", m.Seq, "👀", true)
+	if err != nil || res.EventID != "" || len(res.Reactions["eyes"]) != 1 {
+		t.Fatalf("agent react: %+v %v", res, err)
+	}
+	if res, err = r.s.React(r.ctx, Agent("code-coord", ""), "dittocad", m.Seq, "👍", true); err != nil || res.EventID != "" {
+		t.Fatalf("agent 👍 made an event: %+v %v", res, err)
+	}
+	// A member's 👍 on an agent message is an approval for that agent.
+	res, err = r.s.React(r.ctx, Member("ella"), "dittocad", m.Seq, "👍", true)
+	if err != nil || res.EventID == "" || len(res.Wakes) != 1 || res.Wakes[0].Agent != "cad-coord" {
+		t.Fatalf("approval: %+v %v", res, err)
+	}
+	if got := res.Reactions["+1"]; strings.Join(got, ",") != "code-coord,ella" {
+		t.Fatalf("+1 = %v", got)
+	}
+	ib, _ := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
+	if len(ib.Events) != 1 || ib.Events[0].Type != "chat.approved" {
+		t.Fatalf("inbox: %+v", ib.Events)
+	}
+	// Reacting again with add=true is a no-op; removing works.
+	res, _ = r.s.React(r.ctx, Member("ella"), "dittocad", m.Seq, "+1", true)
+	if res.Added || res.EventID != "" {
+		t.Fatal("double add")
+	}
+	res, _ = r.s.React(r.ctx, Member("ella"), "dittocad", m.Seq, "+1", false)
+	if strings.Join(res.Reactions["+1"], ",") != "code-coord" {
+		t.Fatalf("after remove: %v", res.Reactions)
+	}
+	// 👍 on a person's message is social only.
+	pm := r.post(t, Member("sam"), "dittocad", "lunch?", 0).Message
+	if res, _ = r.s.React(r.ctx, Member("ella"), "dittocad", pm.Seq, "👍", true); res.EventID != "" {
+		t.Fatal("approval event on a person's message")
+	}
+}
+
+func TestEditDeletePinsTopic(t *testing.T) {
+	r := newRig(t)
+	ella, sam := Member("ella"), Member("sam")
+	m := r.post(t, ella, "general", "typo here", 0).Message
+	if _, err := r.s.Edit(r.ctx, sam, "general", m.Seq, "hijack"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("edit others: %v", err)
+	}
+	e, err := r.s.Edit(r.ctx, ella, "general", m.Seq, "fixed, @sam")
+	if err != nil || e.EditedAt == nil || strings.Join(e.Mentions, ",") != "sam" {
+		t.Fatal(e, err)
+	}
+	if err := r.s.Pin(r.ctx, sam, "general", m.Seq, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.SetTopic(r.ctx, ella, "general", "Everything ditto"); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.s.Channel(r.ctx, ella, "general")
+	if len(c.Pins) != 1 || c.Topic != "Everything ditto" {
+		t.Fatalf("%+v", c)
+	}
+	if err := r.s.Delete(r.ctx, ella, "general", m.Seq); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := r.s.Read(r.ctx, ella, ReadIn{Channel: "general"})
+	if !p.Messages[0].Deleted || p.Messages[0].Text != "" {
+		t.Fatalf("%+v", p.Messages[0])
+	}
+	if _, err := r.s.React(r.ctx, sam, "general", m.Seq, "+1", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("react on deleted: %v", err)
+	}
+	starred := true
+	if err := r.s.SetPrefs(r.ctx, sam, "general", nil, &starred); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ := r.s.Channels(r.ctx, sam)
+	if chans[0].ID != "general" || !chans[0].Starred {
+		t.Fatalf("starred first: %+v", chans[0])
+	}
+}
+
+func TestAnnouncementDeliveryLog(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	// ag-coord is paused: it is skipped and keeps the entry in its inbox.
+	StoreAgents{r.st}.Pause("ag-coord", "wake budget exceeded")
+	ann, rc, err := r.s.Announce(r.ctx, ella, AnnounceIn{Kind: AnnAlert, Text: "Release freeze until 18:00", AckRequired: true, Groups: []string{GroupEveryone}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ann.Recipients) != 4 || ann.Counts["sent"] != 3 || ann.Counts["skipped"] != 1 {
+		t.Fatalf("ann %+v", ann)
+	}
+	byUser := map[string]Receipt{}
+	for _, x := range rc {
+		byUser[x.User] = x
+	}
+	if byUser["sam"].State != RcptDelivered || byUser["cad-coord"].State != RcptDelivered || byUser["cad-coord"].WakeID == "" {
+		t.Fatalf("receipts %+v", byUser)
+	}
+	if x := byUser["ag-coord"]; x.State != RcptSkipped || !strings.HasPrefix(x.SkipReason, "paused") {
+		t.Fatalf("paused receipt %+v", x)
+	}
+	// The agent sees it in its inbox and acknowledges.
+	ib, _ := r.d.InboxRead("cad-coord", byUser["cad-coord"].WakeID, 10)
+	if len(ib.Events) != 1 || ib.Events[0].Type != "announcement.alert" {
+		t.Fatalf("inbox %+v", ib.Events)
+	}
+	if x, err := r.s.MarkAnnouncement(r.ctx, Agent("cad-coord", ""), ann.ID, RcptAcked); err != nil || x.State != RcptAcked || x.ReadAt == nil {
+		t.Fatal(x, err)
+	}
+	if _, err := r.s.MarkAnnouncement(r.ctx, Member("sam"), ann.ID, RcptRead); err != nil {
+		t.Fatal(err)
+	}
+	// Resume and resend to the skipped agent.
+	r.d.Resume("ag-coord")
+	if x, err := r.s.Resend(r.ctx, ella, ann.ID, "ag-coord"); err != nil || x.State == RcptSkipped {
+		t.Fatal(x, err)
+	}
+	got, _ := r.s.GetAnnouncement(r.ctx, ella, ann.ID)
+	if c := got.Counts; c["sent"] != 4 || c["skipped"] != 0 || c["read"] != 2 || c["acked"] != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+	log, _ := r.s.Receipts(r.ctx, ella, ann.ID)
+	if len(log) != 4 {
+		t.Fatalf("log %+v", log)
+	}
+	if _, err := r.s.Receipts(r.ctx, Agent("cad-coord", ""), ann.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatal("agent read the delivery log")
+	}
+	list, _ := r.s.Announcements(r.ctx, Agent("code-coord", ""), "", 10)
+	if len(list) != 1 {
+		t.Fatalf("agent list %+v", list)
+	}
+	// Agents cannot announce (Q26); members are capped per day.
+	if _, _, err := r.s.Announce(r.ctx, Agent("cad-coord", ""), AnnounceIn{Text: "x", Recipients: []string{"ella"}}); !errors.Is(err, ErrForbidden) {
+		t.Fatal(err)
+	}
+	for i := 1; i < AnnouncementsDaily; i++ {
+		if _, _, err := r.s.Announce(r.ctx, ella, AnnounceIn{Text: "note", Recipients: []string{"sam"}}); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if _, _, err := r.s.Announce(r.ctx, ella, AnnounceIn{Text: "21st", Recipients: []string{"sam"}}); !errors.Is(err, ErrRate) {
+		t.Fatalf("21st: %v", err)
+	}
+}
