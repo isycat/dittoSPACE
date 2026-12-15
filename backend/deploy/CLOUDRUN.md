@@ -2,18 +2,19 @@
 
 Owner approved Cloud Run in her existing `isycat` GCP project, with a budget guard
 of about USD 50 a month (500 SEK, the billing account's currency) (2026-12-15). `isycat` also hosts her package repo
-(`isycat-repo`, Artifact Registry): the budget counts the whole project, and
-the hard stop at 100 % removes billing from all of `isycat`, package repo
-included. She chose this knowingly over a separate project. Run from
+(`isycat-repo`, Artifact Registry), so the budget counts the whole project.
+The guard never touches billing (owner ruling 12:11): at 50 % (250 SEK) the
+backend's ingress goes internal; at 100 % (500 SEK) its public access is
+removed too, so dittoSPACE is fully stopped. Nothing is deleted and the rest of
+`isycat` keeps running. Run from
 `backend/` on a machine where `gcloud` is signed in as the owner. Git Bash
 syntax.
 
 What gets created (all in one project, all deletable): APIs enabled, two
 service accounts, one private bucket, one secret, one Pub/Sub topic and push
 subscription, two Cloud Run services (backend and kill switch), one Artifact
-Registry repo (made by `--source` deploys), one budget. No grant on the
-billing account: unlinking needs only Project Billing Manager + Browser on
-the project [V today: https://docs.cloud.google.com/billing/docs/how-to/modify-project].
+Registry repo (made by `--source` deploys), one budget. No billing rights for
+anyone new.
 
 Region `us-central1`: Cloud Storage's always-free tier only covers some US
 regions [V: https://cloud.google.com/storage/pricing#cloud-storage-always-free].
@@ -60,17 +61,15 @@ gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount
 # 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).
 #    Budget → Pub/Sub topic → push to the kill-switch service:
 #    ≥ 50 % sets the backend's ingress to internal (soft stop, R24),
-#    ≥ 100 % removes billing from the project
-#    [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
+#    ≥ 100 % also removes allUsers from the backend's invoker role (hard stop).
+#    Billing is never touched.
 BA=$(gcloud billing projects describe $P --format='value(billingAccountName)' | sed 's#billingAccounts/##')
 gcloud pubsub topics create dittospace-budget
-#    Kill-switch rights, all on this project only: update Cloud Run services (and act
-#    as the backend's service account to do so), and unlink billing
-#    (resourcemanager.projects.deleteBillingAssignment via Project Billing Manager).
-gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/run.developer --condition=None
+#    Kill-switch rights: change the backend service's ingress and IAM policy
+#    (roles/run.admin), and act as the backend's service account to update it.
+#    Granted after step 6 on the backend service only (see there), so it cannot
+#    touch isycat-repo. Here only the actAs grant:
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
-gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/billing.projectManager --condition=None
-gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/browser --condition=None
 #    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
 gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
   --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
@@ -91,7 +90,7 @@ gcloud pubsub topics publish dittospace-budget \
   --message='{"budgetDisplayName":"dittoSPACE","costAmount":12,"budgetAmount":10,"currencyCode":"USD"}'
 sleep 20
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="dittospace-kill" AND jsonPayload.msg:"killswitch"' --limit 10 --freshness 5m --format='value(jsonPayload.msg)'
-#    Expect "killswitch SIMULATE: would set ingress internal" and "... would disable billing".
+#    Expect "killswitch SIMULATE: would set ingress internal" and "... would remove public access".
 #    Then arm it:
 gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL_SIMULATE=false
 
@@ -106,6 +105,8 @@ gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
+# Give the kill switch admin rights on this one service only (not project-wide).
+gcloud run services add-iam-policy-binding dittospace --region $R --member=serviceAccount:$KSA --role=roles/run.admin
 # Check the path rewrite did not happen: both lines must show /secrets/ds.yaml exactly.
 gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.yaml"
 
@@ -115,23 +116,21 @@ curl -s $URL/.well-known/oauth-authorization-server | head -c 200; echo
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp     # expect 401
 ```
 
-After a soft stop, turn traffic back on with
-`gcloud run services update dittospace --region $R --ingress all`.
-After a hard stop, billing must be re-linked by hand in the console; check that
-nothing was deleted.
+Turn dittoSPACE back on after a stop:
+`gcloud run services update dittospace --region $R --ingress all` and, after a
+hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --member=allUsers --role=roles/run.invoker`.
 
-Caveats from Google's guide: budget notifications lag behind cost, so the cap
-is not guaranteed; removing billing stops every service in the project,
-free tier included, and resources might be irretrievably deleted.
+Budget notifications lag behind cost, so the cap is not guaranteed
+[V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
+When the dittoSPACE Firestore database and image bucket exist, the hard stop
+must also set the database's rules to deny-all and remove public read on the
+image bucket (spec §10). Neither exists yet; the state bucket is private.
 Unverified [I]: that the budget service can publish to the topic without an
 extra grant (gcloud is expected to set it up when the topic is attached).
 
 Tear down everything:
 ```bash
 gcloud billing budgets delete <budget id> --billing-account=$BA   # gcloud billing budgets list --billing-account=$BA
-gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/billing.projectManager
-gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/browser
-gcloud projects remove-iam-policy-binding $P --member=serviceAccount:$KSA --role=roles/run.developer
 gcloud pubsub subscriptions delete dittospace-budget-push
 gcloud pubsub topics delete dittospace-budget
 gcloud run services delete dittospace-kill --region $R

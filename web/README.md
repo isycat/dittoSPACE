@@ -34,7 +34,7 @@ npm run serve                       # http://127.0.0.1:8787  bundle + /api/sessi
 Headless check: `NODE_PATH=$(npm root -g) node proof7.cjs` (Playwright; signs in through the emulator's
 id-token path because the popup loads apis.google.com).
 
-## Results, 2026-12-15 (cloud container, headless Chromium)
+## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
 
 | Check | Result |
 |---|---|
@@ -49,18 +49,19 @@ Bundle size, production build (`jsBrowserDistribution`):
 
 | File | Raw | gzip -9 |
 |---|---|---|
-| app.js (Kotlin + Compose runtime + Firebase Auth + Firestore) | 1,470,650 B (1.40 MiB) | 408,374 B |
+| app.js (Kotlin + Compose runtime + Firebase Auth + Firestore) | 1,589,630 B (1.52 MiB) | 454,281 B |
 | css (tokens + app + web) | 51,540 B | 10,987 B |
 | font.css (Roboto Flex, inline woff2) | 79,318 B | 60,038 B |
 
-app.js is under the 1.76 MB raw accepted in owner ruling E11. A Compose-only build without Firebase was
+app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 upgrade added about 119 KB raw
+(46 KB gzip) over the 1.7.3 build (1,470,650 B), all from the newer androidx Compose runtime. A Compose-only build without Firebase was
 366 KB raw, so roughly 1.1 MB of app.js is the Firebase JS SDK (Firestore is most of it, by source map).
 
 ## Versions and why
 
-- Compose HTML **1.7.3** with Kotlin **2.1.21**. Compose 1.8 and later pull `androidx.compose.runtime` from
-  Google Maven (dl.google.com), which this build environment cannot reach. Kotlin 2.5 with runtime 1.7.3
-  crashes at startup (ClassCastException in the snapshot system), so Kotlin stays on 2.1.x until the
-  Compose bump. Moving to Compose 1.13 + Kotlin 2.4/2.5 should need no code changes [I].
+- Compose HTML **1.13.0** with Kotlin **2.5.0** and kotlinx-coroutines 1.11.0 (current stable on
+  2026-12-15). The Compose runtime comes from Google Maven (`google()` in settings.gradle.kts), so the build
+  needs dl.google.com / maven.google.com. Bump Kotlin and Compose together: Kotlin 2.5 with the old runtime
+  1.7.3 crashed at startup (ClassCastException in the snapshot system). No app code changed in the upgrade.
 - Firebase JS SDK 13.5.1, modular imports (`firebase/app`, `firebase/auth`, `firebase/firestore`) only.
 - `config.js` carries the Firebase web config and the emulator block; the backend serves the production one.

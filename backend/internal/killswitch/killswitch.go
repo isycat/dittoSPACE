@@ -4,11 +4,12 @@
 //   - cost ≥ 50 % of budget: soft stop. The backend's Cloud Run ingress is
 //     set to internal only, so all outside traffic stops and nothing is
 //     deleted (spec R24). The owner turns it back on.
-//   - cost ≥ 100 %: billing is removed from the project, as in Google's
-//     guide [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
-//     That page warns: notifications lag behind cost, so this does not
-//     guarantee the cap; removing billing stops all services, free tier
-//     included, and resources might be irretrievably deleted.
+//   - cost ≥ 100 %: dittoSPACE is fully stopped: ingress internal and the
+//     public invoker grant (allUsers → roles/run.invoker) removed from the
+//     backend service. Billing stays attached: the project (isycat) hosts
+//     other services the owner keeps running (owner ruling 2026-12-15 12:11).
+//     Nothing is deleted. Budget notifications lag behind cost, so the cap is
+//     not guaranteed [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
 //
 // Simulate mode (default on) logs what it would do and changes nothing.
 package killswitch
@@ -128,12 +129,16 @@ func (h *Handler) Act(ctx context.Context, n Notification) error {
 		}
 	}
 	if ratio >= hard {
-		return h.disableBilling(ctx)
+		return h.hardStop(ctx)
 	}
 	return nil
 }
 
 func (h *Handler) do(ctx context.Context, method, url string, body any) error {
+	return h.doJSON(ctx, method, url, body, nil)
+}
+
+func (h *Handler) doJSON(ctx context.Context, method, url string, body, out any) error {
 	tok, err := h.Token(ctx)
 	if err != nil {
 		return err
@@ -150,6 +155,9 @@ func (h *Handler) do(ctx context.Context, method, url string, body any) error {
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("%s %s: HTTP %d %s", method, url, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	if out != nil {
+		return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 	}
 	return nil
 }
@@ -170,20 +178,59 @@ func (h *Handler) softStop(ctx context.Context) error {
 	return h.do(ctx, "PATCH", u, map[string]string{"ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY"})
 }
 
-// disableBilling unlinks the billing account (Cloud Billing API
-// projects.updateBillingInfo with an empty billingAccountName).
-func (h *Handler) disableBilling(ctx context.Context) error {
-	base := h.BillingAPI
+// hardStop removes allUsers from roles/run.invoker on the backend service
+// (Cloud Run Admin API v2 getIamPolicy / setIamPolicy). Ingress is already
+// internal from softStop, which always runs first.
+func (h *Handler) hardStop(ctx context.Context) error {
+	base := h.RunAPI
 	if base == "" {
-		base = "https://cloudbilling.googleapis.com"
+		base = "https://run.googleapis.com"
 	}
-	u := fmt.Sprintf("%s/v1/projects/%s/billingInfo", base, h.Cfg.Project)
+	svc := fmt.Sprintf("%s/v2/projects/%s/locations/%s/services/%s", base, h.Cfg.Project, h.Cfg.Region, h.Cfg.Service)
 	if h.Cfg.Simulate {
-		h.log().Warn("killswitch SIMULATE: would disable billing", "project", h.Cfg.Project)
+		h.log().Warn("killswitch SIMULATE: would remove public access", "service", h.Cfg.Service)
 		return nil
 	}
-	h.log().Warn("killswitch: disabling billing", "project", h.Cfg.Project)
-	return h.do(ctx, "PUT", u, map[string]string{"billingAccountName": ""})
+	var pol struct {
+		Bindings []struct {
+			Role    string   `json:"role"`
+			Members []string `json:"members"`
+		} `json:"bindings"`
+		Etag    string `json:"etag,omitempty"`
+		Version int    `json:"version,omitempty"`
+	}
+	if err := h.doJSON(ctx, "POST", svc+":getIamPolicy", map[string]any{}, &pol); err != nil {
+		return err
+	}
+	changed := false
+	for i, b := range pol.Bindings {
+		if b.Role != "roles/run.invoker" {
+			continue
+		}
+		var keep []string
+		for _, m := range b.Members {
+			if m == "allUsers" || m == "allAuthenticatedUsers" {
+				changed = true
+				continue
+			}
+			keep = append(keep, m)
+		}
+		pol.Bindings[i].Members = keep
+	}
+	if !changed {
+		h.log().Info("killswitch: public access already removed", "service", h.Cfg.Service)
+		return nil
+	}
+	var nb []any
+	for _, b := range pol.Bindings {
+		if len(b.Members) > 0 {
+			nb = append(nb, b)
+		}
+	}
+	h.log().Warn("killswitch: hard stop, public access removed", "service", h.Cfg.Service)
+	return h.doJSON(ctx, "POST", svc+":setIamPolicy", map[string]any{
+		"policy": map[string]any{"bindings": nb, "etag": pol.Etag, "version": pol.Version},
+	}, nil)
 }
 
 // MetadataToken gets the service account token on Cloud Run.

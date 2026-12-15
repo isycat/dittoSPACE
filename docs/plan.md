@@ -29,7 +29,7 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 - Two GitHub Apps: data app (Contents write, data repo only, `push`) and events app (read-only on project repos: issues, comments, PRs, reviews, push). GitHub doesn't redeliver failed webhooks: reconcile by head sha.
 - Secrets in Secret Manager; runtime secrets encrypted in Firestore; only hashes of static tokens stored.
 - Free tiers: Cloud Run 2M requests/month; Firestore 50k reads / 20k writes per day. Read summary docs, not every item.
-- Bill protection from day one: max 1 instance, budget alerts, budget-triggered billing kill switch, loop protection, upload/body size limits.
+- Bill protection from day one: max 1 instance, budget alerts, budget guard in project isycat (500 SEK/month: traffic off at 250 SEK, dittoSPACE hard-stopped at 500 SEK with billing left on for isycat; owner 2026-12-15 12:11), loop protection, upload/body size limits.
 
 ## Web UI
 - Compose HTML (JetBrains, Kotlin/JS, real DOM). No canvas UI: robots read the DOM, never pixels. No third-party Material wrappers.

@@ -26,6 +26,10 @@ func setup(t *testing.T, simulate bool) (*Handler, *rec) {
 		r.mu.Unlock()
 		if req.Header.Get("Authorization") != "Bearer tok" {
 			w.WriteHeader(401)
+			return
+		}
+		if strings.HasSuffix(req.URL.Path, ":getIamPolicy") {
+			w.Write([]byte(`{"bindings":[{"role":"roles/run.invoker","members":["allUsers","serviceAccount:x@y"]},{"role":"roles/run.viewer","members":["user:a@b"]}],"etag":"E1","version":1}`))
 		}
 	}))
 	t.Cleanup(api.Close)
@@ -56,9 +60,16 @@ func TestThresholds(t *testing.T) {
 		t.Fatalf("50%%: %v", r.calls)
 	}
 	push(h, Notification{BudgetDisplayName: "dittoSPACE", CostAmount: 10.5, BudgetAmount: 10})
-	last := r.calls[len(r.calls)-1]
-	if len(r.calls) != 3 || !strings.HasPrefix(last, "PUT /v1/projects/isy/billingInfo") || !strings.Contains(last, `"billingAccountName":""`) {
+	// 100 %: ingress again, then public access removed. Billing is never touched.
+	if len(r.calls) != 4 || !strings.Contains(r.calls[1], "update_mask=ingress") || !strings.Contains(r.calls[2], ":getIamPolicy") ||
+		!strings.Contains(r.calls[3], "services/dittospace:setIamPolicy") || strings.Contains(r.calls[3], "allUsers") ||
+		!strings.Contains(r.calls[3], "serviceAccount:x@y") || !strings.Contains(r.calls[3], `"etag":"E1"`) {
 		t.Fatalf("100%%: %v", r.calls)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "billing") {
+			t.Fatalf("billing touched: %s", c)
+		}
 	}
 }
 
