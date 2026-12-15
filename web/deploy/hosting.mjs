@@ -59,7 +59,8 @@ const version = await call("POST", `sites/${SITE}/versions`, {
     headers: [{ glob: "**", headers: { "Cache-Control": "no-cache" } }],
     // The last rewrite serves the app on its clean URLs (/chat, /p/<project>/board), so a reload works.
     rewrites: [
-      ...["/api/**", "/companion/**", "/img/**", "/items/**", "/pair", "/pair/**"].map((glob) => ({ glob, run: RUN })),
+      // /oauth, /.well-known and /mcp: MCP connect and sign-in on this domain, so the approve page sees __session.
+      ...["/api/**", "/companion/**", "/img/**", "/items/**", "/pair", "/pair/**", "/oauth/**", "/.well-known/**", "/mcp", "/mcp/**"].map((glob) => ({ glob, run: RUN })),
       { glob: "**", path: "/index.html" },
     ],
   },

@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIconsDifferPerState(t *testing.T) {
@@ -54,5 +55,25 @@ func TestHeaderSkipsEmptyParts(t *testing.T) {
 	}
 	if h := Header(View{Paired: true, Connected: true, Device: "babybunny", Version: "1"}); h != "dittoSPACE · connected · babybunny · v1" {
 		t.Fatalf("got %q", h)
+	}
+}
+
+func TestMenuLabels(t *testing.T) {
+	v := View{Paired: true, Connected: true, Device: "pc-babybunny", QuietOn: true, QuietReason: "game", QuietDetail: "factorio.exe"}
+	if s := StatusLine(v); s != "● Connected · babybunny" {
+		t.Errorf("status %q", s)
+	}
+	if s := QuietLabel(v, time.Now()); s != "On · Factorio" {
+		t.Errorf("quiet %q", s)
+	}
+	v.QuietReason, v.QuietUntil = "manual", time.Now().Add(time.Hour)
+	if s := QuietLabel(v, time.Now()); !strings.HasPrefix(s, "On until ") {
+		t.Errorf("quiet timed %q", s)
+	}
+	if s := QuietLabel(View{}, time.Now()); s != "Off" {
+		t.Errorf("off %q", s)
+	}
+	if s := CoordRow(Coordinator{Name: "d3d-coord", Runtime: "Antigravity"}, true); s != "d3d-coord\tAntigravity · paused" {
+		t.Errorf("row %q", s)
 	}
 }

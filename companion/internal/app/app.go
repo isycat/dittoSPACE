@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,7 @@ type App struct {
 	connected    bool
 	lastWake     string
 	lastErr      string
-	coordinators map[string]bool
+	coordinators map[string]string // name -> runtime label
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -76,7 +77,7 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 	}
 	a := &App{Version: version, Exe: exe, Log: log, LogDir: logDir, os: p,
 		CfgPath:      filepath.Join(dir, "companion.yaml"),
-		coordinators: map[string]bool{}}
+		coordinators: map[string]string{}}
 	if a.cfg, err = config.Load(a.CfgPath); err != nil {
 		return nil, err
 	}
@@ -151,7 +152,7 @@ func (a *App) start(ctx context.Context, args []string) {
 			a.Log.Info("steam watch off", "err", err)
 		}
 	}
-	if err := a.os.Foreground.Watch(ctx, a.cfg.Quiet.Games, a.quiet.SetGame); err != nil {
+	if err := a.os.Foreground.Watch(ctx, a.watchedGames(), a.quiet.SetGame); err != nil {
 		a.Log.Info("game list watch off", "err", err)
 	}
 	if err := a.os.Power.Subscribe(a.onSuspend, a.onResume); err != nil {
@@ -182,7 +183,7 @@ func (a *App) actions() tray.Actions {
 		QuietOff:  func() { a.quiet.SetManual(false, 0, quiet.ReasonManual) },
 		QuietOn:   func() { a.quiet.SetManual(true, 0, quiet.ReasonManual) },
 		QuietFor:  func(d time.Duration) { a.quiet.SetManual(true, d, quiet.ReasonManual) },
-		QuietAuto: func(on bool) {
+		AutoSteam: func(on bool) {
 			a.cfg.Quiet.AutoSteam = on
 			_ = config.Save(a.CfgPath, a.cfg)
 			if on {
@@ -190,6 +191,12 @@ func (a *App) actions() tray.Actions {
 			} else {
 				a.quiet.SetSteamApp(0)
 			}
+			a.refresh()
+		},
+		AutoGames: func(on bool) {
+			a.cfg.Quiet.NoGameWatch = !on
+			_ = config.Save(a.CfgPath, a.cfg)
+			a.os.Foreground.SetGames(a.watchedGames())
 			a.refresh()
 		},
 		Pause:       a.setPaused,
@@ -587,7 +594,7 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	if err == nil {
 		a.mu.Lock()
 		a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
-		a.coordinators[d.Coordinator] = true
+		a.coordinators[d.Coordinator] = "Codex"
 		a.mu.Unlock()
 		a.refresh()
 	}
@@ -611,7 +618,7 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 	}
 	a.mu.Lock()
 	a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
-	a.coordinators[d.Coordinator] = true
+	a.coordinators[d.Coordinator] = "Antigravity"
 	a.mu.Unlock()
 	a.refresh()
 	return nil
@@ -764,16 +771,15 @@ func (a *App) refresh() {
 	a.mu.Lock()
 	v := tray.View{LightTaskbar: a.os.Desktop.LightTaskbar(),
 		Paired: a.creds.RefreshToken != "", Connected: a.connected, Device: a.creds.Device, Version: a.Version,
-		QuietOn: q.On, QuietReason: q.Reason, QuietAuto: a.cfg.Quiet.AutoSteam,
+		QuietOn: q.On, QuietReason: q.Reason, QuietDetail: q.Detail, QuietUntil: q.Until,
+		AutoSteam: a.cfg.Quiet.AutoSteam, AutoGames: !a.cfg.Quiet.NoGameWatch,
 		Paused: a.paused, Err: a.lastErr, LastWake: a.lastWake,
 	}
-	for ag := range a.coordinators {
-		v.Coordinators = append(v.Coordinators, ag)
+	for name, rt := range a.coordinators {
+		v.Coordinators = append(v.Coordinators, tray.Coordinator{Name: name, Runtime: rt})
 	}
+	sort.Slice(v.Coordinators, func(i, j int) bool { return v.Coordinators[i].Name < v.Coordinators[j].Name })
 	a.mu.Unlock()
-	if q.Detail != "" {
-		v.QuietReason += " (" + q.Detail + ")"
-	}
 	for _, r := range a.sup.Runtimes() {
 		v.Runtimes = append(v.Runtimes, tray.Runtime{ID: r.ID, Name: r.Name, State: states[r.ID], Keep: r.KeepRunning})
 	}
@@ -790,4 +796,13 @@ func (a *App) toast(title, body string) {
 func userHome() string {
 	h, _ := os.UserHomeDir()
 	return h
+}
+
+// watchedGames is the game list, or none when "When my listed games run"
+// is off.
+func (a *App) watchedGames() []string {
+	if a.cfg.Quiet.NoGameWatch {
+		return nil
+	}
+	return a.cfg.Quiet.Games
 }

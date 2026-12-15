@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"runtime"
 )
 
 // Icon states (spec §6.2).
@@ -161,4 +162,12 @@ func ICO(state IconState, theme Theme, sizes ...int) []byte {
 		b.Write(im)
 	}
 	return b.Bytes()
+}
+
+// menuIcon is the small mark shown next to the menu header.
+func menuIcon(state IconState) []byte {
+	if runtime.GOOS == "windows" {
+		return ICO(state, AppIcon, 16, 32)
+	}
+	return PNG(state, 16, AppIcon)
 }

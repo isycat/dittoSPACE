@@ -39,10 +39,11 @@ type Runtime struct {
 
 // Quiet holds quiet-mode settings (spec §6.4).
 type Quiet struct {
-	AutoSteam bool          `yaml:"auto_steam"`
-	Games     []string      `yaml:"games,omitempty"` // exe names, e.g. factorio.exe
-	Cooldown  time.Duration `yaml:"cooldown"`
-	AFKAfter  time.Duration `yaml:"afk_after"`
+	AutoSteam   bool          `yaml:"auto_steam"`
+	NoGameWatch bool          `yaml:"no_game_watch,omitempty"` // "When my listed games run" off
+	Games       []string      `yaml:"games,omitempty"`         // exe names, e.g. factorio.exe
+	Cooldown    time.Duration `yaml:"cooldown"`
+	AFKAfter    time.Duration `yaml:"afk_after"`
 }
 
 // Firebase is the public web config of the Firebase project. None of these
