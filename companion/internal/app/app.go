@@ -105,7 +105,7 @@ func (a *App) RunTray(args []string) error {
 	if a.Replace && errors.Is(err, platform.ErrRunning) {
 		_ = a.os.Instance.Handoff("quit") // the running one quits; we take over
 	}
-	for i := 0; a.AfterUpdate && errors.Is(err, platform.ErrRunning) && i < 60; i++ {
+	for i := 0; (a.AfterUpdate || a.Replace) && errors.Is(err, platform.ErrRunning) && i < 60; i++ {
 		time.Sleep(250 * time.Millisecond) // the old version is still quitting
 		inst, err = a.os.Instance.Acquire()
 	}
