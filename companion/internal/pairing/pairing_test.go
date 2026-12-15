@@ -1,0 +1,86 @@
+package pairing
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"testing"
+)
+
+func TestChallengeRFC7636Example(t *testing.T) {
+	// Appendix B of RFC 7636.
+	got := Challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+	if got != "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" {
+		t.Fatalf("challenge %s", got)
+	}
+}
+
+func TestBeginURL(t *testing.T) {
+	p, err := Begin("https://h.example/", "pc-main", "DESKTOP-ELLA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(p.URL)
+	if u.Host != "h.example" || u.Path != "/pair" || u.Query().Get("device") != "pc-main" ||
+		u.Query().Get("name") != "DESKTOP-ELLA" || u.Query().Get("challenge") != Challenge(p.Verifier) {
+		t.Fatalf("bad url %s", p.URL)
+	}
+	if len(p.Verifier) < 43 {
+		t.Fatal("verifier too short")
+	}
+}
+
+func TestParseCallback(t *testing.T) {
+	good := "dittospace://paired?code=abc_123-XYZ"
+	if c, err := ParseCallback(good); err != nil || c != "abc_123-XYZ" {
+		t.Fatalf("%q %v", c, err)
+	}
+	for _, bad := range []string{
+		"https://paired?code=abc",
+		"dittospace://other?code=abc",
+		"dittospace://paired?code=",
+		"dittospace://paired?code=a%20b",
+		"dittospace://paired?code=" + string(make([]byte, 200)),
+	} {
+		if _, err := ParseCallback(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestFinish(t *testing.T) {
+	p, _ := Begin("x", "pc-main", "PC")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if r.URL.Path != "/pair/token" || in["code"] != "c1" || Challenge(in["verifier"]) != Challenge(p.Verifier) {
+			w.WriteHeader(400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Result{CustomToken: "ct", Device: "pc-main", Runtimes: []string{"codex-local"}})
+	}))
+	defer srv.Close()
+	r, err := Finish(context.Background(), nil, srv.URL, p, "c1")
+	if err != nil || r.CustomToken != "ct" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := Finish(context.Background(), nil, srv.URL, p, "wrong"); err == nil {
+		t.Fatal("want error on 400")
+	}
+}
+
+func TestStaticToken(t *testing.T) {
+	tok, err := NewStaticToken("codex-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^dsp_codex-local_[0-9A-Za-z]{32}$`).MatchString(tok) {
+		t.Fatalf("bad token %s", tok)
+	}
+	if len(Hash(tok)) != 64 || Hash(tok) == Hash(tok+"x") {
+		t.Fatal("bad hash")
+	}
+}
