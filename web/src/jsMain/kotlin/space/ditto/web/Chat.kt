@@ -20,6 +20,8 @@ data class ChatChannel(
     val mentions: Int = 0,
     val createdBy: String = "ella",
     val createdAt: String = "",
+    /** Project id when this is a project's main channel (channel.project). */
+    val project: String = "",
 )
 
 data class ChatMessage(

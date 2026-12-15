@@ -320,6 +320,10 @@ func NewHandler(o Options) http.Handler {
 	var bl *backlog.Service
 	if o.DataRepo != nil {
 		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+		if cs != nil {
+			// Every project has its main channel, linked by channel.project (owner 16:09).
+			go ensureProjectChannels(cs, bl, o.Log)
+		}
 	}
 	webAPI := func(mux *http.ServeMux) {
 		if bl != nil && o.Verifier != nil {
@@ -426,6 +430,11 @@ func NewHandler(o Options) http.Handler {
 				return "", err
 			}
 			bl.Reload()
+			if cs != nil {
+				if err := cs.EnsureProjectChannel(ctx, p.ID); err != nil {
+					slog.Warn("chat: project channel", "project", p.ID, "err", err)
+				}
+			}
 			slog.Info("project created on register", "project", p.ID, "name", p.Name, "key", p.Key)
 			return p.ID, nil
 		}
@@ -548,7 +557,7 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	for _, a := range cfg.AgentList() {
 		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
 			seen[a.Project] = true
-			if err := cs.EnsureChannel(ctx, a.Project, a.Project, ""); err != nil {
+			if err := cs.EnsureProjectChannel(ctx, a.Project); err != nil {
 				log.Warn("chat: ensure channel", "channel", a.Project, "err", err)
 			}
 		}
@@ -1012,4 +1021,24 @@ func setSubscriptionsYAML(src []byte, id string, subs []string) ([]byte, error) 
 		return b.Bytes(), nil
 	}
 	return nil, fmt.Errorf("coordinator %s is not in coordinators.yaml", id)
+}
+
+// ensureProjectChannels gives every project in the data repo its main chat
+// channel (spec §2.11), at start-up, in the background.
+func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ps, err := bl.Projects(ctx)
+	if err != nil {
+		log.Warn("chat: project channels", "err", err)
+		return
+	}
+	for _, p := range ps {
+		if err := cs.EnsureProjectChannel(ctx, p.ID); err != nil {
+			log.Warn("chat: project channel", "project", p.ID, "err", err)
+		}
+	}
 }

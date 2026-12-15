@@ -41,6 +41,7 @@ object ChatUi {
 fun ChatScreen(s: SessionState.Member) {
     // Real chat API; the sample only in the local demo preview (never on the live site).
     if (!Config.demo) ApiChat.start()
+    Projects.start()
     val src: ChatSource = if (Config.demo) SampleChat else ApiChat
     @Suppress("UNUSED_VARIABLE") val v = src.version // recompose on change
     val me = me(s) ?: s.user.uid
@@ -72,6 +73,9 @@ fun ChatScreen(s: SessionState.Member) {
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
                 E("div", "grow", "min-width:0") {
                     E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name) }
+                    if (ch.project.isNotEmpty()) E("a", "projlink small", href = "/p/${ch.project}/items", title = "Open the project's backlog") {
+                        ProjectMark(projectName(ch.project), "xs"); E("span") { T(projectName(ch.project)) }; E("span", "mut hide-c") { T("· Backlog") }
+                    }
                     if (ch.topic.isNotEmpty()) E("div", "topic small mut ell hide-c") { T(ch.topic) }
                 }
                 E("span", "row", "gap:2px") {
@@ -100,10 +104,21 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
         E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
         // #general always sits at the top (owner 16:05); the rest keep their order.
-        chans.filter { it.kind == "channel" }.sortedBy { it.id != "general" }.forEach { c ->
+        chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+            }
+        }
+        // Each project's main channel, under the project's own tile and name (owner 16:09).
+        val projChans = chans.filter { it.kind == "channel" && it.project.isNotEmpty() }
+        if (projChans.isNotEmpty()) {
+            E("div", "h") { T("Projects") }
+            projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
+                E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+                    ProjectMark(pname, "xs"); E("span", if (c.unread > 0) "unr" else "") { T(pname) }
+                    if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+                }
             }
         }
         E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { notYet("New message") }) { Icon("add") } }
@@ -407,3 +422,6 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
     return ppl + hashes
 }
+
+/** A project's display name from /api/projects (its id until that has loaded). */
+private fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id

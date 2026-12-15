@@ -590,3 +590,29 @@ func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) 
 	s.forget(c.ID)
 	return err
 }
+
+// EnsureProjectChannel makes sure project id has its main channel: id
+// channels/{id}, named after the project id, with project set, so posts there
+// reach the project's coordinators and followers. A channel of that name made
+// before (by hand, or before projects were linked) is attached to the project.
+func (s *Service) EnsureProjectChannel(ctx context.Context, id string) error {
+	if !ValidChannelName(id) {
+		return errf(ErrInvalid, "project %q has no valid channel name", id)
+	}
+	if err := s.EnsureChannel(ctx, id, id, ""); err != nil {
+		return err
+	}
+	snap, err := s.chanRef(id).Get(ctx)
+	if err != nil {
+		return err
+	}
+	if p, _ := snap.DataAt("project"); p == id {
+		return nil
+	}
+	if k, _ := snap.DataAt("kind"); k != ChanChannel {
+		return errf(ErrInvalid, "channel %q is not a channel", id)
+	}
+	defer s.forget(id)
+	_, err = s.chanRef(id).Update(ctx, []firestore.Update{{Path: "project", Value: id}})
+	return err
+}

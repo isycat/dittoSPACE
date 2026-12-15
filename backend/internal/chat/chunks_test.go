@@ -119,3 +119,31 @@ func TestCoordinatorMentionsAPerson(t *testing.T) {
 		t.Fatalf("dm mention: %+v", lm)
 	}
 }
+
+// A project's main channel is linked by channel.project, also when a plain
+// channel of that name existed first (owner 16:09).
+func TestEnsureProjectChannel(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	if _, err := r.s.CreateChannel(r.ctx, ella, "moonshine", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.s.Channel(r.ctx, ella, "moonshine")
+	if c.Project != "" {
+		t.Fatalf("before: project %q", c.Project)
+	}
+	for _, id := range []string{"moonshine", "newproj", "newproj"} {
+		if err := r.s.EnsureProjectChannel(r.ctx, id); err != nil {
+			t.Fatal(id, err)
+		}
+	}
+	for _, id := range []string{"moonshine", "newproj"} {
+		c, err := r.s.Channel(r.ctx, ella, id)
+		if err != nil || c.Project != id || c.Kind != ChanChannel {
+			t.Fatalf("%s: %+v %v", id, c, err)
+		}
+	}
+	if err := r.s.EnsureProjectChannel(r.ctx, "Bad Name"); err == nil {
+		t.Fatal("bad name accepted")
+	}
+}

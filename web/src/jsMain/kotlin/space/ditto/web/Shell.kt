@@ -181,9 +181,10 @@ fun ProjectWordmark(name: String, size: String = "18px") {
     }
 }
 
+/** The project's letter tile ("C" for dittoCAD), also used by chat for project channels. */
 @Composable
-private fun ProjectMark() {
-    Span({ classes("mark", "sm") }) { B { Text(Config.projectName.removePrefix("ditto").take(1).uppercase()) } }
+fun ProjectMark(name: String = Config.projectName, size: String = "sm") {
+    Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
 }
 
 @Composable
@@ -207,6 +208,10 @@ private fun TopLeft(route: Route) {
             }
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
+    }
+    // Every project has its main chat channel (channels/{project id}); one click from its pages (owner 16:09).
+    if (route == Route.Backlog || route == Route.Board || route is Route.Item) {
+        A("/chat/${Config.project}", { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
     }
 }
 

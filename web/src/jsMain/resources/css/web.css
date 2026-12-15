@@ -318,3 +318,10 @@ html.autoscrolling.as-n, html.autoscrolling.as-n * { cursor: n-resize !important
 html.autoscrolling.as-s, html.autoscrolling.as-s * { cursor: s-resize !important; }
 html.autoscrolling.as-e:not(.as-n):not(.as-s), html.autoscrolling.as-e:not(.as-n):not(.as-s) * { cursor: e-resize !important; }
 html.autoscrolling.as-w:not(.as-n):not(.as-s), html.autoscrolling.as-w:not(.as-n):not(.as-s) * { cursor: w-resize !important; }
+
+/* Project channels (owner 16:09): the project's tile and name in the chat sidebar, and a link to its backlog in the header. */
+.rooms a.projroom .mark { border-radius: 6px; }
+.chat .thread > header .projlink { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); text-decoration: none; margin-top: 2px; border-radius: 8px; padding: 1px 6px 1px 0; }
+.chat .thread > header .projlink:hover { color: var(--on-s); }
+.chat .thread > header .projlink .mark { border-radius: 5px; }
+.top .projchat { margin-left: 2px; }
