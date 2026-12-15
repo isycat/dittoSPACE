@@ -59,7 +59,7 @@ func (t *tools) ownPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.Ge
 
 Call the dittospace register tool once with project %q, no coordinator id (the server picks it), and %s.
 
-Then reply in one line: the coordinator id and project that register returned, or its exact error. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives.`, project, project, addressHint(rt.Kind))
+Then reply in one line: the coordinator id and project that register returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives.`, project, project, addressHint(rt.Kind))
 	return &mcp.GetPromptResult{
 		Description: "Make this thread the coordinator for " + project,
 		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},
@@ -75,9 +75,11 @@ func addOwnPrompt(s *mcp.Server, t *tools) {
 	}, t.ownPrompt)
 }
 
-// defaultAgent fills in.Agent when register is called without one: this
-// runtime's coordinator of the project if it has one, else a free id
-// <project>-<runtime>[-n] that selfRegister then creates.
+// defaultAgent fills in.Agent when register is called without one. The
+// thread or conversation that already coordinates gets its coordinator back.
+// Otherwise Codex and Antigravity get a new coordinator with the next free id
+// <project>-<runtime>[-n] (they may have many per project), and Claude, which
+// has one per project, is refused unless move hands the existing one over.
 func (t *tools) defaultAgent(req *mcp.CallToolRequest, in *registerIn) *mcp.CallToolResult {
 	id, ok := identity(req)
 	if !ok {
@@ -86,10 +88,19 @@ func (t *tools) defaultAgent(req *mcp.CallToolRequest, in *registerIn) *mcp.Call
 	if in.Project == "" {
 		return toolErr("invalid", "give project (or your coordinator id)")
 	}
-	for _, a := range t.d.Config.AgentsOn(id.Runtime) {
-		if a.Project == in.Project {
-			in.Agent = a.ID
-			return nil
+	if have := t.coordinatorAt(req, in.Address.ID); have != "" {
+		in.Agent = have
+		return nil
+	}
+	if rt, ok := t.d.Config.Runtime(id.Runtime); ok && rt.Kind == "claude" {
+		for _, a := range t.d.Config.AgentsOn(id.Runtime) {
+			if a.Project == in.Project {
+				if !in.Move {
+					return toolErr("exists", fmt.Sprintf("%s already has a Claude coordinator, %s, in another session; set move: true to make this session the coordinator instead", in.Project, a.ID))
+				}
+				in.Agent = a.ID
+				return nil
+			}
 		}
 	}
 	base := DefaultCoordinatorID(in.Project, id.Runtime)
@@ -98,7 +109,9 @@ func (t *tools) defaultAgent(req *mcp.CallToolRequest, in *registerIn) *mcp.Call
 	}
 	in.Agent = base
 	for n := 2; ; n++ {
-		if _, taken := t.d.Config.Agent(in.Agent); !taken && !t.memberID(in.Agent) {
+		_, taken := t.d.Config.Agent(in.Agent)
+		_, former := t.d.Config.RenamedTo(in.Agent)
+		if !taken && !former && !t.memberID(in.Agent) {
 			return nil
 		}
 		in.Agent = fmt.Sprintf("%s-%d", base, n)

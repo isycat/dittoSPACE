@@ -352,7 +352,7 @@ func NewHandler(o Options) http.Handler {
 	webAPI(mux)
 	if o.Firestore != nil && o.Verifier != nil && o.Signer != nil {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
-			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now}
+			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now, TakeCode: az.TakeCode}
 		wd.Mirror = ps.Mirror
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
 		ps.RegisterWeb(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })

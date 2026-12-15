@@ -99,6 +99,23 @@ func (c *Client) Coordinators(ctx context.Context, claude []string) ([]Coordinat
 	return out.Coordinators, err
 }
 
+// ErrNotYet: the owner hasn't approved yet (404).
+var ErrNotYet = errors.New("not approved yet")
+
+// OAuthCode collects, once, the code the owner just approved for runtime
+// with this OAuth state (GET /companion/oauth-code).
+func (c *Client) OAuthCode(ctx context.Context, runtime, state string) (string, error) {
+	var out struct {
+		Code string `json:"code"`
+	}
+	q := url.Values{"runtime": {runtime}, "state": {state}}
+	err := c.do(ctx, http.MethodGet, "/companion/oauth-code?"+q.Encode(), nil, &out)
+	if err != nil && strings.Contains(err.Error(), "HTTP 404") {
+		return "", ErrNotYet
+	}
+	return out.Code, err
+}
+
 // TokenHash posts the SHA-256 of a new static runtime token (spec §3.3, R14).
 func (c *Client) TokenHash(ctx context.Context, runtime, hash string) error {
 	return c.post(ctx, "/companion/token", map[string]string{"runtime": runtime, "hash": hash})

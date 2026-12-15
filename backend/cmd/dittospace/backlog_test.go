@@ -210,9 +210,23 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 		"address": map[string]any{"kind": "codex_thread", "id": "thread-prof"}}); isErr || m["coordinator"].(map[string]any)["project"] != "prof" {
 		t.Fatalf("new_project: %v", m)
 	}
-	// One argument is enough: project in any case, no coordinator id.
-	if m, isErr = reg("", "PROOF"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["project"] != "proof" {
-		t.Fatalf("empty id should reuse this runtime's coordinator of the project: %v", m)
+	// One argument is enough: project in any case, no coordinator id. The
+	// same thread gets its coordinator back; another Codex thread gets a new
+	// one with the next free id (Codex may have many per project).
+	ownIn := func(thread string) (map[string]any, bool) {
+		return e.call(tok, "register", map[string]any{"project": "PROOF", "address": map[string]any{"kind": "codex_thread", "id": thread}})
+	}
+	if m, isErr = ownIn("thread-cad-codex"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "cad-codex" {
+		t.Fatalf("same thread should rebind: %v", m)
+	}
+	if m, isErr = ownIn("thread-second"); isErr || m["created"] != true || m["coordinator"].(map[string]any)["id"] != "proof-codex" {
+		t.Fatalf("second thread should get its own coordinator: %v", m)
+	}
+	if m, isErr = ownIn("thread-third"); isErr || m["coordinator"].(map[string]any)["id"] != "proof-codex-2" {
+		t.Fatalf("third thread: %v", m)
+	}
+	if m, isErr = ownIn("thread-second"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["id"] != "proof-codex" {
+		t.Fatalf("second thread again should rebind: %v", m)
 	}
 	// It can work as that coordinator right away, and it was saved.
 	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "cad-codex", "project": "proof", "title": "From a new thread"}); isErr {

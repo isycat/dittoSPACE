@@ -58,3 +58,25 @@ func TestOwnPromptListed(t *testing.T) {
 		t.Fatalf("%v %+v", err, lp)
 	}
 }
+
+func TestDefaultAgentClaudeOnePerProject(t *testing.T) {
+	cfg := &config.Config{Runtimes: []config.Runtime{{ID: "claude-2", Kind: "claude"}},
+		Agents: []config.Agent{{ID: "dittocad-claude-2", Project: "dittocad", Runtime: "claude-2", Address: "session-a", Enabled: true}}}
+	tl := &tools{&Deps{Config: cfg}}
+	req := &mcp.CallToolRequest{Extra: &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{Extra: map[string]any{"identity": authz.Identity{Runtime: "claude-2"}}}}}
+	in := registerIn{Project: "dittocad"}
+	in.Address.ID = "session-a"
+	if e := tl.defaultAgent(req, &in); e != nil || in.Agent != "dittocad-claude-2" {
+		t.Fatalf("same session rebinds: %v %s", e, in.Agent)
+	}
+	in = registerIn{Project: "dittocad"}
+	in.Address.ID = "session-b"
+	e := tl.defaultAgent(req, &in)
+	if e == nil || !strings.Contains(e.Content[0].(*mcp.TextContent).Text, "dittocad-claude-2") {
+		t.Fatalf("second session should be refused naming the coordinator: %v", e)
+	}
+	in.Move = true
+	if e := tl.defaultAgent(req, &in); e != nil || in.Agent != "dittocad-claude-2" {
+		t.Fatalf("move: %v %s", e, in.Agent)
+	}
+}

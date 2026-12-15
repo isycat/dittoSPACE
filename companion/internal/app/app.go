@@ -399,6 +399,22 @@ func (a *App) connectApps(quiet bool) {
 	}
 	if quiet {
 		env.Background = nil
+	} else {
+		env.OpenURL = a.os.Desktop.Open
+		env.AGSignIn = func(server string) (string, error) {
+			daemon, _ := antigravity.Dirs(home)
+			hub, err := antigravity.FindHub(daemon, a.os.Launcher.Alive)
+			if err != nil {
+				return "", connect.ErrAppNotRunning
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			u, err := antigravity.StartSignIn(ctx, hub, server)
+			if err == nil {
+				go a.finishAntigravitySignIn(hub, server, u)
+			}
+			return u, err
+		}
 	}
 	res := connect.Run(context.Background(), env)
 	for _, r := range res {
@@ -421,6 +437,53 @@ func (a *App) connectApps(quiet bool) {
 	if !quiet || failed {
 		a.toast("dittoSPACE: apps connected", connect.Summary(res))
 	}
+}
+
+// finishAntigravitySignIn waits for the owner to approve on the dittoSPACE
+// page, collects the code from the server and hands it to Antigravity, so
+// nobody pastes it.
+func (a *App) finishAntigravitySignIn(hub antigravity.Hub, server, authURL string) {
+	u, err := url.Parse(authURL)
+	state := ""
+	if err == nil {
+		state = u.Query().Get("state")
+	}
+	if state == "" {
+		a.Log.Warn("antigravity sign-in: no state in the sign-in link")
+		return
+	}
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		time.Sleep(2 * time.Second)
+		a.mu.Lock()
+		be := a.be
+		a.mu.Unlock()
+		if be == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		code, err := be.OAuthCode(ctx, RuntimeAntigravity, state)
+		cancel()
+		if errors.Is(err, backend.ErrNotYet) {
+			continue
+		}
+		if err != nil {
+			a.Log.Warn("antigravity sign-in: collect code", "err", err)
+			continue
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		err = antigravity.CompleteSignIn(ctx, hub, server, code)
+		cancel()
+		if err != nil {
+			a.Log.Warn("antigravity sign-in: complete", "err", err)
+			a.toast("dittoSPACE", "Antigravity didn't accept the sign-in: "+err.Error())
+			return
+		}
+		a.Log.Info("antigravity sign-in: done")
+		a.toast("dittoSPACE", "Antigravity is signed in to dittoSPACE.")
+		return
+	}
+	a.Log.Info("antigravity sign-in: not approved within 10 minutes")
 }
 
 // background runs a sign-in command that waits for the browser, and kills

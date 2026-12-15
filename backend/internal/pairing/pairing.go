@@ -104,6 +104,9 @@ type Service struct {
 	Config   *config.Config
 	State    *store.Store
 	Seen     *seen.Tracker // companion presence and acks count as real use
+	// TakeCode hands a just-approved OAuth code to the companion of a
+	// runtime it serves, once (authz.Server.TakeCode); nil turns it off.
+	TakeCode func(runtime, state string) (string, bool)
 	Log      *slog.Logger
 	Now      func() time.Time
 
@@ -133,6 +136,7 @@ func (s *Service) Register(mux *http.ServeMux, limit func(http.Handler) http.Han
 	mux.Handle("POST /companion/ack", limit(s.companion(s.ack)))
 	mux.Handle("POST /companion/presence", limit(s.companion(s.presence)))
 	mux.Handle("GET /companion/coordinators", limit(s.companion(s.coordinators)))
+	mux.Handle("GET /companion/oauth-code", limit(s.companion(s.oauthCode)))
 	// /companion/token (static runtime tokens) is gone: every runtime signs
 	// in with OAuth now, Codex included.
 }
@@ -455,6 +459,27 @@ func (s *Service) savePresence(ctx context.Context, device string, p presenceIn)
 		"state": p.State, "version": clip(p.Version, 40), "quiet": q, "runtimes": rts,
 		"last_error": clip(p.LastError, 500), "at": s.now().UTC(),
 	}})
+}
+
+// oauthCode gives the companion the code the owner just approved for one
+// of its runtimes (?runtime=&state=), so it can finish an app's sign-in
+// that would otherwise ask the user to paste the code. 404 until approved.
+func (s *Service) oauthCode(w http.ResponseWriter, r *http.Request, device string) {
+	rt, state := r.URL.Query().Get("runtime"), r.URL.Query().Get("state")
+	if s.TakeCode == nil || rt == "" || state == "" || len(state) > 512 {
+		fail(w, 400, "invalid")
+		return
+	}
+	if !s.serves(device, rt) {
+		fail(w, 403, "not_this_device")
+		return
+	}
+	code, ok := s.TakeCode(rt, state)
+	if !ok {
+		fail(w, 404, "not_yet")
+		return
+	}
+	reply(w, 200, map[string]string{"code": code})
 }
 
 // Coordinator is one coordinator on a runtime this companion serves, for

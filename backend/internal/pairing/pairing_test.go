@@ -215,6 +215,16 @@ func TestPairingFlow(t *testing.T) {
 	if w.Code != 200 || got["proof2-coord"] != "idle" || got["codex-proof"] == "" || got["ag-proof"] == "" || got["proof-coord"] != "" {
 		t.Fatalf("coordinators %d %s", w.Code, w.Body.String())
 	}
+	s.TakeCode = func(rt, state string) (string, bool) { return "c0de", rt == "antigravity" && state == "st1" }
+	if w := do("GET", "/companion/oauth-code?runtime=antigravity&state=st1", "", "", bearer); w.Code != 200 || !strings.Contains(w.Body.String(), "c0de") {
+		t.Fatalf("oauth-code %d %s", w.Code, w.Body.String())
+	}
+	if w := do("GET", "/companion/oauth-code?runtime=antigravity&state=nope", "", "", bearer); w.Code != 404 {
+		t.Fatalf("oauth-code unknown state %d", w.Code)
+	}
+	if w := do("GET", "/companion/oauth-code?runtime=claude-1&state=st1", "", "", bearer); w.Code != 403 {
+		t.Fatalf("oauth-code other runtime %d", w.Code)
+	}
 	rt := res.Runtimes[0]
 	_ = st.Update(func(s *store.State) error {
 		s.Deliveries["w_1"] = &store.Delivery{WakeID: "w_1", Agent: "codex-proof", Runtime: rt, Route: "codex-app-server", State: "pending", Created: time.Now()}

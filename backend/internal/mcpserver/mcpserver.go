@@ -183,6 +183,7 @@ type registerIn struct {
 	Agent      string `json:"coordinator,omitempty" jsonschema:"your coordinator id; leave empty to get this runtime's coordinator of project (created as <project>-<runtime> if there is none); an id not seen before registers a new coordinator of project on your runtime"`
 	Project    string `json:"project,omitempty" jsonschema:"project id or name, any case: required for a new coordinator or an empty coordinator id (a name not known yet creates the project), else must match its project"`
 	NewProject bool   `json:"new_project,omitempty" jsonschema:"set true to create project even though its name is close to an existing one"`
+	Move       bool   `json:"move,omitempty" jsonschema:"Claude only: make this session the project's coordinator in place of the one already registered"`
 	Where      string `json:"where,omitempty" jsonschema:"cloud or local"`
 	Address    struct {
 		Kind string `json:"kind" jsonschema:"claude_session, codex_thread or antigravity_conversation"`

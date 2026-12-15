@@ -73,9 +73,36 @@ type Server struct {
 	// owner key (headless/local use).
 	Member func(r *http.Request) (id, role string, err error)
 
-	mu    sync.Mutex
-	codes map[string]*authCode
-	cimd  map[string]cimdEntry
+	mu      sync.Mutex
+	codes   map[string]*authCode
+	cimd    map[string]cimdEntry
+	handoff map[string]handoffCode // runtime + "\x00" + state -> code
+}
+
+// handoffCode is a just-issued code that the paired companion may collect
+// once, for apps that make the user paste the code (Antigravity): the
+// companion passes it to the app so the user only approves. Exchanging it
+// still needs the app's own PKCE verifier.
+type handoffCode struct {
+	code string
+	exp  time.Time
+}
+
+// TakeCode returns, once, the code issued for runtime with this OAuth
+// state in the last CodeTTL.
+func (s *Server) TakeCode(runtime, state string) (string, bool) {
+	if state == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := runtime + "\x00" + state
+	h, ok := s.handoff[k]
+	delete(s.handoff, k)
+	if !ok || s.now().After(h.exp) {
+		return "", false
+	}
+	return h.code, true
 }
 
 type authCode struct {

@@ -10,7 +10,7 @@ Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes
 
 | Path | What |
 |---|---|
-| `skills/` | The canonical skills, in the Agent Skills format (`<name>/SKILL.md` with `name` and `description` front matter), shared by all three runtimes: `dittospace-coordinator` (register, wakes, inbox loop, trust, loop and cost limits), `dittospace-items`, `dittospace-chat` (chat, reactions, 👍 approvals, announcements), `dittospace-worker`. |
+| `skills/` | The canonical skills, in the Agent Skills format (`<name>/SKILL.md` with `name` and `description` front matter), shared by all three runtimes: `dittospace-coordinator` (register, wakes, inbox loop, trust, loop and cost limits), `dittospace-items`, `dittospace-chat` (chat, reactions, 👍 approvals, announcements), `dittospace-worker`, and `dittospace-own` (the `/dittospace-own <project>` command). |
 | `claude/dittospace/` | Claude Code plugin: the skills (copies), `.mcp.json` with the `dittospace` HTTP server whose URL is the plugin's `server_url` user setting. Listed by the marketplace at the repo root, `.claude-plugin/marketplace.json`. |
 | `codex/AGENTS.snippet.md` | Block added to `~/.codex/AGENTS.md` that points Codex at the skills on a wake. |
 | `antigravity/rules/dittospace.md` | Always-on global rule that points Antigravity at the skills on the wake line. |
