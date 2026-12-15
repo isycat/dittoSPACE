@@ -6,8 +6,10 @@ Legend as in the spec: **[V]** vendor page checked (URL), **[I]** unverified.
 
 ## 0. Host the stub
 
-Claude's custom connectors connect from Anthropic's cloud, so the stub needs a
-public HTTPS URL; `localhost` is not reachable [V: https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp].
+Claude connects to a custom connector "from Anthropic's cloud infrastructure",
+and the server "must be reachable over the public internet from Anthropic's IP
+ranges", on port 443 [V today: https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp].
+So `localhost` is not enough.
 Two options, owner to choose:
 
 - **A. PC + temporary tunnel (no cloud account, no bill).** Run the stub on the
@@ -15,8 +17,10 @@ Two options, owner to choose:
   `cloudflared tunnel --url http://localhost:8080`. It prints a random
   `https://<words>.trycloudflare.com` URL. The URL changes each time the
   tunnel restarts, so connectors must be re-added; the PC must stay on.
-  Quick tunnels are for testing and have no uptime guarantee
-  [V: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/].
+  Quick tunnels need no Cloudflare account, are for testing, have no uptime
+  guarantee, cap 200 in-flight requests and do not support SSE (fine: `/mcp`
+  answers plain JSON) [V today: https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/].
+  Whether Claude accepts a `trycloudflare.com` host is [I], checked in step 1.
   This cannot test "cold start within 10 s" (proof 2) – that needs B.
 - **B. Cloud Run.** Needs a GCP project with billing and the §10 guards
   (max-instances=1, budget alert, kill switch). Not created yet: owner approval required.
