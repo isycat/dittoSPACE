@@ -69,7 +69,17 @@ gcloud firestore databases create --database=$DB --location=$R --type=firestore-
 #     Rules: deploy/firestore.rules, released as cloud.firestore/$DB (Firebase Rules API).
 #     Indexes: deploy/firestore.indexes.json (chat history, threads, announcements), e.g.
 #     firebase deploy --only firestore:indexes with "database": $DB in the firestore block.
-#     GitHub sign-in is off: it needs a GitHub OAuth App (spec Q8). Then add "github" to Providers in main.go.
+#     GitHub sign-in (optional, auth_providers in deploy.yaml): one GitHub OAuth App (not the data App, which
+#     has write rights on the data repo) at https://github.com/settings/applications/new with
+#       Application name: dittoSPACE    Homepage URL: $WEB_URL
+#       Authorization callback URL: https://$P.firebaseapp.com/__/auth/handler  (the authDomain the web app uses)
+#     Then turn on the GitHub provider with its Client ID and a new client secret. The secret goes only into
+#     Firebase Auth, never into a file: either Firebase console > Authentication > Sign-in method > GitHub, or
+#     POST identitytoolkit.googleapis.com/admin/v2/projects/$P/defaultSupportedIdpConfigs?idpId=github.com
+#     with {"enabled":true,"clientId":...,"clientSecret":...} (PATCH ...defaultSupportedIdpConfigs/github.com
+#     ?updateMask=enabled,clientId,clientSecret if it exists). Firebase keeps one account per email, so a
+#     GitHub sign-in whose email already signs in with Google is linked on the next Google sign-in (web app).
+#     Members match GitHub sign-ins by numeric github_id (owner: DS_OWNER_GITHUB_ID below) or verified email.
 #     The backend may only read users, set claims and create session cookies:
 gcloud iam roles create dittospaceSession --project $P --title "dittoSPACE session check" --stage GA \
   --permissions firebaseauth.users.get,firebaseauth.users.update,firebaseauth.users.createSession
@@ -123,15 +133,20 @@ gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL
 # 6. Deploy the backend. Bill guards: one instance max, scale to zero,
 #    request-based CPU, 512 MiB, 60 s timeout.
 N=$(gcloud projects describe $P --format='value(projectNumber)')
-URL=https://dittospace-$N.$R.run.app
+URL=${PUBLIC_URL:-https://dittospace-$N.$R.run.app}   # public_url from deploy.yaml when the app has its own domain
 #    Public web API key (not a secret) and the owner's Google account (kept out of git):
 KEY=$(gcloud run services describe dittospace --region $R --format=yaml | grep -A1 DS_FIREBASE_API_KEY | sed -n 's/.*value: //p')   # first time: Firebase console, Project settings
 OWNER_GOOGLE=$(gcloud config get-value account)
+#    Owner's numeric GitHub id (kept out of git) and the sign-in buttons to show (auth_providers in deploy.yaml):
+OWNER_GITHUB_ID=$(gh api user -q .id)
+AUTH_PROVIDERS=$(sed -n 's/^auth_providers:[[:space:]]*\([^#]*\).*/\1/p' "$DS_DEPLOY_FILE" | tr -d ' \r"' | tr ',' ';')   # ; because gcloud splits env vars on commas
+# Use `run deploy --source` (stages in run-sources-<project>-$R). If you ever run `gcloud builds submit`
+# instead, pass `--region $R --gcs-source-staging-dir gs://run-sources-$P-$R/source`: its default is a US bucket (<project>_cloudbuild).
 gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_FIRESTORE_DB=$DB
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Give the kill switch admin rights on this one service only (not project-wide).

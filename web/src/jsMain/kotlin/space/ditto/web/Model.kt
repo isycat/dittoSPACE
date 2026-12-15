@@ -150,7 +150,7 @@ val LANE_ORDER = listOf("inbox", "ready", "in_progress", "review", "blocked")
 val PRIO_ICON = listOf("keyboard_double_arrow_up", "keyboard_arrow_up", "drag_handle", "keyboard_arrow_down", "keyboard_arrow_down")
 val PRIO_NAME = listOf("Urgent", "High", "Medium", "Low", "Lowest")
 
-val KIND_ICON = mapOf("bug" to "bug_report", "task" to "task_alt", "feature" to "star", "spec" to "description")
+val KIND_ICON = mapOf("bug" to "bug_report", "task" to "assignment", "feature" to "star", "spec" to "description")
 
 /** GitHub's default reaction row; 👍 from a member is approval (spec §2.7). */
 val REACTIONS = listOf("+1" to "👍", "-1" to "👎", "laugh" to "😄", "hooray" to "🎉", "confused" to "😕", "heart" to "❤️", "rocket" to "🚀", "eyes" to "👀")

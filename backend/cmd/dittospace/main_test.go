@@ -135,7 +135,7 @@ func (e *tenv) oauthLogin(runtime string) (access, refresh, clientID string) {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(page), "Connect <b>Claude</b>") {
+	if !strings.Contains(string(page), "Connect Claude") {
 		e.t.Fatalf("consent page: %s", page)
 	}
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -437,3 +437,27 @@ func TestCompanionConfig(t *testing.T) {
 // SDK's bearer middleware checks token expiry against time.Now, so a fixed
 // date makes every token look expired once the wall clock passes it.
 func testStart() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
+func TestPerRuntimeMCPURL(t *testing.T) {
+	e := newEnv(t)
+	r, _ := http.Post(e.srv.URL+"/mcp/claude-2", "application/json", strings.NewReader("{}"))
+	r.Body.Close()
+	if r.StatusCode != 401 || !strings.Contains(r.Header.Get("WWW-Authenticate"), "/.well-known/oauth-protected-resource/mcp/claude-2") {
+		t.Fatalf("%d %q", r.StatusCode, r.Header.Get("WWW-Authenticate"))
+	}
+	at, _, _ := e.oauthLogin("claude-2")
+	req, _ := http.NewRequest("POST", e.srv.URL+"/mcp/claude-2", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Authorization", "Bearer "+at)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	r, _ = http.DefaultClient.Do(req)
+	r.Body.Close()
+	if r.StatusCode != 200 {
+		t.Fatalf("authorized: %d", r.StatusCode)
+	}
+	r, _ = http.Post(e.srv.URL+"/mcp/static-only-or-unknown", "application/json", strings.NewReader("{}"))
+	r.Body.Close()
+	if r.StatusCode == 401 {
+		t.Fatal("unknown runtime path served MCP")
+	}
+}

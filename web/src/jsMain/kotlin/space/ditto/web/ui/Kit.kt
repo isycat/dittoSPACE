@@ -134,7 +134,13 @@ fun Prio(p: Int, label: Boolean = true) {
 
 @Composable
 fun KindBadge(kind: String) {
-    Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "task_alt", fill = kind == "bug" || kind == "feature") }
+    Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment", fill = kind == "bug" || kind == "feature") }
+}
+
+/** Row kind mark): only bug, feature and spec get one; a plain task gets an empty slot. */
+@Composable
+fun RowKind(kind: String) {
+    if (kind == "task") Span({ classes("kind", "none"); attr("aria-hidden", "true") }) else KindBadge(kind)
 }
 
 @Composable

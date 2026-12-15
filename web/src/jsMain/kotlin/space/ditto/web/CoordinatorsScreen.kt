@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import kotlin.js.json
 import space.ditto.web.ui.Avatar
@@ -72,10 +73,11 @@ fun CoordinatorsScreen() {
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    val runtimes = useApi("/api/runtimes", reload) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val runtimes = useApi("/api/runtimes", "$reload-${RuntimeRefresh.tick}") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
-    val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (coords is Load.Loading) emptyList() else AGENTS
+    val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
     var selId by remember { mutableStateOf<String?>(null) }
+    val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
 
     fun write(what: String, path: String, body: Any? = null) {
@@ -88,15 +90,18 @@ fun CoordinatorsScreen() {
     val pause = { r: AgentRow -> write("Pause ${r.id}", "/api/coordinators/${r.id}/pause", json("reason" to "Paused from the web")) }
     val resume = { r: AgentRow -> write("Resume ${r.id}", "/api/coordinators/${r.id}/resume") }
 
-    PageHead("Coordinators", sample = !live) {
+    var newOpen by remember { mutableStateOf(false) }
+    PageHead("Coordinators", sample = Config.demo && !live) {
+        E("button", "btn tonal", title = "Add a coordinator to a project", onClick = { newOpen = !newOpen }) { Icon("add"); T("New coordinator") }
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
             if (!live) notYet("Pause all coordinators") else todo.forEach(pause)
         }) { Icon("pause"); T("Pause all") }
     }
+    if (newOpen) NewCoordinator { newOpen = false }
     if (coords is Load.Loading) { E("p", "mut") { T("Loading coordinators…") }; return }
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
-        Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}). Showing sample data.") }
+        Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
     }
     rowsAll.filter { it.paused }.forEach { p ->
         E("div", "banner err", "margin-bottom:16px") {
@@ -112,12 +117,12 @@ fun CoordinatorsScreen() {
         E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Add them in coordinators.yaml in the data repo.") } }
         return
     }
-    E("div", "detail", "--side:360px") {
+    E("div", "detail co", "--side:360px") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg", "grid-template-columns:minmax(200px,1.2fr) minmax(150px,1.3fr) minmax(120px,.8fr) auto auto auto") {
+                E("div", "dg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }) }
                 }
@@ -125,9 +130,10 @@ fun CoordinatorsScreen() {
             }
             if (runtimes is Load.Ready) Runtimes(runtimes.value.map { rt ->
                 val mine = rowsAll.filter { it.runtime == rt.label || it.runtime == rt.id }
-                Rt(rt.label, rt.id, rt.device == null, (rt.device ?: "Connector") + " · ${rt.coords.size} coordinator${if (rt.coords.size == 1) "" else "s"}",
-                    mine.sumOf { it.wakesH.coerceAtLeast(0) }, rt.wakesH.takeIf { it > 0 } ?: 60, rt.connected)
-            }) else if (!live) Runtimes(SAMPLE_RTS)
+                Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
+                    mine.sumOf { it.wakesH.coerceAtLeast(0) }, rt.wakesH.takeIf { it > 0 } ?: 60, rt.connected, rt.lastSeen, rt.state,
+                    active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
+            }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
         AgentAside(a, { if (a.paused) resume(a) else pause(a) })
     }
@@ -170,34 +176,102 @@ private fun MiniBar(n: Int, max: Int) {
     }
 }
 
-private class Rt(val name: String, val id: String, val cloud: Boolean, val where: String, val used: Int, val max: Int = 60, val connected: Boolean = true)
+private class Rt(
+    val name: String, val id: String, val cloud: Boolean, val device: String?, val coords: List<String>,
+    val used: Int, val max: Int = 60, val connected: Boolean = true, val lastSeen: String? = null, val state: String? = null,
+    /** Coordinators that have really called dittoSPACE from this app; null = unknown (sample). */
+    val active: Set<String>? = null,
+) {
+    /** Green only when it really talked to us lately: a token alone is not "connected"). */
+    val link: Pair<String, String> get() {
+        val seen = lastSeen?.takeIf { it.isNotEmpty() }
+        val seenTxt = seen?.let { " · seen ${ago(it)}" } ?: ""
+        // The server decides (not_signed_in | never_used | connected = used in the last 10 min | idle); local guess only for old servers.
+        when (state) {
+            "not_signed_in" -> return "err" to "Not signed in"
+            "never_used" -> return "warn" to "Signed in, never used"
+            "connected" -> return "ok" to "Connected$seenTxt"
+            "idle" -> return "" to "Idle$seenTxt"
+        }
+        val mins = seen?.let { (kotlin.js.Date.now() - kotlin.js.Date.parse(it)) / 60_000 }
+        return when {
+            !connected -> "err" to "Not signed in"
+            seen == null || mins == null || mins.isNaN() -> "warn" to "Signed in, never used"
+            mins < 15 -> "ok" to "Connected · seen ${ago(seen)}"
+            else -> "" to "Idle · seen ${ago(seen)}"
+        }
+    }
+}
 
 private val SAMPLE_RTS = listOf(
-    Rt("Claude account 1", "claude-1", true, "Connector · 3 coordinators", 7),
-    Rt("Claude account 2", "claude-2", true, "Connector · 3 coordinators", 5),
-    Rt("Codex", "codex-local", false, "DESKTOP-ERIN · 2 coordinators", 1),
-    Rt("Antigravity", "antigravity", false, "DESKTOP-ERIN · 2 coordinators", 5),
+    Rt("Claude account 1", "claude-1", true, null, listOf("cad-coord", "code-coord", "space-coord"), 7, lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 120_000.0).toISOString()),
+    Rt("Claude account 2", "claude-2", true, null, listOf("ms-coord"), 5, lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 3 * 3_600_000.0).toISOString()),
+    Rt("Codex", "codex-local", false, "DESKTOP-ERIN", listOf("code-coord", "cad-coord"), 1),
+    Rt("Antigravity", "antigravity", false, "DESKTOP-ERIN", listOf("d3d-coord", "mesh-coord"), 5, connected = false),
 )
 
+/** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes: the companion connects the app (connect_apps). */
+private fun signIn(r: Rt) {
+    if (!r.cloud) { connectApps(label = r.name); return }
+    connectClaudeCloud(r.id)
+}
+
+/** Runtime cards say everything in words): status, how it signs in, which coordinators, wakes this hour. */
 @Composable
-private fun Runtimes(rts: List<Rt>) {
+private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Runtimes") } }
-        E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px") {
+        E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px") {
             rts.forEach { r ->
-                E("div", "card flat r20 col", "gap:10px") {
+                E("div", "card flat r20 col rtcard", "gap:10px") {
                     E("div", "row") {
-                        E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${if (r.connected) "ok" else "warn"}") }
+                        E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${r.link.first}") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
-                        E("button", "ib s", title = if (r.cloud) "Reconnect" else "Rotate token", onClick = { notYet(if (r.cloud) "Reconnect" else "Rotate token") }) { Icon("more_vert") }
+                        org.jetbrains.compose.web.dom.Button({ classes("ib", "s"); attr("title", "More actions"); attr("aria-haspopup", "menu"); onClick { ev ->
+                            space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
+                                if (!r.connected) space.ditto.web.ui.MenuItem("login", if (r.cloud) "Connect Claude (cloud)" else "Connect") { signIn(r) } else null,
+                                if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
+                                if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
+                                space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
+                                space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { if (window.confirm("Remove ${r.name}? Its coordinators stop getting wakes.")) notYet("Remove runtime") },
+                            ))
+                        } }) { Icon("more_vert") }
                     }
-                    E("div", "row sp small") { E("span", "mut") { T(r.where) }; E("span", "num") { T("${r.used} / ${r.max}") } }
+                    E("div", "row wrap small", "gap:6px") {
+                        val (tone, label) = r.link
+                        val tip = when (tone) {
+                            "ok" -> "It called dittoSPACE in the last 15 minutes."
+                            "warn" -> "dittoSPACE gave it a token, but it has never used it. Its coordinators may not get wakes."
+                            "err" -> "Not signed in: its coordinators get no wakes until you sign it in."
+                            else -> "Signed in, but quiet lately."
+                        }
+                        E("span", "pill $tone", title = tip) { T(label) }
+                        E("span", "mut", title = if (r.cloud) "Connects to dittoSPACE over MCP with its own sign-in." else "Runs on ${r.device ?: "a PC"} through the dittoSPACE companion.") {
+                            T(if (r.cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "a PC (name not reported yet)"}") }
+                    }
+                    E("div", "small rtcoords") {
+                        val on = r.active?.let { act -> r.coords.count { it in act } }
+                        E("span", "mut") { T(when {
+                            r.coords.isEmpty() -> "No coordinators"
+                            on == null -> "Coordinators: "
+                            on == 0 -> "${r.coords.size} planned, none registered yet: "
+                            else -> "Coordinators, $on of ${r.coords.size} active: "
+                        }) }
+                        r.coords.forEachIndexed { i, c ->
+                            if (i > 0) T(", ")
+                            val isOn = r.active?.contains(c) != false
+                            E("button", "linkbtn who bot" + if (isOn) "" else " off", title = if (isOn) "Show $c" else "$c has not called dittoSPACE from this app yet", onClick = { onCoord(c) }) { T(c) }
+                        }
+                    }
+                    E("div", "row sp small") { E("span", "mut") { T("Wakes this hour") }; E("span", "num") { T("${r.used} / ${r.max}") } }
                     E("div", "bar") { E("i", style = "width:${(r.used * 100 / r.max.coerceAtLeast(1)).coerceAtMost(100)}%"); E("i", "rest") }
+                    if (r.link.first != "ok") E("button", "btn sm tonal", onClick = { signIn(r) }) { Icon(if (r.cloud) "cloud" else "link"); E("span") { T(if (r.cloud) "Connect Claude (cloud)" else "Connect") } }
                 }
             }
         }
     }
 }
+
 
 @Composable
 private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
@@ -231,18 +305,6 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
                 MeterN("Writes / day", a.writesD, a.maxWritesD)
             }
         }
-        if (a.id == "cad-coord") E("div") {
-            E("div", "lab", "margin-bottom:4px") { T("Assigned") }
-            E("div", "rows", "margin:0 -12px") {
-                listOf(Triple("CAD-142", "bug", "Fillet fails on coplanar faces") to "in_progress", Triple("CAD-139", "feature", "Variable-radius fillets") to "review").forEach { (t, st) ->
-                    E("a", href = Route.Item(t.first).path) {
-                        KindBadge(t.second)
-                        E("div", "grow") { E("div", "t ell") { T(t.third) }; E("div", "sub key") { T(t.first) } }
-                        StateIcon(st)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -250,4 +312,29 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
 private fun MeterN(label: String, n: Int, max: Int) {
     val pct = if (n < 0) 0 else (n * 100 / max.coerceAtLeast(1)).coerceAtMost(100)
     Meter(label, "${if (n < 0) "—" else n} / $max", pct, if (pct >= 100) "err" else "")
+}
+
+/** Coordinators register themselves (README "Add a coordinator", 3fbd90a): run the app's "own" command in the project's primary thread. */
+@Composable
+private fun NewCoordinator(onClose: () -> Unit) {
+    E("section", "card newcoord", "margin-bottom:16px") {
+        E("div", "ch") { E("h3") { T("New coordinator") }; E("button", "ib end", title = "Close", onClick = onClose) { Icon("close") } }
+        E("p", "small mut", "margin:0 0 12px") { T("Connect the app first (Settings › Apps). For Claude in the cloud, start a new session after adding the connector. Then type this in the project's main thread.") }
+        val list = Projects.list.filter { !it.hidden }
+        if (list.isEmpty()) { E("p", "mut small") { T("No projects yet.") }; return@E }
+        E("div", "col", "gap:14px") {
+            list.forEach { p ->
+                E("div", "col", "gap:6px") {
+                    ProjectWordmark(p.name, "15px")
+                    E("div", "nc-grid") {
+                        E("span", "mut small", title = "Claude cloud session; or type /own and pick claude.ai dittospace:own (MCP)") { T("Claude (cloud)") }; CopyLine("/mcp__claude_ai_dittospace__own ${p.id}")
+                        E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:own ${p.id}")
+                        E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
+                        E("span", "mut small") { T("Antigravity") }; CopyLine("dittospace own ${p.id}")
+                        E("span", "mut small") { T("Anywhere") }; CopyLine("dittospace own ${p.id}")
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,2 +1,6 @@
 dist/
 testdata/*-debug.log
+winres/icon*.png
+cmd/dittospace-companion/rsrc_windows_*.syso
+internal/connect/assets/*
+!internal/connect/assets/README.md

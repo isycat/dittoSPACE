@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.browser.localStorage
+import kotlinx.browser.window
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.A
@@ -23,6 +24,7 @@ import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
+import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.StatePill
@@ -41,11 +43,25 @@ object BacklogPrefs {
         private set
     fun setFilter(v: String) { filter = v; localStorage.setItem("$k-filter", v) }
     fun setSort(v: Sort) { sort = v; localStorage.setItem("$k-sort", v.key) }
+    /** Collapsed state groups in the list, per project (Done and Dropped start collapsed). */
+    var collapsed: Set<String> by mutableStateOf(localStorage.getItem("$k-collapsed")?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: setOf("done", "dropped"))
+        private set
+    fun toggleGroup(st: String) { collapsed = if (st in collapsed) collapsed - st else collapsed + st; localStorage.setItem("$k-collapsed", collapsed.joinToString(",")) }
+    private var loadedFor = Config.project
+    /** Reload the saved view when the open project changed. */
+    fun sync() {
+        if (loadedFor == Config.project) return
+        loadedFor = Config.project
+        filter = localStorage.getItem("$k-filter") ?: ""
+        sort = Sort.entries.firstOrNull { it.key == localStorage.getItem("$k-sort") } ?: Sort.Priority
+        collapsed = localStorage.getItem("$k-collapsed")?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: setOf("done", "dropped")
+    }
 }
 
 /** Backlog list (state groups as cards) and board (lanes), both from the one board doc. */
 @Composable
 fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
+    BacklogPrefs.sync()
     val listView = route == Route.Backlog
     val data = LocalData.current
     val filter = Filter(BacklogPrefs.filter)
@@ -121,17 +137,7 @@ private fun SortMenu() {
 private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 4px 14px"); property("gap", "6px") } }) {
-        Div({ classes("seg", "sm", "pstrip"); attr("role", "group"); attr("aria-label", "Priority") }) {
-            (0..4).forEach { p ->
-                val n = ok.count { it.priority == p }
-                if (n == 0 && p == 4) return@forEach
-                val term = "priority:P$p"
-                Button({
-                    attr("aria-pressed", filter.has(term).toString()); attr("title", "P$p ${PRIO_NAME[p]}")
-                    onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
-                }) { Prio(p); Span({ classes("num", "mut") }) { Text(n.toString()) } }
-            }
-        }
+        PriorityMenu(ok, filter)
         Span({ classes("chip", "static"); attr("title", "Open items on the board · done items") }) {
             Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
             Span({ classes("mut") }) { Text(" · done ") }; B({ classes("num", "mut") }) { Text(board.doneCount.toString()) }
@@ -217,15 +223,24 @@ private fun ListView(rows: List<BoardRow>, filter: Filter) {
         return
     }
     Div({ classes("igroups") }) {
-        LIST_ORDER.forEach { st ->
+        (LIST_ORDER + listOf("done", "dropped")).forEach { st ->
             val group = ordered.filter { it.state == st }
             if (group.isEmpty()) return@forEach
-            Section({ classes("igroup") }) {
-                Header {
+            val shut = st in BacklogPrefs.collapsed
+            Section({ classes("igroup"); if (shut) classes("shut") }) {
+                Header({
+                    attr("role", "button"); attr("tabindex", "0"); attr("aria-expanded", (!shut).toString())
+                    attr("title", if (shut) "Show" else "Hide")
+                    onClick { BacklogPrefs.toggleGroup(st) }
+                    onKeyDown { e -> if (e.key == "Enter" || e.key == " ") { e.preventDefault(); BacklogPrefs.toggleGroup(st) } }
+                }) {
                     StateSubhead(st, group.size)
+                    Span({ classes("chev") }) { Icon("expand_more") }
                 }
-                Div({ classes("ilist") }) {
-                    group.forEach { r -> ItemRow(r, ordered.indexOf(r) == Ui.focus) }
+                Div({ classes("fold") }) {
+                    Div({ classes("ilist") }) {
+                        group.forEach { r -> ItemRow(r, !shut && ordered.indexOf(r) == Ui.focus) }
+                    }
                 }
             }
         }
@@ -246,16 +261,19 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         return
     }
-    A(Route.Item(r.id).path, { classes("it"); attr("data-row", r.id); if (focused) classes("kf") }) {
-        KindBadge(r.kind)
+    A(Route.Item(r.id).path, {
+        classes("it"); attr("data-row", r.id); if (focused) classes("kf")
+        onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
+    }) {
+        RowKind(r.kind)
         Div({ classes("ttl") }) { Span({ classes("t") }) { Text(r.title) } }
         Div({ classes("meta") }) {
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
             Span({ classes("upd") }) { Text("updated ${ago(r.updated)}") }
-            Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
         }
         Div({ classes("side") }) {
+            if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
             r.claim?.let { Span({ classes("claim"); attr("title", "Claimed by $it") }) { Icon("lock", fill = true); Text(it) } }
             r.pr?.let { Span({ classes("cnt"); attr("title", "Pull request #$it") }) { Icon("merge", "s"); Text(it.toString()) } }
             r.issue?.let { Span({ classes("cnt"); attr("title", "GitHub issue #$it") }) { Icon("adjust", "s"); Text(it.toString()) } }
@@ -268,6 +286,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
 
 @Composable
 private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
+    DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
     Div({ classes("board") }) {
@@ -279,9 +298,15 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
                 }
                 lane.forEach { r ->
-                    A(Route.Item(r.id).path, { classes("tc"); attr("data-row", r.id); if (ordered.indexOf(r) == Ui.focus) classes("kf") }) {
+                    // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card).
+                    Div({
+                        classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
+                        if (ordered.indexOf(r) == Ui.focus) classes("kf")
+                        onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
+                        onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                    }) {
                         Div({ classes("row") }) {
-                            KindBadge(r.kind)
+                            if (r.kind != "task") KindBadge(r.kind)
                             Span({ classes("key") }) { Text(r.id) }
                             Span({ classes("end") }) { Prio(r.priority, label = false) }
                         }
@@ -306,3 +331,77 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
     }
 }
 
+
+/**
+ * Lane snapping that never cuts a scroll short: no CSS scroll-snap (mandatory snap stops a
+ * fling at the next column). The scroll runs freely; once it comes to rest, it eases to the nearest lane start.
+ * Returns the cleanup.
+ */
+private fun settleSnap(): () -> Unit {
+    var el: org.w3c.dom.HTMLElement? = null
+    var timer = 0
+    var settling = false
+    val settle = {
+        el?.let { b ->
+            val lanes = b.querySelectorAll(".lane")
+            val left = b.scrollLeft
+            var best = left; var bestD = Double.MAX_VALUE
+            for (i in 0 until lanes.length) {
+                val x = (lanes.item(i) as org.w3c.dom.HTMLElement).offsetLeft.toDouble() - b.offsetLeft - b.clientLeft
+                val d = kotlin.math.abs(x - left)
+                if (d < bestD) { bestD = d; best = x }
+            }
+            val max = (b.scrollWidth - b.clientWidth).toDouble()
+            val target = best.coerceIn(0.0, max)
+            if (kotlin.math.abs(target - left) > 2 && left < max - 2) {
+                settling = true
+                val o: dynamic = js("({})"); o.left = target; o.behavior = "smooth"
+                b.asDynamic().scrollTo(o)
+            }
+        }
+    }
+    val onScroll: (org.w3c.dom.events.Event) -> Unit = {
+        if (!settling) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
+    }
+    val onEnd: (org.w3c.dom.events.Event) -> Unit = { if (settling) settling = false else { window.clearTimeout(timer); settle() } }
+    val attach = window.setTimeout({
+        el = kotlinx.browser.document.querySelector(".board") as? org.w3c.dom.HTMLElement
+        el?.addEventListener("scroll", onScroll)
+        el?.addEventListener("scrollend", onEnd)
+    }, 0)
+    return {
+        window.clearTimeout(attach); window.clearTimeout(timer)
+        el?.removeEventListener("scroll", onScroll); el?.removeEventListener("scrollend", onEnd)
+    }
+}
+
+/** Priority filter as a compact dropdown): "Priority: all" or "Priority: P0, P1"; multi-select rows with icon, colour and count. */
+@Composable
+private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
+    var open by remember { mutableStateOf(false) }
+    val on = (0..4).filter { filter.has("priority:P$it") }
+    Div({ classes("anchor") }) {
+        Button({ classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); onClick { open = !open } }) {
+            Text("Priority: "); B { Text(if (on.isEmpty()) "all" else on.joinToString(", ") { "P$it" }) }; Icon("expand_more")
+        }
+        if (open) {
+            Div({ classes("scrim-clear"); onClick { open = false } })
+            Div({ classes("pop", "sheet", "keymenu"); attr("role", "menu"); attr("aria-label", "Priority"); style { property("left", "0"); property("top", "40px"); property("width", "240px") } }) {
+                (0..4).forEach { p ->
+                    val term = "priority:P$p"
+                    Div({
+                        classes("mi"); if (filter.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", filter.has(term).toString())
+                        onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
+                    }) {
+                        Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
+                        Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
+                        Icon(if (filter.has(term)) "check_box" else "check_box_outline_blank")
+                    }
+                }
+                if (on.isNotEmpty()) Div({ classes("mi"); onClick { var t = BacklogPrefs.filter; on.forEach { t = Filter(t).toggle("priority:P$it") }; BacklogPrefs.setFilter(t) } }) {
+                    Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                }
+            }
+        }
+    }
+}

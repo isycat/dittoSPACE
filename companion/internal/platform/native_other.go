@@ -54,6 +54,8 @@ func (otherDesktop) ComputerName() string {
 }
 func (otherDesktop) HideConsole(*exec.Cmd)       {}
 func (otherDesktop) Confirm(string, string) bool { return false }
+func (otherDesktop) LightTaskbar() bool          { return false }
+func (otherDesktop) FindCLI(n string) string     { return findCLI(n) }
 
 // Native returns what exists on this OS.
 func Native() Platform {
@@ -61,6 +63,6 @@ func Native() Platform {
 		Instance: otherSingle{}, URIScheme: noURIScheme{}, Autostart: noAutostart{},
 		Power: noPower{}, Idle: noIdle{}, Steam: noSteam{}, Foreground: noForeground{},
 		Notifier: logNotifier{}, Launcher: otherLauncher{}, Paths: stdPaths{}, Desktop: otherDesktop{},
-		Secrets: keyringStore{},
+		Secrets: keyringStore{}, Popup: noPopup{},
 	}
 }

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +93,29 @@ func TestMigrateOldLayout(t *testing.T) {
 	th, _ := r.s.Read(r.ctx, Member("erin"), ReadIn{Channel: "general", ThreadOf: 1})
 	if len(th.Messages) != 2 {
 		t.Fatalf("thread: %+v", th.Messages)
+	}
+}
+
+func TestCoordinatorMentionsAPerson(t *testing.T) {
+	r := newRig(t)
+	res := r.post(t, Agent("cad-coord", ""), "examplecad", "Done with the fillet fix, @Erin can you review?", 0)
+	if strings.Join(res.Message.Mentions, ",") != "erin" || len(res.Wakes) != 0 {
+		t.Fatalf("mentions %v wakes %v", res.Message.Mentions, res.Wakes)
+	}
+	lm, err := r.s.LastMentionOf(r.ctx, "erin")
+	if err != nil || lm == nil || lm.Author != "cad-coord" || lm.AuthorKind != KindAgent || lm.Channel != "examplecad" || lm.Seq != res.Message.Seq || !strings.Contains(lm.Snippet, "review") {
+		t.Fatalf("last mention: %+v %v", lm, err)
+	}
+	chans, _ := r.s.Channels(r.ctx, Member("erin"))
+	for _, c := range chans {
+		if c.ID == "examplecad" && c.Mentions != 1 {
+			t.Fatalf("badge %d", c.Mentions)
+		}
+	}
+	// A DM from a coordinator counts as a mention too.
+	dm, _ := r.s.OpenDM(r.ctx, Agent("cad-coord", ""), []string{"erin"})
+	r.post(t, Agent("cad-coord", ""), dm.ID, "quick question", 0)
+	if lm, _ = r.s.LastMentionOf(r.ctx, "erin"); lm.Channel != dm.ID || lm.Kind != ChanDM {
+		t.Fatalf("dm mention: %+v", lm)
 	}
 }

@@ -8,6 +8,8 @@ import "github.com/godbus/dbus/v5"
 // [V] https://specifications.freedesktop.org/notification-spec/latest/protocol.html
 type dbusNotifier struct{}
 
+func (dbusNotifier) Register(string, []byte) error { return nil }
+
 func (dbusNotifier) Toast(title, body string) error {
 	conn, err := dbus.SessionBus()
 	if err != nil {

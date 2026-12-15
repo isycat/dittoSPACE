@@ -3,5 +3,5 @@
 # data repo's config/members.yaml.
 members:
   - id: erin
-    name: Erin
+    name: erin
     role: owner

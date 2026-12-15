@@ -39,10 +39,11 @@ type Runtime struct {
 
 // Quiet holds quiet-mode settings (spec §6.4).
 type Quiet struct {
-	AutoSteam bool          `yaml:"auto_steam"`
-	Games     []string      `yaml:"games,omitempty"` // exe names, e.g. factorio.exe
-	Cooldown  time.Duration `yaml:"cooldown"`
-	AFKAfter  time.Duration `yaml:"afk_after"`
+	AutoSteam   bool          `yaml:"auto_steam"`
+	NoGameWatch bool          `yaml:"no_game_watch,omitempty"` // "When my listed games run" off
+	Games       []string      `yaml:"games,omitempty"`         // exe names, e.g. factorio.exe
+	Cooldown    time.Duration `yaml:"cooldown"`
+	AFKAfter    time.Duration `yaml:"afk_after"`
 }
 
 // Firebase is the public web config of the Firebase project. None of these
@@ -79,6 +80,11 @@ type Config struct {
 	Quiet       Quiet       `yaml:"quiet"`
 	Codex       Codex       `yaml:"codex,omitempty"`
 	Antigravity Antigravity `yaml:"antigravity,omitempty"`
+	// ClaudeDirs maps each Claude Code config dir found on this PC to its
+	// dittoSPACE runtime id (claude-1, claude-2, …), kept stable once given.
+	ClaudeDirs map[string]string `yaml:"claude_dirs,omitempty"`
+	// AppliedAssets is the connect.AssetsHash last set up in the apps.
+	AppliedAssets string `yaml:"applied_assets,omitempty"`
 }
 
 // Default returns the settings used when no file exists yet.

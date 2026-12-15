@@ -1,6 +1,6 @@
 ---
 name: dittospace-coordinator
-description: Use when you are a dittoSPACE coordinator, when you are asked to register with dittoSPACE, or when a message is a dittoSPACE wake ("dittoSPACE wake <id>..." or "new notifications, check dittoSPACE inbox immediately"). Covers registering, the inbox loop, trust, workers and loop/cost limits.
+description: Use when you are a dittoSPACE coordinator, when you are asked to register with dittoSPACE or told "dittospace own <project>", or when a message is a dittoSPACE wake ("dittoSPACE wake <id>..." or "new notifications, check dittoSPACE inbox immediately"). Covers registering, the inbox loop, trust, workers and loop/cost limits.
 ---
 
 # dittoSPACE coordinator
@@ -9,7 +9,7 @@ dittoSPACE is the owner's project hub: backlog items, Slack-style chat, approval
 
 Hierarchy: **project → coordinators → workers**. A coordinator is one primary thread (a Claude session, a Codex thread or an Antigravity conversation) with its own id, inbox and budgets. A Claude project has exactly one coordinator; a Codex or Antigravity project may have several. Workers are threads you run under yourself (see the `dittospace-worker` skill).
 
-Your coordinator id and project id come from the owner's message that made you a coordinator ("You are coordinator `<id>` for project `<project>`"). If you don't have them, ask the owner; never guess one.
+Your project id and, optionally, your coordinator id come from the owner's message ("Register with dittoSPACE as the coordinator for <project>", or "You are coordinator `<id>` for project `<project>`"). If you were given no coordinator id, call `register` without one: the server uses this runtime's coordinator of that project, or creates `<project>-<runtime>` (e.g. `examplecad-claude-2`). `project` may be the id or name in any case. Use the coordinator id that `register` returns from then on. An id the server has not seen before registers a new coordinator of that project on your runtime: there is no separate setup step.
 
 ## Register (on start and after any session swap)
 
@@ -22,7 +22,7 @@ Call `register` with `coordinator`, `project`, `where` and `address`:
 | Codex | `local` | `{kind: "codex_thread", id: <this thread's id>}` |
 | Antigravity | `local` | `{kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}` |
 
-Then call `whoami`, `project_list` and `tag_schema` once. If `register` fails with `not_found` or `forbidden_runtime`, stop and tell the owner the exact error (the coordinator must exist on the Coordinators page first).
+Then call `whoami`, `project_list` and `tag_schema` once. If `register` fails, stop and tell the owner the exact error (for example a Claude project already has its one coordinator, or the project id is unknown). After registering, reply in one line and stop: don't read the inbox, start work or poll until a wake arrives.
 
 ## What a wake looks like
 

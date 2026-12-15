@@ -40,8 +40,8 @@ const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/
 
 // Same shape as the config.js the backend serves (backend/internal/webapp/static.go).
 const config = {
-  firebase: { apiKey: app.apiKey, authDomain: new URL(need("web_url")).host, projectId: app.projectId },
-  database: need("firestore_db"), providers: ["google"],
+  firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
+  database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),
   project: need("default_project"), projectName: need("default_project_name"),
 };
 const files = new Map(); // path -> gzipped content
@@ -57,7 +57,12 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 const version = await call("POST", `sites/${SITE}/versions`, {
   config: {
     headers: [{ glob: "**", headers: { "Cache-Control": "no-cache" } }],
-    rewrites: ["/api/**", "/companion/**", "/img/**", "/items/**"].map((glob) => ({ glob, run: RUN })),
+    // The last rewrite serves the app on its clean URLs (/chat, /p/<project>/board), so a reload works.
+    rewrites: [
+      // /oauth, /.well-known and /mcp: MCP connect and sign-in on this domain, so the approve page sees __session.
+      ...["/api/**", "/companion/**", "/img/**", "/items/**", "/pair", "/pair/**", "/oauth/**", "/.well-known/**", "/mcp", "/mcp/**"].map((glob) => ({ glob, run: RUN })),
+      { glob: "**", path: "/index.html" },
+    ],
   },
 });
 const hashes = Object.fromEntries([...files].map(([p, b]) => [p, sha(b)]));

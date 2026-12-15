@@ -31,5 +31,13 @@ service cloud.firestore {
       allow read: if member();
       match /receipts/{u} { allow read: if member(); }
     }
+    // Companion deliveries (spec §2.5, §3.5): a paired companion reads only
+    // its own device's deliveries; members read all. pairings/ and devices/
+    // stay backend-only.
+    match /deliveries/{w} {
+      allow read: if member()
+        || (request.auth != null && request.auth.token.companion == true
+            && resource.data.device == request.auth.token.device);
+    }
   }
 }

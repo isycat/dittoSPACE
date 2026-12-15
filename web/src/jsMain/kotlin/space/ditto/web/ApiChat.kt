@@ -21,7 +21,11 @@ suspend fun api(method: String, path: String, body: Any? = null): dynamic {
     val res = window.fetch(path, init).await()
     val text = res.text().await()
     val data: dynamic = if (text.isEmpty()) null else try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
-    if (!res.ok) throw ApiError(res.status.toInt(), (data?.message as String?) ?: (data?.error as String?) ?: "HTTP ${res.status}")
+    if (!res.ok) {
+        val err: dynamic = data?.error
+        val msg = (data?.message as? String) ?: (err as? String) ?: (err?.code as? String) ?: (err?.message as? String) ?: "HTTP ${res.status}"
+        throw ApiError(res.status.toInt(), msg)
+    }
     return data
 }
 
@@ -57,7 +61,7 @@ object ApiChat : ChatSource {
     fun start() {
         if (available != null) return
         scope.launch {
-            try { loadChannels(); available = true } catch (e: Throwable) { available = false }
+            try { loadChannels(); available = true } catch (e: Throwable) { available = false; problem = "Couldn't load chat (${e.message}). Reload to try again." }
         }
     }
 
@@ -105,9 +109,14 @@ object ApiChat : ChatSource {
             return threads[key].orEmpty()
         }
         if (listening != channel) listen(channel)
-        val live = top[channel].orEmpty()
+        // Saved copies carry the client id of the pending row they replace, so the row is swapped in place (same key).
+        val mine = sent[channel].orEmpty().associateBy { it.seq }
+        val live = top[channel].orEmpty().map { m -> mine[m.seq]?.let { s -> m.copy(local = s.local) } ?: m }
         val seen = live.mapTo(HashSet()) { it.seq }
-        return (live + sent[channel].orEmpty().filter { it.seq !in seen }).sortedBy { it.seq } + pending[channel].orEmpty()
+        val saved = (live + mine.values.filter { it.seq !in seen }).sortedBy { it.seq }
+        // A pending send whose saved copy already arrived (listener before the POST answer) is not shown twice.
+        val pend = pending[channel].orEmpty().filter { p -> p.status == "failed" || saved.none { it.author == p.author && it.text == p.text && it.seq > p.threadOf } }
+        return saved + pend
     }
 
     /** Older chunk under the live one, fetched once so a fresh chunk still shows history. */
@@ -176,7 +185,9 @@ object ApiChat : ChatSource {
             }
             return
         }
-        val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), status = "sending", local = nextLocal++)
+        // threadOf holds the channel head seq at send time (pending rows are never thread replies), for the dedupe above.
+        val head = (top[channel].orEmpty() + sent[channel].orEmpty()).maxOfOrNull { it.seq } ?: 0L
+        val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), threadOf = head, status = "sending", local = nextLocal++)
         pending[channel] = pending[channel].orEmpty() + local
         version++
         send(channel, local)
@@ -186,7 +197,7 @@ object ApiChat : ChatSource {
         scope.launch {
             try {
                 val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text))
-                val saved = msg(d.message ?: d)
+                val saved = msg(d.message ?: d).copy(local = m.local)
                 sent[channel] = sent[channel].orEmpty().filter { it.seq != saved.seq } + saved
                 pending[channel] = pending[channel].orEmpty().filter { it.local != m.local }
             } catch (e: Throwable) {

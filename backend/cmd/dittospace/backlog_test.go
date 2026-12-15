@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -149,5 +150,83 @@ func TestBacklogTools(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("file lacks %q:\n%s", want, raw)
 		}
+	}
+}
+
+func TestCoordinatorSelfRegisters(t *testing.T) {
+	e, repo := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	reg := func(id, project string) (map[string]any, bool) {
+		return e.call(tok, "register", map[string]any{"coordinator": id, "project": project,
+			"address": map[string]any{"kind": "codex_thread", "id": "thread-" + id}})
+	}
+	m, isErr := reg("cad-codex", "proof")
+	if isErr || m["created"] != true {
+		t.Fatalf("self-register: %v", m)
+	}
+	if m, isErr = reg("cad-codex", "proof"); isErr || m["created"] != false {
+		t.Fatalf("second register binds, not creates: %v", m)
+	}
+	if m, isErr = reg("Bad Id", "proof"); !isErr {
+		t.Fatalf("bad id accepted: %v", m)
+	}
+	// An unknown project name creates the project (name as typed, slug id).
+	if m, isErr = reg("library-codex", "Library Heap"); isErr || m["coordinator"].(map[string]any)["project"] != "library-heap" {
+		t.Fatalf("auto-create project: %v", m)
+	}
+	if m, isErr = reg("library-two", "library heap"); isErr || m["coordinator"].(map[string]any)["project"] != "library-heap" {
+		t.Fatalf("same name finds it again: %v", m)
+	}
+	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "library-codex", "project": "library-heap", "title": "First"}); isErr || m["id"] != "LIBRARYHEA-1" {
+		t.Fatalf("items in the new project: %v", m)
+	}
+	if m, isErr = reg("erin", "proof"); !isErr {
+		t.Fatalf("member id taken: %v", m)
+	}
+	// A typo of a known project asks instead of creating one.
+	if m, isErr = reg("typo-codex", "prof"); !isErr || !strings.Contains(fmt.Sprint(m["message"]), "did you mean Proof") {
+		t.Fatalf("typo should ask: %v", m)
+	}
+	// A refused coordinator never leaves a project behind.
+	if m, isErr = reg("erin", "Leftover"); !isErr {
+		t.Fatalf("member id taken: %v", m)
+	}
+	if m, isErr = reg("Bad Id", "Leftover Two"); !isErr {
+		t.Fatalf("bad id accepted: %v", m)
+	}
+	pl, _ := e.call(tok, "project_list", map[string]any{"coordinator": "cad-codex"})
+	for _, p := range pl["projects"].([]any) {
+		if id := p.(map[string]any)["id"]; id == "leftover" || id == "leftover-two" || id == "prof" {
+			t.Fatalf("project %v created by a refused register", id)
+		}
+	}
+	// new_project overrides the near-miss check.
+	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "prof-codex", "project": "prof", "new_project": true,
+		"address": map[string]any{"kind": "codex_thread", "id": "thread-prof"}}); isErr || m["coordinator"].(map[string]any)["project"] != "prof" {
+		t.Fatalf("new_project: %v", m)
+	}
+	// One argument is enough: project in any case, no coordinator id.
+	if m, isErr = reg("", "PROOF"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["project"] != "proof" {
+		t.Fatalf("empty id should reuse this runtime's coordinator of the project: %v", m)
+	}
+	// It can work as that coordinator right away, and it was saved.
+	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "cad-codex", "project": "proof", "title": "From a new thread"}); isErr {
+		t.Fatalf("new coordinator works: %v", m)
+	}
+	head, _ := repo.Head(context.Background())
+	b, _, err := repo.ReadFile(context.Background(), head, "config/coordinators.yaml")
+	if err != nil || !strings.Contains(string(b), "id: cad-codex") || !strings.Contains(string(b), "route: codex-app-server") {
+		t.Fatalf("saved: %v\n%s", err, b)
+	}
+	if _, err := config.LoadFrom(func(n string) ([]byte, error) {
+		switch n {
+		case "coordinators.yaml":
+			return b, nil
+		case "runtimes.yaml":
+			return []byte("runtimes: [{id: codex-local, kind: codex-local, auth: both}]"), nil
+		}
+		return nil, config.ErrMissing
+	}, false); err != nil {
+		t.Fatalf("saved file must load: %v", err)
 	}
 }

@@ -23,9 +23,10 @@ fun OverviewScreen() {
     val load = useApi("/api/overview") { parseOverview(it) }
     val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()); return }
-    PageHead("Overview", sample = load !is Load.Loading)
+    PageHead("Overview", sample = Config.demo)
     if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
-    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}). Showing sample data.") } }
+    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
+    if (load is Load.Failed && load.message != "demo") return
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
             NeedsYou()
@@ -39,9 +40,9 @@ fun OverviewScreen() {
     }
 }
 
-/** Page title plus the sample-data badge every not-yet-live screen carries. */
+/** Page title; the "Sample data" badge only ever shows in the local demo preview: no sample data on the live site). */
 @Composable
-fun PageHead(title: String, sample: Boolean = true, extra: @Composable () -> Unit = {}) {
+fun PageHead(title: String, sample: Boolean = false, extra: @Composable () -> Unit = {}) {
     E("div", "pagehead") {
         E("h1") { T(title) }
         extra()
@@ -274,23 +275,26 @@ private fun LiveAttention(coords: List<Coord>, o: Overview) {
 
 @Composable
 private fun LiveProjects(o: Overview, coords: List<Coord>) {
-    val byProject = coords.groupBy { it.project }
-    val names = (o.byProject.keys + byProject.keys).distinct().sortedByDescending { o.byProject[it] ?: 0 }
+    // Item counts come keyed by project id, coordinators by project name: fold both onto the project id.
+    fun pidOf(x: String) = Projects.list.firstOrNull { it.id.equals(x, true) || it.name.equals(x, true) }?.id ?: x.lowercase()
+    fun nameOf(id: String) = Projects.list.firstOrNull { it.id == id }?.name ?: id
+    val byProject = coords.groupBy { pidOf(it.project) }
+    val counts = o.byProject.entries.groupBy({ pidOf(it.key) }, { it.value }).mapValues { it.value.sum() }
+    // Projects marked hidden/test in projects.yaml stay off the overview.
+    val hidden = Projects.list.filter { it.hidden }.map { it.id }.toSet()
+    val names = (counts.keys + byProject.keys).distinct().filter { it !in hidden }.sortedByDescending { counts[it] ?: 0 }
     E("section", "card") {
-        E("div", "ch") { E("h3") { T("Projects") }; o.openItems?.let { E("span", "small mut num") { T("$it open") } } }
+        E("div", "ch") { E("h3") { T("Projects") }; E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open items" } ?: "")) } }
         if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
-            names.forEach { name ->
-                val cs = byProject[name].orEmpty()
+            names.forEach { pid ->
+                val name = nameOf(pid)
+                val cs = byProject[pid].orEmpty()
                 val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
-                E("a", href = Route.Backlog.path) {
-                    E("div", "grow") {
-                        E("div", "row sp") {
-                            ProjectWordmark(name, "17px")
-                            E("span", "small mut num") { T("${o.byProject[name] ?: 0} open") }
-                        }
-                    }
-                    E("div", "row hide-c", "width:230px;justify-content:flex-end") {
+                E("a", "ovprow", href = "/p/$pid/items") {
+                    E("span", "ovname", title = name) { ProjectWordmark(name, "17px") }
+                    E("span", "small mut num ovcount") { T("${counts[pid] ?: 0} open") }
+                    E("div", "row ovlead hide-c") {
                         if (lead != null) {
                             E("span", "who bot") { Avatar(lead.id, "s"); T(lead.id) }
                             if (cs.size > 1) E("span", "small mut") { T("+${cs.size - 1}") }

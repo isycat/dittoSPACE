@@ -5,6 +5,7 @@ package fake
 import (
 	"context"
 	"errors"
+	"github.com/isycat/dittoSPACE/companion/internal/popup"
 	"os/exec"
 	"sync"
 
@@ -45,7 +46,7 @@ func (o *OS) Platform() platform.Platform {
 	return platform.Platform{
 		Instance: single{o}, URIScheme: uri{o}, Autostart: auto{o},
 		Power: power{o}, Idle: idle{o}, Steam: steam{o}, Foreground: fg{o},
-		Notifier: notifier{o}, Secrets: secrets{o}, Launcher: launcher{o},
+		Notifier: notifier{o}, Secrets: secrets{o}, Launcher: launcher{o}, Popup: noPopupFake{},
 		Paths: paths{o}, Desktop: desktop{o},
 	}
 }
@@ -136,6 +137,8 @@ func (f fg) SetGames(g []string) { f.o.mu.Lock(); f.o.Games = g; f.o.mu.Unlock()
 
 type notifier struct{ o *OS }
 
+func (notifier) Register(string, []byte) error { return nil }
+
 func (n notifier) Toast(t, b string) error {
 	n.o.mu.Lock()
 	n.o.Toasts = append(n.o.Toasts, [2]string{t, b})
@@ -213,6 +216,8 @@ func (d desktop) Open(t string) error {
 }
 func (desktop) ComputerName() string  { return "FAKE-PC" }
 func (desktop) HideConsole(*exec.Cmd) {}
+func (desktop) LightTaskbar() bool    { return false }
+func (desktop) FindCLI(string) string { return "" }
 func (d desktop) Confirm(title, q string) bool {
 	d.o.mu.Lock()
 	defer d.o.mu.Unlock()
@@ -226,3 +231,11 @@ func (o *OS) FireResume()                 { o.mu.Lock(); f := o.onResume; o.mu.U
 func (o *OS) FireAway(away bool)          { o.mu.Lock(); f := o.onAway; o.mu.Unlock(); f(away) }
 func (o *OS) FireSteam(id uint32)         { o.mu.Lock(); f := o.onSteam; o.mu.Unlock(); f(id) }
 func (o *OS) FireGame(exe string, r bool) { o.mu.Lock(); f := o.onGame; o.mu.Unlock(); f(exe, r) }
+
+type noPopupFake struct{}
+
+func (noPopupFake) Supported() bool                             { return false }
+func (noPopupFake) Refresh(*popup.Menu, map[string]*popup.Menu) {}
+func (noPopupFake) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
+	return platform.ErrUnsupported
+}

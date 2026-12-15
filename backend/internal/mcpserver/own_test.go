@@ -1,0 +1,57 @@
+package mcpserver
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestOwnPrompt(t *testing.T) {
+	if got := DefaultCoordinatorID("exampleCAD", "claude-2"); got != "examplecad-claude-2" {
+		t.Fatal(got)
+	}
+	tl := &tools{&Deps{Config: &config.Config{Runtimes: []config.Runtime{{ID: "claude-2", Kind: "claude"}}}}}
+	req := &mcp.GetPromptRequest{
+		Params: &mcp.GetPromptParams{Name: "own", Arguments: map[string]string{"project": "exampleCAD"}},
+		Extra:  &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{Extra: map[string]any{"identity": authz.Identity{Runtime: "claude-2"}}}},
+	}
+	res, err := tl.ownPrompt(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := res.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{`project "exampleCAD"`, "register", "claude_session", "no coordinator id"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("missing %q in %s", want, txt)
+		}
+	}
+	req.Params.Arguments = map[string]string{}
+	if _, err := tl.ownPrompt(context.Background(), req); err == nil {
+		t.Fatal("empty project accepted")
+	}
+}
+
+// The prompt is listed, so clients show it as a slash command.
+func TestOwnPromptListed(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "t"}, nil)
+	addOwnPrompt(s, &tools{&Deps{Config: &config.Config{}}})
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := s.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	lp, err := cs.ListPrompts(ctx, nil)
+	if err != nil || len(lp.Prompts) != 1 || lp.Prompts[0].Name != "own" || !lp.Prompts[0].Arguments[0].Required {
+		t.Fatalf("%v %+v", err, lp)
+	}
+}

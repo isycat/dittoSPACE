@@ -116,7 +116,8 @@ func (s *Session) lookup(ctx context.Context, idToken string) (account, error) {
 	return out.Users[0], nil
 }
 
-// member matches Google by verified email and GitHub by numeric id.
+// member matches by verified email (Google or GitHub sign-in; Firebase sets
+// emailVerified) and GitHub by numeric id. Other providers never match.
 func (s *Session) member(a account) (config.Member, bool) {
 	for _, p := range a.Providers {
 		for _, m := range s.Members {
@@ -127,6 +128,9 @@ func (s *Session) member(a account) (config.Member, bool) {
 				}
 			case "github.com":
 				if m.GitHubID != 0 && p.RawID == strconv.FormatInt(m.GitHubID, 10) {
+					return m, true
+				}
+				if m.Google != "" && a.EmailVerified && strings.EqualFold(m.Google, p.Email) {
 					return m, true
 				}
 			}

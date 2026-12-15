@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
@@ -53,6 +54,7 @@ type API struct {
 	Wake   *wake.Dispatcher
 	Items  Items
 	Guard  func() Guard
+	Seen   *seen.Tracker // last real use; nil: from the store only
 	Now    func() time.Time
 }
 
@@ -149,6 +151,8 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"subscriptions":   nonNil(ag.Subscriptions),
 		"budget":          map[string]any{"wakes_per_hour": ag.Budget.WakesPerHour, "wakes_per_day": ag.Budget.WakesPerDay, "writes_per_hour": ag.Budget.WritesPerHour, "writes_per_day": ag.Budget.WritesPerDay},
 		"wakes_last_hour": hour,
+		"last_seen":       ts(a.Seen.LastIn(st, "coordinator:"+ag.ID)),
+		"use_state":       a.useState(st, "coordinator:"+ag.ID, ag.Runtime),
 	}
 }
 
@@ -168,7 +172,7 @@ func (a *API) agents(w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
 	out := []map[string]any{}
 	a.Store.View(func(st *store.State) {
-		for _, ag := range a.Config.Agents {
+		for _, ag := range a.Config.AgentList() {
 			if project != "" && ag.Project != project && !slices.Contains(ag.Subscriptions, project) {
 				continue
 			}
@@ -288,9 +292,9 @@ func (a *API) runtimes(w http.ResponseWriter, r *http.Request) {
 				ags = append(ags, ag.ID)
 			}
 			out = append(out, map[string]any{
-				"id": rt.ID, "kind": rt.Kind, "label": rt.Label, "auth": rt.Auth, "device": rt.Device,
-				"connected": grants > 0 || static, "oauth_grants": grants, "static_token": static,
-				"last_used": ts(lastUsed), "coordinators": nonNil(ags),
+				"id": rt.ID, "kind": rt.Kind, "label": rt.Label, "auth": rt.Auth, "device": deviceName(st, rt), "device_id": deviceID(st, rt),
+				"signed_in": grants > 0 || static, "oauth_grants": grants, "static_token": static,
+				"last_used": ts(lastUsed), "last_seen": ts(a.Seen.LastIn(st, "runtime:"+rt.ID)), "state": a.useState(st, "runtime:"+rt.ID, rt.ID), "coordinators": nonNil(ags),
 				"budget": map[string]any{"wakes_per_hour": rt.Budget.WakesPerHour, "wakes_per_day": rt.Budget.WakesPerDay},
 			})
 		}
@@ -360,7 +364,7 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 	deliveries := map[string]int{}
 	var recent []*store.Event
 	a.Store.View(func(st *store.State) {
-		for _, ag := range a.Config.Agents {
+		for _, ag := range a.Config.AgentList() {
 			s := "idle"
 			if x := st.Agents[ag.ID]; x != nil && x.Status != "" {
 				s = x.Status
@@ -389,7 +393,7 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		rec = append(rec, eventRow(e))
 	}
 	out := map[string]any{
-		"coordinators":        map[string]any{"total": len(a.Config.Agents), "by_status": agents},
+		"coordinators":        map[string]any{"total": len(a.Config.AgentList()), "by_status": agents},
 		"deliveries_last_24h": deliveries,
 		"recent":              rec,
 		"items":               nil,
@@ -410,4 +414,47 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		out["guard"] = a.Guard()
 	}
 	send(w, 200, out)
+}
+
+// signedIn reports whether the runtime has a live OAuth grant or a static token.
+func signedIn(st *store.State, runtime string) bool {
+	for _, g := range st.Grants {
+		if g.Runtime == runtime && !g.Revoked {
+			return true
+		}
+	}
+	for _, r := range st.StaticTokens {
+		if r == runtime {
+			return true
+		}
+	}
+	return false
+}
+
+// useState is not_signed_in | never_used | connected (real use in the last
+// 10 min) | idle. Issuing a token is not use; MCP calls, companion presence
+// and acks are.
+func (a *API) useState(st *store.State, key, runtime string) string {
+	if !signedIn(st, runtime) {
+		return "not_signed_in"
+	}
+	return seen.State(a.Seen.LastIn(st, key), a.now())
+}
+
+// deviceID is the PC that serves a desktop runtime: the one in config, else
+// the one paired for it.
+func deviceID(st *store.State, rt config.Runtime) string {
+	if rt.Device != "" {
+		return rt.Device
+	}
+	return st.RuntimeDevices[rt.ID]
+}
+
+// deviceName is that PC's name as given at pairing ("" when none).
+func deviceName(st *store.State, rt config.Runtime) string {
+	id := deviceID(st, rt)
+	if n := st.DeviceNames[id]; n != "" {
+		return n
+	}
+	return id
 }

@@ -20,8 +20,11 @@ import (
 // --- pure functions ---
 
 func TestParseMentions(t *testing.T) {
-	known := func(id string) bool { return id == "erin" || id == "cad-coord" || id == "code.coord" }
+	known := func(id string) (string, bool) { return id, id == "erin" || id == "cad-coord" || id == "code.coord" }
 	got := ParseMentions("hi @erin, ping @cad-coord. mail a@erin.com @nobody @erin @code.coord.", known)
+	if got := ParseMentions("hey @Erin and @SAM", testDir().Resolve); strings.Join(got, ",") != "erin,sam" {
+		t.Fatalf("case-insensitive: %v", got)
+	}
 	want := []string{"erin", "cad-coord", "code.coord"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %v want %v", got, want)

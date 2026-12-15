@@ -40,6 +40,9 @@ func (linuxDesktop) Open(t string) error   { return openURL(t) }
 func (linuxDesktop) ComputerName() string  { return computerName() }
 func (linuxDesktop) HideConsole(*exec.Cmd) {}
 
+func (linuxDesktop) LightTaskbar() bool      { return false }
+func (linuxDesktop) FindCLI(n string) string { return findCLI(n) }
+
 // Confirm uses zenity or kdialog when present; with neither it says no.
 func (linuxDesktop) Confirm(title, q string) bool {
 	if p, err := exec.LookPath("zenity"); err == nil {
@@ -60,6 +63,6 @@ func Native() Platform {
 		Instance: unixSingle{}, URIScheme: linuxURI{}, Autostart: linuxAutostart{},
 		Power: linuxPower{}, Idle: linuxIdle{}, Steam: linuxSteam{}, Foreground: noForeground{},
 		Notifier: dbusNotifier{}, Launcher: linuxLauncher{}, Paths: stdPaths{}, Desktop: linuxDesktop{},
-		Secrets: keyringStore{},
+		Secrets: keyringStore{}, Popup: noPopup{},
 	}
 }

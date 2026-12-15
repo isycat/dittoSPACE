@@ -75,7 +75,7 @@ fun ItemScreen(id: String, s: SessionState.Member) {
 fun me(s: SessionState.Member): String? {
     s.mid?.let { return it }
     val people = LocalPeople.current
-    val keys = listOfNotNull(s.user.displayName, s.user.email?.substringBefore('@'))
+    val keys = listOfNotNull(Profile.me?.id, s.user.email?.substringBefore('@'))
     return people.values.firstOrNull { p -> keys.any { it.equals(p.id, true) || it.equals(p.name, true) } }?.id
 }
 
@@ -90,12 +90,12 @@ private fun ItemDetail(item: Item, me: String?) {
             try { block() } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") }
         }
     }
-    val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: "erin") } } }
+    val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: error("Your member id isn't known yet. Reload and try again.")) } } }
 
     Div({ style { property("margin", "4px 4px 18px") } }) {
         H1({ style { property("margin-bottom", "12px") } }) { Text(item.title) }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
-            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: "erin") } }
+            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
             KindBadge(item.kind)
             Span({ classes("mut") }) {
                 Text("opened by ")
@@ -114,7 +114,7 @@ private fun ItemDetail(item: Item, me: String?) {
                     if (e.bodyHtml != null) Comment(e.actor, clock(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
-                Composer(me) { text -> write { data.comment(item.id, me ?: "erin", text) } }
+                Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
             }
         }
         Sidebar(item)
@@ -170,7 +170,7 @@ private fun Comment(
 private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     Div({ classes("composer"); style { property("position", "relative") } }) {
-        Span({ classes("tav") }) { Avatar(me ?: "erin") }
+        Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
         TextArea(text) {
             classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste an image, or @mention someone")
             onInput { text = it.value }

@@ -46,6 +46,8 @@ func TestVerifierSessionCookie(t *testing.T) {
 	iss := "https://session.firebase.google.com/example-project"
 	google := map[string]any{"email": "ERIN@example.com", "email_verified": true, "firebase": map[string]any{"identities": map[string]any{"google.com": []any{"123"}}}}
 	github := map[string]any{"firebase": map[string]any{"identities": map[string]any{"github.com": []any{"1234567"}}}}
+	ghmail := map[string]any{"email": "erin@example.com", "email_verified": true, "firebase": map[string]any{"identities": map[string]any{"github.com": []any{"55"}}}}
+	password := map[string]any{"email": "erin@example.com", "email_verified": true, "firebase": map[string]any{"identities": map[string]any{"email": []any{"erin@example.com"}}}}
 	stranger := map[string]any{"email": "x@example.com", "email_verified": true, "firebase": map[string]any{"identities": map[string]any{"google.com": []any{"9"}}}}
 
 	var got []string
@@ -71,6 +73,8 @@ func TestVerifierSessionCookie(t *testing.T) {
 	}{
 		{"GET", mint("k1", iss, google), "", 200},
 		{"GET", mint("k1", iss, github), "", 200},
+		{"GET", mint("k1", iss, ghmail), "", 200},
+		{"GET", mint("k1", iss, password), "", 401},
 		{"POST", mint("k1", iss, google), "application/json", 200},
 		{"POST", mint("k1", iss, google), "text/plain", 415},
 		{"GET", mint("k1", iss, stranger), "", 401},
@@ -84,7 +88,7 @@ func TestVerifierSessionCookie(t *testing.T) {
 			t.Errorf("case %d: got %d want %d", i, code, c.want)
 		}
 	}
-	if strings.Join(got, ",") != "erin,erin,erin" {
+	if strings.Join(got, ",") != "erin,erin,erin,erin" {
 		t.Fatalf("members %v", got)
 	}
 	if fetches > 2 { // k2 misses force one refetch; otherwise cached

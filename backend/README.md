@@ -28,7 +28,7 @@ go test ./...
 DS_PUBLIC_URL=https://<public host> DS_OWNER_KEY=<16+ chars> go run ./cmd/dittospace
 ```
 
-`DS_CONFIG_DIR` defaults to `testdata/config` (proof agents and runtimes),
+Config comes from the data repo's `config/` folder when `DS_DATA_REPO` is set. For a local run, point `DS_CONFIG_DIR` at a folder such as `testdata/config` (proof coordinators and runtimes); with neither, the config is empty. 
 `DS_STATE_DIR` to `.dsstate` (signing key and state; git-ignored), `PORT` to 8080.
 
 How to run the proofs: [PROOFS.md](PROOFS.md).

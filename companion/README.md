@@ -42,11 +42,7 @@ Nothing polls. Time enters only through one-shot timers and reconnect backoff.
 
 ```sh
 cd companion
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -H windowsgui -X main.version=0.1.0" \
-  -o dist/dittospace-companion.exe ./cmd/dittospace-companion
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X main.version=0.1.0" -o dist/dittospace-companion ./cmd/dittospace-companion
+./scripts/build.sh   # icon, version info and DPI manifest via go-winres, then Windows + Linux builds into dist/
 ```
 
 CI (`.github/workflows/companion.yml`) vets, tests and cross-compiles on Windows and Linux, and runs the emulator test.

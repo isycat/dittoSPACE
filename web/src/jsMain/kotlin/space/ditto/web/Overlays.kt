@@ -41,7 +41,7 @@ fun Palette(board: BoardState) {
         add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
     }
     val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()
-    val items = rows.map { r -> Cmd("Items", null, r.title, sub = Config.projectName, itemState = r.state, itemId = r.id) { Ui.go(Route.Item(r.id)) } }
+    val items = rows.map { r -> Cmd("Items", null, r.title, sub = Config.projectName, itemState = r.state, itemId = r.id) { Ui.openItem(r.id) } }
 
     val query = q.trim()
     val (scope, needle) = when {

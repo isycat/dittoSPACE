@@ -9,6 +9,7 @@ import kotlinx.coroutines.await
 import kotlinx.coroutines.launch
 import org.w3c.fetch.RequestInit
 import space.ditto.web.fb.Auth
+import space.ditto.web.fb.AuthCredential
 import space.ditto.web.fb.AuthProvider
 import space.ditto.web.fb.Firestore
 import space.ditto.web.fb.GithubAuthProvider
@@ -19,6 +20,7 @@ import space.ditto.web.fb.connectFirestoreEmulator
 import space.ditto.web.fb.getAuth
 import space.ditto.web.fb.getFirestore
 import space.ditto.web.fb.initializeApp
+import space.ditto.web.fb.linkWithCredential
 import space.ditto.web.fb.onAuthStateChanged
 import space.ditto.web.fb.signInWithCredential
 import space.ditto.web.fb.signInWithPopup
@@ -49,8 +51,9 @@ object Config {
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
     val backendOrigin: String = (c.backendOrigin as String?) ?: kotlinx.browser.window.location.origin
-    val project: String = (c.project as String?) ?: "examplecad"
-    val projectName: String = (c.projectName as String?) ?: "exampleCAD"
+    /** The open project: starts from config, then follows /p/{project}/ in the URL and the project switcher. */
+    var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?) ?: "examplecad")
+    var projectName: String by androidx.compose.runtime.mutableStateOf((c.projectName as String?) ?: "exampleCAD")
 }
 
 sealed interface SessionState {
@@ -77,7 +80,22 @@ object Session {
 
     var state: SessionState by mutableStateOf(SessionState.Loading)
         private set
+
+    /** Where to go after sign-in (MCP approve page). Only same-origin /oauth/authorize? and /pair are allowed, so ?next= is no open redirect. Read once at load, before the router rewrites the URL. */
+    private val next: String? = safeNext(js("new URLSearchParams(window.location.search)").get("next") as String?)
+
+    private fun safeNext(raw: String?): String? {
+        if (raw == null || !(raw.startsWith("/oauth/authorize?") || raw == "/pair" || raw.startsWith("/pair?")) || raw.contains('\\')) return null
+        val u: dynamic = try { js("new URL(raw, window.location.origin)") } catch (_: Throwable) { return null }
+        return if (u.origin == window.location.origin && (u.pathname == "/oauth/authorize" || u.pathname == "/pair")) "${u.pathname}${u.search}" else null
+    }
     var busy: String? by mutableStateOf(null)
+        private set
+
+    /** GitHub credential waiting to be linked: its email already signs in with Google (one account per email). */
+    private var pendingGithub: AuthCredential? = null
+    /** Shown on the sign-in card while [pendingGithub] waits for the Google sign-in. */
+    var linkHint: String? by mutableStateOf(null)
         private set
 
     init {
@@ -115,10 +133,21 @@ object Session {
         busy = provider
         scope.launch {
             try {
-                signInWithPopup(auth, p).await()
+                val res = signInWithPopup(auth, p).await()
+                val pending = pendingGithub
+                if (provider == "google" && pending != null) {
+                    pendingGithub = null; linkHint = null
+                    // Best effort: the Google sign-in already succeeded, so a failed link only means GitHub stays unlinked.
+                    runCatching { linkWithCredential(res.user.unsafeCast<User>(), pending).await() }
+                }
             } catch (e: Throwable) {
                 val code = e.asDynamic().code as String?
-                if (code != "auth/popup-closed-by-user" && code != "auth/cancelled-popup-request") {
+                if (code == "auth/account-exists-with-different-credential" && provider == "github") {
+                    // Firebase keeps one account per email. Link GitHub to it after the next Google sign-in
+                    // (a second popup here would be blocked: it is no longer inside the click).
+                    pendingGithub = GithubAuthProvider.credentialFromError(e)
+                    linkHint = "This email already signs in with Google. Continue with Google once and your GitHub account is linked, so GitHub works next time."
+                } else if (code != "auth/popup-closed-by-user" && code != "auth/cancelled-popup-request") {
                     state = SessionState.Failed(e.message ?: "Sign-in failed")
                 }
             } finally {
@@ -144,6 +173,7 @@ object Session {
             ).await()
             when (res.status.toInt()) {
                 200 -> {
+                    next?.let { window.location.replace(it); return }
                     val fresh = if (claims.member == true) claims else user.getIdTokenResult(true).await().claims
                     state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")

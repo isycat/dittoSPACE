@@ -38,11 +38,16 @@ external class GoogleAuthProvider : AuthProvider {
         fun credential(idToken: String?, accessToken: String? = definedExternally): AuthCredential
     }
 }
-external class GithubAuthProvider : AuthProvider
+external class GithubAuthProvider : AuthProvider {
+    companion object {
+        fun credentialFromError(error: dynamic): AuthCredential?
+    }
+}
 
 external fun getAuth(app: FirebaseApp = definedExternally): Auth
 external fun connectAuthEmulator(auth: Auth, url: String, options: dynamic = definedExternally)
 external fun signInWithPopup(auth: Auth, provider: AuthProvider): Promise<dynamic>
 external fun onAuthStateChanged(auth: Auth, nextOrObserver: (User?) -> Unit): () -> Unit
+external fun linkWithCredential(user: User, credential: AuthCredential): Promise<dynamic>
 external fun signInWithCredential(auth: Auth, credential: AuthCredential): Promise<dynamic>
 external fun signOut(auth: Auth): Promise<Unit>

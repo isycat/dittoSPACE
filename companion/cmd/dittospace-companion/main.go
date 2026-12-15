@@ -22,6 +22,7 @@ var version = "0.1.0-dev" // set with -ldflags "-X main.version=..."
 
 func main() {
 	showVersion := flag.Bool("version", false, "print the version")
+	afterUpdate := flag.Bool("after-update", false, "started by a self-update")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
@@ -47,6 +48,7 @@ func main() {
 		log.Error("load", "err", err)
 		os.Exit(1)
 	}
+	a.AfterUpdate = *afterUpdate
 	err = a.RunTray(flag.Args())
 	if err != nil {
 		log.Error("exit", "err", err)

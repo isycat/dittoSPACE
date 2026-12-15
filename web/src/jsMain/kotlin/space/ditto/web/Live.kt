@@ -35,9 +35,10 @@ data class Coord(
     val route: String, val where: String, val enabled: Boolean, val status: String, val pauseReason: String?,
     val pendingWake: String?, val lastWake: String?, val lastRead: String?, val wakeTaskSet: Boolean, val inboxPending: Int,
     val subscriptions: List<String>, val budget: Budget, val wakesLastHour: Int,
+    val useState: String? = null,
 )
 
-data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int)
+data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int, val lastSeen: String? = null, val state: String? = null)
 
 data class OpsEvent(val id: String, val type: String, val project: String, val item: String?, val actor: String, val title: String, val link: String?, val at: String)
 
@@ -67,11 +68,11 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour),
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state),
     )
 }
 
-fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), r.connected == true, strs(r.coordinators), n(r.budget?.wakes_per_hour))
+fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), (r.signed_in ?: r.connected) == true, strs(r.coordinators), n(r.budget?.wakes_per_hour), so(r.last_seen), so(r.state))
 
 fun parseEvent(e: dynamic) = OpsEvent(s(e.id), s(e.type), s(e.project), so(e.item), s(e.actor), s(e.title), so(e.link), s(e.at))
 

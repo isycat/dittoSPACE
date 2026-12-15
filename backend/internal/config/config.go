@@ -6,9 +6,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -33,18 +35,22 @@ type Runtime struct {
 	ID     string `yaml:"id"`
 	Kind   string `yaml:"kind"` // claude | codex-local | antigravity | manual
 	Label  string `yaml:"label"`
-	Auth   string `yaml:"auth"` // oauth | static
+	Auth   string `yaml:"auth"` // oauth | static | both (Codex: OAuth sign-in or a static token)
 	Device string `yaml:"device,omitempty"`
 	Budget Budget `yaml:"budget"`
 }
 
 type Agent struct {
-	ID            string   `yaml:"id"`
-	Project       string   `yaml:"project"`
-	Runtime       string   `yaml:"runtime"`
-	Where         string   `yaml:"where,omitempty"`
-	Route         string   `yaml:"route"`
-	PREvents      string   `yaml:"pr_events,omitempty"`
+	ID       string `yaml:"id"`
+	Project  string `yaml:"project"`
+	Runtime  string `yaml:"runtime"`
+	Where    string `yaml:"where,omitempty"`
+	Route    string `yaml:"route"`
+	PREvents string `yaml:"pr_events,omitempty"`
+	// Address is the primary thread or conversation the coordinator lives in
+	// (Codex thread id, Antigravity conversation id). A registered address in
+	// the live state wins over it.
+	Address       string   `yaml:"address,omitempty"`
 	Subscriptions []string `yaml:"subscriptions,omitempty"`
 	Budget        Budget   `yaml:"budget"`
 	Enabled       bool     `yaml:"enabled"`
@@ -63,6 +69,8 @@ type Config struct {
 	Runtimes []Runtime
 	Agents   []Agent
 	Limits   Limits
+
+	mu sync.RWMutex // guards Agents: coordinators can self-register at run time
 }
 
 func DefaultLimits() Limits {
@@ -73,6 +81,19 @@ func DefaultLimits() Limits {
 // Load reads members.yaml, runtimes.yaml, coordinators.yaml and (optional)
 // limits.yaml from dir and validates them.
 func Load(dir string) (*Config, error) {
+	return LoadFrom(func(name string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(dir, name))
+	}, true)
+}
+
+// ErrMissing is what a LoadFrom reader returns for a file that does not exist.
+var ErrMissing = os.ErrNotExist
+
+// LoadFrom reads the config files through read (e.g. from the data repo's
+// config/ folder). With required false every file is optional and a missing
+// one means an empty list, so a fresh deployment shows empty states, never
+// sample entries.
+func LoadFrom(read func(name string) ([]byte, error), required bool) (*Config, error) {
 	var m struct {
 		Members []Member `yaml:"members"`
 	}
@@ -82,35 +103,25 @@ func Load(dir string) (*Config, error) {
 	var a struct {
 		Agents []Agent `yaml:"coordinators"`
 	}
-	if err := readYAML(filepath.Join(dir, "members.yaml"), &m, true); err != nil {
-		return nil, err
-	}
-	if err := readYAML(filepath.Join(dir, "runtimes.yaml"), &r, true); err != nil {
-		return nil, err
-	}
-	if err := readYAML(filepath.Join(dir, "coordinators.yaml"), &a, true); err != nil {
-		return nil, err
-	}
 	lim := DefaultLimits()
-	if err := readYAML(filepath.Join(dir, "limits.yaml"), &lim, false); err != nil {
-		return nil, err
+	for _, f := range []struct {
+		name string
+		v    any
+		req  bool
+	}{{"members.yaml", &m, required}, {"runtimes.yaml", &r, required}, {"coordinators.yaml", &a, required}, {"limits.yaml", &lim, false}} {
+		b, err := read(f.name)
+		if errors.Is(err, os.ErrNotExist) && !f.req {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.name, err)
+		}
+		if err := yaml.Unmarshal(b, f.v); err != nil {
+			return nil, fmt.Errorf("%s: %w", f.name, err)
+		}
 	}
 	c := &Config{Members: m.Members, Runtimes: r.Runtimes, Agents: a.Agents, Limits: lim}
 	return c, c.Validate()
-}
-
-func readYAML(path string, v any, required bool) error {
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) && !required {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := yaml.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	return nil
 }
 
 // Validate enforces one id namespace for members and agents (spec §2.8)
@@ -161,6 +172,8 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) Agent(id string) (Agent, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	for _, a := range c.Agents {
 		if a.ID == id {
 			return a, true
@@ -189,6 +202,8 @@ func (c *Config) Member(id string) (Member, bool) {
 
 // AgentsOn lists the agents bound to one runtime.
 func (c *Config) AgentsOn(runtime string) []Agent {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	var out []Agent
 	for _, a := range c.Agents {
 		if a.Runtime == runtime {
@@ -196,4 +211,56 @@ func (c *Config) AgentsOn(runtime string) []Agent {
 		}
 	}
 	return out
+}
+
+// OAuth reports whether the runtime may sign in with OAuth.
+func (r Runtime) OAuth() bool { return r.Auth == "oauth" || r.Auth == "both" }
+
+// Static reports whether the runtime may use a static token.
+func (r Runtime) Static() bool { return r.Auth == "static" || r.Auth == "both" }
+
+// AgentList is a copy of the coordinators, safe while others register.
+func (c *Config) AgentList() []Agent {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]Agent(nil), c.Agents...)
+}
+
+// AddAgent adds a self-registered coordinator after the same checks as
+// Validate: unique id across members and coordinators, known runtime, and
+// one coordinator per Claude project.
+func (c *Config) AddAgent(a Agent) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkAgent(a); err != nil {
+		return err
+	}
+	c.Agents = append(append([]Agent(nil), c.Agents...), a)
+	return nil
+}
+
+// CheckAgent runs AddAgent's checks without adding the coordinator.
+func (c *Config) CheckAgent(a Agent) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.checkAgent(a)
+}
+
+func (c *Config) checkAgent(a Agent) error {
+	if _, ok := c.Member(a.ID); ok {
+		return fmt.Errorf("id %q is taken by a member", a.ID)
+	}
+	rt, ok := c.Runtime(a.Runtime)
+	if !ok {
+		return fmt.Errorf("unknown runtime %q", a.Runtime)
+	}
+	for _, x := range c.Agents {
+		if x.ID == a.ID {
+			return fmt.Errorf("id %q is taken", a.ID)
+		}
+		if rt.Kind == "claude" && x.Runtime == a.Runtime && x.Project == a.Project {
+			return fmt.Errorf("a Claude project has only one coordinator: %s already coordinates %s", x.ID, a.Project)
+		}
+	}
+	return nil
 }
