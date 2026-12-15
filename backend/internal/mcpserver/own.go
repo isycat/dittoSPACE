@@ -19,7 +19,9 @@ import (
 var idUnsafe = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // DefaultCoordinatorID is <project>-<runtime>, lower case, safe characters.
+// A "-local" runtime suffix is dropped (codex-local gives dittocad-codex).
 func DefaultCoordinatorID(project, runtime string) string {
+	runtime = strings.TrimSuffix(runtime, "-local")
 	id := strings.Trim(idUnsafe.ReplaceAllString(strings.ToLower(project+"-"+runtime), "-"), "-")
 	return id
 }

@@ -12,6 +12,9 @@ import (
 )
 
 func TestOwnPrompt(t *testing.T) {
+	if got := DefaultCoordinatorID("dittoCAD", "codex-local"); got != "dittocad-codex" {
+		t.Fatalf("codex: %s", got)
+	}
 	if got := DefaultCoordinatorID("dittoCAD", "claude-2"); got != "dittocad-claude-2" {
 		t.Fatal(got)
 	}

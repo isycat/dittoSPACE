@@ -68,7 +68,7 @@ type App struct {
 	lastErr      string
 	coordinators []tray.Coordinator // from the server, with live status
 	coordErr     bool               // the last fetch failed
-	codexPath    string             // found Codex CLI ("" = not found yet)
+	cliFound     map[string]string  // CLI name -> found path
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -389,7 +389,7 @@ func (a *App) connectApps(quiet bool) {
 		MCPBase:        strings.TrimRight(backendURL, "/") + "/mcp",
 		Data:           data,
 		Assets:         connect.Assets(),
-		ClaudeCLI:      a.os.Desktop.FindCLI("claude"),
+		ClaudeCLI:      a.cliPath("claude"),
 		CodexCLI:       a.codexExe(),
 		ClaudeRuntimes: dirs,
 		CodexRuntime:   RuntimeCodex,
@@ -706,15 +706,33 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 // PATH, else the Microsoft Store app's alias or package (found once).
 func (a *App) codexExe() string {
 	a.mu.Lock()
+	exe := a.cfg.Codex.Exe
+	a.mu.Unlock()
+	if exe != "" {
+		return exe
+	}
+	return a.cliPath("codex")
+}
+
+// cliPath finds an app's CLI: companion.yaml cli.<name> if set, else every
+// common install location for this OS (platform FindCLI). Found paths are
+// remembered until the next start.
+func (a *App) cliPath(name string) string {
+	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cfg.Codex.Exe != "" {
-		return a.cfg.Codex.Exe
+	if p := a.cfg.CLI[name]; p != "" {
+		return p
 	}
-	if a.codexPath == "" {
-		a.codexPath = a.os.Desktop.FindCLI("codex")
-		a.Log.Info("codex CLI", "path", a.codexPath)
+	if p, ok := a.cliFound[name]; ok && p != "" {
+		return p
 	}
-	return a.codexPath
+	p := a.os.Desktop.FindCLI(name)
+	if a.cliFound == nil {
+		a.cliFound = map[string]string{}
+	}
+	a.cliFound[name] = p
+	a.Log.Info("app CLI lookup", "name", name, "path", p)
+	return p
 }
 
 // ensureCodex keeps one `codex app-server` child (spec §6.1). It is light,
