@@ -33,6 +33,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -105,6 +106,9 @@ type Service struct {
 	Seen     *seen.Tracker // companion presence and acks count as real use
 	Log      *slog.Logger
 	Now      func() time.Time
+
+	mu       sync.Mutex
+	controls map[string]string // control wake id -> device (in memory; acks only)
 }
 
 func (s *Service) now() time.Time {
@@ -128,7 +132,8 @@ func (s *Service) Register(mux *http.ServeMux, limit func(http.Handler) http.Han
 	mux.Handle("POST /pair/token", limit(http.HandlerFunc(s.token)))
 	mux.Handle("POST /companion/ack", limit(s.companion(s.ack)))
 	mux.Handle("POST /companion/presence", limit(s.companion(s.presence)))
-	mux.Handle("POST /companion/token", limit(s.companion(s.runtimeToken)))
+	// /companion/token (static runtime tokens) is gone: every runtime signs
+	// in with OAuth now, Codex included.
 }
 
 var (
@@ -136,7 +141,6 @@ var (
 	challengeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`) // base64url of SHA-256
 	verifierRe  = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 	codeRe      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	hashRe      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 type pairReq struct{ Device, Challenge, Name string }
@@ -479,6 +483,12 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		fail(w, 400, "invalid")
 		return
 	}
+	if s.takeControl(in.WakeID, device) {
+		state := map[string]string{"sent": "sent", "failed": "failed"}[in.Result]
+		_ = s.Store.SetDeliveryState(r.Context(), in.WakeID, state)
+		w.WriteHeader(204)
+		return
+	}
 	var ackRuntime string
 	now := s.now()
 	err := s.State.Update(func(st *store.State) error {
@@ -528,33 +538,6 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 
 var errForbidden = errors.New("forbidden")
 
-func (s *Service) runtimeToken(w http.ResponseWriter, r *http.Request, device string) {
-	var in struct{ Runtime, Hash string }
-	if !decode(w, r, &in) {
-		return
-	}
-	rt, ok := s.Config.Runtime(in.Runtime)
-	if !ok || !hashRe.MatchString(in.Hash) {
-		fail(w, 400, "invalid")
-		return
-	}
-	if rt.Auth != "static" || !s.serves(device, rt.ID) {
-		fail(w, 403, "not_your_runtime")
-		return
-	}
-	_ = s.State.Update(func(st *store.State) error {
-		for h, id := range st.StaticTokens {
-			if id == rt.ID {
-				delete(st.StaticTokens, h)
-			}
-		}
-		st.StaticTokens[in.Hash] = rt.ID
-		return nil
-	})
-	s.log().Info("companion: runtime token replaced", "device", device, "runtime", rt.ID)
-	w.WriteHeader(204)
-}
-
 // Mirror copies a companion-route delivery into the store the companion
 // listens to. Wire it as wake.Dispatcher.Mirror.
 func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
@@ -590,3 +573,93 @@ var pageTmpl = serverpage.Page("pair", `{{template "head" .Title}}{{template "pc
 </form>{{end}}
 {{if .SignIn}}<div class="acts"><a class="btn fill" href="{{.SignIn}}">Sign in</a></div>{{end}}
 {{template "foot"}}`)
+
+// ControlCmds are the commands the web may send to a paired PC (the
+// companion's control route).
+var ControlCmds = map[string]bool{"connect_apps": true, "quiet_on": true, "quiet_off": true, "pause": true, "resume": true}
+
+// RegisterWeb adds the owner's routes for paired PCs, behind wrap (the
+// session check):
+//
+//	GET  /api/devices                    {devices: [{id, name}]}
+//	POST /api/devices/control {cmd, device?}  → 202 {wake_id, device}
+func (s *Service) RegisterWeb(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
+	mux.Handle("GET /api/devices", wrap(http.HandlerFunc(s.devices)))
+	mux.Handle("POST /api/devices/control", wrap(http.HandlerFunc(s.sendControl)))
+}
+
+func (s *Service) pairedDevices() []map[string]string {
+	out := []map[string]string{}
+	s.State.View(func(st *store.State) {
+		for id, name := range st.DeviceNames {
+			out = append(out, map[string]string{"id": id, "name": name})
+		}
+	})
+	slices.SortFunc(out, func(a, b map[string]string) int { return strings.Compare(a["id"], b["id"]) })
+	return out
+}
+
+func (s *Service) devices(w http.ResponseWriter, r *http.Request) {
+	reply(w, 200, map[string]any{"devices": s.pairedDevices()})
+}
+
+func (s *Service) sendControl(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only")
+		return
+	}
+	var in struct{ Cmd, Device string }
+	if !decode(w, r, &in) {
+		return
+	}
+	if !ControlCmds[in.Cmd] {
+		fail(w, 400, "unknown_cmd")
+		return
+	}
+	devs := s.pairedDevices()
+	switch {
+	case in.Device == "" && len(devs) == 1:
+		in.Device = devs[0]["id"]
+	case in.Device == "" && len(devs) == 0:
+		fail(w, 409, "no_paired_pc")
+		return
+	case in.Device == "":
+		fail(w, 400, "pick_a_device")
+		return
+	}
+	known := false
+	for _, d := range devs {
+		known = known || d["id"] == in.Device
+	}
+	if !known {
+		fail(w, 404, "unknown_device")
+		return
+	}
+	id := "w_ctl_" + hashCode(fmt.Sprint(in.Device, s.now().UnixNano()))[:12]
+	if err := s.Store.MirrorDelivery(r.Context(), MirroredDelivery{WakeID: id, Route: "control", Device: in.Device, State: "pending",
+		Cmd: in.Cmd, Created: s.now().UTC()}); err != nil {
+		s.log().Error("control delivery", "err", err)
+		fail(w, 503, "unavailable")
+		return
+	}
+	s.mu.Lock()
+	if s.controls == nil {
+		s.controls = map[string]string{}
+	}
+	s.controls[id] = in.Device
+	s.mu.Unlock()
+	s.log().Info("control sent", "cmd", in.Cmd, "device", in.Device, "by", m.ID)
+	reply(w, 202, map[string]any{"wake_id": id, "device": in.Device, "cmd": in.Cmd})
+}
+
+// takeControl reports (and forgets) a control delivery sent to device.
+func (s *Service) takeControl(wakeID, device string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.controls[wakeID] != device || device == "" {
+		return false
+	}
+	delete(s.controls, wakeID)
+	return true
+}

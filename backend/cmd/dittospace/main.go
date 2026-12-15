@@ -181,6 +181,9 @@ func run(log *slog.Logger) error {
 		}
 		return nil
 	})
+	if remote != nil {
+		pruneUnknownCoordinators(st, cfg, log)
+	}
 	// Chat needs Firestore: DS_FIRESTORE_PROJECT (database DS_FIRESTORE_DB,
 	// default "dittospace"). Unset: chat tools are off.
 	var fs *firestore.Client
@@ -189,6 +192,9 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		defer fs.Close()
+	}
+	if remote != nil && fs != nil && len(cfg.AgentList()) > 0 {
+		pruneFirestoreCoordinators(fs, cfg, log)
 	}
 	data, err := openDataRepo(remote, fs, log)
 	if err != nil {
@@ -346,6 +352,7 @@ func NewHandler(o Options) http.Handler {
 			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now}
 		wd.Mirror = ps.Mirror
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
+		ps.RegisterWeb(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
 	}
 	if bl != nil && o.DataHookSecret != "" {
 		branch := getenv("DS_DATA_BRANCH", "main")
@@ -661,4 +668,94 @@ func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent
 		}
 	}
 	return errors.New("data repo kept moving; coordinator not saved")
+}
+
+// pruneUnknownCoordinators drops live state left by coordinators that are no
+// longer in the config (old test entries; the owner approved removing them,
+// 2026-12-15): their state, wake tasks, inbox, deliveries, last-seen times
+// and the events they caused. Skipped when the config names no coordinators,
+// so a missing file can't wipe real state.
+func pruneUnknownCoordinators(st *store.Store, cfg *config.Config, log *slog.Logger) {
+	known := map[string]bool{}
+	for _, a := range cfg.AgentList() {
+		known[a.ID] = true
+	}
+	if len(known) == 0 {
+		return
+	}
+	isMember := func(id string) bool { _, ok := cfg.Member(id); return ok }
+	gone := map[string]bool{}
+	_ = st.Update(func(s *store.State) error {
+		for id := range s.Agents {
+			if !known[id] {
+				gone[id] = true
+				delete(s.Agents, id)
+			}
+		}
+		for id := range s.WakeTasks {
+			if !known[id] {
+				gone[id] = true
+				delete(s.WakeTasks, id)
+			}
+		}
+		for id := range s.Inbox {
+			if !known[id] {
+				gone[id] = true
+				delete(s.Inbox, id)
+			}
+		}
+		for w, d := range s.Deliveries {
+			if !known[d.Agent] {
+				gone[d.Agent] = true
+				delete(s.Deliveries, w)
+			}
+		}
+		for k := range s.Seen {
+			if id, ok := strings.CutPrefix(k, "coordinator:"); ok && !known[id] {
+				delete(s.Seen, k)
+			}
+		}
+		for id, e := range s.Events {
+			var keep []string
+			for _, t := range e.Targets {
+				if known[t] || isMember(t) {
+					keep = append(keep, t)
+				}
+			}
+			e.Targets = keep
+			if gone[e.Actor] || (e.Origin == "coordinator" && !known[e.Actor]) || (len(keep) == 0 && !isMember(e.Actor)) {
+				delete(s.Events, id)
+			}
+		}
+		return nil
+	})
+	if len(gone) > 0 {
+		ids := make([]string, 0, len(gone))
+		for id := range gone {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		log.Info("removed state of coordinators no longer in config", "coordinators", ids)
+	}
+}
+
+// pruneFirestoreCoordinators deletes coordinators/{id} docs (chat counters)
+// of ids that are no longer in the config.
+func pruneFirestoreCoordinators(fs *firestore.Client, cfg *config.Config, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	refs, err := fs.Collection("coordinators").DocumentRefs(ctx).GetAll()
+	if err != nil {
+		log.Warn("prune coordinators: list", "err", err)
+		return
+	}
+	for _, r := range refs {
+		if _, ok := cfg.Agent(r.ID); !ok {
+			if _, err := r.Delete(ctx); err != nil {
+				log.Warn("prune coordinators: delete", "id", r.ID, "err", err)
+				continue
+			}
+			log.Info("removed coordinator doc no longer in config", "id", r.ID)
+		}
+	}
 }

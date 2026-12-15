@@ -234,3 +234,40 @@ func TestPairingFlow(t *testing.T) {
 		t.Fatalf("revoked device %d", w.Code)
 	}
 }
+
+func TestControlDelivery(t *testing.T) {
+	cfg, _ := config.Load("../../testdata/config")
+	st, _ := store.New("")
+	ms := &memStore{codes: map[string]Code{}, devices: map[string]map[string]any{"pc-a": {"revoked": false}}, deliveries: map[string]MirroredDelivery{}}
+	s := &Service{Store: ms, Config: cfg, State: st}
+	_ = st.Update(func(x *store.State) error { x.DeviceNames["pc-a"] = "Desk"; return nil })
+	mux := http.NewServeMux()
+	as := config.Member{ID: "ella", Role: "owner"}
+	s.RegisterWeb(mux, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r.WithContext(webapp.WithMember(r.Context(), as))) })
+	})
+	post := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/api/devices/control", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	if w := post(`{"cmd":"format_c"}`); w.Code != 400 {
+		t.Fatalf("unknown cmd %d", w.Code)
+	}
+	w := post(`{"cmd":"connect_apps"}`)
+	var res map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	d := ms.deliveries[res["wake_id"]]
+	if w.Code != 202 || d.Device != "pc-a" || d.Route != "control" || d.Cmd != "connect_apps" || d.State != "pending" {
+		t.Fatalf("control %d %+v", w.Code, d)
+	}
+	if !s.takeControl(res["wake_id"], "pc-a") || s.takeControl(res["wake_id"], "pc-a") {
+		t.Fatal("control ack is one-time and per device")
+	}
+	as = config.Member{ID: "sam", Role: "member"}
+	if w := post(`{"cmd":"connect_apps"}`); w.Code != 403 {
+		t.Fatalf("non-owner %d", w.Code)
+	}
+}
