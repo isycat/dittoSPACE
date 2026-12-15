@@ -488,10 +488,10 @@ button.mark.logo { cursor: pointer; transition: background .2s, border-radius .3
 button.mark.logo:hover { background: var(--sc-h); border-radius: 30%; }
 button.mark.logo:active { border-radius: 40%; }
 .mark.logo path { transition: transform .45s var(--spring); }
-button.mark.logo .bl { transform: translateX(-1.4px); } button.mark.logo .br { transform: translateX(1.4px); }
-button.mark.logo:hover .bl { transform: translateX(-.4px); } button.mark.logo:hover .br { transform: translateX(.4px); }
-.rail-closed button.mark.logo .bl { transform: translateX(1.6px); } .rail-closed button.mark.logo .br { transform: translateX(-1.6px); }
-.rail-closed button.mark.logo:hover .bl { transform: translateX(.6px); } .rail-closed button.mark.logo:hover .br { transform: translateX(-.6px); }
+button.mark.logo .bl { transform: translateX(-3.2px); } button.mark.logo .br { transform: translateX(3.2px); }
+button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:hover .br { transform: translateX(2.4px); }
+.rail-closed button.mark.logo .bl { transform: translateX(-1px); } .rail-closed button.mark.logo .br { transform: translateX(1px); }
+.rail-closed button.mark.logo:hover .bl { transform: translateX(-1.9px); } .rail-closed button.mark.logo:hover .br { transform: translateX(1.9px); }
 .fab .fabl { display: none; }
 .scrim { display: none; }
 .rhead .rw { display: none; }
@@ -504,7 +504,7 @@ button.mark.logo:hover .bl { transform: translateX(-.4px); } button.mark.logo:ho
 @media (max-width: 599px) {
   .top > button.mark.logo { display: grid !important; width: 40px; height: 40px; }
   .top .wordmark[data-top-default] { display: none; }
-  .top > button.mark.logo .bl { transform: translateX(1.6px); } .top > button.mark.logo .br { transform: translateX(-1.6px); }
+  .top > button.mark.logo .bl { transform: translateX(-1px); } .top > button.mark.logo .br { transform: translateX(1px); }
   .app.drawer .rail { display: flex; visibility: visible; position: fixed; inset: 0 auto 0 0; width: 104px; z-index: 80; background: var(--sc-l); border-radius: 0 28px 28px 0; padding: 16px 0 12px; animation: drawer .35s var(--spring); }
   .app.drawer .scrim { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.5); animation: fade .2s; }
 }
