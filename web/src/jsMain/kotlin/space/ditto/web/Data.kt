@@ -31,6 +31,8 @@ interface DataSource {
     suspend fun react(itemId: String, target: String, code: String, me: String)
     suspend fun comment(itemId: String, me: String, markdown: String)
     suspend fun setState(itemId: String, state: String, me: String)
+    /** Adds and removes assignees (members or coordinators) in one write. */
+    suspend fun assign(itemId: String, add: List<String>, remove: List<String>)
     /** Creates an item and returns its id. */
     suspend fun create(kind: String, title: String, priority: Int, me: String): String
 }
@@ -85,6 +87,11 @@ object FirestoreData : DataSource {
 
     override suspend fun setState(itemId: String, state: String, me: String) {
         api("PATCH", path(itemId), json("state" to state))
+        refresh(itemId)
+    }
+
+    override suspend fun assign(itemId: String, add: List<String>, remove: List<String>) {
+        api("PATCH", path(itemId), json("assign_add" to add.toTypedArray(), "assign_remove" to remove.toTypedArray()))
         refresh(itemId)
     }
 

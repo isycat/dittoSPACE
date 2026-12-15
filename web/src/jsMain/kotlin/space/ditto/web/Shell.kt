@@ -79,6 +79,7 @@ fun Workspace(s: SessionState.Member) {
         KeysSheet()
         space.ditto.web.ui.RxPicker()
         space.ditto.web.ui.MenuLayer()
+        space.ditto.web.ui.AssignLayer()
         space.ditto.web.ui.PersonPopLayer()
         ItemModal(s)
         ProfileDialog(s)

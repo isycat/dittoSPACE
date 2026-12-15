@@ -135,7 +135,7 @@ fun CoordinatorsScreen() {
                     active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
-        AgentAside(a, { if (a.paused) resume(a) else pause(a) })
+        AgentAside(a, { if (a.paused) resume(a) else pause(a) }, { reload++ })
     }
 }
 
@@ -274,7 +274,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
 
 
 @Composable
-private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
+private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit = {}) {
     E("aside", "card col", "gap:16px") {
         E("div", "row", "gap:16px") {
             Avatar(a.id, "xl")
@@ -294,7 +294,11 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
             E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.cloud) " · cloud" else " · this PC") }
-            E("dt") { T("Follows") }; E("dd", "row wrap", "gap:4px") { (a.subscriptions.ifEmpty { listOf(a.project.lowercase()) }).forEach { s -> E("span", "lbl") { T(s) } } }
+        }
+        E("div") {
+            E("div", "lab", "margin-bottom:8px") { T("Follows") }
+            if (a.live) FollowsEditor(a.id, a.project, Follows.coords.firstOrNull { it.id == a.id }?.subscriptions ?: a.subscriptions, onChanged)
+            else E("div", "row wrap", "gap:4px") { (listOf(a.project) + a.subscriptions).distinct().forEach { s -> E("span", "lbl") { T(s) } } }
         }
         E("div") {
             E("div", "lab", "margin-bottom:10px") { T("Budgets") }

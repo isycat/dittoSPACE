@@ -80,3 +80,28 @@ func TestDefaultAgentClaudeOnePerProject(t *testing.T) {
 		t.Fatalf("move: %v %s", e, in.Agent)
 	}
 }
+
+func TestJoinLeavePrompts(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "t"}, nil)
+	addJoinLeavePrompts(s)
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := s.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	for verb, want := range map[string]string{"join": "chat_join", "leave": "claim_release"} {
+		r, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: verb, Arguments: map[string]string{"project": "dittoCAD"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		txt := r.Messages[0].Content.(*mcp.TextContent).Text
+		if !strings.Contains(txt, want) || !strings.Contains(txt, `"dittoCAD"`) {
+			t.Fatalf("%s: %s", verb, txt)
+		}
+	}
+}

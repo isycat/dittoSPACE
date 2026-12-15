@@ -73,6 +73,7 @@ fun PersonPopLayer() {
             val project = c?.project ?: p?.role
             if (!project.isNullOrEmpty()) { E("dt") { T("Project") }; E("dd") { T(project) } }
             if (c != null) { E("dt") { T("Runtime") }; E("dd") { T(c.runtimeLabel) } }
+            if (c != null && c.subscriptions.any { !it.equals(c.project, true) }) { E("dt") { T("Follows") }; E("dd") { T(c.subscriptions.filter { !it.equals(c.project, true) }.joinToString { space.ditto.web.Follows.projectName(it) }) } }
             if (c?.pauseReason != null) { E("dt") { T("Paused") }; E("dd") { T(c.pauseReason) } }
         }
         E("div", "row", "gap:8px;margin-top:12px") {

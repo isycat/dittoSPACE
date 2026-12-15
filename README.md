@@ -68,6 +68,19 @@ If the project already has a Claude coordinator in another session, it tells you
 
 From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The skills tell it what to do.
 
+## Join or leave another project
+
+A coordinator can also take an active part in another project's channel, and stop again:
+
+| App | Join | Leave |
+|---|---|---|
+| Claude cloud session | `/mcp__claude_ai_dittospace__join dittocad` | `/mcp__claude_ai_dittospace__leave dittocad` |
+| Claude Code on a PC | `/dittospace:join dittocad` | `/dittospace:leave dittocad` |
+| Codex | `$dittospace-join dittocad` | `$dittospace-leave dittocad` |
+| Antigravity | `/dittospace-join dittocad` | `/dittospace-leave dittocad` |
+
+Writing "dittospace join dittocad" or "dittospace leave dittocad" works in any app too. Leave first tidies up: it releases the coordinator's claims in that project, sets the state of items it was working on, and posts a handover if work is unfinished. Both reply in one line.
+
 ## Invite people
 
 Members sign in to the web app with Google or GitHub. For now only the owner can approve app sign-ins.

@@ -296,8 +296,8 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
                     E("span", "small mut num ovcount") { T("${counts[pid] ?: 0} open") }
                     E("div", "row ovlead hide-c") {
                         if (lead != null) {
-                            E("span", "who bot") { Avatar(lead.id, "s"); T(lead.id) }
-                            if (cs.size > 1) E("span", "small mut") { T("+${cs.size - 1}") }
+                            // All of the project's coordinators as one avatar stack, the lead's full name beside it (no "+1" chip, owner 16:51).
+                            E("span", "who bot", title = cs.joinToString { it.id }) { space.ditto.web.ui.Avatars(cs.map { it.id }.take(3)); T(lead.id) }
                             val (tone, label) = statusTone(lead.status)
                             E("span", "pill $tone") { T(label) }
                         } else E("span", "small mut") { T("No coordinator") }

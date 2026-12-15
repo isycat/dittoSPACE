@@ -26,6 +26,8 @@ data class BoardRow(
     val path: String? = null,
     /** Sortable order within a priority (spec §2.12); null sorts by id. */
     val rank: String? = null,
+    /** When the claim lease ends (ISO), if the server says. */
+    val claimUntil: String? = null,
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -62,6 +64,7 @@ data class Item(
     val roadmap: String? = null,
     val thread: String? = null,
     val claim: String? = null,
+    val claimUntil: String? = null,
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -93,7 +96,7 @@ fun parseBoard(project: String, d: dynamic): Board {
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
             updated = str(r.updated), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
-            approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank),
+            approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
         )
     }
     val done = (d?.counts?.done as? Number)?.toInt() ?: 0
@@ -123,7 +126,7 @@ fun parseItem(d: dynamic): Item {
         assignees = strList(d.assignees), reporter = str(d.reporter), links = links, created = str(d.created), updated = str(d.updated),
         bodyHtml = str(d.body_html), log = log, reactions = rx,
         enumTags = parseEnumTags(d.enum_tags), tags = strList(d.tags), roadmap = strOrNull(d.roadmap), thread = strOrNull(d.thread),
-        claim = strOrNull(d.claim),
+        claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
     )
 }
 
@@ -187,8 +190,13 @@ fun clock(iso: String): String {
 fun parseClaim(v: dynamic): String? = when {
     v == null || v == undefined -> null
     jsTypeOf(v) == "string" -> (v as String).ifEmpty { null }
-    else -> (v.coordinator as String?) ?: (v.agent as String?)
+    else -> (v.held_by as String?) ?: (v.coordinator as String?) ?: (v.agent as String?)
 }
+
+fun parseClaimUntil(v: dynamic): String? = if (v == null || v == undefined || jsTypeOf(v) == "string") null else (v.until as String?)?.ifEmpty { null }
+
+/** "Claimed by X until 14:30" (or without the time when the lease end is unknown). */
+fun claimText(by: String, until: String?): String = "Claimed by $by" + (until?.let { " until ${clock(it)}" } ?: "")
 
 /** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
 fun parseApiItem(d: dynamic): Item {
@@ -212,6 +220,6 @@ fun parseApiItem(d: dynamic): Item {
         assignees = strList(f.assignees), reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
         bodyHtml = Markdown.toHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
         enumTags = parseEnumTags(f.enum_tags), tags = strList(f.tags), roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
-        thread = strOrNull(f.thread)?.ifEmpty { null },
+        thread = strOrNull(f.thread)?.ifEmpty { null }, claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
     )
 }

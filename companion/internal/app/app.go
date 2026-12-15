@@ -567,7 +567,7 @@ func (a *App) connect(c Creds) {
 	lctx, cancel := context.WithCancel(a.ctx)
 	l := &deliveries.Listener{
 		Client: fs, Device: c.Device, Log: a.Log,
-		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl, deliveries.RouteNotify},
+		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl, deliveries.RouteNotify, deliveries.RouteStartThread},
 		Handler: a.handleDelivery,
 		OnAuthError: func(err error) {
 			ts.Invalidate()
@@ -695,6 +695,8 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			err = a.wakeAntigravity(ctx, d)
 		case deliveries.RouteNotify:
 			err = a.showNotice(d)
+		case deliveries.RouteStartThread:
+			ack.Address, err = a.startThread(ctx, d)
 		default:
 			err = fmt.Errorf("route %q not handled by the tray", d.Route)
 		}
