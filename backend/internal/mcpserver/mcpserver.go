@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
@@ -34,6 +35,9 @@ type Deps struct {
 	Auth    *authz.Server
 	// Chat enables the chat tools (nil: Firestore not configured).
 	Chat *chat.Service
+	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
+	// instead of the proof task_get and task_comment.
+	Backlog *backlog.Service
 	// PublicServer disables the SDK's localhost DNS-rebinding guard. Needed
 	// behind a local tunnel (the tunnel connects over loopback with the
 	// public Host header). Every /mcp call is bearer-authenticated anyway.
@@ -61,10 +65,18 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
-	mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
-	mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)
+	if d.Backlog != nil {
+		registerBacklog(s, t)
+	} else {
+		mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
+		mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)
+	}
 	if d.Chat != nil {
 		addChatTools(s, t)
+	}
+	if d.Backlog != nil || d.Chat != nil {
+		mcp.AddTool(s, &mcp.Tool{Name: "reaction_add", Description: "React to an item (target item + part: body or c<n>) or a chat message (target channel + seq). An agent's reaction is never an approval."}, t.reactionAdd)
+		mcp.AddTool(s, &mcp.Tool{Name: "reaction_remove", Description: "Remove your reaction from an item or a chat message."}, t.reactionRemove)
 	}
 	return s
 }

@@ -38,7 +38,7 @@ Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Na
 | Project | A ditto product: dittoCAD, dittoCODE, compost, ditto3D, host/editor-module, ... Has a short key (`CAD`, `CODE`, `CMP`, `D3D`, `HOST`) used in item ids. |
 | Item | One tracked thing: `task`, `bug`, `feature` or `spec`. One markdown file in the data repo. |
 | Member | A person on the allow-list. Signs in with Google or GitHub. |
-| Agent | One coordinator per project (plan: never per app or account). Has its own record, inbox, wake and budgets. Shows up as a user everywhere, with a 🤖 icon, and is assignable like a member (§2.8). |
+| Agent | A project has one coordinator (plan: never per app or account) and any number of other agents tied to it (owner 2026-12-15 13:01). Has its own record, inbox, wake and budgets. Shows up as a user everywhere, with a 🤖 icon, and is assignable like a member (§2.8). |
 | User | Anyone who appears in the people directory: a member (person) or an agent (🤖). |
 | Runtime | Where an agent lives: `claude-1`, `claude-2` (Claude accounts), `codex-local`, `antigravity`. MCP credentials identify the runtime. |
 | Event | Something that happened (item created, assigned, mention, GitHub issue, ...). Firestore doc, TTL. |
@@ -145,7 +145,7 @@ Rules:
 - `## Log` is append-only, newest first, one line per change: entry id (`c<n>`, per item, never reused) · time · actor (kind, runtime, wake) · what. Entry ids are what reactions point at. Agent-made assignments carry `agent via <runtime>` (trust rule). Comments are log entries with a body (indented block under the line).
 - Git history is the full audit trail. Commit author = acting member or agent (`cad-coord <cad-coord@agents.dittospace>`); trailer `DittoSpace-Actor: agent:cad-coord runtime:claude-1 wake:w_8f2c`.
 - Invalid YAML from a manual edit gives an "invalid item" row on the board with the parse error, never a crash (review G8).
-- Ids: `<KEY>-<n>`. Counter per project in Firestore `counters/{project}` (transaction). Restorable as max(n) from git. Imported ids are kept as they are.
+- Ids: `<PREFIX>-<n>` for new items, plus imported word-style ids kept as they are (§2.12). Counter per project in Firestore `counters/{project}` (transaction). Restorable as max(n) from git. Imported ids are kept as they are.
 
 ### 2.4 Config files
 
@@ -436,7 +436,7 @@ projects:
 - **Order within a priority:** all three backlogs say the file's row order decides after priority. Items get `rank` (a sortable string, set by drag or `task_set_fields rank_before`/`rank_after`); the importer keeps file order.
 - **Dependencies:** `deps` become item links `{type: depends_on, id: IDE-148}`; the reverse `blocks` is derived. An item whose `depends_on` is not done shows "waiting on IDE-148". Free-text `needs` / `blocked` reasons go to the field `needs`.
 - **Other fields map to existing ones:** `owner` (thread) → `thread`; `accept` / **Done when** → `done_when`; `files` / **Where** → `code` links; `commit` / `landed` → `commit` links plus a log entry; `spec`, `progress`, `notes`, prose `risk`, `reopened`, `deferred` → body sections of those names.
-- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because agents name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Across projects an id is written `dittocad/KB-27`; a bare id works where it is unambiguous.
+- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because agents name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Imported word-style ids (`GATE-KLIBS`, `IDE-NATIVE-START-a1`, `HOST-WEBVIEW`) are kept exactly as they are and never renumbered (owner 2026-12-15 13:01); an id is any `[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)+`, unique per project, and only new items get counter numbers. About 327 such ids exist across moonshine and dittoCODE (e.g. `GATE-KLIBS`, `NO-HOME-TAB`); they need no `id_prefixes` entry, which only lists prefixes that new numbered items may use. Across projects an id is written `dittocad/KB-27`; a bare id works where it is unambiguous.
 - **Backlog view replaces the generated pages.** It covers everything the three pages do today: a priority strip with counts that doubles as a filter, filters for area, state, thread, model, priority and any enum, "unassigned and open", search across ids, titles, files and spec text, sort by priority then rank or by last changed, filters kept per user, and expandable rows. A read-only export (`GET /api/export/<project>/backlog.yaml`, same session or MCP auth) gives scripts the old one-block YAML shape during the change-over.
 - **UI:** enum tags show as compact chips (`P1` with its arrow icon and colour, `opus`, `D4`), general tags as plain chips. Filters and the palette accept `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy`. Board and backlog can group or sort by any enum key. Hotkeys: `p` priority, `m` model, `t` the tag picker (§11).
 - **Cost:** tags live in the item front matter and the board row, so setting one is an ordinary field change (§2.6, no extra reads or writes).
@@ -684,7 +684,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
-- **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`antigravity_project` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`antigravity.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Several agents can share a project, each with its own conversation.
+- **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`antigravity_project` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`antigravity.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Many agents can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation (owner 2026-12-15 13:01). Wakes, assignment, inbox and loop budgets are always per agent, never per project.
 - A wake goes to that conversation with `agentapi send-message <conversation_id> ...`. If the agent has no conversation yet, or it no longer exists, the tray starts a new one in the linked project (`agentapi new-conversation`, with the agent's standing instructions plus the wake line) and stores the new id on the agent [I: how `new-conversation` picks the project is checked in proof 5].
 - The agent registers its own conversation id at first connect, read from `ANTIGRAVITY_CONVERSATION_ID` in its environment, so the owner never types ids [per companion thread; I until proof 5] (R18).
 
@@ -879,7 +879,7 @@ Goal (plan): import every project's `docs/backlog.md` (ids, areas, priorities P0
 
 | Legacy | dittoSPACE |
 |---|---|
-| id (e.g. `CAD-012`, `#12`, `B7`) | `<PREFIX>-<n>` ids are kept as they are, with leading zeros dropped for lookup but kept for display (`PERF-01`); others get `<KEY>-<n>`; original in `legacy.id`; non-numeric ids get new numbers after the max (R23) |
+| id (e.g. `CAD-012`, `#12`, `B7`) | `<PREFIX>-<n>` ids are kept as they are, with leading zeros dropped for lookup but kept for display (`PERF-01`); word-style ids (`GATE-KLIBS`) are kept exactly (owner 13:01); others get `<KEY>-<n>`; original in `legacy.id` (R23) |
 | area | `area` |
 | P0-P4 | `enum_tags.priority` |
 | `D<n> · <model> · P<n> · <status> · cheap · risk` field line (dittoCAD) | `enum_tags.difficulty`, `.model`, `.priority`, `state`, `.cheap`, `.risk` |

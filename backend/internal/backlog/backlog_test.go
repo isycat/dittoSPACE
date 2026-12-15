@@ -220,7 +220,7 @@ func TestListFilters(t *testing.T) {
 		{ListIn{Project: "dittocad", Q: "sort:id"}, "CAD-1 CAD-2 CAD-3 KB-1"},
 		{ListIn{Project: "dittocad", Limit: 2}, "CAD-2 CAD-1"},
 		{ListIn{Assignee: "cad-coord"}, "CAD-1 IDE-1"}, // across projects
-		{ListIn{}, "CAD-2"},                             // no project: mine
+		{ListIn{}, "CAD-2"}, // no project: mine
 	}
 	for _, c := range cases {
 		if got := list(c.in); got != c.want {

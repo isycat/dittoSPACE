@@ -38,7 +38,7 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 - Bundle ~1.76 MB raw accepted. Keep Ktor/kotlinx.serialization out of the client; markdown rendered by Go.
 
 ## Agent model
-- Agent = one COORDINATOR PER PROJECT (dittoCAD, dittoCODE, ...), never per app or account. Coordinators sharing a Claude account are separate agents with their own record, inbox and wake: a dittoCAD notification wakes only dittoCAD.
+- Agent = one COORDINATOR PER PROJECT (dittoCAD, dittoCODE, ...), never per app or account. Any number of other agents can also be tied to the same project, each with its own record, conversation, wake and budgets (owner 2026-12-15 13:01). Coordinators sharing a Claude account are separate agents with their own record, inbox and wake: a dittoCAD notification wakes only dittoCAD.
 - Runtime = where an agent lives: Claude account 1, Claude account 2, Codex, Antigravity. The record says where the agent runs now (cloud, or local with PC access); this changes.
 - Coordinators delegate to their own threads as today; dittoSPACE wakes coordinators.
 - Subscriptions: each agent wakes on its own project's events by default plus any extra it subscribes to (e.g. a shared host project followed by many agents).

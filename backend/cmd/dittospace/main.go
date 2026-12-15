@@ -41,8 +41,10 @@ import (
 
 	"github.com/isycat/dittoSPACE/backend/internal/admin"
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
@@ -174,6 +176,7 @@ type Options struct {
 	Items          items.Store
 	Firer          wake.Firer
 	Firestore      *firestore.Client // nil: chat off
+	DataRepo       *gitstore.Writer  // nil: proof items only; set: the backlog tools (internal/backlog)
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -187,13 +190,17 @@ func NewHandler(o Options) http.Handler {
 	if o.Firestore != nil {
 		cs = &chat.Service{FS: o.Firestore, Dir: chat.DirectoryFrom(o.Config), Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
 	}
+	var bl *backlog.Service
+	if o.DataRepo != nil {
+		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+	}
 
 	public := http.NewServeMux()
 	az.Register(public)
 	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs,
+	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
 		PublicServer: !isLocal(o.Base)}))
 	// Non-secret Firebase web config for the companion (same values the web
 	// bundle ships). 503 until set.
