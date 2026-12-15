@@ -65,6 +65,14 @@ object ApiChat : ChatSource {
         }
     }
 
+    /** POST /api/chat/dms {users} returns the DM channel (existing or new); reload the list so it shows. */
+    suspend fun openDm(id: String): String {
+        val d = api("POST", "/api/chat/dms", kotlin.js.json("users" to arrayOf(id)))
+        val cid = (d?.id ?: d?.channel?.id) as String
+        loadChannels()
+        return cid
+    }
+
     private suspend fun loadChannels() {
         val d = api("GET", "/api/chat/channels")
         chans = (d.channels as Array<dynamic>).map { c ->

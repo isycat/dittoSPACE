@@ -278,3 +278,11 @@ a.at { text-decoration: none; }
 .ovprow .ovcount { justify-self: end; white-space: nowrap; }
 .ovprow .ovlead { justify-content: flex-end; flex-wrap: nowrap; gap: 8px; min-width: 0; overflow: hidden; }
 .ovprow .ovlead .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Names, avatars and @mentions open a profile popover (owner 15:48). */
+[data-pid] { cursor: pointer; }
+.msg .hd b[data-pid]:hover, .who[data-pid]:hover, .at[data-pid]:hover { text-decoration: underline; text-underline-offset: 2px; }
+.pop.personpop { position: fixed; z-index: 1001; padding: 16px; border-radius: 20px; }
+.personpop .pp-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 12px 0 0; }
+.personpop .pp-dl dt { color: var(--mut); }
+.personpop .pp-dl dd { margin: 0; }

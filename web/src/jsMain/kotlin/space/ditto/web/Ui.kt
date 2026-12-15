@@ -160,6 +160,7 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
+        if (space.ditto.web.ui.PersonPop.at != null) { space.ditto.web.ui.PersonPop.at = null; return true }
         val any = palette || keys || menu || drawer || newItem || rxPick != null || popMenu != null
         if (!any && Profile.open) { Profile.open = false; return true }
         if (!any && modalItem != null) { closeItem(); return true }

@@ -76,7 +76,7 @@ fun CoordinatorsScreen() {
     val runtimes = useApi("/api/runtimes", "$reload-${RuntimeRefresh.tick}") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
     val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
-    var selId by remember { mutableStateOf<String?>(null) }
+    var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
 

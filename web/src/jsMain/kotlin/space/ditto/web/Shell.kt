@@ -38,6 +38,7 @@ val LocalData = compositionLocalOf<DataSource> { FirestoreData }
 @Composable
 fun Workspace(s: SessionState.Member) {
     LaunchedEffect(Unit) { Projects.start() }
+    LaunchedEffect(Unit) { space.ditto.web.ui.PersonPop.install() }
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
@@ -70,6 +71,7 @@ fun Workspace(s: SessionState.Member) {
         KeysSheet()
         space.ditto.web.ui.RxPicker()
         space.ditto.web.ui.MenuLayer()
+        space.ditto.web.ui.PersonPopLayer()
         ItemModal(s)
         ProfileDialog(s)
         NewItemDialog(s)

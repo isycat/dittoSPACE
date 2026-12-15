@@ -80,7 +80,7 @@ fun Avatar(id: String, size: String = "") {
     val name = p?.name ?: id
     Span({
         classes("av"); if (size.isNotEmpty()) classes(size); if (agent) classes("bot")
-        attr("title", if (agent) "$name (agent)" else name)
+        attr("title", if (agent) "$name (coordinator)" else name); attr("data-pid", id)
     }) { Text(if (agent) "🤖" else name.take(1).uppercase()) }
 }
 
@@ -88,7 +88,7 @@ fun Avatar(id: String, size: String = "") {
 fun Who(id: String, avatar: Boolean = true) {
     val p = LocalPeople.current[id]
     val agent = p?.agent ?: id.endsWith("-coord")
-    Span({ classes("who"); if (agent) classes("bot") }) {
+    Span({ classes("who"); if (agent) classes("bot"); attr("data-pid", id) }) {
         if (avatar) Avatar(id, "s")
         Text(p?.name ?: id)
     }

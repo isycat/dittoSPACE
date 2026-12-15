@@ -86,7 +86,7 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     fun open(id: String) { ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
-    E("nav", "rooms") {
+    E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
         E("a", href = "/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
         E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
         E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
@@ -168,13 +168,13 @@ private val CHAN_REF = Regex("(^|[\\s(])#([a-z0-9][a-z0-9_-]*)")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
 /** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
-private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet()): String {
+private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
-        "<span class=\"$cls\">@${if (agents(id)) "🤖 " else ""}$id</span>"
+        "<span class=\"$cls\"${if (known(id)) " data-pid=\"$id\"" else ""}>@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
     h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
@@ -203,7 +203,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
         E("div") {
             if (!cont) E("div", "hd") {
                 if (m.kind == "system") E("b") { T("dittoSPACE") }
-                else E("b", if (isAgent(m.author)) "who bot" else "") { T(people[m.author]?.name ?: m.author) }
+                else E("b", if (isAgent(m.author)) "who bot" else "", attrs = mapOf("data-pid" to m.author)) { T(people[m.author]?.name ?: m.author) }
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
                 if (pinged && m.kind == "coordinator" && approvers.isNotEmpty()) E("span", "verdict") {
@@ -211,7 +211,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
                 }
             }
             E("div", "tx") {
-                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }))
+                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) })
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
@@ -305,7 +305,7 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
                 if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
             }
         }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
+        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
             matches.forEachIndexed { i, c ->
                 E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
                     if (c.sigil == "#") Icon("tag") else Avatar(c.id, "s")
