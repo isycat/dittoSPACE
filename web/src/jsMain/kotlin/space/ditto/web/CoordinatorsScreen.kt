@@ -73,9 +73,7 @@ fun CoordinatorsScreen() {
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    var tick by remember { mutableStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(15_000); if (kotlinx.browser.document.asDynamic().visibilityState == "visible") tick++ } }
-    val runtimes = useApi("/api/runtimes", "$reload-$tick") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val runtimes = useApi("/api/runtimes", "$reload-${RuntimeRefresh.tick}") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
     val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
     var selId by remember { mutableStateOf<String?>(null) }
@@ -316,19 +314,24 @@ private fun MeterN(label: String, n: Int, max: Int) {
     Meter(label, "${if (n < 0) "—" else n} / $max", pct, if (pct >= 100) "err" else "")
 }
 
-/** Coordinators register themselves (backend c2218e0): paste this line into the app's primary thread for that project. */
+/** Coordinators register themselves (README "Add a coordinator", 3fbd90a): run the app's "own" command in the project's primary thread. */
 @Composable
 private fun NewCoordinator(onClose: () -> Unit) {
     E("section", "card newcoord", "margin-bottom:16px") {
         E("div", "ch") { E("h3") { T("New coordinator") }; E("button", "ib end", title = "Close", onClick = onClose) { Icon("close") } }
-        E("p", "small mut", "margin:0 0 12px") { T("Sign the app in first (Settings › Apps), then paste the line into the thread or conversation that should coordinate the project.") }
+        E("p", "small mut", "margin:0 0 12px") { T("Connect the app first (Settings › Apps), then type this in the project's main thread.") }
         val list = Projects.list.filter { !it.hidden }
         if (list.isEmpty()) { E("p", "mut small") { T("No projects yet.") }; return@E }
-        E("div", "col", "gap:10px") {
+        E("div", "col", "gap:14px") {
             list.forEach { p ->
-                E("div", "row") {
-                    E("span", style = "min-width:110px") { ProjectWordmark(p.name, "15px") }
-                    CopyLine("Register with dittoSPACE as the coordinator for ${p.name}")
+                E("div", "col", "gap:6px") {
+                    ProjectWordmark(p.name, "15px")
+                    E("div", "nc-grid") {
+                        E("span", "mut small") { T("Claude Code") }; CopyLine("/dittospace:own ${p.id}")
+                        E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
+                        E("span", "mut small") { T("Antigravity") }; CopyLine("dittospace own ${p.id}")
+                        E("span", "mut small") { T("claude.ai") }; E("span", "small") { T("the dittoSPACE "); E("b") { T("own") }; T(" prompt, project "); CopyLine(p.id) }
+                    }
                 }
             }
         }

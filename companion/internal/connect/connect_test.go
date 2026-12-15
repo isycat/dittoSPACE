@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestDetectClaudeDirs(t *testing.T) {
@@ -109,6 +110,7 @@ func TestRunWithoutCLIs(t *testing.T) {
 	assets := fstest.MapFS{
 		"integrations/skills/dittospace/SKILL.md":      {Data: []byte("skill")},
 		"integrations/codex/AGENTS.snippet.md":         {Data: []byte("<!-- dittospace:begin -->\nx\n<!-- dittospace:end -->\n")},
+		"integrations/codex/prompts/dittospace-own.md": {Data: []byte("own")},
 		"integrations/antigravity/rules/dittospace.md": {Data: []byte("rule")},
 		"integrations/claude/dittospace/.mcp.json":     {Data: []byte("{}")},
 		".claude-plugin/marketplace.json":              {Data: []byte("{}")},
@@ -133,7 +135,34 @@ func TestRunWithoutCLIs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "dittospace", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
+	if b, err := os.ReadFile(filepath.Join(home, ".codex", "prompts", "dittospace-own.md")); err != nil || string(b) != "own" {
+		t.Fatal("codex prompt not installed", err)
+	}
 	if Run(context.Background(), Env{MCPBase: ""})[0].OK {
 		t.Fatal("unpaired must fail")
+	}
+}
+
+func TestStampPluginVersion(t *testing.T) {
+	d := t.TempDir()
+	src := fstest.MapFS{"integrations/claude/dittospace/commands/own.md": {Data: []byte("a")}}
+	p, st := filepath.Join(d, "plugin.json"), filepath.Join(d, "stamp")
+	write := func() { _ = os.WriteFile(p, []byte(`{"name":"dittospace","version":"0.1.0"}`), 0o644) }
+	t0 := time.Unix(1000, 0)
+	write()
+	v1, err := stampPluginVersion(src, p, st, t0)
+	if err != nil || v1 != "0.1.1000" {
+		t.Fatal(v1, err)
+	}
+	write() // same files, later: same version
+	if v, _ := stampPluginVersion(src, p, st, t0.Add(time.Hour)); v != v1 {
+		t.Fatal(v)
+	}
+	src["integrations/claude/dittospace/commands/own.md"] = &fstest.MapFile{Data: []byte("b")}
+	write()
+	v2, _ := stampPluginVersion(src, p, st, t0.Add(time.Hour))
+	b, _ := os.ReadFile(p)
+	if v2 != "0.1.4600" || !strings.Contains(string(b), `"version": "0.1.4600"`) || !strings.Contains(string(b), `"name": "dittospace"`) {
+		t.Fatal(v2, string(b))
 	}
 }

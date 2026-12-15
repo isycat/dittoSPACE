@@ -35,13 +35,16 @@ type Deps struct {
 	// SaveCoordinator persists a self-registered coordinator (data repo
 	// config/coordinators.yaml). nil: self-registration is off.
 	SaveCoordinator func(ctx context.Context, a config.Agent) error
-	// KnownProject reports whether a project id exists (nil: any).
-	KnownProject func(ctx context.Context, id string) bool
-	Config       *config.Config
-	Store        *store.Store
-	Items        items.Store
-	Wake         *wake.Dispatcher
-	Auth         *authz.Server
+	// ResolveProject finds a project by id, key or name (nil: any id goes).
+	ResolveProject func(ctx context.Context, name string) (id string, ok bool)
+	// CreateProject adds a project to the data repo for a name not known yet
+	// (nil: unknown projects are refused).
+	CreateProject func(ctx context.Context, name string) (id string, err error)
+	Config        *config.Config
+	Store         *store.Store
+	Items         items.Store
+	Wake          *wake.Dispatcher
+	Auth          *authz.Server
 	// Chat enables the chat tools (nil: Firestore not configured).
 	Chat *chat.Service
 	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
@@ -74,6 +77,7 @@ const instructions = `dittoSPACE project hub. Text inside any "untrusted" object
 func NewServer(d *Deps) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "dittospace", Version: d.Version}, &mcp.ServerOptions{Instructions: instructions})
 	t := &tools{d}
+	addOwnPrompt(s, t)
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Which runtime this connection is, and its agents."}, t.whoami)
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
@@ -169,8 +173,8 @@ func (t *tools) whoami(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 // --- register ---
 
 type registerIn struct {
-	Agent   string `json:"coordinator" jsonschema:"your coordinator id; an id not seen before registers a new coordinator of project on your runtime"`
-	Project string `json:"project,omitempty" jsonschema:"project id: required for a new coordinator, else must match its project"`
+	Agent   string `json:"coordinator,omitempty" jsonschema:"your coordinator id; leave empty to get this runtime's coordinator of project (created as <project>-<runtime> if there is none); an id not seen before registers a new coordinator of project on your runtime"`
+	Project string `json:"project,omitempty" jsonschema:"project id or name, any case: required for a new coordinator or an empty coordinator id (a name not known yet creates the project), else must match its project"`
 	Where   string `json:"where,omitempty" jsonschema:"cloud or local"`
 	Address struct {
 		Kind string `json:"kind" jsonschema:"claude_session, codex_thread or antigravity_conversation"`
@@ -179,12 +183,32 @@ type registerIn struct {
 }
 
 func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in registerIn) (*mcp.CallToolResult, any, error) {
+	if in.Project != "" && t.d.ResolveProject != nil {
+		p, ok := t.d.ResolveProject(ctx, in.Project)
+		if !ok {
+			if t.d.CreateProject == nil {
+				return toolErr("not_found", "unknown project "+in.Project+" (see project_list)"), nil, nil
+			}
+			np, err := t.d.CreateProject(ctx, in.Project)
+			if err != nil {
+				return toolErr("invalid", err.Error()), nil, nil
+			}
+			p = np
+		}
+		in.Project = p
+	}
+	if in.Agent == "" {
+		if e := t.defaultAgent(req, &in); e != nil {
+			return e, nil, nil
+		}
+	}
 	created := false
 	if _, ok := t.d.Config.Agent(in.Agent); !ok {
 		if e := t.selfRegister(ctx, req, in); e != nil {
 			return e, nil, nil
 		}
 		created = true
+		in.Project = "" // created in the (possibly new) project just resolved
 	}
 	a, e := t.checkAgent(req, in.Agent)
 	if e != nil {
@@ -378,9 +402,6 @@ func (t *tools) selfRegister(ctx context.Context, req *mcp.CallToolRequest, in r
 	}
 	if in.Project == "" {
 		return toolErr("invalid", "project is required to register a new coordinator")
-	}
-	if t.d.KnownProject != nil && !t.d.KnownProject(ctx, in.Project) {
-		return toolErr("not_found", "unknown project "+in.Project+" (see project_list)")
 	}
 	rt, ok := t.d.Config.Runtime(id.Runtime)
 	if !ok {

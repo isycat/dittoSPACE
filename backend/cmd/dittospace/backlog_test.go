@@ -169,11 +169,22 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 	if m, isErr = reg("Bad Id", "proof"); !isErr {
 		t.Fatalf("bad id accepted: %v", m)
 	}
-	if m, isErr = reg("other", "nope"); !isErr || m["code"] != "not_found" {
-		t.Fatalf("unknown project: %v", m)
+	// An unknown project name creates the project (name as typed, slug id).
+	if m, isErr = reg("compost-codex", "Compost Heap"); isErr || m["coordinator"].(map[string]any)["project"] != "compost-heap" {
+		t.Fatalf("auto-create project: %v", m)
+	}
+	if m, isErr = reg("compost-two", "compost heap"); isErr || m["coordinator"].(map[string]any)["project"] != "compost-heap" {
+		t.Fatalf("same name finds it again: %v", m)
+	}
+	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "compost-codex", "project": "compost-heap", "title": "First"}); isErr || m["id"] != "COMPOSTHEA-1" {
+		t.Fatalf("items in the new project: %v", m)
 	}
 	if m, isErr = reg("ella", "proof"); !isErr {
 		t.Fatalf("member id taken: %v", m)
+	}
+	// One argument is enough: project in any case, no coordinator id.
+	if m, isErr = reg("", "PROOF"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["project"] != "proof" {
+		t.Fatalf("empty id should reuse this runtime's coordinator of the project: %v", m)
 	}
 	// It can work as that coordinator right away, and it was saved.
 	if m, isErr = e.call(tok, "task_create", map[string]any{"coordinator": "cad-codex", "project": "proof", "title": "From a new thread"}); isErr {

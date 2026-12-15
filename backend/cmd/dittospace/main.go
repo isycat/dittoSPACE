@@ -374,17 +374,29 @@ func NewHandler(o Options) http.Handler {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
 	}
 	if bl != nil {
-		mcpDeps.KnownProject = func(ctx context.Context, id string) bool {
+		mcpDeps.ResolveProject = func(ctx context.Context, name string) (string, bool) {
 			ps, err := bl.Projects(ctx)
 			if err != nil {
-				return false
+				return "", false
 			}
-			for _, p := range ps {
-				if p.ID == id {
-					return true
-				}
+			p, ok := backlog.ResolveProject(ps, name)
+			return p.ID, ok
+		}
+		mcpDeps.CreateProject = func(ctx context.Context, name string) (string, error) {
+			ps, err := bl.Projects(ctx)
+			if err != nil {
+				return "", err
 			}
-			return false
+			p, err := backlog.NewProject(name, ps)
+			if err != nil {
+				return "", err
+			}
+			if err := saveProject(ctx, o.DataRepo.Remote, p); err != nil {
+				return "", err
+			}
+			bl.Reload()
+			slog.Info("project created on register", "project", p.ID, "name", p.Name, "key", p.Key)
+			return p.ID, nil
 		}
 	}
 	mux.Handle("/mcp", mcpserver.Handler(mcpDeps))
@@ -632,8 +644,23 @@ func authProviders(s string) []string {
 // saveCoordinator appends a self-registered coordinator to the data repo's
 // config/coordinators.yaml, keeping the file's comments and order.
 func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent) error {
-	const path = "config/coordinators.yaml"
-	entry, err := yaml.Marshal([]config.Agent{a})
+	return appendConfig(ctx, remote, "config/coordinators.yaml", "coordinators", []config.Agent{a},
+		"# Coordinators register themselves when they first connect.\n",
+		"config: coordinator "+a.ID+" registered ("+a.Project+", "+a.Runtime+")")
+}
+
+// saveProject appends a project created by a coordinator's register to the
+// data repo's config/projects.yaml.
+func saveProject(ctx context.Context, remote gitstore.Remote, p backlog.Project) error {
+	return appendConfig(ctx, remote, "config/projects.yaml", "projects", []backlog.Project{p},
+		"# Projects (spec §2.4). The first id prefix is the default for new items.\n",
+		"config: project "+p.ID+" created by a coordinator registering")
+}
+
+// appendConfig appends YAML list entries under listKey in a data repo config
+// file, keeping the file's comments and order. Retries when the repo moves.
+func appendConfig(ctx context.Context, remote gitstore.Remote, path, listKey string, entries any, header, msg string) error {
+	entry, err := yaml.Marshal(entries)
 	if err != nil {
 		return err
 	}
@@ -645,7 +672,7 @@ func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent
 		}
 		old, blob, err := remote.ReadFile(ctx, head, path)
 		if errors.Is(err, gitstore.ErrNotFound) {
-			old, err = []byte("# Coordinators register themselves when they first connect.\ncoordinators:\n"), nil
+			old, err = []byte(header+listKey+":\n"), nil
 		}
 		if err != nil {
 			return err
@@ -654,10 +681,10 @@ func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent
 		if !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
-		if strings.Contains(body, "coordinators: []") {
-			body = strings.Replace(body, "coordinators: []", "coordinators:", 1)
+		if strings.Contains(body, listKey+": []") {
+			body = strings.Replace(body, listKey+": []", listKey+":", 1)
 		}
-		_, err = remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: "config: coordinator " + a.ID + " registered (" + a.Project + ", " + a.Runtime + ")",
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: msg,
 			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
 			Files: []gitstore.FileChange{{Path: path, Content: []byte(body + block), BaseBlob: blob}}})
 		if err == nil {
@@ -667,7 +694,7 @@ func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent
 			return err
 		}
 	}
-	return errors.New("data repo kept moving; coordinator not saved")
+	return errors.New("data repo kept moving; " + path + " not saved")
 }
 
 // pruneUnknownCoordinators drops live state left by coordinators that are no

@@ -51,14 +51,19 @@ Cloud sessions read connectors only when they start. After adding the connector,
 A coordinator is one primary thread in a project: a Claude session, a Codex thread or an Antigravity conversation. A Claude project has exactly one; Codex and Antigravity projects can have several. Workers are threads a coordinator runs under itself, and they don't register.
 
 1. Make sure the app is connected (above).
-2. In that project's primary thread, say:
+2. In that project's primary thread, run the **own** command with the project:
 
-   > Register with dittoSPACE as the coordinator for `<project>`
+   | App | Type |
+   |---|---|
+   | Claude Code | `/dittospace:own dittocad` |
+   | Codex | `/prompts:dittospace-own dittocad` |
+   | Antigravity | `dittospace own dittocad` |
+   | claude.ai and other apps that list server prompts | the dittoSPACE **own** prompt, with project `dittocad` |
 
-   You can also give it a name: "You are coordinator `<id>` for project `<project>`. Register now."
-3. It calls `register`, and it appears on the **Coordinators** page right away, saved to your data repo. No setup step in dittoSPACE is needed.
+   Type the project the way you like (dittoCAD, dittocad): case doesn't matter, and nothing else is needed. In any app, writing "dittospace own dittocad" also works.
+3. It registers and replies in one line with its coordinator id (by default `<project>-<runtime>`, e.g. `dittocad-claude-2`). It does nothing else: no inbox reading, no work, no polling. It appears on the **Coordinators** page right away, saved to your data repo.
 
-If it reports an error, the message says why: for example, the project already has its Claude coordinator, or the project name doesn't match one in dittoSPACE.
+If it reports an error, the message says why: for example, the project already has its Claude coordinator. A project name dittoSPACE doesn't know yet creates that project.
 
 From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The skills tell it what to do.
 

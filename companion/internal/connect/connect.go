@@ -12,7 +12,9 @@ package connect
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed all:assets
@@ -166,6 +169,14 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 		r.Detail = err.Error()
 		return r
 	}
+	// Stamp the plugin version with a hash of its files, so "plugin update"
+	// picks up new commands and skills from this exe with no git involved.
+	ver, err := stampPluginVersion(e.Assets, filepath.Join(mk, "integrations", "claude", "dittospace", ".claude-plugin", "plugin.json"),
+		filepath.Join(e.Data, "marketplace.stamp"), time.Now())
+	if err != nil {
+		r.Detail = err.Error()
+		return r
+	}
 	env := os.Environ()
 	if filepath.Base(dir) != ".claude" {
 		env = append(env, "CLAUDE_CONFIG_DIR="+dir)
@@ -195,6 +206,10 @@ func claude(ctx context.Context, e Env, dir, rt string) Result {
 		r.Detail = "installing the plugin failed: " + short(out)
 		return r
 	}
+	if out, err := cl("plugin", "update", "dittospace@dittospace"); err != nil {
+		r.Detail = "updating the plugin to " + ver + " failed: " + short(out)
+		return r
+	}
 	_, _ = cl("mcp", "remove", "--scope", "user", "dittospace") // the plugin provides it now
 	r.OK = true
 	r.Detail = "in Claude Code, type /mcp, pick dittospace and Authenticate (" + rt + ")"
@@ -215,6 +230,17 @@ func codex(_ context.Context, e Env) Result {
 		err = replaceBlock(filepath.Join(home, "AGENTS.md"), string(snip))
 	}
 	if err != nil {
+		r.Detail = err.Error()
+		return r
+	}
+	if p, err := fs.ReadFile(e.Assets, "integrations/codex/prompts/dittospace-own.md"); err == nil {
+		// /prompts:dittospace-own <project> (Codex custom prompt)
+		if err := writeAtomic(filepath.Join(home, "prompts", "dittospace-own.md"), p); err != nil {
+			r.Detail = err.Error()
+			return r
+		}
+	}
+	if err := copyFiles(e.Assets, "integrations/codex/prompts", filepath.Join(home, "prompts")); err != nil {
 		r.Detail = err.Error()
 		return r
 	}
@@ -338,6 +364,85 @@ func unpack(src fs.FS, from, to string) error {
 		}
 		return os.WriteFile(dst, b, 0o644)
 	})
+}
+
+// copyFiles writes each file of from into to, leaving the other files in
+// to alone (the user's own Codex prompts live there too).
+func copyFiles(src fs.FS, from, to string) error {
+	ents, err := fs.ReadDir(src, from)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		b, err := fs.ReadFile(src, from+"/"+e.Name())
+		if err != nil {
+			return err
+		}
+		if err := writeAtomic(filepath.Join(to, e.Name()), b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stampPluginVersion gives the unpacked plugin a version that changes
+// whenever its files change, so "claude plugin update" picks up new
+// commands and skills from this exe with no git involved. The version is
+// <major>.<minor>.<unix seconds of the change>, which only ever goes up;
+// the content hash and version are kept in <pluginJSON>.stamp beside the
+// marketplace. Returns the version.
+func stampPluginVersion(src fs.FS, pluginJSON, stampFile string, now time.Time) (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(src, "integrations/claude", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(src, p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", p, len(b))
+		h.Write(b)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	b, err := os.ReadFile(pluginJSON)
+	if err != nil {
+		return "", err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return "", err
+	}
+	base, _ := m["version"].(string)
+	parts := strings.SplitN(base, ".", 3)
+	if len(parts) < 2 {
+		parts = []string{"0", "1"}
+	}
+	v := ""
+	if old, err := os.ReadFile(stampFile); err == nil {
+		if f := strings.Fields(string(old)); len(f) == 2 && f[0] == sum && strings.HasPrefix(f[1], parts[0]+"."+parts[1]+".") {
+			v = f[1]
+		}
+	}
+	if v == "" {
+		v = parts[0] + "." + parts[1] + "." + strconv.FormatInt(now.Unix(), 10)
+		if err := writeAtomic(stampFile, []byte(sum+" "+v+"\n")); err != nil {
+			return "", err
+		}
+	}
+	m["version"] = v
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return v, writeAtomic(pluginJSON, append(out, '\n'))
 }
 
 // unpackSkills replaces each dittoSPACE skill folder in dest, leaving the

@@ -267,3 +267,4 @@ a.at { text-decoration: none; }
 .copyline { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; }
 .copyline code { font: 12.5px/1.4 var(--mono, ui-monospace, monospace); background: var(--surf-hi, rgba(255,255,255,.06)); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
 .newcoord .row { gap: 10px; flex-wrap: wrap; }
+.nc-grid { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 6px 14px; align-items: center; }

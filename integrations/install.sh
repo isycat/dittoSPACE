@@ -87,6 +87,7 @@ install_codex() {
   sed '/<!-- dittospace:begin/,/<!-- dittospace:end -->/d' "$f" > "$t"
   { cat "$t"; [ -s "$t" ] && echo; cat "$INT/codex/AGENTS.snippet.md"; } > "$f"; rm -f "$t"
   echo "  AGENTS.md block -> $f"
+  mkdir -p "$HOME/.codex/prompts"; cp "$INT/codex/prompts/dittospace-own.md" "$HOME/.codex/prompts/"; echo "  /prompts:dittospace-own -> $HOME/.codex/prompts/"
   # OAuth tokens go to the OS keyring, never a file (owner rule; spec §6.6).
   if ! grep -q '^mcp_oauth_credentials_store' "$c"; then
     t=$(mktemp); { echo 'mcp_oauth_credentials_store = "keyring"'; cat "$c"; } > "$t" && mv "$t" "$c"

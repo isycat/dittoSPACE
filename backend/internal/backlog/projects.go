@@ -82,3 +82,72 @@ func splitID(id string) (prefix string, n int, ok bool) {
 	}
 	return id[:i], n, true
 }
+
+// ResolveProject finds a project by id, key, name or the slug of a name,
+// ignoring case ("dittoCAD", "CAD" and "dittocad" all find dittocad).
+func ResolveProject(ps []Project, s string) (Project, bool) {
+	s = strings.TrimSpace(s)
+	slug := Slug(s)
+	for _, p := range ps {
+		if p.ID == s || strings.EqualFold(p.Key, s) || strings.EqualFold(p.Name, s) || (slug != "" && p.ID == slug) {
+			return p, true
+		}
+	}
+	return Project{}, false
+}
+
+// Slug makes a project id from a name: lower case, a-z 0-9 and single
+// dashes, at most 40 characters.
+func Slug(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			dash = false
+			b.WriteRune(r)
+		default:
+			dash = true
+		}
+	}
+	s := b.String()
+	if len(s) > 40 {
+		s = strings.TrimRight(s[:40], "-")
+	}
+	return s
+}
+
+// NewProject makes a project for a name typed by a coordinator: the name as
+// typed, its slug as id, and the id's letters in upper case as the item id
+// key (made unique with a digit). Nothing else is filled in.
+func NewProject(name string, existing []Project) (Project, error) {
+	name = strings.TrimSpace(name)
+	id := Slug(name)
+	if !projectIDRe.MatchString(id) || len([]rune(name)) > 60 {
+		return Project{}, fmt.Errorf("project name %q: use 1-60 characters with letters or digits", name)
+	}
+	if _, ok := ResolveProject(existing, name); ok {
+		return Project{}, fmt.Errorf("project %q exists", name)
+	}
+	base := strings.ToUpper(strings.ReplaceAll(id, "-", ""))
+	if base == "" || base[0] < 'A' || base[0] > 'Z' {
+		base = "P" + base
+	}
+	if len(base) > 10 {
+		base = base[:10]
+	}
+	taken := map[string]bool{}
+	for _, p := range existing {
+		for _, x := range p.Prefixes() {
+			taken[x] = true
+		}
+	}
+	key := base
+	for n := 2; taken[key]; n++ {
+		key = fmt.Sprintf("%s%d", base, n)
+	}
+	return Project{Key: key, ID: id, Name: name}, nil
+}

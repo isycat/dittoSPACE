@@ -235,6 +235,7 @@ fun connectApps(device: String? = null, label: String = "your apps") {
                 val devs = (api("GET", "/api/devices").devices as Array<dynamic>).map { it.id as String }
                 devs.forEach { send(it) }
             }
+            RuntimeRefresh.burst()
             Ui.toast("Asked your PC to connect $label. It shows as Connected once the app calls dittoSPACE.")
         } catch (e: Throwable) {
             Ui.toast(controlError(e, "the connect request"))
@@ -245,10 +246,7 @@ fun connectApps(device: String? = null, label: String = "your apps") {
 /** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect (owner 15:04). */
 @Composable
 private fun Apps() {
-    var tick by remember { mutableStateOf(0) }
-    // Re-read every 15 s so a card flips to Connected by itself after Approve.
-    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(15_000); if (kotlinx.browser.document.asDynamic().visibilityState == "visible") tick++ } }
-    val rts = useApi("/api/runtimes", tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     Sec("s-apps", "Apps", {
         E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }) {
@@ -318,5 +316,6 @@ fun connectClaudeCloud(runtimeId: String) {
     val mcp = Config.backendOrigin.trimEnd('/') + "/mcp/" + runtimeId
     val url = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=" + enc("dittospace") + "&connectorUrl=" + enc(mcp)
     window.open(url, "_blank", "noopener")
+    RuntimeRefresh.burst()
     Ui.toast("Opened claude.ai with dittoSPACE filled in: press Add, then Approve.")
 }
