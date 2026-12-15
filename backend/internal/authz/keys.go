@@ -46,6 +46,12 @@ func LoadOrCreateKeys(path string) (*Keys, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseKeysPEM(b)
+}
+
+// ParseKeysPEM reads a PKCS#8 PEM P-256 key (e.g. from the Secret Manager
+// YAML secret).
+func ParseKeysPEM(b []byte) (*Keys, error) {
 	blk, _ := pem.Decode(b)
 	if blk == nil {
 		return nil, errors.New("signing key: no PEM block")

@@ -1,0 +1,205 @@
+// Package killswitch is the bill guard behind the budget (spec §10):
+// Cloud Billing budget → Pub/Sub → push to this handler.
+//
+//   - cost ≥ 50 % of budget: soft stop. The backend's Cloud Run ingress is
+//     set to internal only, so all outside traffic stops and nothing is
+//     deleted (spec R24). The owner turns it back on.
+//   - cost ≥ 100 %: billing is removed from the project, as in Google's
+//     guide [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
+//     That page warns: notifications lag behind cost, so this does not
+//     guarantee the cap; removing billing stops all services, free tier
+//     included, and resources might be irretrievably deleted.
+//
+// Simulate mode (default on) logs what it would do and changes nothing.
+package killswitch
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Budget notification payload fields used here [V: same page reads
+// costAmount and budgetAmount from the decoded message].
+type Notification struct {
+	BudgetDisplayName string  `json:"budgetDisplayName"`
+	CostAmount        float64 `json:"costAmount"`
+	BudgetAmount      float64 `json:"budgetAmount"`
+	CurrencyCode      string  `json:"currencyCode"`
+}
+
+type Config struct {
+	Project  string // project id
+	Region   string // region of the backend service
+	Service  string // backend Cloud Run service name
+	Budget   string // only act on this budget display name
+	Simulate bool
+	SoftStop float64 // ratio, default 0.5
+	HardStop float64 // ratio, default 1.0
+}
+
+type Handler struct {
+	Cfg   Config
+	HTTP  *http.Client
+	Token func(ctx context.Context) (string, error)
+	Log   *slog.Logger
+	// API base URLs (tests override).
+	RunAPI, BillingAPI string
+}
+
+func (h *Handler) log() *slog.Logger {
+	if h.Log != nil {
+		return h.Log
+	}
+	return slog.Default()
+}
+
+func (h *Handler) client() *http.Client {
+	if h.HTTP != nil {
+		return h.HTTP
+	}
+	return &http.Client{Timeout: 20 * time.Second}
+}
+
+// ServeHTTP takes a Pub/Sub push request. The service must not allow
+// unauthenticated calls; Cloud Run checks the push subscription's OIDC token.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "POST only", 405)
+		return
+	}
+	var push struct {
+		Message struct {
+			Data string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&push); err != nil {
+		http.Error(w, "bad push body", 400) // Pub/Sub retries non-2xx; a bad body never gets better
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(push.Message.Data)
+	if err != nil {
+		w.WriteHeader(204)
+		return
+	}
+	var n Notification
+	if err := json.Unmarshal(raw, &n); err != nil {
+		h.log().Warn("killswitch: not a budget notification")
+		w.WriteHeader(204)
+		return
+	}
+	if err := h.Act(r.Context(), n); err != nil {
+		h.log().Error("killswitch: action failed", "err", err)
+		http.Error(w, "action failed", 500) // retried by Pub/Sub
+		return
+	}
+	w.WriteHeader(204)
+}
+
+// Act decides and performs the action for one notification.
+func (h *Handler) Act(ctx context.Context, n Notification) error {
+	c := h.Cfg
+	if c.Budget != "" && n.BudgetDisplayName != c.Budget {
+		h.log().Info("killswitch: other budget, ignored", "budget", n.BudgetDisplayName)
+		return nil
+	}
+	if n.BudgetAmount <= 0 {
+		return nil
+	}
+	soft, hard := c.SoftStop, c.HardStop
+	if soft == 0 {
+		soft = 0.5
+	}
+	if hard == 0 {
+		hard = 1.0
+	}
+	ratio := n.CostAmount / n.BudgetAmount
+	h.log().Info("killswitch: budget notification", "cost", n.CostAmount, "budget", n.BudgetAmount, "ratio", ratio, "simulate", c.Simulate)
+	if ratio >= soft {
+		if err := h.softStop(ctx); err != nil {
+			return err
+		}
+	}
+	if ratio >= hard {
+		return h.disableBilling(ctx)
+	}
+	return nil
+}
+
+func (h *Handler) do(ctx context.Context, method, url string, body any) error {
+	tok, err := h.Token(ctx)
+	if err != nil {
+		return err
+	}
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("%s %s: HTTP %d %s", method, url, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// softStop sets ingress to internal only (Cloud Run Admin API v2,
+// services.patch with update_mask=ingress).
+func (h *Handler) softStop(ctx context.Context) error {
+	base := h.RunAPI
+	if base == "" {
+		base = "https://run.googleapis.com"
+	}
+	u := fmt.Sprintf("%s/v2/projects/%s/locations/%s/services/%s?update_mask=ingress", base, h.Cfg.Project, h.Cfg.Region, h.Cfg.Service)
+	if h.Cfg.Simulate {
+		h.log().Warn("killswitch SIMULATE: would set ingress internal", "service", h.Cfg.Service)
+		return nil
+	}
+	h.log().Warn("killswitch: soft stop, ingress internal", "service", h.Cfg.Service)
+	return h.do(ctx, "PATCH", u, map[string]string{"ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY"})
+}
+
+// disableBilling unlinks the billing account (Cloud Billing API
+// projects.updateBillingInfo with an empty billingAccountName).
+func (h *Handler) disableBilling(ctx context.Context) error {
+	base := h.BillingAPI
+	if base == "" {
+		base = "https://cloudbilling.googleapis.com"
+	}
+	u := fmt.Sprintf("%s/v1/projects/%s/billingInfo", base, h.Cfg.Project)
+	if h.Cfg.Simulate {
+		h.log().Warn("killswitch SIMULATE: would disable billing", "project", h.Cfg.Project)
+		return nil
+	}
+	h.log().Warn("killswitch: disabling billing", "project", h.Cfg.Project)
+	return h.do(ctx, "PUT", u, map[string]string{"billingAccountName": ""})
+}
+
+// MetadataToken gets the service account token on Cloud Run.
+func MetadataToken(ctx context.Context) (string, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+	req.Header.Set("Metadata-Flavor", "Google")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var t struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil || t.AccessToken == "" {
+		return "", fmt.Errorf("metadata token: %v", err)
+	}
+	return t.AccessToken, nil
+}

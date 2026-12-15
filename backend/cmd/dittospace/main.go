@@ -8,12 +8,18 @@
 //	DS_OWNER_KEY    owner secret for consent and /admin (required, ≥ 16 chars; stub only)
 //	DS_CONFIG_DIR   members/runtimes/agents YAML (default testdata/config)
 //	DS_STATE_DIR    signing key + state snapshot (default ./.dsstate)
+//	DS_SECRETS_FILE YAML with owner_key and signing_key_pem (Cloud Run: a
+//	                mounted Secret Manager secret); overrides DS_OWNER_KEY
+//	                and the key file in DS_STATE_DIR
+//	DS_STATE_GCS    bucket/object for the state snapshot instead of a file
+//	                (Cloud Run: the local disk is lost on scale to zero)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -23,10 +29,13 @@ import (
 	"syscall"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/isycat/dittoSPACE/backend/internal/admin"
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
+	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
@@ -44,6 +53,10 @@ func getenv(k, def string) string {
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
+	run := run
+	if os.Getenv("DS_MODE") == "killswitch" {
+		run = runKillswitch // same image, second Cloud Run service (spec §10)
+	}
 	if err := run(log); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
@@ -56,6 +69,24 @@ func run(log *slog.Logger) error {
 		return errors.New("DS_PUBLIC_URL must be https:// (or http://localhost for local tests)")
 	}
 	owner := os.Getenv("DS_OWNER_KEY")
+	var keys *authz.Keys
+	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
+		var sec struct {
+			OwnerKey      string `yaml:"owner_key"`
+			SigningKeyPEM string `yaml:"signing_key_pem"`
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		if err := yaml.Unmarshal(b, &sec); err != nil {
+			return fmt.Errorf("secrets file: %w", err)
+		}
+		if keys, err = authz.ParseKeysPEM([]byte(sec.SigningKeyPEM)); err != nil {
+			return fmt.Errorf("secrets file signing_key_pem: %w", err)
+		}
+		owner = sec.OwnerKey
+	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
 	}
@@ -64,14 +95,21 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	stateDir := getenv("DS_STATE_DIR", ".dsstate")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return err
+	if keys == nil {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return err
+		}
+		if keys, err = authz.LoadOrCreateKeys(filepath.Join(stateDir, "signing-key.pem")); err != nil {
+			return err
+		}
 	}
-	keys, err := authz.LoadOrCreateKeys(filepath.Join(stateDir, "signing-key.pem"))
-	if err != nil {
-		return err
+	var per store.Persister = store.FilePersister(filepath.Join(stateDir, "state.yaml"))
+	if g := os.Getenv("DS_STATE_GCS"); g != "" {
+		if per, err = store.ParseGCS(g); err != nil {
+			return err
+		}
 	}
-	st, err := store.New(filepath.Join(stateDir, "state.yaml"))
+	st, err := store.Open(per)
 	if err != nil {
 		return err
 	}
@@ -128,4 +166,24 @@ func NewHandler(o Options) http.Handler {
 
 func isLocal(base string) bool {
 	return strings.HasPrefix(base, "http://localhost") || strings.HasPrefix(base, "http://127.0.0.1")
+}
+
+// runKillswitch serves the budget Pub/Sub push endpoint.
+//
+//	DS_KILL_PROJECT, DS_KILL_REGION, DS_KILL_SERVICE (default dittospace),
+//	DS_KILL_BUDGET (budget display name, default dittoSPACE),
+//	DS_KILL_SIMULATE (default true; set "false" to arm)
+func runKillswitch(log *slog.Logger) error {
+	cfg := killswitch.Config{
+		Project: os.Getenv("DS_KILL_PROJECT"), Region: os.Getenv("DS_KILL_REGION"),
+		Service: getenv("DS_KILL_SERVICE", "dittospace"), Budget: getenv("DS_KILL_BUDGET", "dittoSPACE"),
+		Simulate: os.Getenv("DS_KILL_SIMULATE") != "false",
+	}
+	if cfg.Project == "" || cfg.Region == "" {
+		return errors.New("DS_KILL_PROJECT and DS_KILL_REGION are required")
+	}
+	h := &killswitch.Handler{Cfg: cfg, Token: killswitch.MetadataToken, Log: log}
+	srv := &http.Server{Addr: ":" + getenv("PORT", "8080"), Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	log.Info("killswitch listening", "project", cfg.Project, "service", cfg.Service, "simulate", cfg.Simulate)
+	return srv.ListenAndServe()
 }
