@@ -136,19 +136,43 @@ fun Lbl(text: String) {
  * writes go through the web API, which is not part of proof 7.
  */
 @Composable
-fun Reactions(counts: Map<String, List<String>>, me: String?) {
+fun Reactions(counts: Map<String, List<String>>, me: String?, onToggle: (String) -> Unit = {}) {
     Span({ classes("rx") }) {
         val (on, off) = REACTIONS.partition { (code, _) -> (counts[code]?.size ?: 0) > 0 }
         on.forEach { (code, emoji) ->
             val who = counts[code].orEmpty()
             Button({
                 classes(if (me != null && me in who) "me" else "n")
+                onClick { onToggle(code) }
                 attr("title", "$emoji ${who.joinToString(", ")}"); attr("aria-label", "$emoji ${who.size}: ${who.joinToString(", ")}")
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
         if (on.isNotEmpty() && off.isNotEmpty()) Span({ classes("sepv") })
-        off.forEach { (_, emoji) -> Button({ classes("z"); attr("title", emoji) }) { Span({ classes("e") }) { Text(emoji) } } }
+        off.forEach { (code, emoji) -> Button({ classes("z"); attr("title", emoji); onClick { onToggle(code) } }) { Span({ classes("e") }) { Text(emoji) } } }
     }
 }
 
 internal fun escapeHtml(s: String) = esc(s)
+
+/** Enum tag chip (spec §2.12): the value only, coloured and iconed by key. Priority has its own [Prio] chip. */
+@Composable
+fun EnumTag(key: String, value: String) {
+    Span({ classes("etag", "e-$key"); attr("title", "$key: $value") }) {
+        when (key) {
+            "model" -> Icon("smart_toy", "s")
+            "risk" -> Icon("warning", "s")
+            "waiting" -> Icon("schedule", "s")
+        }
+        Text(if (key == "cheap") (if (value == "yes") "cheap" else "not cheap") else value)
+    }
+}
+
+/** Order the enum chips are shown in, then the free tags. `cheap: no` is the default and not shown. */
+val ENUM_ORDER = listOf("model", "difficulty", "cheap", "risk", "waiting", "delivery")
+
+@Composable
+fun Tags(enumTags: Map<String, List<String>>, tags: List<String>) {
+    val keys = ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }
+    keys.forEach { k -> enumTags[k].orEmpty().forEach { v -> if (!(k == "cheap" && v == "no")) EnumTag(k, v) } }
+    tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } }
+}

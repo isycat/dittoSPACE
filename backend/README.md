@@ -14,6 +14,7 @@ auth from every runtime). Spec: `docs/spec.md` §3–5, §12.
 | `internal/store` | in-memory stand-in for the Firestore collections, with a YAML snapshot |
 | `internal/items` | the item interface the tools use; in-memory fake until `internal/gitstore` lands |
 | `internal/gitstore` | git writer, owned by the git writer work stream (not here) |
+| `internal/importer`, `cmd/import-backlog` | legacy backlog import, dry run only (spec §9): dittoCAD markdown and dittoCODE/moonshine YAML backlogs to item files plus a report with a round-trip check. Golden tests in `internal/importer/testdata` (`go test ./internal/importer -update` rewrites them) |
 
 Stub-only shortcuts (each replaced later, none in production):
 - Owner sign-in on the consent page and `/admin/*` is `DS_OWNER_KEY`, not Firebase.

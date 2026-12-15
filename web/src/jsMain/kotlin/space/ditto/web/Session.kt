@@ -41,6 +41,8 @@ object Config {
     val authEmulator: String? = c.emulators?.auth as String?
     val firestoreEmulatorHost: String? = c.emulators?.firestoreHost as String?
     val firestoreEmulatorPort: Int = (c.emulators?.firestorePort as Number?)?.toInt() ?: 8080
+    /** Local preview only: no sign-in, sample data. The backend-served config.js never sets it. */
+    val demo: Boolean = c.demo == true
     val project: String = (c.project as String?) ?: "dittocad"
     val projectName: String = (c.projectName as String?) ?: "dittoCAD"
 }
@@ -61,8 +63,10 @@ sealed interface SessionState {
  */
 object Session {
     private val scope = MainScope()
-    val auth: Auth
-    val db: Firestore
+    lateinit var auth: Auth
+        private set
+    lateinit var db: Firestore
+        private set
 
     var state: SessionState by mutableStateOf(SessionState.Loading)
         private set
@@ -70,6 +74,16 @@ object Session {
         private set
 
     init {
+        if (Config.demo) startDemo() else startFirebase()
+    }
+
+    private fun startDemo() {
+        val u: dynamic = js("({})")
+        u.uid = "ella"; u.displayName = "ella"; u.email = null; u.providerData = arrayOf<dynamic>()
+        state = SessionState.Member(u.unsafeCast<User>(), "owner")
+    }
+
+    private fun startFirebase() {
         val app = initializeApp(Config.firebase)
         auth = getAuth(app)
         db = getFirestore(app, Config.database)
@@ -107,6 +121,7 @@ object Session {
     }
 
     fun signOutNow() {
+        if (Config.demo) { Ui.toast("Demo mode has no sign-in"); return }
         scope.launch { signOut(auth).await() }
     }
 

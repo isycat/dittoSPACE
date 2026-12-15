@@ -13,7 +13,10 @@ What is in the spike:
 - Responsive from xs: rail on desktop, `[ ]` logo toggles the labelled sidebar; bottom bar and drawer on phones.
 - Ctrl+Space or `/` palette (actions + item search from the loaded board), `?` cheat sheet, `g b`, `g k`,
   `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
-- Not in the spike: any write (assign, state, reactions, comments), chat, the other screens.
+- Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
+- Data goes through `DataSource` (Data.kt): Firestore, or the sample dittoCAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
+- `demo: true` in config.js: no sign-in, sample data (local previews only; the backend never serves it).
+- Icons: `cd tools && go run ./genicons` regenerates ui/Icons.kt from the mockup sprite.
 
 ## Run locally (no Firebase project needed)
 

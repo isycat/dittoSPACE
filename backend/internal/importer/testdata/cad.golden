@@ -1,0 +1,257 @@
+==> items/democad/KB-01.md
+---
+id: KB-01
+kind: task
+project: democad
+title: Fillet across coplanar faces
+state: in_progress
+priority: P0
+area: kb
+enum_tags:
+  priority: P0
+  model: opus
+  difficulty: D4
+  cheap: "no"
+  risk: [kernel, pc]
+thread: Remove fillet refusals
+roadmap: 'Priority 1: performance'
+done_when: bracket-07 fillets in tests/fillet/regress.
+rank: "000100"
+assignees: []
+reporter: ella
+links:
+  - type: commit
+    url: https://github.com/isycat/demoCAD/commit/2186fc5
+    label: 2186fc5
+  - type: code
+    url: https://github.com/isycat/demoCAD/blob/0123456789abcdef0123456789abcdef01234567/kernel/src/boolean/Fillet.kt
+    label: kernel/src/boolean/Fillet.kt
+created: "2026-12-15T13:00:00Z"
+updated: "2026-12-15T13:00:00Z"
+legacy:
+  status: in-progress
+---
+filleting an edge whose two faces are coplanar after a boolean works,
+with no refusal.
+
+## Now
+
+a thread is on it.
+
+## Landed
+
+2186fc5 (first step).
+
+## Where
+
+kernel `boolean/Fillet.kt`, `Tracing.kt`; handover rim-1125.
+
+## Log (imported)
+
+a section named like the item log, kept apart from it.
+
+## Tests
+
+`FilletRegressTest`.
+
+## Log
+- c1 · 2026-12-15T13:00:00Z · ella · landed 2186fc5
+- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 19
+==> items/democad/KB-2.md
+---
+id: KB-2
+kind: task
+project: democad
+title: Rolling ball check
+state: review
+priority: P1
+area: kb
+enum_tags:
+  priority: P1
+  model: opus
+  difficulty: D5
+  cheap: "no"
+  risk: [kernel]
+tags:
+  - verify
+thread: queued for "Fillet thread" (after KB-01)
+roadmap: 'Priority 1: performance'
+done_when: the gate passes.
+rank: "000200"
+assignees: []
+reporter: ella
+created: "2026-12-15T13:00:00Z"
+updated: "2026-12-15T13:00:00Z"
+legacy:
+  plain_lines:
+    - Complexity
+  risk: kernel, wobbly
+  status: check
+  thread_unquoted: true
+---
+the rolling ball never leaves the faces.
+
+## Complexity
+
+now O(n^2) in faces · target O(n log n)
+· by a spatial index
+
+## Log
+- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 33
+==> items/democad/BR-03.md
+---
+id: BR-03
+kind: bug
+project: democad
+title: Inspector sections end clearly
+state: blocked
+priority: P3
+area: br
+enum_tags:
+  priority: P3
+  model: sonnet
+  difficulty: D2
+  cheap: "yes"
+  risk: [ui]
+  waiting: owner
+roadmap: after the three priorities
+done_when: she sees it in the exe.
+rank: "000300"
+assignees: []
+reporter: ella
+links:
+  - type: commit
+    url: https://github.com/isycat/demoCAD/commit/a1b2c3d
+    label: a1b2c3d
+created: "2026-12-15T13:00:00Z"
+updated: "2026-12-15T13:00:00Z"
+legacy:
+  status: owner
+---
+each inspector section ends with a rule.
+
+## Closed (2026-12-03)
+
+fixed in a1b2c3d, to look at in the exe.
+
+## Log
+- c1 · 2026-12-15T13:00:00Z · ella · landed a1b2c3d
+- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 46
+==> items/democad/BR-04.md
+---
+id: BR-04
+kind: bug
+project: democad
+title: Odd field line
+state: backlog
+area: br
+rank: "000400"
+assignees: []
+reporter: ella
+created: "2026-12-15T13:00:00Z"
+updated: "2026-12-15T13:00:00Z"
+legacy:
+  fieldline: Opus, P2, open
+---
+the field line here is not in the usual shape.
+
+## Log
+- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 53
+==> items/democad/OWN-01.md
+---
+id: OWN-01
+kind: task
+project: democad
+title: Gear tool
+state: done
+priority: P1
+area: own
+enum_tags:
+  priority: P1
+  model: sonnet
+  difficulty: D3
+  cheap: "no"
+  risk: [owner]
+done_when: a gear is edited in its inspector.
+rank: "000500"
+assignees: []
+reporter: ella
+created: "2026-12-15T13:00:00Z"
+updated: "2026-12-15T13:00:00Z"
+legacy:
+  status: done
+---
+closed: the owner chose a Gear element.
+
+## Log
+- c0 · 2026-12-15T13:00:00Z · ella · imported from isycat/demoCAD docs/backlog.md@0123456789ab line 59
+==> report
+project: democad
+format: cad
+source:
+  repo: isycat/demoCAD
+  path: docs/backlog.md
+  ref: 0123456789abcdef0123456789abcdef01234567
+  bytes: 1900
+  sha256: 3c96f9feeae15b024c28a691a4aabf0df26adc1ef9ae9a03bf3a98f68d12e164
+rows: 5
+items: 5
+by_state:
+  backlog: 1
+  blocked: 1
+  done: 1
+  in_progress: 1
+  review: 1
+by_priority:
+  (none): 1
+  P0: 1
+  P1: 2
+  P3: 1
+by_model:
+  (none): 1
+  opus: 2
+  sonnet: 2
+by_difficulty:
+  (none): 1
+  D2: 1
+  D3: 1
+  D4: 1
+  D5: 1
+id_prefixes:
+  BR: 2
+  KB: 2
+  OWN: 1
+areas:
+  br: bug reports filed in the app
+  kb: kernel blends
+non_numeric_ids: 0
+depends_on_links: 0
+code_links: 1
+code_paths_unresolved: 1
+commit_links: 2
+unmapped_enum_values:
+  risk:
+    wobbly: 1
+body_sections:
+  Closed (2026-12-03): 1
+  Complexity: 1
+  Landed: 1
+  Log (imported): 1
+  Now: 1
+  Tests: 1
+  Where: 1
+skipped_headings:
+  - How to read a task
+  - Top 10 (2026-12-01)
+  - Needs the owner
+  - Counts
+warnings:
+  - id: BR-04
+    line: 53
+    msg: field line does not match the D·model·P·status·cheap·risk pattern; kept verbatim
+  - id: OWN-01
+    line: 59
+    msg: task is under "Needs the owner", not an area section; area set from its id prefix
+round_trip:
+  checked: 5
+  identical: 5

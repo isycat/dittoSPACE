@@ -2,12 +2,14 @@ package space.ditto.web
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.await
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.dom.TextArea
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Article
 import org.jetbrains.compose.web.dom.Aside
@@ -25,8 +27,9 @@ import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Section
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
-import space.ditto.web.fb.doc
-import space.ditto.web.fb.getDoc
+import space.ditto.web.ui.ENUM_ORDER
+import space.ditto.web.ui.EnumTag
+import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
@@ -49,13 +52,10 @@ private sealed interface ItemLoad {
 @Composable
 fun ItemScreen(id: String, s: SessionState.Member) {
     var load: ItemLoad by remember(id) { mutableStateOf(ItemLoad.Loading) }
-    LaunchedEffect(id) {
-        load = try {
-            val snap = getDoc(doc(Session.db, "items", id)).await()
-            if (snap.exists()) ItemLoad.Ready(parseItem(snap.data())) else ItemLoad.Missing
-        } catch (e: Throwable) {
-            ItemLoad.Failed(e.message ?: "Could not load $id")
-        }
+    val data = LocalData.current
+    DisposableEffect(id, data) {
+        val stop = data.watchItem(id, { i -> load = if (i == null) ItemLoad.Missing else ItemLoad.Ready(i) }, { m -> load = ItemLoad.Failed(m) })
+        onDispose { stop() }
     }
     val ready = load as? ItemLoad.Ready
     DisposableEffect(ready?.item) {
@@ -70,9 +70,9 @@ fun ItemScreen(id: String, s: SessionState.Member) {
     }
 }
 
-/** The signed-in user's id in the people directory, for "mine" reactions. Spike: matched by name or email. */
+/** The signed-in user's id in the people directory. Spike: matched by name or email. */
 @Composable
-private fun me(s: SessionState.Member): String? {
+fun me(s: SessionState.Member): String? {
     val people = LocalPeople.current
     val keys = listOfNotNull(s.user.displayName, s.user.email?.substringBefore('@'))
     return people.values.firstOrNull { p -> keys.any { it.equals(p.id, true) || it.equals(p.name, true) } }?.id
@@ -81,10 +81,20 @@ private fun me(s: SessionState.Member): String? {
 @Composable
 private fun ItemDetail(item: Item, me: String?) {
     val people = LocalPeople.current
+    val data = LocalData.current
+    val scope = rememberCoroutineScope()
+    /** Runs a write; until the web API exists the real source refuses with a plain message. */
+    fun write(block: suspend () -> Unit) {
+        scope.launch {
+            try { block() } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") }
+        }
+    }
+    val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: "ella") } } }
+
     Div({ style { property("margin", "4px 4px 18px") } }) {
         H1({ style { property("margin-bottom", "12px") } }) { Text(item.title) }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
-            StatePill(item.state, big = true)
+            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: "ella") } }
             KindBadge(item.kind)
             Span({ classes("mut") }) {
                 Text("opened by ")
@@ -97,20 +107,46 @@ private fun ItemDetail(item: Item, me: String?) {
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
-                Comment(item.reporter, shortDate(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true)
+                Comment(item.reporter, shortDate(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, clock(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me)
+                    if (e.bodyHtml != null) Comment(e.actor, clock(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
+                Composer(me) { text -> write { data.comment(item.id, me ?: "ella", text) } }
             }
         }
         Sidebar(item)
     }
 }
 
+/** Big state pill that opens the state list (spec §2.1 states). */
 @Composable
-private fun Comment(author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?, isAuthor: Boolean = false) {
+private fun StateMenu(state: String, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Div({ classes("anchor") }) {
+        Button({ attr("aria-haspopup", "menu"); attr("title", "Change state"); onClick { open = !open } }) { StatePill(state, big = true) }
+        if (open) {
+            Div({ classes("scrim-clear"); onClick { open = false } })
+            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("left", "0"); property("top", "40px"); property("width", "220px") } }) {
+                STATES.keys.filter { it != "dropped" }.forEach { st ->
+                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); onClick { open = false; onPick(st) } }) {
+                        StateIcon(st); Span { Text(stateInfo(st).label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Comment(
+    author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
+    isAuthor: Boolean = false, onReact: (String) -> Unit,
+) {
+    val people = LocalPeople.current
+    // A thumbs-up from a member (not an agent) is approval (spec §2.7).
+    val approvers = rx["+1"].orEmpty().filter { people[it]?.agent != true && !it.endsWith("-coord") }
     Article({ classes("cmt"); attr("id", cid) }) {
         Span({ classes("tav") }) { Avatar(author) }
         Header {
@@ -118,16 +154,42 @@ private fun Comment(author: String, whenText: String, html: String, rx: Map<Stri
             if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
             Span({ classes("time") }) { Text(whenText) }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
+            if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
+                Icon("check_circle", fill = true)
+                Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
+            }
             Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
         Div({ classes("body") }) { RawHtml(html) }
-        Footer { Reactions(rx, me) }
+        Footer { Reactions(rx, me, onReact) }
+    }
+}
+
+@Composable
+private fun Composer(me: String?, onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    Div({ classes("composer"); style { property("position", "relative") } }) {
+        Span({ classes("tav") }) { Avatar(me ?: "ella") }
+        TextArea(text) {
+            classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste an image, or @mention someone")
+            onInput { text = it.value }
+            onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && text.isNotBlank()) { e.preventDefault(); onSend(text.trim()); text = "" } }
+        }
+        Div({ classes("tools") }) {
+            Span({ classes("small", "faint", "hide-c") }) { Text("Markdown · Ctrl+Enter to send") }
+            Span({ classes("end", "row") }) {
+                Button({
+                    classes("btn", "sm"); if (text.isBlank()) attr("disabled", "")
+                    onClick { onSend(text.trim()); text = "" }
+                }) { Text("Comment") }
+            }
+        }
     }
 }
 
 private fun eventIcon(what: String): Pair<String, String> = when {
     what.startsWith("approved") -> "thumb_up" to "ok"
-    what.startsWith("state") -> "pending" to "pri"
+    what.startsWith("state") || what.startsWith("moved") -> "pending" to "pri"
     what.startsWith("assigned") -> "person" to ""
     what.startsWith("claimed") -> "lock" to "pri"
     what.startsWith("linked") -> "link" to ""
@@ -159,8 +221,10 @@ private fun Sidebar(item: Item) {
                     Div({ classes("row") }) {
                         Avatar(a, "s")
                         Span({ classes("grow", "who"); if (people[a]?.agent ?: a.endsWith("-coord")) classes("bot") }) { Text(people[a]?.name ?: a) }
+                        if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
                     }
                 }
+                item.claim?.let { Span({ classes("claim") }) { Icon("lock", fill = true); Text("Claimed by ${people[it]?.name ?: it}") } }
             }
         }
         Section {
@@ -168,28 +232,42 @@ private fun Sidebar(item: Item) {
             DList({ classes("kv") }) {
                 DTerm { Text("Priority") }; DDescription { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
                 DTerm { Text("Kind") }; DDescription({ classes("row") }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
+                ENUM_ORDER.forEach { k ->
+                    val v = item.enumTags[k] ?: return@forEach
+                    DTerm { Text(k.replaceFirstChar { it.uppercase() }) }
+                    DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) {
+                        if (k == "cheap") Span({ classes(if (v.firstOrNull() == "yes") "ok" else "mut") }) { Text(v.joinToString()) }
+                        else v.forEach { EnumTag(k, it) }
+                    }
+                }
+                if (item.tags.isNotEmpty()) {
+                    DTerm { Text("Tags") }
+                    DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) { item.tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } } }
+                }
                 if (item.area.isNotEmpty()) { DTerm { Text("Area") }; DDescription { Lbl(item.area) } }
                 item.goal?.let { DTerm { Text("Goal") }; DDescription { Text(it) } }
+                item.thread?.let { DTerm { Text("Thread") }; DDescription { Text(it) } }
             }
         }
+        item.roadmap?.let { Section { H4 { Text("Roadmap") }; Div({ style { property("font-weight", "500") } }) { Text(it) } } }
         item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13.5px") } }) { Text(it) } } }
         if (item.links.isNotEmpty()) Section {
             H4 { Text("Development") }
             item.links.forEach { l ->
                 A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                    Span({ style { property("color", if (l.type == "code") "var(--mut)" else "var(--ok)") } }) {
-                        Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "description"; else -> "link" })
+                    Span({ style { property("color", if (l.type == "code" || l.type == "commit") "var(--mut)" else "var(--ok)") } }) {
+                        Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" })
                     }
                     Div({ classes("grow") }) {
                         Div({ style { property("font-weight", "500") } }) { Text(l.label ?: githubShort(l.url)) }
-                        Div({ classes("small", "mut", "mono") }) { Text(l.type) }
+                        Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
                     }
                 }
             }
         }
         Section {
             Div({ classes("row") }) {
-                // Raw markdown for robots and agents (spec §11). Served by the backend, not by this spike.
+                // Raw markdown for robots and agents (spec §11).
                 A("/items/${item.id}.md", { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
             }
@@ -199,6 +277,7 @@ private fun Sidebar(item: Item) {
 
 /** https://github.com/isycat/dittoCAD/pull/318 -> dittoCAD#318 */
 private fun githubShort(url: String): String {
-    val m = Regex("github\\.com/[^/]+/([^/]+)/(?:pull|issues)/(\\d+)").find(url) ?: return url.substringAfter("://")
-    return "${m.groupValues[1]}#${m.groupValues[2]}"
+    Regex("github\\.com/[^/]+/([^/]+)/(?:pull|issues)/(\\d+)").find(url)?.let { return "${it.groupValues[1]}#${it.groupValues[2]}" }
+    Regex("github\\.com/[^/]+/([^/]+)/commit/([0-9a-f]{7})").find(url)?.let { return it.groupValues[2] }
+    return url.substringAfter("://")
 }

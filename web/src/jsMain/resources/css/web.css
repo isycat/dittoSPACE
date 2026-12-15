@@ -18,3 +18,57 @@
 .rx button { cursor: default; }
 .sb .dev { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
 .searchbar > .ico { display: contents !important; }
+
+/* ---------- Shell: the top bar never rearranges (owner, 2026-12-15 12:53) ----------
+   The [ ] mark and the wordmark sit in one fixed spot at the left of the top bar, centred over the rail
+   column. Opening or closing the sidebar only springs the bracket gap and slides the rail below the bar;
+   nothing in the bar moves. The mockup put the mark in the rail when open; this overrides that. */
+.app { grid-template-areas: "top top" "rail page"; }
+.app .top, .app.rail-closed .top { padding-left: 26px; }
+.top > button.mark.logo, .app.rail-closed .top > button.mark.logo { display: grid !important; animation: none; }
+.rail .rhead { display: none; }
+.rail { padding-top: 4px; }
+/* plain mark: no tile until hover */
+button.mark.logo { background: transparent; border-color: transparent; }
+button.mark.logo:hover { background: var(--sc-h); }
+.top .brand { font-size: 22px; margin-right: 8px; text-decoration: none; }
+.top .projpill { gap: 10px; padding: 4px 14px 4px 4px; border-radius: 999px; background: var(--sc-h); min-height: 44px; color: inherit; text-decoration: none; }
+/* bracket bounce on the fixed mark: wide when the sidebar is open, narrow when it is hidden */
+.toggled:not(.rail-closed) .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+.toggled:not(.rail-closed) .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
+.toggled.rail-closed .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
+.toggled.rail-closed .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
+@media (max-width: 599px) {
+  .app .top, .app.rail-closed .top { padding-left: 12px; }
+  .top { position: relative; z-index: 81; background: var(--bg); }
+  /* phone: the drawer is the sidebar; the mark stays put and follows the drawer state */
+  .app .top > button.mark.logo .bl { transform: translateX(-1px); animation: none; }
+  .app .top > button.mark.logo .br { transform: translateX(1px); animation: none; }
+  .app.drawer .top > button.mark.logo .bl { transform: translateX(-3.2px); }
+  .app.drawer .top > button.mark.logo .br { transform: translateX(3.2px); }
+  .app.toggled.drawer .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
+  .app.toggled.drawer .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
+  .app.toggled:not(.drawer) .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
+  .app.toggled:not(.drawer) .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
+  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding-top: 12px; }
+  .app.drawer .scrim { top: 60px; }
+}
+.card.empty.later { gap: 12px; min-height: 280px; align-content: center; justify-items: center; }
+.card.empty.later .big-kind { margin-bottom: 0; }
+
+/* ---------- Backlog filter bar ---------- */
+.inp.finp { flex: 1 1 260px; min-height: 40px; border-radius: 999px; max-width: 520px; padding-right: 6px; }
+.inp.finp input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font: 400 13px/1.4 var(--md-sys-typescale-mono); }
+.inp.finp input::placeholder { color: var(--mut); font-family: var(--md-sys-typescale-font); }
+.inp.finp input::-webkit-search-cancel-button { display: none; }
+.inp.finp:focus-within { box-shadow: inset 0 0 0 2px var(--pri); }
+.pstrip > button { gap: 6px; }
+.pstrip > button .prio { background: none; padding: 0; }
+.pstrip > [aria-pressed=true] .prio, .pstrip > [aria-pressed=true] .mut { color: inherit; }
+.chip.static { cursor: default; } .chip.static:hover { background: none; }
+.chip[aria-pressed=true] { background: var(--sec-c); color: var(--on-sec-c); border-color: transparent; border-radius: 16px; }
+.keymenu { max-height: 60vh; overflow: auto; }
+/* ---------- Comment composer ---------- */
+textarea.area { display: block; width: 100%; box-sizing: border-box; resize: vertical; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 15px; }
+textarea.area::placeholder { color: var(--mut); }
+.composer:focus-within { box-shadow: inset 0 0 0 2px var(--pri); }

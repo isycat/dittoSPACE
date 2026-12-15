@@ -168,6 +168,7 @@ projects:
     name: dittoCAD
     repos: [isycat/dittoCAD]
     followable: false
+    antigravity_project: dittomesh   # the Antigravity project this dittoSPACE project maps to (§5.4); optional
     participants: []       # other agents working in this project (§2.8)
     id_prefixes:           # §2.12: id prefixes in use; the first is the default for new items
       - {prefix: CAD}
@@ -212,6 +213,13 @@ agents:
     subscriptions: [dittocad, host]
     budget: {wakes_per_hour: 12, wakes_per_day: 80, writes_per_hour: 120, writes_per_day: 400}
     enabled: true          # member decision only. Loop pauses live in Firestore (R9)
+  - id: mesh-coord
+    project: ditto3d
+    runtime: antigravity
+    where: local
+    route: antigravity-sidecar
+    antigravity: {project: dittomesh, conversation: "<conversation id>"}  # conversation set by register; empty → a new one is started
+    enabled: true
 ```
 
 `config/tags.yaml`: enum tag keys and values (§2.12).
@@ -676,7 +684,9 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
-- The agent learns its conversation id from Antigravity [I; checked in proof 5: it registers without human help] (R18).
+- **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`antigravity_project` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`antigravity.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Several agents can share a project, each with its own conversation.
+- A wake goes to that conversation with `agentapi send-message <conversation_id> ...`. If the agent has no conversation yet, or it no longer exists, the tray starts a new one in the linked project (`agentapi new-conversation`, with the agent's standing instructions plus the wake line) and stores the new id on the agent [I: how `new-conversation` picks the project is checked in proof 5].
+- The agent registers its own conversation id at first connect, read from `ANTIGRAVITY_CONVERSATION_ID` in its environment, so the owner never types ids [per companion thread; I until proof 5] (R18).
 
 **No separate cloud Antigravity.** A wake always goes into the agent's own registered conversation in the owner's Antigravity desktop app (e.g. the ditto3D conversation), never into a separate Gemini API run (owner 2026-12-15 12:58). The wake starts in the cloud (backend) and reaches the app through the companion; if the PC is off, it waits as `pending` and is sent when the companion comes back (§5.5).
 
