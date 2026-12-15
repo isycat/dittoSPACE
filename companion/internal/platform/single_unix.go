@@ -14,20 +14,23 @@ import (
 )
 
 // Single instance on Linux and other unix systems: an flock'ed lock file and
-// a unix socket (mode 0600) in $XDG_RUNTIME_DIR, which is per-user and 0700.
-// [V] https://specifications.freedesktop.org/basedir-spec/latest/
+// a unix socket (mode 0600) in ~/.dittospace/run (0700).
 
 type unixInstance struct {
 	lock *os.File
 	ln   net.Listener
 }
 
+// sockPath is ~/.dittospace/run/companion.sock (spec §6.6). The run folder
+// is 0700, so only this user can reach the socket.
 func sockPath() string {
-	d := os.Getenv("XDG_RUNTIME_DIR")
-	if d == "" {
+	d, err := DataDir()
+	if err != nil {
 		d = os.TempDir()
 	}
-	return filepath.Join(d, "dittospace-companion.sock")
+	d = filepath.Join(d, "run")
+	_ = os.MkdirAll(d, 0o700)
+	return filepath.Join(d, "companion.sock")
 }
 
 func acquire() (Instance, error) {

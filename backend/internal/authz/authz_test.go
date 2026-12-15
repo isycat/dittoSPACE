@@ -22,6 +22,8 @@ func TestRedirectAllowed(t *testing.T) {
 		"https://chatgpt.com/connector_platform_oauth_redirect": true,
 		"http://localhost:53123/callback":                       true,
 		"http://127.0.0.1:9/callback":                           true,
+		"http://127.0.0.1:9/oauth/cb":                           true,
+		"http://[::1]:9/callback":                               true,
 		"http://localhost:53123/callback?x=1":                   false,
 		"http://localhost.evil.com/callback":                    false,
 		"https://claude.ai/api/mcp/auth_callback/../x":          false,

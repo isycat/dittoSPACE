@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6); credentials only in the OS credential store, never a file; Antigravity signs in by its own OAuth for now (§3.3, §6.6, Q34). and drops sidecar mode: the tray runs `agentapi` itself (§5.4, proof 5). Antigravity cloud is wanted but blocked by the vendor; a Gemini API alternative is offered in Q35. Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -220,7 +220,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `chat_state/{user}` | per channel: `last_read_seq`, `muted`, `starred` | that user | none |
 | `events/{event_id}` | `type`, `project`, `item`, `origin` (human/github/agent), `depth`, `actor`, `trust` (ok/triage/dismissed), `link`, `title`, `body` (≤ 4 KB, untrusted), `targets[]`, `at`, `expire_at` | members | 30 days |
 | `inbox/{agent}/entries/{event_id}` | `state` (pending/returned/read), `at`, `returned_at`, `read_at`, `wake_id`, `expire_at` | backend | 14 days |
-| `deliveries/{wake_id}` | `agent`, `runtime`, `route` (claude-wake-task/codex-app-server/antigravity-sidecar/manual/control), `device`, `state` (pending/sent/relayed/acked/failed/skipped), `cmd` (control only: quiet_on/quiet_off/pause/resume/rotate), `announcement_id?`, `attempts`, `not_before`, `last_error`, `skip_reason`, `quiet`, `events[]`, `created`, `sent_at`, `acked_at`, `expire_at` | members; companion: own device only | 30 days |
+| `deliveries/{wake_id}` | `agent`, `runtime`, `route` (claude-wake-task/codex-app-server/antigravity-sidecar/antigravity-cloud/manual/control), `device`, `state` (pending/sent/relayed/acked/failed/skipped), `cmd` (control only: quiet_on/quiet_off/pause/resume/rotate), `announcement_id?`, `attempts`, `not_before`, `last_error`, `skip_reason`, `quiet`, `events[]`, `created`, `sent_at`, `acked_at`, `expire_at` | members; companion: own device only | 30 days |
 | `agents/{agent}` | `status` (idle/woken/working/paused), `pending_wake`, `last_wake`, `last_ack`, `last_read`, `session` (route address), `counters` (hour/day buckets, pair counts), `pause_reason` | members | none |
 | `leases/{item}` | `agent`, `until` | members | lazy (expired = free) |
 | `presence/{device}` | `state` (online/offline/asleep/paused), `at`, `version`, `quiet` {on, reason, since, until}, `runtimes` {id: running/stopped/off}, `last_error` | members | none |
@@ -422,11 +422,13 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 - Unauthenticated `/mcp` call: `401` with `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"`.
 - One connector sign-in per Claude account (plan). Every coordinator on that account shares it; the agent is named per call (review E2).
 
-### 3.3 Static tokens (Codex local, Antigravity)
+### 3.3 Static token (Codex local) and Antigravity sign-in (local and cloud)
 
 - Format `dsp_<runtime>_<32 base62>`. Shown once, stored only as SHA-256 in `sys/auth` (plan: only hashes).
-- Minted during companion pairing (§3.4) and written by the companion into Codex config (env var, Q9) and Antigravity `mcp_config.json` headers [V review E1: Codex `bearer_token_env_var`, Antigravity `headers`].
-- Rotation (R14): Settings → Runtimes → Rotate sends a `rotate` control delivery to the device (§5.4). The companion generates the new token itself, POSTs only its hash to `/companion/token`, rewrites the configs, and the old hash is dropped. The backend never holds the plaintext.
+- Minted during companion pairing (§3.4) and kept only in the OS credential store (§6.6). Codex gets it through `bearer_token_env_var` in the environment of the child process the companion starts; the config file names only the variable [V review E1].
+- **Antigravity local (desktop app) uses OAuth, not a static token** (owner 2026-12-15 12:19, "okay for now"). It signs in to the dittoSPACE MCP server with its own OAuth flow, like Claude (§3.2), and keeps those tokens in its own store (`~/.gemini/antigravity/mcp_oauth_tokens.json` per the companion thread [I]). The companion holds no Antigravity credential; it only delivers Antigravity's wakes (§5). Long-term goal stays open: no plain-text tokens anywhere (Q34).
+- **Antigravity cloud** is wanted (owner 2026-12-15 12:20) but blocked by the vendor for now; see §5.4 and Q35.
+- Rotation (R14): Settings → Runtimes → Rotate sends a `rotate` control delivery to the device (§5.4). The companion generates the new token itself, POSTs only its hash to `/companion/token`, updates the credential store, and the old hash is dropped. The backend never holds the plaintext.
 
 ### 3.4 Companion pairing (no ports)
 
@@ -435,8 +437,8 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 3. Browser redirects to `dittospace://paired?code=<one-time code>`. The companion registered this URI scheme under HKCU at install. Windows starts a second companion instance, which hands the URI to the running one over a per-user named pipe and exits. A named pipe is local IPC, not a network port.
 4. Companion POSTs `code + verifier` to `/pair/token` and receives:
    - a Firebase custom token with claims `{companion: true, device: "pc-main", runtimes: [...]}`;
-   - nothing else: the companion generates the static tokens for `codex-local` and `antigravity` itself and sends only their hashes (R14).
-5. It signs in to Firebase with the custom token, keeps the refresh token with Windows DPAPI (user scope) in `~/.dittospace/cred.bin`, and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
+   - nothing else: the companion generates the static token for `codex-local` itself and sends only its hash (R14). Antigravity signs in by OAuth on its own (§3.3).
+5. It signs in to Firebase with the custom token, keeps the refresh token in the OS credential store (§6.6; never a file), and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
 - No service account key on the PC (review G2).
 - Unpair: Settings → Devices → Unpair (revokes the Firebase user's refresh tokens and the static tokens).
 
@@ -613,14 +615,19 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - One thread per project agent: `thread/start` once, id saved to `agents/{id}.session` via the ack; then `thread/resume` + `turn/start` with the wake sentence. If a turn is running: `turn/steer` with `expectedTurnId`.
 - Targeting the thread open in the desktop app is unverified [I]; fallback (the plan's default) is the bridge-owned thread, viewable at `codex://threads/<id>`.
 - Personal local use only; app-server auth is not for hosted services [V review E6].
-- The static token goes only into the `codex app-server` child's environment; a user env var is needed only if the desktop app must also connect (Q9, R34).
+- The static token goes only into the `codex app-server` child's environment, read from the credential store at launch. No user env var (that is stored in plaintext in the registry) (Q9, R34).
 
-**Antigravity (`antigravity-sidecar`), PC on.**
-- Antigravity starts the companion exe in sidecar mode (`dittospace-companion.exe --antigravity-sidecar`), enabled in `~/.gemini/config/config.json` [V review E7: https://antigravity.google/docs/sidecars.md; exact config keys I].
-- The sidecar has its own outbound Firestore listener (same device credential, read from DPAPI) for deliveries with `route: antigravity-sidecar`, and runs:
+**Antigravity local (`antigravity-sidecar`, name kept), PC on.** Antigravity does not start the companion (owner 2026-12-15 12:19); there is no sidecar mode.
+- The tray's own listener picks up deliveries with `route: antigravity-sidecar`. If Antigravity is closed, the supervisor starts it first (§6.3).
+- The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
 - The agent learns its conversation id from Antigravity [I; checked in proof 5: it registers without human help] (R18).
+
+**Antigravity cloud (`antigravity-cloud`): later, blocked by the vendor, recheck.** Wanted by the owner (2026-12-15 12:20: cloud as well as local).
+- Antigravity's own Remote Agents run in Google's cloud, but no API can post a message into a conversation, remote sessions cannot use custom MCP servers yet, and the only cloud trigger is scheduled automations, which would be polling (forbidden by the plan) [per companion thread, https://antigravity.google/docs/remote-agents; not re-read here].
+- A possible way round, not yet chosen: the separate Antigravity agent on the Gemini API Interactions API [V today: https://ai.google.dev/gemini-api/docs/antigravity-agent]. It runs in a Google-hosted sandbox, takes a remote MCP server as an `mcp_server` tool with `headers`, continues a conversation with `previous_interaction_id` + `environment`, and starts with `background: true`. The backend could wake it by calling that API with the wake sentence and a 1 h bearer token, with no polling and no file. It is a different agent from the owner's Antigravity app conversations, and is billed per use. Owner to decide (Q35).
+- Recheck the Remote Agents docs before each phase.
 
 **Control (`control`).** Not a wake: web → companion commands (`quiet_on`, `quiet_off`, `pause`, `resume`, `rotate`) as deliveries to the device, acked like wakes (R15).
 
@@ -628,7 +635,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 
 **Later, not v1:** ChatGPT / Codex cloud via MCP Events (plan, review E5).
 
-Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion (or sidecar) listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
+Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
 
 ### 5.5 Ack, idle and re-send
 
@@ -672,19 +679,19 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 ## 6. Companion app
 
-Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via its sidecar (plan).
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray.
 
 ### 6.0 Platforms: Windows first, cross-platform ready
 
 Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be forced into Windows-only code; Linux is planned. Rules:
-- **Core is platform-free Go:** Firestore listener, acks and presence calls, pairing flow, wake routes (Codex app-server over stdio, Antigravity sidecar mode), quiet-mode logic (sources, cooldown, AFK rule), supervisor policy (keep-alive, backoff, heavy apps), config and logs. No `syscall`/`x/sys/windows` imports here.
+- **Core is platform-free Go:** Firestore listener, acks and presence calls, pairing flow, wake routes (Codex app-server over stdio, Antigravity `agentapi`), quiet-mode logic (sources, cooldown, AFK rule), supervisor policy (keep-alive, backoff, heavy apps), config and logs. No `syscall`/`x/sys/windows` imports here.
 - **Every OS touchpoint is a small Go interface** with one implementation per OS in `*_windows.go` / `*_linux.go` files (build tags), plus a fake for tests:
 
 | Interface | Windows (v1) | Linux (later) [I: each to verify when built] |
 |---|---|---|
 | `Tray` (icon, menu, tooltip) | Shell notify icon | StatusNotifierItem over D-Bus (AppIndicator) |
 | `Notifier` (toasts) | Windows toast notifications | freedesktop Notifications over D-Bus |
-| `SecretStore` (refresh token) | DPAPI, user scope | Secret Service (libsecret / KWallet over D-Bus); fallback file mode 0600 |
+| `SecretStore` (refresh token, static tokens) | Windows Credential Manager | Secret Service (gnome-keyring / KWallet over D-Bus); macOS Keychain if ever built. No file fallback: with no secret service, pairing refuses with a clear message |
 | `SingleInstance` + local IPC | named mutex + per-user named pipe | lock file + Unix socket in `~/.dittospace/run/` (dir 0700). Still no network port. |
 | `URIScheme` (`dittospace://`) | HKCU protocol key | `.desktop` file with `x-scheme-handler/dittospace` (xdg-mime) |
 | `Autostart` | HKCU Run key | `~/.config/autostart/*.desktop` or a systemd user unit |
@@ -706,7 +713,6 @@ Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be f
 |---|---|---|
 | `dittospace-companion.exe` (tray) | autostart | tray UI, Firestore listener (own device deliveries), supervisor, quiet mode, presence, `codex app-server` parent |
 | `codex app-server` | tray, on first Codex wake or at start | stdio JSON-RPC |
-| `dittospace-companion.exe --antigravity-sidecar` | Antigravity (sidecar config) | own listener for Antigravity deliveries, runs `agentapi` |
 | second instance with `dittospace://...` | Windows (URI scheme) | hands the URI to the tray over a named pipe, exits |
 
 Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittospace-companion-<user SID>` with a current-user-only ACL.
@@ -726,11 +732,11 @@ Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittos
 
 ### 6.3 Supervisor
 
-- Runtimes on this PC: Claude account 1, Claude account 2 (each launched exactly as its shortcut: the installer reads the `.lnk` target, args and working dir the member picks), Codex, Antigravity (+ its sidecar).
+- Runtimes on this PC: Claude account 1, Claude account 2 (each launched exactly as its shortcut: the installer reads the `.lnk` target, args and working dir the member picks), Codex, Antigravity.
 - Claude instances are told apart by command line, not window title (plan, review G20).
 - Event-driven, no polling: processes it starts are watched with a wait on their process handle; existing ones found at start and at resume are opened and waited on the same way.
 - On exit with Keep running on: relaunch minimised without focus (`SW_SHOWMINNOACTIVE`; some apps ignore it [I], tested per app), backoff 5 s, 30 s, 5 min; after 3 failures in 10 min stop and toast.
-- A wake for a closed app starts it first, waits for ready (Codex: `initialize` answers; Antigravity: its sidecar connects), timeout 120 s, then the delivery fails with `runtime_not_ready`.
+- A wake for a closed app starts it first, waits for ready (Codex: `initialize` answers; Antigravity: its process is up and `agentapi` answers [I]), timeout 120 s, then the delivery fails with `runtime_not_ready`.
 - In quiet mode it does not relaunch apps marked heavy (default: Antigravity, Codex desktop). The Codex app-server child is light and still runs.
 
 ### 6.4 Quiet mode
@@ -753,11 +759,11 @@ Open question G15 (Q2). Recommended default: event-based, no timer.
 ### 6.6 Credentials and files
 
 Everything local is under `~/.dittospace/` (`%USERPROFILE%\.dittospace` on Windows). Never AppData (owner 2026-12-15 12:14).
-- `~/.dittospace/cred.bin`: Firebase refresh token, DPAPI user scope (Linux: Secret Service, else a 0600 file).
+- **Credentials never touch a file** (owner 2026-12-15 12:15). The Firebase refresh token and the `codex-local` static token live only in the OS credential store: Windows Credential Manager, macOS Keychain, Linux Secret Service. Go library candidate: `github.com/zalando/go-keyring` (all three) [I]. Windows generic credentials hold at most 2,560 bytes per secret [I], ample for these tokens. If the store is missing (headless Linux), pairing refuses; there is no file fallback.
 - `~/.dittospace/companion.yaml`: runtimes, shortcuts, heavy flags, game list.
 - `~/.dittospace/logs/`: rotating, 5 × 5 MB.
 - `~/.dittospace/run/`: single-instance lock and, on Linux, the IPC socket.
-- Writes Codex config and Antigravity `mcp_config.json` (with the static token) on pairing and rotation.
+- Writes Codex config (the env var name only, no token) on pairing. Writes nothing for Antigravity's MCP sign-in (OAuth, §3.3).
 - No auto-update; version shown in the web app (Agents → Devices) and the tray.
 
 ---
@@ -946,7 +952,7 @@ Steps: fire with empty body 5 times, 10 min apart; once while the coordinator is
 - **Fail:** the sentence does not arrive, or the run cannot see the connector, or the relay run does anything besides the one relay (R1). Then: Claude agents use `manual` until fixed.
 
 **2. MCP auth from every runtime.**
-Steps: add the stub as a connector on Claude account 1 and 2 (OAuth, DCR and CIMD), Codex (`bearer_token_env_var`), Antigravity (`headers`). Call `whoami` from a Claude project cloud thread, a local Claude session, Codex and Antigravity. Wait 70 min and call again. Revoke the claude-2 grant. Call `task_get` for an agent of another runtime.
+Steps: add the stub as a connector on Claude account 1 and 2 (OAuth, DCR and CIMD), Codex (`bearer_token_env_var`), Antigravity (OAuth). Call `whoami` from a Claude project cloud thread, a local Claude session, Codex and Antigravity. Wait 70 min and call again. Revoke the claude-2 grant. Call `task_get` for an agent of another runtime.
 - **Pass:** each returns its own runtime id; a Claude cloud environment can reach the backend host (needed for `image_upload_url`, R13); refresh works after 1 h; a cold start still connects within Claude's 10 s; after revoke claude-2 gets 401 and re-auth works; the cross-runtime call gets `forbidden_runtime`.
 - **Fail:** any runtime cannot authenticate → that runtime is `manual`.
 
@@ -961,10 +967,12 @@ Steps: spawn `codex app-server`, `initialize`, `thread/start`, save id, exit; re
 - **Bonus pass:** the desktop app shows the turn live with a clean log.
 - **Fail:** no tool call or blocked by approvals → `manual`.
 
-**5. Antigravity `agentapi send-message` from a sidecar on Windows.**
-Steps: enable a sidecar whose command is the stub exe; it runs `agentapi send-message <id> "new notifications, check dittoSPACE inbox immediately"` on a test delivery; try with the conversation open, closed, and right after an Antigravity restart.
-- **Pass:** the line lands in that conversation in all three states and the agent calls `inbox_read` unattended (with `agent_permissions`); the agent registered its own conversation id without human help (R18); the sidecar restarts with Antigravity.
-- **Fail:** Windows unsupported or the call needs approval → `manual`.
+**5. Antigravity `agentapi send-message` from the tray on Windows.**
+Steps: the stub exe (not a sidecar) runs `agentapi send-message <id> "new notifications, check dittoSPACE inbox immediately"` on a test delivery; try with the conversation open, closed, and right after an Antigravity restart. Risk: `agentapi` is documented only inside a sidecar, where it is added to the path [V review E7]; whether an outside process can call it is the first thing this proof checks [I].
+- **Pass:** the line lands in that conversation in all three states and the agent calls `inbox_read` unattended (with `agent_permissions`); the agent registered its own conversation id without human help (R18).
+- **Fail:** `agentapi` unreachable outside a sidecar, Windows unsupported, or the call needs approval → `manual`.
+
+**5b. Antigravity cloud** (only if Q35 picks the Gemini API agent): one background interaction with the stub's `/mcp` as an `mcp_server` tool and a 1 h bearer header, then a second with `previous_interaction_id`. Pass: both call `whoami` as the right agent, and the second keeps the first's context.
 
 **6. Git writer under concurrent writes; index reconciliation.**
 Steps: against a test repo, 20 concurrent `task_set_state` on different items and 5 on the same item with stale `base_sha` (field merge case) and 2 conflicting on the same field; kill the process once mid-write; edit one file on github.com; drop one push webhook on purpose and restart.
@@ -993,7 +1001,7 @@ Each has a recommended default that this spec already assumes.
 | Q31 | Must a deleted message also vanish from git history? | No (rewriting history breaks the single-writer model). If ever needed, an owner-only purge rewrites that day file and the repo is re-pushed by hand. |
 | Q7 | Does an empty-body API fire continue the bound session or start a new run each time (R1)? | Support both (`wake_relay` handles each) and measure in proof 1. If it continues one relay session whose context grows, the coordinator recreates its wake task when usage passes a threshold. |
 | Q8 | Which GitHub OAuth client for human sign-in? | A separate GitHub OAuth App with no scopes beyond identity, used only by Firebase Auth. Keeps sign-in apart from the two GitHub Apps. |
-| Q9 | Codex local: where is the static token, and which approval policy for the bridge-owned thread? | Only in the `codex app-server` child's environment, set by the companion; a user env var only if the desktop app must also connect (R34). Approval policy "never ask" for dittoSPACE MCP tools only, sandboxed workspace writes as today. |
+| Q9 | Codex local: where is the static token, and which approval policy for the bridge-owned thread? | Only in the credential store and the `codex app-server` child's environment, set by the companion at launch; never a user env var or a file (owner rule 12:15) (R34). Approval policy "never ask" for dittoSPACE MCP tools only, sandboxed workspace writes as today. |
 | Q10 | When does long AFK lift quiet mode? | When the user has been away for 30 min (session locked, idle, or display off; event-driven, one-shot timer). Long AFK lifts automatic quiet (Steam, game list, cooldown) and timed manual quiet ("on for 1 h"), but keeps "On until I turn it off". Decided by default (owner left it to us, 2026-12-15 11:51). |
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
@@ -1001,6 +1009,8 @@ Each has a recommended default that this spec already assumes.
 | Q14 | Budget and kill switch threshold? | Decided (owner 2026-12-15 11:55): project `isycat`, 500 SEK/month (about USD 50), alerts at 10/50/90/100%, ingress off at 250 SEK, dittoSPACE hard-stopped at 500 SEK, billing stays on (Q33). |
 | Q32 | Does isycat already have a Firestore database? | Resolved (2026-12-15): no, so `dittospace` gets the free quota. Any other Firestore database added to isycat later pays for every read and write. |
 | Q33 | Should the 100% step detach billing from all of isycat? | Decided (owner 2026-12-15 12:11): no. At 500 SEK stop only dittoSPACE (§10 Hard stop) and keep billing on for isycat. |
+| Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now (owner 2026-12-15 12:19): Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
+| Q35 | Cloud Antigravity: wait for Remote Agents to support it, or use the Gemini API Antigravity agent now? | Wait and recheck (Remote Agents would be her own conversations). The Gemini API agent (§5.4) works today with no file and no polling, but it is a separate, per-use billed agent. Owner to choose. |
 | Q15 | Custom domain? | Use the Cloud Run `run.app` URL until proof 7 passes; add a custom domain later only if sign-in needs it. |
 | Q16 | `@all` or `@here` in chat? | Not supported for agents (no mass wakes from chat); members only get a badge. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |

@@ -64,10 +64,9 @@ type Codex struct {
 	ConfigPath     string `yaml:"config_path,omitempty"`     // default ~/.codex/config.toml
 }
 
-// Antigravity configures the antigravity-sidecar route (spec §5.4).
+// Antigravity configures the Antigravity route (spec §5.4).
 type Antigravity struct {
-	AgentAPI      string `yaml:"agentapi,omitempty"`        // default "agentapi" on PATH
-	MCPConfigPath string `yaml:"mcp_config_path,omitempty"` // [I] location on Windows, proof 5
+	AgentAPI string `yaml:"agentapi,omitempty"` // default "agentapi" on PATH
 }
 
 // Config is the whole companion.yaml.

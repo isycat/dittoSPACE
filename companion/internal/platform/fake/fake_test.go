@@ -22,7 +22,7 @@ func TestSingleInstanceAndSecrets(t *testing.T) {
 	if got != "dittospace://paired?code=x" {
 		t.Fatal(got)
 	}
-	if _, err := p.Secrets.Load(); !errors.Is(err, platform.ErrNoSecret) {
+	if _, err := p.Secrets.Get("refresh_token"); !errors.Is(err, platform.ErrNoSecret) {
 		t.Fatal(err)
 	}
 }

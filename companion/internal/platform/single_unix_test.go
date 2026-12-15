@@ -8,7 +8,7 @@ import (
 )
 
 func TestSingleInstancehandoff(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("DITTOSPACE_HOME", t.TempDir())
 	in, err := acquire()
 	if err != nil {
 		t.Fatal(err)

@@ -1,27 +1,25 @@
 // Package antigravity is the Antigravity route (spec §5.4, proof 5).
 //
-// Antigravity starts the companion exe in sidecar mode
-// (dittospace-companion.exe --antigravity-sidecar). The sidecar listens to
-// this device's deliveries with route antigravity-sidecar and, for each one,
-// runs:
+// The tray companion delivers Antigravity wakes itself. It runs
 //
 //	agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"
 //
-// (line authored by the owner, plan.md).
+// (line authored by the owner, plan.md). Antigravity does not start the
+// companion (owner, 2026-12-15): there is no sidecar mode.
 //
-// [V] https://antigravity.google/docs/sidecars.md (fetched 2026-12-15):
-//   - a global sidecar lives in ~/.gemini/config/sidecars/<id>/sidecar.json
-//     with fields command, args, restart_policy (always default), env,
-//     description, display_name;
-//   - it is enabled under "sidecars" in ~/.gemini/config/config.json with
-//     "enabled": true; Antigravity launches it and restarts it on crash;
-//   - `agentapi send-message <conversation_id> <prompt>` sends to an existing
-//     conversation.
+// MCP access: Antigravity signs in to the dittoSPACE MCP server with its own
+// OAuth 2.0 + PKCE support (the backend offers DCR and CIMD), so no dittoSPACE
+// token is written into any file. The companion only adds the server entry
+// {serverUrl} to ~/.gemini/config/mcp_config.json.
+// [V] https://antigravity.google/docs/mcp.md (fetched 2026-12-15): remote
+// servers in mcp_config.json under mcpServers with serverUrl; "Antigravity
+// automatically handles OAuth 2.0 with Proof Key for Code Exchange (PKCE)"
+// when the server supports CIMD or Dynamic Client Registration; Antigravity
+// keeps its access tokens in ~/.gemini/antigravity/mcp_oauth_tokens.json
+// (accepted by the owner for now, 12:19).
 //
-// [I] The exact nesting of the config.json entry (we write
-// {"sidecars": {"<id>": {"enabled": true}}}), where agentapi is installed on
-// Windows, and whether sidecars run on Windows at all: the page does not say.
-// All three are checked in proof 5.
+// [I] Where agentapi lives on Windows, and whether send-message reaches a
+// closed conversation: proof 5.
 package antigravity
 
 import (
@@ -38,9 +36,6 @@ import (
 
 // WakeLine is the owner's fixed line (plan.md). No event text is ever added.
 const WakeLine = "new notifications, check dittoSPACE inbox immediately"
-
-// SidecarID is the directory name and so the sidecar's id.
-const SidecarID = "dittospace"
 
 var convID = regexp.MustCompile(`^[A-Za-z0-9_\-:.]{1,128}$`)
 
@@ -82,63 +77,25 @@ func truncate(b []byte, n int) string {
 	return string(b)
 }
 
-// Install writes the sidecar definition and enables it, keeping every other
-// key in config.json as it was.
-func Install(configDir, companionExe string) error {
-	dir := filepath.Join(configDir, "sidecars", SidecarID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	def := map[string]any{
-		"command":        companionExe,
-		"args":           []string{"--antigravity-sidecar"},
-		"restart_policy": "always",
-		"display_name":   "dittoSPACE",
-		"description":    "Delivers dittoSPACE wakes to Antigravity conversations.",
-	}
-	if err := writeJSON(filepath.Join(dir, "sidecar.json"), def); err != nil {
-		return err
-	}
-	return editJSON(filepath.Join(configDir, "config.json"), func(m map[string]any) {
-		sc, _ := m["sidecars"].(map[string]any)
-		if sc == nil {
-			sc = map[string]any{}
-		}
-		entry, _ := sc[SidecarID].(map[string]any)
-		if entry == nil {
-			entry = map[string]any{}
-		}
-		entry["enabled"] = true
-		sc[SidecarID] = entry
-		m["sidecars"] = sc
-	})
-}
-
-// Uninstall disables the sidecar (unpair) and leaves the files.
-func Uninstall(configDir string) error {
-	return editJSON(filepath.Join(configDir, "config.json"), func(m map[string]any) {
-		if sc, ok := m["sidecars"].(map[string]any); ok {
-			if e, ok := sc[SidecarID].(map[string]any); ok {
-				e["enabled"] = false
-			}
-		}
-	})
-}
-
-// SetMCPHeader writes the dittoSPACE server with its bearer header into an
-// Antigravity mcp_config.json (headers support [V review E1]). The file
-// path is passed in because its location on Windows is [I].
-func SetMCPHeader(path, serverURL, token string) error {
+// SetMCPServer adds or replaces the dittoSPACE entry in Antigravity's
+// global mcp_config.json, with no headers (OAuth), keeping every other key.
+func SetMCPServer(path, serverURL string) error {
 	return editJSON(path, func(m map[string]any) {
 		servers, _ := m["mcpServers"].(map[string]any)
 		if servers == nil {
 			servers = map[string]any{}
 		}
-		servers["dittospace"] = map[string]any{
-			"serverUrl": serverURL,
-			"headers":   map[string]string{"Authorization": "Bearer " + token},
-		}
+		servers["dittospace"] = map[string]any{"serverUrl": serverURL}
 		m["mcpServers"] = servers
+	})
+}
+
+// RemoveMCPServer drops the entry (unpair).
+func RemoveMCPServer(path string) error {
+	return editJSON(path, func(m map[string]any) {
+		if servers, ok := m["mcpServers"].(map[string]any); ok {
+			delete(servers, "dittospace")
+		}
 	})
 }
 

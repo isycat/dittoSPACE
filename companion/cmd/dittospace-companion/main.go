@@ -3,7 +3,6 @@
 //
 //	dittospace-companion.exe                       tray (autostart)
 //	dittospace-companion.exe dittospace://...      URI handoff to the tray
-//	dittospace-companion.exe --antigravity-sidecar Antigravity sidecar
 package main
 
 import (
@@ -22,7 +21,6 @@ import (
 var version = "0.1.0-dev" // set with -ldflags "-X main.version=..."
 
 func main() {
-	sidecar := flag.Bool("antigravity-sidecar", false, "run as the Antigravity sidecar")
 	showVersion := flag.Bool("version", false, "print the version")
 	flag.Parse()
 	if *showVersion {
@@ -31,9 +29,6 @@ func main() {
 	}
 
 	name := "companion"
-	if *sidecar {
-		name = "sidecar"
-	}
 	plat := platform.Native()
 	var out io.Writer = os.Stderr
 	logDir, _ := plat.Paths.LogDir()
@@ -52,11 +47,7 @@ func main() {
 		log.Error("load", "err", err)
 		os.Exit(1)
 	}
-	if *sidecar {
-		err = a.RunSidecar()
-	} else {
-		err = a.RunTray(flag.Args())
-	}
+	err = a.RunTray(flag.Args())
 	if err != nil {
 		log.Error("exit", "err", err)
 		os.Exit(1)

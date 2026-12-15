@@ -49,13 +49,15 @@ KSA=dittospace-kill@$P.iam.gserviceaccount.com
 gcloud storage buckets create gs://$B --location=$R --uniform-bucket-level-access --public-access-prevention
 gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$SA --role=roles/storage.objectUser
 
-# 4. One YAML secret: owner key + signing key. The owner key stays on this PC.
-mkdir -p ~/.dittospace && chmod 700 ~/.dittospace
-openssl rand -base64 32 | tr -d '\n' > ~/.dittospace/owner-key.txt
+# 4. One YAML secret: owner key + signing key. Never written to a file (owner rule:
+#    no credentials in flat files). The owner key lives only in Secret Manager; read it
+#    when needed with her gcloud sign-in:
+#    gcloud secrets versions access latest --secret dittospace-secrets | grep owner_key
+OK=$(openssl rand -base64 32 | tr -d '\n')
 KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt)
-{ echo "owner_key: \"$(cat ~/.dittospace/owner-key.txt)\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } > ~/.dittospace/secrets.yaml
-gcloud secrets create dittospace-secrets --replication-policy=automatic --data-file=$HOME/.dittospace/secrets.yaml
-rm ~/.dittospace/secrets.yaml
+{ echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
+  | gcloud secrets create dittospace-secrets --replication-policy=automatic --data-file=-
+unset OK KEY
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 
 # 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).

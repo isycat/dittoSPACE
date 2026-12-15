@@ -30,9 +30,12 @@ Start the stub (Git Bash on Windows; `go` 1.25+):
 ```
 cd backend
 export DS_PUBLIC_URL=https://<host>      # exactly the tunnel / Cloud Run origin, no trailing slash
-export DS_OWNER_KEY=<a long random secret>
+export DS_OWNER_KEY=<a long random secret>   # local runs only; on Cloud Run it is in Secret Manager
 go run ./cmd/dittospace
 ```
+
+On Cloud Run, load the owner key into the shell only (never a file):
+`export DS_OWNER_KEY=$(gcloud secrets versions access latest --secret dittospace-secrets --project isycat | sed -n 's/^owner_key: "\(.*\)"/\1/p')`
 
 Admin calls below use `K="X-DS-Owner-Key: $DS_OWNER_KEY"` and `H=$DS_PUBLIC_URL`.
 Watch the state at any time: `curl -s -H "$K" $H/admin/state`.
@@ -56,16 +59,21 @@ Watch the state at any time: `curl -s -H "$K" $H/admin/state`.
    bearer_token_env_var = "DITTOSPACE_TOKEN"
    ```
    and set `DITTOSPACE_TOKEN` [V review E1; key names to recheck against Codex docs at test time].
-5. **Antigravity.** Mint for `antigravity`, add to its `mcp_config.json` with an
-   `Authorization: Bearer <token>` header [V review E1: `headers`; exact
-   key names [I]].
+   Owner rule: the token never goes in a file. Keep it in Windows Credential
+   Manager and set the env var from there for the Codex process only (the
+   companion does this in production, spec §6.6).
+5. **Antigravity.** Add the server URL `$H/mcp` in Antigravity's MCP settings
+   with no token: it signs in with OAuth (DCR or CIMD) like Claude, and keeps
+   its tokens in its own store (owner, 2026-12-15 12:19). Pick runtime
+   `antigravity` on the consent page. Record its redirect URI (shown on the
+   consent page) [I].
 6. From each: call `whoami`. **Pass:** each returns its own `runtime`
-   (`claude-1`, `claude-2`, `claude-1`, `codex-local`, `antigravity`).
+   (`claude-1`, `claude-2`, `claude-1`, `codex-local`, `antigravity`). Static tokens exist for `codex-local` only.
 7. From a Claude **cloud** session (claude.ai/code), run `curl -sI $H/healthz`.
    **Pass:** 200 (the cloud environment can reach the host; needed for
    `image_upload_url`, R13).
-8. Wait 70 minutes, call `whoami` again from each Claude client. **Pass:** works
-   (refresh after the 60-minute access token expired). Codex/Antigravity
+8. Wait 70 minutes, call `whoami` again from each Claude client and Antigravity. **Pass:** works
+   (refresh after the 60-minute access token expired). Codex
    static tokens don't expire.
 9. Revoke claude-2: `curl -s -H "$K" -X POST $H/admin/grants/revoke -d '{"runtime":"claude-2"}'`.
    **Pass:** claude-2's next call fails with 401 and Claude offers to

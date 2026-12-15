@@ -9,15 +9,15 @@ Status: first build, not yet run on Windows or Linux. Everything marked **[I]** 
 | Part | Package | Notes |
 |---|---|---|
 | Tray icon and menu | `internal/tray` | `[ ]` mark in the ditto palette. Icons for connected, offline, quiet (moon), paused and error. Menu as in spec §6.2. Uses `fyne.io/systray`, which is pure Go: Shell notify icon on Windows, StatusNotifierItem over D-Bus on Linux. |
-| Pairing, no ports | `internal/pairing`, `internal/platform` | PKCE S256, browser to `/pair`, callback `dittospace://paired?code=…`. The second instance hands the URI to the running one over local IPC: a per-user named pipe on Windows (ACL: current user and SYSTEM), a 0600 unix socket on Linux. |
+| Pairing, no ports | `internal/pairing`, `internal/platform` | PKCE S256, browser to `/pair`, callback `dittospace://paired?code=…`. The second instance hands the URI to the running one over local IPC: a per-user named pipe on Windows (ACL: current user and SYSTEM), a 0600 unix socket in `~/.dittospace/run` on Linux. |
 | Firebase sign-in | `internal/fbauth` | Custom token to ID and refresh token over the Auth REST API. No service account key on the PC. |
-| Credentials | `platform.SecretStore` | Windows: `~\.dittospace\cred.bin`, DPAPI user scope. Linux: Secret Service keyring, or a 0600 file when no keyring runs. Holds the refresh token and the runtime static tokens. |
+| Credentials | `platform.SecretStore` | The OS credential store only, never a file: Windows Credential Manager, Secret Service on Linux (GNOME Keyring, KWallet), Keychain on macOS. One entry per value (refresh token, each runtime token). With no credential store, pairing refuses to start. |
 | Delivery listener | `internal/deliveries` | Firestore snapshot listener on `deliveries where device == me and state == pending`, authenticated as the companion's Firebase user, so rules apply. Reconnects on stream errors and on resume from sleep. |
 | Backend calls | `internal/backend` | `/companion/ack`, `/companion/presence`, `/companion/token` with the ID token as bearer. |
 | Quiet mode | `internal/quiet` | Manual, web control, Steam `RunningAppID`, listed games, 10 min cooldown, long AFK. Event-driven state machine with one-shot timers. |
 | Supervisor | `internal/supervisor` | Launches runtimes minimised without focus (`SW_SHOWMINNOACTIVE`), waits on process handles, backoff 5 s, 30 s, 5 min, gives up after repeated failures. Heavy apps are not relaunched while quiet. A wake still starts a closed app. |
 | Codex route | `internal/codex` | `codex app-server` child over stdio. `initialize`, `thread/start` or `thread/resume`, `turn/start`, or `turn/steer` with `expectedTurnId` while a turn runs. The static token is only in the child's environment. |
-| Antigravity route | `internal/antigravity` | `--antigravity-sidecar` mode with its own listener. Runs `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"`. Installs `~/.gemini/config/sidecars/dittospace/sidecar.json` and enables it in `config.json`. |
+| Antigravity route | `internal/antigravity` | The tray runs `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"`. Antigravity does not start the companion. MCP access is through Antigravity's own OAuth, and the companion only adds `serverUrl` to `~/.gemini/config/mcp_config.json`, with no token in any file. |
 | OS touchpoints | `internal/platform` | One interface per touchpoint (spec §6.0), with `*_windows.go`, `*_linux.go` and stub implementations, plus `platform/fake` for tests. Core packages import no `syscall`, `x/sys` or D-Bus code. |
 | Presence | `internal/app` | Event-based (Q2 default): connect, suspend, resume, pause, quit, quiet change, runtime change, and on every ack. No heartbeat. |
 
@@ -27,10 +27,10 @@ Nothing polls. Time enters only through one-shot timers and reconnect backoff.
 
 | Touchpoint | Windows | Linux |
 |---|---|---|
-| Single instance and IPC | named mutex, per-user named pipe | lock file, unix socket in `$XDG_RUNTIME_DIR` |
+| Single instance and IPC | named mutex, per-user named pipe | lock file, unix socket in `~/.dittospace/run` |
 | `dittospace://` handler | HKCU protocol key | `.desktop` file and `xdg-mime` |
 | Autostart | HKCU Run key | `~/.config/autostart` |
-| Secrets | DPAPI file | Secret Service, with a 0600 file as fallback |
+| Secrets | Credential Manager | Secret Service (no file fallback) |
 | Launch and watch runtimes | `CreateProcess` minimised without focus, process handle wait, `NtQueryInformationProcess` command line | `exec` in its own session, `pidfd` wait, `/proc/<pid>/cmdline` |
 | Suspend and resume | power callback | logind `PrepareForSleep` |
 | Away (AFK) | display off or user not present | logind `LockedHint` and `IdleHint` |
@@ -68,7 +68,7 @@ The emulator test plays the backend's part (custom token, admin writes) and chec
 
 ## Config
 
-The companion keeps everything of its own (config, credentials, logs) in `~/.dittospace` (`%USERPROFILE%\.dittospace` on Windows), on every OS. It never uses AppData (owner, 2026-12-15). `DITTOSPACE_HOME` overrides the folder.
+The companion keeps everything of its own (config and logs; credentials go to the OS credential store) in `~/.dittospace` (`%USERPROFILE%\.dittospace` on Windows), on every OS. It never uses AppData (owner, 2026-12-15). `DITTOSPACE_HOME` overrides the folder.
 
 Nothing to type (ultra-minimal setup):
 - The backend URL is baked into the build: `-ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://<backend>"`.
@@ -79,7 +79,7 @@ Nothing to type (ultra-minimal setup):
 
 - Go Firestore client with a Firebase ID token as bearer in production, under rules, surviving sleep (proof 3).
 - Codex app-server on the real Codex, approval policy, thread visible at `codex://threads/<id>` (proof 4).
-- Antigravity sidecars on Windows, the exact `config.json` nesting, where `agentapi` and `mcp_config.json` live (proof 5).
+- `agentapi` on Windows, and Antigravity's OAuth against our backend (proof 5). There is no cloud wake route for Antigravity yet: Remote Agents have no external API to message a conversation (2026-12-15).
 - `NtQueryInformationProcess` class 60 for reading other apps' command lines (telling Claude instances apart).
 - Display off or user away as the "AFK" signal on Windows (Q10 says session locked), and logind `IdleHint` on Linux, which depends on the desktop.
 - The Linux paths: Steam's `registry.vdf`, Secret Service, logind signals. None has been run on a Linux desktop yet.
@@ -90,4 +90,4 @@ Nothing to type (ultra-minimal setup):
 
 - [Proof 3: Firestore listener](docs/proof-3-firestore-listener.md)
 - [Proof 4: Codex app-server](docs/proof-4-codex-app-server.md)
-- [Proof 5: Antigravity sidecar](docs/proof-5-antigravity-sidecar.md)
+- [Proof 5: Antigravity](docs/proof-5-antigravity.md)

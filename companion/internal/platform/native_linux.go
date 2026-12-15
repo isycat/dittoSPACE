@@ -49,6 +49,6 @@ func Native() Platform {
 		Instance: unixSingle{}, URIScheme: linuxURI{}, Autostart: linuxAutostart{},
 		Power: linuxPower{}, Idle: linuxIdle{}, Steam: linuxSteam{}, Foreground: noForeground{},
 		Notifier: dbusNotifier{}, Launcher: linuxLauncher{}, Paths: stdPaths{}, Desktop: linuxDesktop{},
-		Secrets: keyringStore{file: NewPlainFileStore(secretPath())},
+		Secrets: keyringStore{},
 	}
 }

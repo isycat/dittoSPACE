@@ -41,7 +41,7 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 - Runtime = where an agent lives: Claude account 1, Claude account 2, Codex, Antigravity. The record says where the agent runs now (cloud, or local with PC access); this changes.
 - Coordinators delegate to their own threads as today; dittoSPACE wakes coordinators.
 - Subscriptions: each agent wakes on its own project's events by default plus any extra it subscribes to (e.g. a shared host project followed by many agents).
-- One remote MCP server (part of the backend). Credentials identify the RUNTIME: OAuth 2.1 (DCR/CIMD + PKCE; consent = Google/GitHub sign-in) for Claude accounts and ChatGPT, one sign-in per account; static bearer for Codex local and Antigravity (written into their config by the companion app). The agent is named per call and bound by the wake id; the backend checks the agent belongs to that runtime.
+- One remote MCP server (part of the backend). Credentials identify the RUNTIME: OAuth 2.1 (DCR/CIMD + PKCE; consent = Google/GitHub sign-in) for Claude accounts, ChatGPT and Antigravity, one sign-in per account; static bearer for Codex local only, kept in the OS credential store and handed to the Codex process by the companion app (owner 2026-12-15 12:15-12:19). The agent is named per call and bound by the wake id; the backend checks the agent belongs to that runtime.
 - Tools are field-level: tasks, claims, comments, chat, inbox, links, images, register, subscribe.
 - Each coordinator registers itself (project, repos, runtime, current session/conversation id) on start and after any session swap, so wakes follow it.
 - Claude threads keep their native PR wakes; dittoSPACE doesn't forward PR events to Claude agents by default.
@@ -50,7 +50,8 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 - A wake = one fixed sentence + wake id. The coordinator keeps its full context, calls inbox.read(wake_id) (acks), repeats until empty (empty read = idle). Event bodies come back marked untrusted data; agents act on type + link.
 - Claude: one wake task per coordinator, fired via its API trigger (POST https://api.anthropic.com/v1/claude_code/routines/{trig_id}/fire, bearer token, anthropic-version). TESTED 12-15: API triggers work on project tasks, but an API fire with text started a NEW run in the project (it posted in project chat), not in the bound session; fires without text (Run now, 10:16Z) landed in the bound session. So the route is: fired run does one send_message to the coordinator's current session (how the hourly check-in reaches the dittoCAD coordinator today); the coordinator keeps its context and checks its inbox. Limits: 30 fires/h per task, 100/h per account, no idempotency key. PC can be off. Experimental API. Tokens generated only in the claude.ai web UI.
 - Codex local: `codex app-server` over stdio started by the bridge; thread/resume + turn/start (turn/steer with expectedTurnId if busy). Target the thread open in the desktop app if possible (unverified); fallback a bridge-owned thread per project, viewable via codex://threads/<id>.
-- Antigravity local: a sidecar (the bridge exe in sidecar mode, enabled in ~/.gemini/config/config.json) runs `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (line authored by the owner). Needs agent_permissions.
+- Antigravity local: the tray itself runs `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (line authored by the owner). Needs agent_permissions. No sidecar: Antigravity does not start the companion (owner 2026-12-15 12:19). Antigravity signs in to MCP with its own OAuth, tokens in its own store, "okay for now" (owner 12:19).
+- Antigravity cloud: wanted (owner 2026-12-15 12:20) but blocked by the vendor for now (Remote Agents can't take an injected message or a custom MCP server); recheck. Alternative in spec Q35.
 - Later, not v1: Codex/ChatGPT cloud via MCP Events (documented for ChatGPT Work chats).
 - Coalescing: one unacked wake per agent; new events join the inbox.
 - Loop protection: events carry origin (human, github, agent) and depth; no self-wake; no wake past depth 3; agent-to-agent wakes capped per pair per hour without a human event; per-agent and per-runtime wake budgets; breach pauses the agent, posts to chat, toasts.
@@ -58,26 +59,26 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 
 ## Companion app (tray app in Go, single small binary; Windows first, cross-platform ready, Linux later: owner 2026-12-15 11:49)
 - All local files under `~/.dittospace` on every OS. AppData is forbidden (owner 2026-12-15 12:14).
-- NO ports exposed. Outbound only (Firestore listener over HTTPS); Codex via stdio child process; Antigravity via its sidecar.
+- NO ports exposed. Outbound only (Firestore listener over HTTPS); Codex via stdio child process; Antigravity via `agentapi` run by the tray.
 - Tray icon always visible; visibly different in quiet mode. Shows connected/offline, agents handled, last wake; menu: pause, quit, open dittoSPACE, quiet mode; toast when a wake fails.
-- Supervisor: keeps runtimes running (both Claude accounts launched exactly as their shortcuts do, Codex, Antigravity + sidecar); relaunches missing ones minimised, never stealing focus; per-app on/off; a wake for a closed app starts it first.
+- Supervisor: keeps runtimes running (both Claude accounts launched exactly as their shortcuts do, Codex, Antigravity); relaunches missing ones minimised, never stealing focus; per-app on/off; a wake for a closed app starts it first.
 - Quiet mode (games etc.): manual toggle; automatic when a Steam game runs (Steam's RunningAppID registry value, one check covers all Steam games) plus an optional manual list; cooldown after the game closes before quiet ends; long AFK also lifts it (to confirm). While quiet, agents keep developing but run no heavy builds/tests on the PC (cloud instead), and the companion doesn't relaunch heavy apps. Quiet state is in every wake and agent status.
-- Credentials: paired once via sign-in; scoped Firebase token in Windows DPAPI; no service account key; reads only its own pending deliveries; acks over HTTPS.
+- Credentials: paired once via sign-in; scoped Firebase token and static tokens only in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service), never a file (owner 2026-12-15 12:15); no service account key; reads only its own pending deliveries; acks over HTTPS.
 - Presence so dittoSPACE shows it offline instead of failing silently (periodic heartbeat vs event-based presence: owner to choose). Delay while the PC sleeps is accepted.
 - Single instance, autostart, Claude instances told apart by command line.
 
 ## Setup: ultra-minimal
-Everything automatic or done by agents (self-register, subscribe to own repo and shared projects; companion writes Codex/Antigravity config and sidecar). Human steps, one-time: sign in; install the GitHub Apps; add the MCP URL as a connector once per Claude account and sign in; install the companion app; Claude wake-task token per coordinator (web UI only, being tested).
+Everything automatic or done by agents (self-register, subscribe to own repo and shared projects; companion writes Codex config). Human steps, one-time: sign in; install the GitHub Apps; add the MCP URL as a connector once per Claude account and sign in; install the companion app; Claude wake-task token per coordinator (web UI only, being tested).
 
 ## Backlog migration
 Import every project's docs/backlog.md (ids, areas, priorities P0-P4, statuses, goals, roadmap lines, done-when) losslessly; old files retired.
 
 ## Must prove first
 1. Claude: API fire -> new run -> send_message into the coordinator session (API trigger on project tasks confirmed 12-15; relay hop and usage per wake still to measure).
-2. MCP auth from every runtime (OAuth for Claude accounts, bearer for Codex local and Antigravity).
+2. MCP auth from every runtime (OAuth for Claude accounts and Antigravity, bearer for Codex local).
 3. Companion Firestore listener with a scoped user credential under rules, surviving sleep.
 4. Codex app-server on the desktop app's open thread (else bridge-owned thread).
-5. Antigravity agentapi send-message from a sidecar on Windows.
+5. Antigravity agentapi send-message from the tray on Windows.
 6. Git writer under concurrent writes; index reconciliation.
 7. Compose HTML spike: DOM readable by robots, sign-in.
 

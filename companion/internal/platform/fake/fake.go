@@ -25,7 +25,7 @@ type OS struct {
 	Autostart bool
 	Toasts    [][2]string
 	Opened    []string
-	secret    []byte
+	secrets   map[string]string
 	onSuspend func()
 	onResume  func()
 	onAway    func(bool)
@@ -143,21 +143,34 @@ func (n notifier) Toast(t, b string) error {
 
 type secrets struct{ o *OS }
 
-func (s secrets) Save(b []byte) error {
+func (s secrets) Set(k, v string) error {
 	s.o.mu.Lock()
-	s.o.secret = append([]byte(nil), b...)
+	defer s.o.mu.Unlock()
+	if s.o.secrets == nil {
+		s.o.secrets = map[string]string{}
+	}
+	s.o.secrets[k] = v
+	return nil
+}
+
+func (s secrets) Get(k string) (string, error) {
+	s.o.mu.Lock()
+	defer s.o.mu.Unlock()
+	v, ok := s.o.secrets[k]
+	if !ok {
+		return "", platform.ErrNoSecret
+	}
+	return v, nil
+}
+
+func (s secrets) Delete(k string) error {
+	s.o.mu.Lock()
+	delete(s.o.secrets, k)
 	s.o.mu.Unlock()
 	return nil
 }
-func (s secrets) Load() ([]byte, error) {
-	s.o.mu.Lock()
-	defer s.o.mu.Unlock()
-	if s.o.secret == nil {
-		return nil, platform.ErrNoSecret
-	}
-	return append([]byte(nil), s.o.secret...), nil
-}
-func (s secrets) Delete() error { s.o.mu.Lock(); s.o.secret = nil; s.o.mu.Unlock(); return nil }
+
+func (secrets) Available() error { return nil }
 
 // Proc is a fake process; End makes Wait return.
 type Proc struct {

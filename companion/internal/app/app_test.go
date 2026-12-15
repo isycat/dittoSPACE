@@ -2,12 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/isycat/dittoSPACE/companion/internal/config"
 	"github.com/isycat/dittoSPACE/companion/internal/deliveries"
 	"github.com/isycat/dittoSPACE/companion/internal/platform/fake"
-	"path/filepath"
 	"testing"
 
 	"github.com/isycat/dittoSPACE/companion/internal/platform"
@@ -22,14 +22,20 @@ func TestWakeSentenceMatchesSpec(t *testing.T) {
 }
 
 func TestCredsRoundTrip(t *testing.T) {
-	s := platform.NewPlainFileStore(filepath.Join(t.TempDir(), "cred.bin"))
+	s := fake.New(t.TempDir()).Platform().Secrets
 	in := Creds{RefreshToken: "r", Device: "pc-main", Runtimes: []string{"codex-local"}, Tokens: map[string]string{"codex-local": "dsp_x"}}
 	if err := saveCreds(s, in); err != nil {
 		t.Fatal(err)
 	}
 	out, err := loadCreds(s)
-	if err != nil || out.Device != "pc-main" || out.Tokens["codex-local"] != "dsp_x" {
+	if err != nil || out.Device != "pc-main" || out.Tokens["codex-local"] != "dsp_x" || out.Runtimes[0] != "codex-local" {
 		t.Fatalf("%+v %v", out, err)
+	}
+	if err := deleteCreds(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCreds(s); !errors.Is(err, platform.ErrNoSecret) {
+		t.Fatalf("still paired after delete: %v", err)
 	}
 }
 

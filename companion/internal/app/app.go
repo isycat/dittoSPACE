@@ -213,6 +213,10 @@ func (a *App) beginPairing() {
 		a.setErr("this build has no backend URL; set backend in " + a.CfgPath)
 		return
 	}
+	if err := a.os.Secrets.Available(); err != nil {
+		a.setErr("cannot pair: " + err.Error())
+		return
+	}
 	if err := a.discover(); err != nil {
 		a.setErr("backend not reachable: " + err.Error())
 		return
@@ -286,7 +290,14 @@ func (a *App) rotateTokens(ctx context.Context) error {
 		c.Tokens = map[string]string{}
 	}
 	for _, rt := range c.Runtimes {
-		if rt != RuntimeCodex && rt != RuntimeAntigravity {
+		if rt == RuntimeAntigravity {
+			// OAuth, no static token: only the server entry is written.
+			if err := a.writeRuntimeConfig(rt, ""); err != nil {
+				a.Log.Warn("runtime config", "runtime", rt, "err", err)
+			}
+			continue
+		}
+		if rt != RuntimeCodex {
 			continue
 		}
 		tok, err := pairing.NewStaticToken(rt)
@@ -327,17 +338,12 @@ func (a *App) writeRuntimeConfig(rt, tok string) error {
 		}
 		return codex.SetMCPServer(p, mcpURL) // token goes only into the child's env
 	case RuntimeAntigravity:
+		// No token: Antigravity signs in over OAuth (see package antigravity).
 		dir, err := a.os.Paths.GeminiConfigDir()
 		if err != nil {
 			return err
 		}
-		if err := antigravity.Install(dir, a.Exe); err != nil {
-			return err
-		}
-		if a.cfg.Antigravity.MCPConfigPath == "" {
-			return errors.New("antigravity.mcp_config_path not set; token not written")
-		}
-		return antigravity.SetMCPHeader(a.cfg.Antigravity.MCPConfigPath, mcpURL, tok)
+		return antigravity.SetMCPServer(filepath.Join(dir, "mcp_config.json"), mcpURL)
 	}
 	return nil
 }
@@ -345,9 +351,9 @@ func (a *App) writeRuntimeConfig(rt, tok string) error {
 func (a *App) unpair() {
 	a.postPresenceSync("offline")
 	a.disconnect()
-	_ = a.os.Secrets.Delete()
+	_ = deleteCreds(a.os.Secrets)
 	if dir, err := a.os.Paths.GeminiConfigDir(); err == nil {
-		_ = antigravity.Uninstall(dir)
+		_ = antigravity.RemoveMCPServer(filepath.Join(dir, "mcp_config.json"))
 	}
 	a.mu.Lock()
 	a.creds = Creds{}
@@ -387,9 +393,7 @@ func (a *App) connect(c Creds) {
 		a.Log.Warn("client config discovery", "err", err)
 	}
 	ts := fbauth.NewTokenSource(a.authClient(), c.RefreshToken, func(r string) error {
-		c2 := a.currentCreds()
-		c2.RefreshToken = r
-		return saveCreds(a.os.Secrets, c2)
+		return a.os.Secrets.Set(keyRefresh, r)
 	})
 	be := &backend.Client{Base: a.cfg.Backend, Bearer: func(ctx context.Context) (string, error) {
 		t, err := ts.IDToken(ctx)
@@ -403,7 +407,7 @@ func (a *App) connect(c Creds) {
 	lctx, cancel := context.WithCancel(a.ctx)
 	l := &deliveries.Listener{
 		Client: fs, Device: c.Device, Log: a.Log,
-		Routes:  []string{deliveries.RouteCodex, deliveries.RouteControl},
+		Routes:  []string{deliveries.RouteCodex, deliveries.RouteAntigravity, deliveries.RouteControl},
 		Handler: a.handleDelivery,
 		OnAuthError: func(err error) {
 			ts.Invalidate()
@@ -476,6 +480,8 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			err = a.control(ctx, d.Cmd)
 		case deliveries.RouteCodex:
 			ack.Address, err = a.wakeCodex(ctx, d)
+		case deliveries.RouteAntigravity:
+			err = a.wakeAntigravity(ctx, d)
 		default:
 			err = fmt.Errorf("route %q not handled by the tray", d.Route)
 		}
@@ -527,6 +533,29 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 		a.refresh()
 	}
 	return thread, err
+}
+
+// wakeAntigravity sends the owner's fixed line to the agent's conversation.
+// A wake for a closed app starts it first (spec §6.3).
+func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error {
+	a.mu.Lock()
+	paused := a.paused
+	a.mu.Unlock()
+	if paused {
+		return errors.New("device_paused")
+	}
+	if err := a.sup.EnsureRunning(ctx, RuntimeAntigravity); err != nil && !strings.Contains(err.Error(), "unknown runtime") {
+		return fmt.Errorf("runtime_not_ready: %w", err)
+	}
+	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI}).Send(ctx, d.Session); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.lastWake = time.Now().Format("15:04") + " " + d.Agent
+	a.agents[d.Agent] = true
+	a.mu.Unlock()
+	a.refresh()
+	return nil
 }
 
 // ensureCodex keeps one `codex app-server` child (spec §6.1). It is light,

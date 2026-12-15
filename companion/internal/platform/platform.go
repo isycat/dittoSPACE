@@ -78,12 +78,19 @@ type Notifier interface {
 	Toast(title, body string) error
 }
 
-// SecretStore keeps the companion's secrets (refresh token, runtime tokens).
+// SecretStore keeps the companion's secrets (Firebase refresh token,
+// runtime tokens) in the OS credential store, never in a file (owner,
+// 2026-12-15): Windows Credential Manager, Secret Service on Linux
+// (GNOME Keyring, KWallet), Keychain on macOS.
 type SecretStore interface {
-	Save(secret []byte) error
-	// Load returns ErrNoSecret when nothing is stored.
-	Load() ([]byte, error)
-	Delete() error
+	Set(key, value string) error
+	// Get returns ErrNoSecret when the key is not stored.
+	Get(key string) (string, error)
+	// Delete removes the key; a missing key is not an error.
+	Delete(key string) error
+	// Available reports whether a credential store can be used at all;
+	// pairing refuses to start when it cannot.
+	Available() error
 }
 
 // Launcher starts and finds runtime processes (the supervisor's
