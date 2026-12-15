@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,37 +135,4 @@ func TestRetryOwnerOnly(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("cross-site: %d", w.Code)
 	}
-}
-
-func TestSubscriptions(t *testing.T) {
-	cfg, err := config.Load("../../testdata/config")
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, _ := store.New("")
-	var saved []string
-	a := &API{Config: cfg, Store: st, Wake: &wake.Dispatcher{Store: st, Config: cfg},
-		SaveSubscriptions: func(_ context.Context, _ string, subs []string) error { saved = subs; return nil },
-		ResolveProject:    func(_ context.Context, s string) (string, bool) { return strings.ToLower(s), s != "nope" }}
-	mux := http.NewServeMux()
-	a.Register(mux, func(h http.Handler) http.Handler { return h })
-	id := cfg.AgentList()[0].ID
-	code, m := call(t, mux, "PUT", "/api/coordinators/"+id+"/subscriptions", `{"project":"Other","on":true}`)
-	if code != 200 || len(saved) != 1 || saved[0] != "other" || !slices.Contains(toStrings(m["follows"]), "other") {
-		t.Fatalf("on: %d %v %v", code, saved, m)
-	}
-	if code, _ = call(t, mux, "PUT", "/api/coordinators/"+id+"/subscriptions", `{"project":"nope","on":true}`); code != 404 {
-		t.Fatalf("unknown project: %d", code)
-	}
-	if code, _ = call(t, mux, "PUT", "/api/coordinators/"+id+"/subscriptions", `{"project":"other","on":false}`); code != 200 || len(saved) != 0 {
-		t.Fatalf("off: %d %v", code, saved)
-	}
-}
-
-func toStrings(v any) []string {
-	var out []string
-	for _, x := range v.([]any) {
-		out = append(out, x.(string))
-	}
-	return out
 }

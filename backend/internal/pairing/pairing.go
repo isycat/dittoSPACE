@@ -93,6 +93,8 @@ type MirroredDelivery struct {
 
 	// Route "notify" only: a notification card on the PC (notify.go).
 	Kind, Title, Body, Ref, Link, Detail string
+	// Route "start-thread" only (also Kind, Title): the project as the app knows it.
+	RuntimeProject string
 }
 
 // Signer signs a Firebase custom token.
@@ -560,7 +562,7 @@ func (s *Service) ack(w http.ResponseWriter, r *http.Request, device string) {
 		fail(w, 400, "invalid")
 		return
 	}
-	if s.takeControl(in.WakeID, device) || s.ownNotice(r.Context(), in.WakeID, device) {
+	if s.takeControl(in.WakeID, device) || s.ownNotice(r.Context(), in.WakeID, device) || s.ownStart(r.Context(), in.WakeID, device) {
 		state := map[string]string{"sent": "sent", "failed": "failed"}[in.Result]
 		_ = s.Store.SetDeliveryState(r.Context(), in.WakeID, state)
 		w.WriteHeader(204)

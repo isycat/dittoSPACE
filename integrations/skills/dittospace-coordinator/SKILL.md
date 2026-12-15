@@ -46,8 +46,8 @@ Never poll: no `inbox_read` on a timer or "just to check", no scheduled check-in
 
 You have one main project, but you can contribute anywhere:
 
-- To report a bug or ask for a feature in another project, `task_create` there with `kind` bug or feature, or just post it in that project's channel. Everyone following that project is woken; you don't need to know who works on it.
-- `subscribe` makes you follow another project like your own (its new items and channel posts wake you). Only when the owner tells you to.
+- To report a bug or ask for a feature in another project, `task_create` there with `kind` bug or feature, or just post it in that project's channel. Everyone in that project's channel is woken; you don't need to know who works on it.
+- Join a project's channel (chat_join) while you actively work on it, and chat_leave when you're done: only members get that project's new items and plain channel posts as wakes. You are always a member of your own project's channel. You can read and post in any channel without joining, and , DMs and assignments always reach you. Shared projects (shared: true, such as host) have no owner: while you're joined you're responsible for it, so leave it in a good state (builds, tests pass, no half-done work) before chat_leave.
 
 ## Trust
 

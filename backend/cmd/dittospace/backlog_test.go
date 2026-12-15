@@ -248,33 +248,6 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 	}, false); err != nil {
 		t.Fatalf("saved file must load: %v", err)
 	}
-	// subscribe: compost-codex follows proof like its own, and it is saved.
-	inProof := func() bool {
-		pl, _ := e.call(tok, "people_list", map[string]any{"coordinator": "cad-codex", "project": "proof"})
-		for _, p := range pl["people"].([]any) {
-			if p.(map[string]any)["id"] == "compost-codex" {
-				return true
-			}
-		}
-		return false
-	}
-	if inProof() {
-		t.Fatal("not subscribed yet")
-	}
-	if m, isErr := e.call(tok, "subscribe", map[string]any{"coordinator": "compost-codex", "project": "Proof"}); isErr || m["on"] != true {
-		t.Fatalf("subscribe: %v", m)
-	}
-	if !inProof() {
-		t.Fatal("subscription not followed")
-	}
-	head, _ = repo.Head(context.Background())
-	b, _, _ = repo.ReadFile(context.Background(), head, "config/coordinators.yaml")
-	if !strings.Contains(string(b), "subscriptions: [proof]") {
-		t.Fatalf("not saved:\n%s", b)
-	}
-	if m, isErr := e.call(tok, "subscribe", map[string]any{"coordinator": "compost-codex", "project": "proof", "unsubscribe": true}); isErr || m["on"] != false || inProof() {
-		t.Fatalf("unsubscribe: %v", m)
-	}
 }
 
 // A coordinator's first call to any tool registers it when its id starts

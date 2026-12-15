@@ -6,7 +6,6 @@
 package config
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -306,45 +305,4 @@ func (c *Config) Follows(a Agent, project string) bool {
 func (c *Config) FollowsID(id, project string) bool {
 	a, ok := c.Agent(id)
 	return ok && a.Enabled && c.Follows(a, project)
-}
-
-// SetSubscription adds (on) or removes a coordinator's extra project and
-// returns the updated coordinator.
-func (c *Config) SetSubscription(id, project string, on bool) (Agent, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for i, a := range c.Agents {
-		if a.ID != id {
-			continue
-		}
-		subs := slices.DeleteFunc(slices.Clone(a.Subscriptions), func(s string) bool { return s == project })
-		if on && project != a.Project {
-			subs = append(subs, project)
-		}
-		agents := slices.Clone(c.Agents)
-		agents[i].Subscriptions = subs
-		c.Agents = agents
-		return agents[i], nil
-	}
-	return Agent{}, fmt.Errorf("unknown coordinator %q", id)
-}
-
-// Subscribe sets a coordinator's subscription and saves it with save.
-// Subscriptions are opt-in per coordinator (owner, 2026-12-15).
-func Subscribe(ctx context.Context, c *Config, id, project string, on bool, save func(ctx context.Context, id string, subs []string) error) (Agent, error) {
-	before, ok := c.Agent(id)
-	if !ok {
-		return Agent{}, fmt.Errorf("unknown coordinator %q", id)
-	}
-	a, err := c.SetSubscription(id, project, on)
-	if err != nil {
-		return a, err
-	}
-	if save != nil {
-		if err := save(ctx, id, a.Subscriptions); err != nil {
-			_, _ = c.SetSubscription(id, project, slices.Contains(before.Subscriptions, project))
-			return before, fmt.Errorf("not saved: %w", err)
-		}
-	}
-	return a, nil
 }

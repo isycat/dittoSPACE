@@ -102,7 +102,7 @@ func (nopKeys) Decrypt(s string) (string, error) { return s, nil }
 
 type countFirer struct{ n atomic.Int64 }
 
-func (c *countFirer) Fire(context.Context, string, string) (wake.FireResult, error) {
+func (c *countFirer) Fire(context.Context, string, string, string) (wake.FireResult, error) {
 	c.n.Add(1)
 	return wake.FireResult{Status: 200}, nil
 }
@@ -546,6 +546,37 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 	}
 	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "dittocad", WakeOnAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("coordinator changed wake_on: %v", err)
+	}
+}
+
+// Joining a project channel is the "actively working" flag (owner 17:00):
+// own coordinators can't leave, others join and leave themselves only.
+func TestJoinLeave(t *testing.T) {
+	r := newRig(t)
+	var calls []string
+	r.s.OnJoin = func(agent, project string, on bool) error {
+		calls = append(calls, fmt.Sprintf("%s|%s|%v", agent, project, on))
+		return nil
+	}
+	if err := r.s.Join(r.ctx, Agent("cad-coord", ""), "dittocad", "", false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("own coordinator left: %v", err)
+	}
+	if err := r.s.Join(r.ctx, Agent("ag-coord", ""), "dittocad", "", true); err != nil {
+		t.Fatal(err)
+	}
+	// A coordinator acts only for itself, whatever id it passes.
+	if err := r.s.Join(r.ctx, Agent("ag-coord", ""), "dittocad", "code-coord", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Join(r.ctx, Member("ella"), "dittocad", "code-coord", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Join(r.ctx, Member("ella"), "dittocad", "nobody", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown coordinator joined: %v", err)
+	}
+	want := "ag-coord|dittocad|true,ag-coord|dittocad|false,code-coord|dittocad|true"
+	if got := strings.Join(calls, ","); got != want {
+		t.Fatalf("joins %s, want %s", got, want)
 	}
 }
 

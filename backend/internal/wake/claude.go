@@ -1,8 +1,10 @@
 package wake
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/isycat/dittoSPACE/backend/internal/store"
 )
 
 // Claude routine fire API [V today: https://platform.claude.com/docs/en/api/claude-code/routines-fire]:
@@ -29,11 +33,13 @@ type FireResult struct {
 }
 
 type Firer interface {
-	Fire(ctx context.Context, fireURL, token string) (FireResult, error)
+	Fire(ctx context.Context, fireURL, token, text string) (FireResult, error)
 }
 
-// HTTPFirer posts an empty-body fire. The wake text never travels in the
-// fire (spec §5.4); the run fetches it with wake_relay.
+// HTTPFirer fires the routine with a short text (WakeText: only the coordinator id), so one
+// relay routine per Claude account serves all its coordinators (the fire
+// token can only be made by hand on claude.ai). The wake text never travels
+// in the fire (spec §5.4); the run fetches it with wake_relay.
 type HTTPFirer struct{ Client *http.Client }
 
 // ValidFireURL accepts only the documented host and path shape, so a pasted
@@ -48,7 +54,7 @@ func ValidFireURL(u string) bool {
 		strings.HasPrefix(parts[3], "trig_") && parts[4] == "fire"
 }
 
-func (f HTTPFirer) Fire(ctx context.Context, fireURL, token string) (FireResult, error) {
+func (f HTTPFirer) Fire(ctx context.Context, fireURL, token, text string) (FireResult, error) {
 	if !ValidFireURL(fireURL) {
 		return FireResult{}, fmt.Errorf("fire URL not an api.anthropic.com routine fire URL")
 	}
@@ -58,7 +64,15 @@ func (f HTTPFirer) Fire(ctx context.Context, fireURL, token string) (FireResult,
 	}
 	ctx, cancel := context.WithTimeout(ctx, FireTimeout)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "POST", fireURL, nil)
+	var reqBody io.Reader
+	if text != "" {
+		b, _ := json.Marshal(map[string]string{"text": text})
+		reqBody = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequestWithContext(ctx, "POST", fireURL, reqBody)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-version", AnthropicVersion)
 	resp, err := c.Do(req)
@@ -88,3 +102,34 @@ func (f HTTPFirer) Fire(ctx context.Context, fireURL, token string) (FireResult,
 	res.SessionID, res.SessionURL = ok.SessionID, ok.SessionURL
 	return res, nil
 }
+
+// WakeText is the fire text for a wake: the coordinator id only. The relay
+// routine's prompt takes it, calls wake_relay and passes the wake on.
+func WakeText(coordinator string) string { return "dittoSPACE wake for coordinator: " + coordinator }
+
+// NewSessionText is the fire text that asks the relay routine to start work
+// itself as a fresh session with this seed prompt (chat's @all-runtimes).
+func NewSessionText(seed string) string { return "new: " + seed }
+
+// FireRuntime fires a Claude runtime's relay routine with text (e.g.
+// NewSessionText) and returns the new session. ErrNoRuntimeTask if the runtime
+// has no routine set.
+func (d *Dispatcher) FireRuntime(ctx context.Context, runtime, text string) (FireResult, error) {
+	var fireURL, enc string
+	d.Store.View(func(st *store.State) {
+		if wt := st.RuntimeWakeTasks[runtime]; wt != nil {
+			fireURL, enc = wt.FireURL, wt.TokenEnc
+		}
+	})
+	if fireURL == "" {
+		return FireResult{}, ErrNoRuntimeTask
+	}
+	tok, err := d.Keys.Decrypt(enc)
+	if err != nil {
+		return FireResult{}, err
+	}
+	return d.Firer.Fire(ctx, fireURL, tok, text)
+}
+
+// ErrNoRuntimeTask: the Claude runtime has no relay routine yet.
+var ErrNoRuntimeTask = errors.New("no wake routine set for this Claude runtime")

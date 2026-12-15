@@ -28,7 +28,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -308,7 +307,17 @@ func NewHandler(o Options) http.Handler {
 	if o.Firestore != nil {
 		dir := chat.DirectoryFrom(o.Config)
 		dir.NameOf = func(id string) string { return profile.DisplayName(o.Config, o.Store, id) }
+		dir.Followers = func(project string) []string {
+			var out []string
+			for _, a := range o.Config.AgentList() {
+				if a.Enabled && mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
+					out = append(out, a.ID)
+				}
+			}
+			return out
+		}
 		cs = &chat.Service{FS: o.Firestore, Dir: dir, Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
+		cs.OnJoin = wd.SetJoined
 		cs.IndexBlob = o.ChatIndex
 		if o.DataRepo != nil {
 			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
@@ -319,7 +328,7 @@ func NewHandler(o Options) http.Handler {
 	}
 	var bl *backlog.Service
 	if o.DataRepo != nil {
-		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config}, mcpserver.WakeEmitter{Wake: wd})
+		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config, Active: wd.IsJoined}, mcpserver.WakeEmitter{Wake: wd})
 		if o.Store != nil {
 			bl.Claims = storeClaims{o.Store}
 		}
@@ -347,19 +356,6 @@ func NewHandler(o Options) http.Handler {
 			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Seen: sn, Now: o.Now}
 			if bl != nil {
 				wa.Items = bl
-				wa.ResolveProject = func(ctx context.Context, s string) (string, bool) {
-					ps, err := bl.Projects(ctx)
-					if err != nil {
-						return "", false
-					}
-					p, ok := backlog.ResolveProject(ps, s)
-					return p.ID, ok
-				}
-			}
-			if o.DataRepo != nil {
-				wa.SaveSubscriptions = func(ctx context.Context, id string, subs []string) error {
-					return saveSubscriptions(ctx, o.DataRepo.Remote, id, subs)
-				}
 			}
 			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
@@ -375,6 +371,26 @@ func NewHandler(o Options) http.Handler {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
 			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now, TakeCode: az.TakeCode}
 		wd.Mirror = ps.Mirror
+		if cs != nil {
+			// @all-runtimes: a runtime with no coordinator for the project gets
+			// a new Codex thread / Antigravity conversation via its PC.
+			cs.Spawn = func(ctx context.Context, r chat.SpawnRequest) (string, error) {
+				rt, ok := o.Config.Runtime(r.Runtime)
+				if !ok {
+					return "", fmt.Errorf("unknown runtime %q", r.Runtime)
+				}
+				kind := map[string]string{"codex-local": "codex", "codex": "codex", "antigravity": "antigravity"}[rt.Kind]
+				name := r.Project
+				if bl != nil {
+					if projs, err := bl.Projects(ctx); err == nil {
+						if p, ok := backlog.ResolveProject(projs, r.Project); ok && p.Name != "" {
+							name = p.Name
+						}
+					}
+				}
+				return ps.StartThread(ctx, r.Runtime, kind, name, name+" coordinator", chat.SpawnPrompt(r))
+			}
+		}
 		// Notification cards on the owner's PC (announcements, mentions,
 		// paused coordinators); the PCs belong to the owner.
 		owner := ""
@@ -425,9 +441,6 @@ func NewHandler(o Options) http.Handler {
 		PublicServer: !isLocal(o.Base), Seen: sn}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
-		mcpDeps.SaveSubscriptions = func(ctx context.Context, id string, subs []string) error {
-			return saveSubscriptions(ctx, o.DataRepo.Remote, id, subs)
-		}
 	}
 	if bl != nil {
 		mcpDeps.ResolveProject = func(ctx context.Context, name string) (string, bool) {
@@ -437,6 +450,14 @@ func NewHandler(o Options) http.Handler {
 			}
 			p, ok := backlog.ResolveProject(ps, name)
 			return p.ID, ok
+		}
+		mcpDeps.SharedProject = func(ctx context.Context, id string) bool {
+			ps, err := bl.Projects(ctx)
+			if err != nil {
+				return false
+			}
+			p, ok := backlog.ResolveProject(ps, id)
+			return ok && p.Shared
 		}
 		mcpDeps.SimilarProject = func(ctx context.Context, name string) (string, bool) {
 			ps, err := bl.Projects(ctx)
@@ -960,99 +981,6 @@ func moveRenamedCoordinators(st *store.Store, cfg *config.Config, log *slog.Logg
 	for old := range moved {
 		log.Info("moved state of renamed coordinator", "from", old, "to", to[old])
 	}
-}
-
-// saveSubscriptions sets one coordinator's subscriptions in the data repo's
-// config/coordinators.yaml, leaving the rest of the file as it is.
-func saveSubscriptions(ctx context.Context, remote gitstore.Remote, id string, subs []string) error {
-	const path = "config/coordinators.yaml"
-	for try := 0; try < 3; try++ {
-		head, err := remote.Head(ctx)
-		if err != nil {
-			return err
-		}
-		old, blob, err := remote.ReadFile(ctx, head, path)
-		if err != nil {
-			return err
-		}
-		body, err := setSubscriptionsYAML(old, id, subs)
-		if err != nil {
-			return err
-		}
-		msg := "config: coordinator " + id + " subscriptions: " + strings.Join(subs, ", ")
-		if len(subs) == 0 {
-			msg = "config: coordinator " + id + " subscriptions cleared"
-		}
-		_, err = remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: msg,
-			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
-			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}}})
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, gitstore.ErrConflict) {
-			return err
-		}
-	}
-	return errors.New("data repo kept moving; subscriptions not saved")
-}
-
-// setSubscriptionsYAML rewrites the subscriptions of coordinator id in a
-// coordinators.yaml document (an empty list removes the key).
-func setSubscriptionsYAML(src []byte, id string, subs []string) ([]byte, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(src, &doc); err != nil {
-		return nil, err
-	}
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, errors.New("coordinators.yaml: not a mapping")
-	}
-	root := doc.Content[0]
-	var list *yaml.Node
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == "coordinators" {
-			list = root.Content[i+1]
-		}
-	}
-	if list == nil || list.Kind != yaml.SequenceNode {
-		return nil, errors.New("coordinators.yaml: no coordinators list")
-	}
-	for _, item := range list.Content {
-		if item.Kind != yaml.MappingNode {
-			continue
-		}
-		match, at := false, -1
-		for i := 0; i+1 < len(item.Content); i += 2 {
-			switch item.Content[i].Value {
-			case "id":
-				match = item.Content[i+1].Value == id
-			case "subscriptions":
-				at = i
-			}
-		}
-		if !match {
-			continue
-		}
-		val := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
-		for _, s := range subs {
-			val.Content = append(val.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s})
-		}
-		switch {
-		case at >= 0 && len(subs) == 0:
-			item.Content = append(item.Content[:at], item.Content[at+2:]...)
-		case at >= 0:
-			item.Content[at+1] = val
-		case len(subs) > 0:
-			item.Content = append(item.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "subscriptions"}, val)
-		}
-		var b bytes.Buffer
-		enc := yaml.NewEncoder(&b)
-		enc.SetIndent(2)
-		if err := enc.Encode(&doc); err != nil {
-			return nil, err
-		}
-		return b.Bytes(), nil
-	}
-	return nil, fmt.Errorf("coordinator %s is not in coordinators.yaml", id)
 }
 
 // ensureProjectChannels gives every project in the data repo its main chat

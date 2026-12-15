@@ -130,6 +130,14 @@ type Directory struct {
 	Follows func(agent, project string) bool
 	// Followers lists the enabled coordinators that follow a project (nil: none).
 	Followers func(project string) []string
+	// ProjectOf, when set, gives a coordinator's own project from live config
+	// (self-registered ones included); else Agents is used.
+	ProjectOf func(agent string) (string, bool)
+	// Live, when set, lists the enabled coordinators from live config
+	// (self-registered ones included), for group mentions; else Agents.
+	Live func() []config.Agent
+	// Runtimes are the configured runtimes, for @all-runtimes.
+	Runtimes []config.Runtime
 	// Renamed maps a coordinator's former ids (config aliases) to its current id.
 	Renamed map[string]string
 	// NameOf, when set, gives a member's current display name (profile name,
@@ -149,6 +157,16 @@ func DirectoryFrom(c *config.Config) Directory {
 			d.Agents[a.ID] = a
 		}
 	}
+	d.Runtimes = append([]config.Runtime(nil), c.Runtimes...)
+	d.Live = func() []config.Agent {
+		var out []config.Agent
+		for _, a := range c.AgentList() {
+			if a.Enabled {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
 	d.Renamed = map[string]string{}
 	for _, a := range c.AgentList() {
 		for _, x := range a.Aliases {
@@ -156,6 +174,10 @@ func DirectoryFrom(c *config.Config) Directory {
 		}
 	}
 	d.Follows = c.FollowsID
+	d.ProjectOf = func(id string) (string, bool) {
+		a, ok := c.Agent(id)
+		return a.Project, ok
+	}
 	d.Followers = func(project string) []string {
 		var out []string
 		for _, a := range c.AgentList() {
@@ -192,8 +214,11 @@ func (d Directory) Kind(id string) string {
 
 // Service is the chat backend.
 type Service struct {
-	FS        *firestore.Client
-	Dir       Directory
+	FS  *firestore.Client
+	Dir Directory
+	// OnJoin records a coordinator joining or leaving a project channel (the
+	// wake side reads it). nil: only the channel doc changes.
+	OnJoin    func(agent, project string, joined bool) error
 	Waker     Waker     // nil: no wakes (tests of storage only)
 	Agents    Agents    // nil: nobody is ever paused
 	Index     *Index    // nil: search off
@@ -204,6 +229,13 @@ type Service struct {
 	// Notify, when set, shows a notification card on the PCs of member
 	// User (an announcement, a mention, or a paused coordinator).
 	Notify func(ctx context.Context, n PCNotice)
+	// Spawn, when set, asks a runtime for a new coordinator thread (@all-runtimes
+	// where the project has none there); it returns the request id.
+	Spawn func(ctx context.Context, r SpawnRequest) (string, error)
+
+	spawnMu   sync.Mutex
+	spawnLast map[string]time.Time   // runtime/project -> last request
+	spawnHour map[string][]time.Time // runtime -> requests in the last hour
 
 	flushMu sync.Mutex
 	cache   cache
@@ -494,24 +526,54 @@ func (s *Service) OpenDM(ctx context.Context, a Actor, others []string) (*Channe
 	return c, nil
 }
 
-// AddAgent lets an agent post in an open channel (members only).
+// AddAgent adds a coordinator to a project channel (a member's action).
 func (s *Service) AddAgent(ctx context.Context, a Actor, channel, agent string) error {
-	if a.Kind != KindMember {
-		return errf(ErrForbidden, "only members add agents")
+	return s.Join(ctx, a, channel, agent, true)
+}
+
+// Join adds (join) or removes a coordinator from a project channel's members.
+// Membership is the "actively working on it" flag (owner, 2026-12-15): members
+// get the project's broadcast wakes (channel posts, new items). Anyone can
+// still read and post in any channel, and mentions, DMs and assignments wake
+// anyone. A coordinator joins or leaves for itself; a member can do it for any
+// coordinator. A project's own coordinators are always members.
+func (s *Service) Join(ctx context.Context, a Actor, channel, agent string, join bool) error {
+	if a.Kind == KindAgent {
+		agent = a.ID
+	} else if a.Kind != KindMember {
+		return errf(ErrForbidden, "unknown actor")
 	}
-	if _, ok := s.Dir.Agents[agent]; !ok {
-		return errf(ErrNotFound, "no agent %s", agent)
+	own, known := s.Dir.AgentProject(agent)
+	if !known {
+		return errf(ErrNotFound, "no coordinator %s", agent)
 	}
 	c, err := s.getChannel(ctx, nil, channel)
 	if err != nil {
 		return err
 	}
-	if c.Kind != ChanChannel {
-		return errf(ErrInvalid, "agents join DMs by a new DM, not by adding")
+	if c.Kind != ChanChannel || c.Project == "" {
+		return errf(ErrInvalid, "only project channels can be joined; #%s has no project", c.Name)
 	}
-	_, err = s.chanRef(channel).Update(ctx, []firestore.Update{{Path: "coordinators", Value: firestore.ArrayUnion(agent)}})
-	s.forget(channel)
-	return err
+	if own == c.Project {
+		if join {
+			return nil
+		}
+		return errf(ErrForbidden, "%s is %s's own coordinator and always a member", agent, c.Project)
+	}
+	var op any = firestore.ArrayUnion(agent)
+	if !join {
+		op = firestore.ArrayRemove(agent)
+	}
+	if _, err := s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "coordinators", Value: op}}); err != nil {
+		return err
+	}
+	s.forget(c.ID)
+	if s.OnJoin != nil {
+		if err := s.OnJoin(agent, c.Project, join); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetTopic sets a channel topic (members only).
@@ -658,4 +720,13 @@ func (s *Service) notify(ctx context.Context, n PCNotice) {
 func PausedNotice(agent, reason string) PCNotice {
 	return PCNotice{Kind: "paused", Title: agent + " is paused", Coordinator: agent, Ref: agent, Link: "/coordinators",
 		Body: strings.ToUpper(reason[:1]) + reason[1:] + ". Its events wait until you resume it."}
+}
+
+// AgentProject returns a coordinator's own project and whether it is known.
+func (d Directory) AgentProject(id string) (string, bool) {
+	if d.ProjectOf != nil {
+		return d.ProjectOf(id)
+	}
+	a, ok := d.Agents[id]
+	return a.Project, ok
 }

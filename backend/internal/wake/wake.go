@@ -337,6 +337,11 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 	}
 	wt := st.WakeTasks[dl.Agent]
 	if wt == nil {
+		if a, ok := d.Config.Agent(dl.Agent); ok {
+			wt = st.RuntimeWakeTasks[a.Runtime]
+		}
+	}
+	if wt == nil {
 		dl.State, dl.LastError = "failed", "no wake task configured"
 		return nil
 	}
@@ -348,7 +353,7 @@ func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	tok, err := d.Keys.Decrypt(j.tokenEnc)
 	var res FireResult
 	if err == nil {
-		res, err = d.Firer.Fire(ctx, j.fireURL, tok)
+		res, err = d.Firer.Fire(ctx, j.fireURL, tok, WakeText(j.agent))
 	}
 	now := d.now()
 	_ = d.Store.Update(func(st *store.State) error {
@@ -390,11 +395,36 @@ func (d *Dispatcher) SetWakeTask(agent, fireURL, token string) error {
 	})
 }
 
+// SetRuntimeWakeTask stores the one relay routine of a Claude runtime (an
+// account): every coordinator on it without its own wake task is woken through
+// it, the fire naming the coordinator. The token is made by hand on claude.ai.
+func (d *Dispatcher) SetRuntimeWakeTask(runtime, fireURL, token string) error {
+	rt, ok := d.Config.Runtime(runtime)
+	if !ok || rt.Kind != "claude" {
+		return errors.New("not a Claude runtime")
+	}
+	if !ValidFireURL(fireURL) {
+		return errors.New("fire URL must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire")
+	}
+	if token == "" {
+		return errors.New("token required")
+	}
+	enc, err := d.Keys.Encrypt(token)
+	if err != nil {
+		return err
+	}
+	return d.Store.Update(func(st *store.State) error {
+		st.RuntimeWakeTasks[runtime] = &store.WakeTask{FireURL: fireURL, TokenEnc: enc}
+		return nil
+	})
+}
+
 // --- Tool-side operations ---
 
 type Relay struct {
 	WakeID          *string `json:"wake_id"`
 	TargetSessionID string  `json:"target_session_id,omitempty"`
+	TargetProjectID string  `json:"target_project_id,omitempty"` // claude.ai project: deliver to its current coordinator, whatever session that is
 	Sentence        string  `json:"sentence"`
 	Self            bool    `json:"self"`
 }
@@ -412,6 +442,7 @@ func (d *Dispatcher) WakeRelay(agent, callerSession string) (Relay, error) {
 		w := dl.WakeID
 		r.WakeID = &w
 		r.TargetSessionID = a.Session
+		r.TargetProjectID = a.ClaudeProject
 		r.Sentence = Sentence(w, false) // quiet state comes from the companion (not in this slice)
 		r.Self = callerSession != "" && callerSession == a.Session
 		if dl.State == "pending" || dl.State == "sent" || dl.State == "failed" {
@@ -536,7 +567,7 @@ func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 		return errors.New("invalid: where must be cloud or local")
 	}
 	switch addrKind {
-	case "claude_session", "codex_thread", "antigravity_conversation":
+	case "claude_session", "claude_project", "codex_thread", "antigravity_conversation":
 	default:
 		return errors.New("invalid: address.kind")
 	}
@@ -545,7 +576,12 @@ func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 	}
 	return d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
-		a.Session = addrID
+		if addrKind == "claude_project" {
+			// The project outlives its sessions; keep the last session id too.
+			a.ClaudeProject = addrID
+		} else {
+			a.Session = addrID
+		}
 		if where != "" {
 			a.Where = where
 		}

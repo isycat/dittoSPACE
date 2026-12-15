@@ -103,10 +103,14 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 			}
 		case strings.HasPrefix(g, GroupParticipants):
 			p := strings.TrimPrefix(g, GroupParticipants)
+			// The project's own coordinators plus its channel members (4a90af8).
 			for id, ag := range s.Dir.Agents {
-				if ag.Project == p || (s.Dir.Follows != nil && s.Dir.Follows(id, p)) {
+				if ag.Project == p {
 					all = append(all, id)
 				}
+			}
+			if s.Dir.Followers != nil {
+				all = append(all, s.Dir.Followers(p)...)
 			}
 			all = append(all, s.Dir.Participants[p]...)
 		case strings.HasPrefix(g, GroupRuntime):

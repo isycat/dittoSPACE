@@ -35,9 +35,6 @@ type Deps struct {
 	// SaveCoordinator persists a self-registered coordinator (data repo
 	// config/coordinators.yaml). nil: self-registration is off.
 	SaveCoordinator func(ctx context.Context, a config.Agent) error
-	// SaveSubscriptions writes a coordinator's subscriptions to the data repo
-	// (nil: the subscribe tool is off).
-	SaveSubscriptions func(ctx context.Context, id string, subs []string) error
 	// ResolveProject finds a project by id, key or name (nil: any id goes).
 	ResolveProject func(ctx context.Context, name string) (id string, ok bool)
 	// CreateProject adds a project to the data repo for a name not known yet
@@ -46,11 +43,14 @@ type Deps struct {
 	// SimilarProject names an existing project close to an unknown name (a
 	// typo), so register asks "did you mean" instead of creating one.
 	SimilarProject func(ctx context.Context, name string) (string, bool)
-	Config         *config.Config
-	Store          *store.Store
-	Items          items.Store
-	Wake           *wake.Dispatcher
-	Auth           *authz.Server
+	// SharedProject says a project has no core owner (projects.yaml shared):
+	// nobody registers as its coordinator; coordinators work on it via set_active.
+	SharedProject func(ctx context.Context, id string) bool
+	Config        *config.Config
+	Store         *store.Store
+	Items         items.Store
+	Wake          *wake.Dispatcher
+	Auth          *authz.Server
 	// Chat enables the chat tools (nil: Firestore not configured).
 	Chat *chat.Service
 	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
@@ -89,9 +89,6 @@ func NewServer(d *Deps) *mcp.Server {
 	addJoinLeavePrompts(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Which runtime this connection is, and its agents."}, t.whoami)
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
-	if t.d.SaveSubscriptions != nil {
-		mcp.AddTool(s, &mcp.Tool{Name: "subscribe", Description: "Follow another project like your own: its new tasks, its channel and its announcements reach you. unsubscribe: true stops it."}, t.subscribe)
-	}
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
 	if d.Backlog != nil {
@@ -201,7 +198,7 @@ type registerIn struct {
 	Move       bool   `json:"move,omitempty" jsonschema:"Claude only: make this session the project's coordinator in place of the one already registered"`
 	Where      string `json:"where,omitempty" jsonschema:"cloud or local"`
 	Address    struct {
-		Kind string `json:"kind" jsonschema:"claude_session, codex_thread or antigravity_conversation"`
+		Kind string `json:"kind" jsonschema:"claude_project (a claude.ai project coordinator: its chan_ project id, stable across session swaps), claude_session, codex_thread or antigravity_conversation"`
 		ID   string `json:"id" jsonschema:"your own session, thread or conversation id"`
 	} `json:"address"`
 }
@@ -213,6 +210,9 @@ func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in regis
 	if in.Project != "" && t.d.ResolveProject != nil {
 		if p, ok := t.d.ResolveProject(ctx, in.Project); ok {
 			in.Project = p
+			if t.d.SharedProject != nil && t.d.SharedProject(ctx, p) {
+				return toolErr("invalid", p+" is a shared project with no core owner: register with your own project, then chat_join "+p+" while you work on it"), nil, nil
+			}
 		} else {
 			if t.d.CreateProject == nil {
 				return toolErr("not_found", "unknown project "+in.Project+" (see project_list)"), nil, nil

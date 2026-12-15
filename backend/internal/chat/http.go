@@ -50,6 +50,7 @@ func (h *HTTP) Register(mux *http.ServeMux) {
 	r("PATCH /api/chat/channels/{c}", h.patchChannel)
 	r("POST /api/chat/channels/{c}/read", h.markRead)
 	r("POST /api/chat/channels/{c}/agents", h.addAgent)
+	r("DELETE /api/chat/channels/{c}/agents/{agent}", h.removeAgent)
 	r("POST /api/chat/channels/{c}/pins", h.pin)
 	r("GET /api/chat/channels/{c}/messages", h.read)
 	r("POST /api/chat/channels/{c}/messages", h.post)
@@ -422,4 +423,17 @@ func (h *HTTP) resend(w http.ResponseWriter, r *http.Request, a Actor) {
 		return
 	}
 	writeJSON(w, 200, rc)
+}
+
+// removeAgent takes a coordinator out of a project channel (a member's action).
+func (h *HTTP) removeAgent(w http.ResponseWriter, r *http.Request, a Actor) {
+	if a.Kind != KindMember {
+		h.fail(w, errf(ErrForbidden, "only members remove coordinators"))
+		return
+	}
+	if err := h.Chat.Join(r.Context(), a, r.PathValue("c"), r.PathValue("agent"), false); err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }

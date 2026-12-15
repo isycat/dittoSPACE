@@ -247,7 +247,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 }
             }
             E("div", "tx") {
-                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) })
+                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) || it in GROUP_MENTIONS })
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
@@ -441,8 +441,16 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
         MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: id.endsWith("-coord"))
     }.sortedWith(compareBy({ it.id !in ch.members && it.id !in ch.agents }, { it.bot }, { it.label.lowercase() }))
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
-    return ppl + hashes
+    // Group mentions (backend groups.go), channels only; members only on the server.
+    val groups = if (ch.kind != "channel") emptyList() else listOf(
+        MentionCand("@", "all-coordinators", "All coordinators", bot = true),
+        MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true),
+    )
+    return ppl + groups + hashes
 }
 
 /** A project's display name from /api/projects (its id until that has loaded). */
 private fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
+
+/** \@all-coordinators (alias \@all-agents) and \@all-runtimes (owner 17:03). */
+private val GROUP_MENTIONS = setOf("all-coordinators", "all-agents", "all-runtimes")

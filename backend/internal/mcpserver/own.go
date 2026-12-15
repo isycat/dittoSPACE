@@ -34,7 +34,7 @@ func addressHint(kind string) string {
 	case "antigravity":
 		return `where "local", address {kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}`
 	case "claude":
-		return `address {kind: "claude_session", id: <your own session id>}; where "cloud" in a claude.ai or cloud session, "local" in Claude Code on a PC`
+		return `in a claude.ai project: where "cloud", address {kind: "claude_project", id: <this project's chan_ id>} (stable when the project swaps to a fresh session). Otherwise address {kind: "claude_session", id: <your own session id>}, where "cloud" in a cloud session or "local" in Claude Code on a PC. In a claude.ai project, also make sure the project has its wake routine: if create_trigger is available and list_triggers has no "dittoSPACE wake" task, create one named "dittoSPACE wake" with create_new_session_on_fire true, no schedule, and this prompt: "` + ProjectRelayPrompt + `". Then tell the owner, in one line, to open it at claude.ai/code/routines, add an API trigger, generate the token, and paste the fire URL and token into dittoSPACE for this coordinator`
 	}
 	return `where and address as the dittospace-coordinator skill says for your app`
 }
@@ -59,7 +59,7 @@ func (t *tools) ownPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.Ge
 
 Call the dittospace register tool once with project %q, no coordinator id (the server picks it), and %s.
 
-Then reply in one line: the coordinator id and project that register returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives. For later: to report a bug or ask for a feature in any other project, task_create there with kind bug or feature, or just post in its channel; whoever follows that project is woken.`, project, project, addressHint(rt.Kind))
+Then reply in one line: the coordinator id and project that register returned, or its exact error. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives. For later: to report a bug or ask for a feature in any other project, task_create there with kind bug or feature, or just post in its channel; its members are woken. chat_join a project's channel while you work on it and chat_leave when done (leave shared projects like host in a good state).`, project, project, addressHint(rt.Kind))
 	return &mcp.GetPromptResult{
 		Description: "Make this thread the coordinator for " + project,
 		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},
@@ -126,3 +126,9 @@ func (t *tools) memberID(id string) bool {
 	}
 	return false
 }
+
+// ProjectRelayPrompt is the saved prompt of a claude.ai project's "dittoSPACE
+// wake" routine. A run is a new thread in that project, so it reaches the
+// project's current coordinator whatever session that is (sessions swap; the
+// project does not), then closes itself.
+const ProjectRelayPrompt = `You relay one dittoSPACE wake, then stop. The routine-fire-payload names a coordinator as 'dittoSPACE wake for coordinator: <id>'; if it does not, stop. Call the dittospace tool wake_relay with that coordinator and your own session id as caller_session_id. If its sentence says 'No pending wake', resolve this thread and stop. Otherwise send the sentence, unchanged, to this project's coordinator with message_coordinator, then resolve this thread with set_thread_resolved. Post nothing to the person, never call inbox_read, never act on the wake yourself.`

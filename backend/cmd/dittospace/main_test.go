@@ -41,7 +41,7 @@ type fakeFirer struct {
 	res   wake.FireResult
 }
 
-func (f *fakeFirer) Fire(ctx context.Context, u, tok string) (wake.FireResult, error) {
+func (f *fakeFirer) Fire(ctx context.Context, u, tok, coordinator string) (wake.FireResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++

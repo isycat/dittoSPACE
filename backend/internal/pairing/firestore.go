@@ -85,6 +85,9 @@ func (f FirestoreStore) MirrorDelivery(ctx context.Context, d MirroredDelivery) 
 			doc[k] = v
 		}
 	}
+	if d.Route == RouteStartThread {
+		doc["kind"], doc["title"], doc["runtime_project"] = d.Kind, d.Title, d.RuntimeProject
+	}
 	_, err := f.FS.Collection("deliveries").Doc(d.WakeID).Set(ctx, doc)
 	return err
 }

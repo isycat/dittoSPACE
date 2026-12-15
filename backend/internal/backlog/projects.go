@@ -25,6 +25,10 @@ type Project struct {
 	Participants []string `yaml:"participants,omitempty" json:"participants"`
 	IDPrefixes   []Prefix `yaml:"id_prefixes,omitempty" json:"id_prefixes"`
 	Hidden       bool     `yaml:"hidden,omitempty" json:"hidden"` // test projects: kept, but left out of pickers
+	// Shared: no core owner (e.g. host, the ditto-host framework). Nobody
+	// registers as its coordinator; its broadcast wakes reach only coordinators
+	// active on it, and whoever is active is responsible for it (owner).
+	Shared bool `yaml:"shared,omitempty" json:"shared"`
 }
 
 // Prefixes returns the project's id prefixes; the first is the default.

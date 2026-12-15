@@ -3,12 +3,14 @@ package chat
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"cloud.google.com/go/firestore"
 
+	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
@@ -97,7 +99,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	if in.ThreadOf < 0 {
 		return nil, errf(ErrInvalid, "bad thread_of")
 	}
-	mentions := ParseMentions(text, s.Dir.Resolve)
+	mentions := append(ParseMentions(text, s.Dir.Resolve), MentionGroups(text)...)
 	now := s.now()
 	hour := now.Format("2006010215")
 	var msg Message
@@ -250,6 +252,34 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 			mentioned = append(mentioned, u)
 		}
 	}
+	// Group mentions, members only (groups.go).
+	group := ""
+	var spawnRTs []config.Runtime
+	var notes []string
+	if a.Kind == KindMember && c.Kind == ChanChannel {
+		add := func(ids ...string) {
+			for _, id := range ids {
+				if id != a.ID && !contains(mentioned, id) {
+					mentioned = append(mentioned, id)
+				}
+			}
+		}
+		if contains(m.Mentions, GroupAllRuntimes) {
+			group = GroupAllRuntimes
+			var ids []string
+			ids, spawnRTs, notes = s.runtimeFanOut(c, a.ID)
+			add(ids...)
+		}
+		if contains(m.Mentions, GroupAllCoordinators) {
+			group = GroupAllCoordinators
+			var ids []string
+			for _, ag := range s.Dir.liveAgents() {
+				ids = append(ids, ag.ID)
+			}
+			sort.Strings(ids)
+			add(ids...)
+		}
+	}
 	var followers []string
 	if c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
 		for _, id := range s.Dir.Followers(c.Project) {
@@ -293,11 +323,22 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 		at[i] = "@" + id
 	}
 	title := fmt.Sprintf("mentioned %s in #%s", strings.Join(at, ", "), c.Name)
+	if group != "" {
+		title = fmt.Sprintf("mentioned @%s in #%s", group, c.Name)
+	}
 	if c.Kind != ChanChannel {
 		title = "sent a DM to " + strings.Join(at, ", ")
 	}
 	emit("chat.mention", title, mentioned)
 	emit("chat.message", fmt.Sprintf("wrote in #%s", c.Name), followers)
+	if group == GroupAllRuntimes || len(spawnRTs) > 0 {
+		notes = append(notes, s.spawn(ctx, a, c, m, spawnRTs)...)
+		if len(notes) > 0 {
+			if err := s.PostSystem(context.WithoutCancel(ctx), c.ID, "@all-runtimes:\n- "+strings.Join(notes, "\n- ")); err != nil {
+				s.log().Warn("all-runtimes notice", "channel", c.ID, "err", err)
+			}
+		}
+	}
 	return firstID, outs
 }
 
