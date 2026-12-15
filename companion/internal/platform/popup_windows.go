@@ -46,7 +46,22 @@ var (
 	procDeleteObject        = gdi32.NewProc("DeleteObject")
 	procDeleteDC            = gdi32.NewProc("DeleteDC")
 	procGetDpiForMonitor    = shcore.NewProc("GetDpiForMonitor")
+	procPostMessageW        = user32.NewProc("PostMessageW")
+	procSetCursor           = user32.NewProc("SetCursor")
 )
+
+// wmRefresh asks the popup's own thread to take the newest menus.
+const wmRefresh = 0x8000 + 41 // WM_APP + 41
+
+var (
+	popRefreshMu sync.Mutex
+	popRefresh   *refreshData
+)
+
+type refreshData struct {
+	main    *popup.Menu
+	flyouts map[string]*popup.Menu
+}
 
 const (
 	wsPopup         = 0x80000000
@@ -123,6 +138,8 @@ type popupState struct {
 // right after (the click that took focus away) must not reopen it.
 var popClosedAt time.Time
 
+var popHand uintptr // IDC_HAND, loaded once
+
 var (
 	popOnce   sync.Once
 	popClass  *uint16
@@ -166,6 +183,53 @@ func popupFonts() *popup.Fonts {
 		popFonts.Emoji = func(dst *image.RGBA, r image.Rectangle) { cf.Draw(dst, r, '🤖') }
 	}
 	return popFonts
+}
+
+// Refresh replaces the menus of the open popup, if any, in place (e.g. the
+// coordinator list arrived). Safe from any goroutine.
+func (winPopup) Refresh(main *popup.Menu, flyouts map[string]*popup.Menu) {
+	st := popCur
+	if st == nil || st.closed {
+		return
+	}
+	popRefreshMu.Lock()
+	popRefresh = &refreshData{main, flyouts}
+	popRefreshMu.Unlock()
+	procPostMessageW.Call(uintptr(st.hwnd), wmRefresh, 0, 0)
+}
+
+// applyRefresh runs on the popup's thread. The panel keeps its bottom edge
+// where it is and grows or shrinks upwards.
+func (st *popupState) applyRefresh() {
+	popRefreshMu.Lock()
+	r := popRefresh
+	popRefresh = nil
+	popRefreshMu.Unlock()
+	if r == nil {
+		return
+	}
+	oldSize, _, _ := popup.Layout(st.scene.Main, st.flyW, st.flyH, st.scale, st.scene.FlyRight)
+	bottom := st.pos.Y + int32(oldSize.Y)
+	st.flyouts = r.flyouts
+	st.flyW, st.flyH = 0, 0
+	for _, f := range r.flyouts {
+		st.flyW = max(st.flyW, f.Width)
+		st.flyH = max(st.flyH, f.Height())
+	}
+	openID := ""
+	if st.scene.Fly != nil {
+		openID = st.scene.Fly.ID
+	}
+	st.scene.Main, st.scene.Fly = r.main, nil
+	st.scene.Hover.Menu, st.scene.Hover.Row = "", -1
+	for i, row := range r.main.Rows { // keep an open flyout open on its (maybe moved) row
+		if openID != "" && row.Sub == openID && r.flyouts[openID] != nil {
+			st.scene.Fly, st.scene.FlyAt = r.flyouts[openID], i
+		}
+	}
+	newSize, _, _ := popup.Layout(st.scene.Main, st.flyW, st.flyH, st.scale, st.scene.FlyRight)
+	st.pos.Y = bottom - int32(newSize.Y)
+	st.paint()
 }
 
 // Show opens the popup near the mouse. Call it from the tray's click
@@ -364,6 +428,19 @@ func popupWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		if cb != nil {
 			go cb(id)
 		}
+		return 0
+	case 0x0020: // WM_SETCURSOR: a pointer over the header, which opens dittoSPACE
+		if st.scene.Hover.Menu == st.scene.Main.ID && st.scene.Hover.Row >= 0 &&
+			st.scene.Hover.Row < len(st.scene.Main.Rows) && st.scene.Main.Rows[st.scene.Hover.Row].Kind == popup.Header {
+			if popHand == 0 {
+				c, _, _ := procLoadCursorW.Call(0, 32649) // IDC_HAND
+				popHand = c
+			}
+			procSetCursor.Call(popHand)
+			return 1
+		}
+	case wmRefresh:
+		st.applyRefresh()
 		return 0
 	case wmKeyDown:
 		if wp == vkEscape {

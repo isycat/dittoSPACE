@@ -234,7 +234,8 @@ func (o *OS) FireGame(exe string, r bool) { o.mu.Lock(); f := o.onGame; o.mu.Unl
 
 type noPopupFake struct{}
 
-func (noPopupFake) Supported() bool { return false }
+func (noPopupFake) Supported() bool                             { return false }
+func (noPopupFake) Refresh(*popup.Menu, map[string]*popup.Menu) {}
 func (noPopupFake) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
 	return platform.ErrUnsupported
 }

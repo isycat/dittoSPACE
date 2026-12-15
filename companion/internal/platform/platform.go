@@ -138,6 +138,8 @@ type Popup interface {
 	Supported() bool
 	// Show opens it near the mouse; call from the tray's click callback.
 	Show(main *popup.Menu, flyouts map[string]*popup.Menu, onClick func(id string)) error
+	// Refresh swaps in new menus if the popup is open; any goroutine.
+	Refresh(main *popup.Menu, flyouts map[string]*popup.Menu)
 }
 
 // Platform bundles one implementation of each touchpoint.

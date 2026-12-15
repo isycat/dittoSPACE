@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -181,6 +182,28 @@ func TestCoordinatorSelfRegisters(t *testing.T) {
 	}
 	if m, isErr = reg("ella", "proof"); !isErr {
 		t.Fatalf("member id taken: %v", m)
+	}
+	// A typo of a known project asks instead of creating one.
+	if m, isErr = reg("typo-codex", "prof"); !isErr || !strings.Contains(fmt.Sprint(m["message"]), "did you mean Proof") {
+		t.Fatalf("typo should ask: %v", m)
+	}
+	// A refused coordinator never leaves a project behind.
+	if m, isErr = reg("ella", "Leftover"); !isErr {
+		t.Fatalf("member id taken: %v", m)
+	}
+	if m, isErr = reg("Bad Id", "Leftover Two"); !isErr {
+		t.Fatalf("bad id accepted: %v", m)
+	}
+	pl, _ := e.call(tok, "project_list", map[string]any{"coordinator": "cad-codex"})
+	for _, p := range pl["projects"].([]any) {
+		if id := p.(map[string]any)["id"]; id == "leftover" || id == "leftover-two" || id == "prof" {
+			t.Fatalf("project %v created by a refused register", id)
+		}
+	}
+	// new_project overrides the near-miss check.
+	if m, isErr = e.call(tok, "register", map[string]any{"coordinator": "prof-codex", "project": "prof", "new_project": true,
+		"address": map[string]any{"kind": "codex_thread", "id": "thread-prof"}}); isErr || m["coordinator"].(map[string]any)["project"] != "prof" {
+		t.Fatalf("new_project: %v", m)
 	}
 	// One argument is enough: project in any case, no coordinator id.
 	if m, isErr = reg("", "PROOF"); isErr || m["created"] != false || m["coordinator"].(map[string]any)["project"] != "proof" {

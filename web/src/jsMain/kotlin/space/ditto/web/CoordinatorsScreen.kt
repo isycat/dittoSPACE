@@ -319,7 +319,7 @@ private fun MeterN(label: String, n: Int, max: Int) {
 private fun NewCoordinator(onClose: () -> Unit) {
     E("section", "card newcoord", "margin-bottom:16px") {
         E("div", "ch") { E("h3") { T("New coordinator") }; E("button", "ib end", title = "Close", onClick = onClose) { Icon("close") } }
-        E("p", "small mut", "margin:0 0 12px") { T("Connect the app first (Settings › Apps), then type this in the project's main thread.") }
+        E("p", "small mut", "margin:0 0 12px") { T("Connect the app first (Settings › Apps). For Claude in the cloud, start a new session after adding the connector. Then type this in the project's main thread.") }
         val list = Projects.list.filter { !it.hidden }
         if (list.isEmpty()) { E("p", "mut small") { T("No projects yet.") }; return@E }
         E("div", "col", "gap:14px") {
@@ -327,10 +327,11 @@ private fun NewCoordinator(onClose: () -> Unit) {
                 E("div", "col", "gap:6px") {
                     ProjectWordmark(p.name, "15px")
                     E("div", "nc-grid") {
-                        E("span", "mut small") { T("Claude Code") }; CopyLine("/dittospace:own ${p.id}")
+                        E("span", "mut small", title = "Claude cloud session; or type /own and pick claude.ai dittospace:own (MCP)") { T("Claude (cloud)") }; CopyLine("/mcp__claude_ai_dittospace__own ${p.id}")
+                        E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:own ${p.id}")
                         E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
                         E("span", "mut small") { T("Antigravity") }; CopyLine("dittospace own ${p.id}")
-                        E("span", "mut small") { T("claude.ai") }; E("span", "small") { T("the dittoSPACE "); E("b") { T("own") }; T(" prompt, project "); CopyLine(p.id) }
+                        E("span", "mut small") { T("Anywhere") }; CopyLine("dittospace own ${p.id}")
                     }
                 }
             }

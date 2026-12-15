@@ -32,6 +32,8 @@ type View struct {
 	Err          string
 	LastWake     string // "10:42 cad-coord"
 	Coordinators []Coordinator
+	// CoordErr: the coordinator list couldn't be loaded from the server.
+	CoordErr     bool
 	Runtimes     []Runtime
 	LightTaskbar bool // draw the dark mark variant
 }
@@ -46,7 +48,8 @@ type Coordinator struct {
 // NoCoordinators is shown when this PC's apps have no coordinators yet.
 const (
 	NoCoordinators     = "No coordinators on this PC yet."
-	NoCoordinatorsHint = "Run /dittospace:own <project> in a thread"
+	NoCoordinatorsHint = "Add one: /dittospace:own <project>"
+	CoordinatorsFailed = "Couldn't load coordinators"
 )
 
 // state is what a coordinator row shows on its right.
@@ -63,17 +66,20 @@ func (c Coordinator) state(paused bool) string {
 // Actions are called from menu clicks.
 type Actions struct {
 	Pair, ConnectApps, OpenWeb, OpenLogs, EditGames, Unpair, Quit func()
-	QuietOff, QuietOn                                             func()
-	QuietFor                                                      func(time.Duration)
-	AutoSteam, AutoGames                                          func(bool)
-	Pause                                                         func(bool)
-	KeepRunning                                                   func(id string, on bool)
-	StartNow                                                      func(id string)
+	// Opened runs each time the menu opens (fetch fresh data).
+	Opened               func()
+	QuietOff, QuietOn    func()
+	QuietFor             func(time.Duration)
+	AutoSteam, AutoGames func(bool)
+	Pause                func(bool)
+	KeepRunning          func(id string, on bool)
+	StartNow             func(id string)
 }
 
 // Tray owns the systray menu.
 type Tray struct {
 	a       Actions
+	pop     Popup
 	mu      sync.Mutex
 	view    View
 	ready   bool
@@ -109,7 +115,11 @@ func Run(a Actions, runtimes []Runtime, pop Popup, onReady func(*Tray)) {
 				t.mu.Unlock()
 				main, fly := PopupMenus(v, time.Now())
 				_ = pop.Show(main, fly, t.dispatch)
+				if a.Opened != nil {
+					go a.Opened()
+				}
 			}
+			t.pop = pop
 			systray.SetOnTapped(show)
 			systray.SetOnSecondaryTapped(show)
 		}
@@ -208,10 +218,14 @@ func (t *Tray) build(runtimes []Runtime) {
 func (t *Tray) Update(v View) {
 	t.mu.Lock()
 	t.view = v
-	ready := t.ready
+	ready, pop := t.ready, t.pop
 	t.mu.Unlock()
 	if ready {
 		t.apply(v)
+	}
+	if pop != nil {
+		main, fly := PopupMenus(v, time.Now())
+		pop.Refresh(main, fly)
 	}
 }
 
@@ -379,6 +393,11 @@ func (t *Tray) apply(v View) {
 		}
 	}
 	if len(v.Coordinators) == 0 {
+		if v.CoordErr {
+			t.noCoord.SetTitle(CoordinatorsFailed)
+		} else {
+			t.noCoord.SetTitle(NoCoordinators)
+		}
 		t.noCoord.Show()
 	} else {
 		t.noCoord.Hide()

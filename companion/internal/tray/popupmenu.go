@@ -11,6 +11,7 @@ import (
 type Popup interface {
 	Supported() bool
 	Show(main *popup.Menu, flyouts map[string]*popup.Menu, onClick func(id string)) error
+	Refresh(main *popup.Menu, flyouts map[string]*popup.Menu)
 }
 
 // demoCoordinators fill the coordinator rows while the PC is not paired,
@@ -20,7 +21,8 @@ var demoCoordinators = []Coordinator{{Name: "code-coord", Runtime: "Codex"}, {Na
 // PopupMenus builds the popup from the view, row for row as in
 // docs/mockups/companion.html.
 func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
-	hdr := popup.Row{Kind: popup.Header, Label: "dittoSPACE", Badge: badge(v)}
+	// The whole header opens dittoSPACE (owner, 2026-12-15).
+	hdr := popup.Row{Kind: popup.Header, ID: "open", Label: "dittoSPACE", Badge: badge(v)}
 	switch {
 	case v.Paired && v.Connected:
 		hdr.Status, hdr.StatusColor = "Connected", popup.Green
@@ -62,9 +64,11 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		}
 		rows = append(rows, popup.Row{Icon: "robot", Label: c.Name, Mono: true, Right: right, RColor: col})
 	}
-	if len(coords) == 0 {
+	if len(coords) == 0 && v.CoordErr {
+		rows = append(rows, popup.Row{Label: CoordinatorsFailed, RColor: popup.Grey})
+	} else if len(coords) == 0 {
 		rows = append(rows, popup.Row{Label: NoCoordinators},
-			popup.Row{Label: NoCoordinatorsHint, Mono: true, RColor: popup.Grey})
+			popup.Row{Label: NoCoordinatorsHint})
 	}
 	rows = append(rows, popup.Row{Kind: popup.Sep})
 	if !v.Paired {
@@ -75,7 +79,6 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		popup.Row{ID: "pause", Icon: "pause", Label: pauseLabel(v.Paused)},
 		popup.Row{ID: "apps", Icon: "computer", Label: "Apps", Right: "›", Sub: "apps"},
 		popup.Row{Kind: popup.Sep},
-		popup.Row{ID: "open", Icon: "open_in_new", Label: "Open dittoSPACE"},
 		popup.Row{ID: "logs", Label: "Open logs"},
 	)
 	if v.Paired {

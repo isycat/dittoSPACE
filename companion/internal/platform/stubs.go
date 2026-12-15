@@ -49,7 +49,8 @@ func (logNotifier) Toast(title, body string) error {
 // noPopup: the tray keeps its native menu.
 type noPopup struct{}
 
-func (noPopup) Supported() bool { return false }
+func (noPopup) Supported() bool                             { return false }
+func (noPopup) Refresh(*popup.Menu, map[string]*popup.Menu) {}
 func (noPopup) Show(*popup.Menu, map[string]*popup.Menu, func(string)) error {
 	return ErrUnsupported
 }

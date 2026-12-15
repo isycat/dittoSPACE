@@ -151,3 +151,54 @@ func NewProject(name string, existing []Project) (Project, error) {
 	}
 	return Project{Key: key, ID: id, Name: name}, nil
 }
+
+// MaxProjects caps the projects in the data repo; past it, register no
+// longer creates new ones.
+const MaxProjects = 100
+
+// CloseProject finds an existing project whose id, key or name is a near miss
+// for name (a typo such as "dittcad" for dittoCAD), so a new project isn't
+// made by mistake.
+func CloseProject(ps []Project, name string) (Project, bool) {
+	s := Slug(name)
+	if len(s) < 3 {
+		return Project{}, false
+	}
+	best, bestD := Project{}, -1
+	for _, p := range ps {
+		for _, c := range []string{Slug(p.ID), Slug(p.Name), strings.ToLower(p.Key)} {
+			if c == "" {
+				continue
+			}
+			d := editDistance(s, c)
+			max := 1
+			if len(s) >= 8 {
+				max = 2
+			}
+			if d <= max && (bestD < 0 || d < bestD) {
+				best, bestD = p, d
+			}
+		}
+	}
+	return best, bestD >= 0
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}

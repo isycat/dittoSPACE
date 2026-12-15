@@ -232,6 +232,21 @@ func (c *Config) AgentList() []Agent {
 func (c *Config) AddAgent(a Agent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.checkAgent(a); err != nil {
+		return err
+	}
+	c.Agents = append(append([]Agent(nil), c.Agents...), a)
+	return nil
+}
+
+// CheckAgent runs AddAgent's checks without adding the coordinator.
+func (c *Config) CheckAgent(a Agent) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.checkAgent(a)
+}
+
+func (c *Config) checkAgent(a Agent) error {
 	if _, ok := c.Member(a.ID); ok {
 		return fmt.Errorf("id %q is taken by a member", a.ID)
 	}
@@ -247,6 +262,5 @@ func (c *Config) AddAgent(a Agent) error {
 			return fmt.Errorf("a Claude project has only one coordinator: %s already coordinates %s", x.ID, a.Project)
 		}
 	}
-	c.Agents = append(append([]Agent(nil), c.Agents...), a)
 	return nil
 }

@@ -67,6 +67,8 @@ type App struct {
 	lastWake     string
 	lastErr      string
 	coordinators []tray.Coordinator // from the server, with live status
+	coordErr     bool               // the last fetch failed
+	codexPath    string             // found Codex CLI ("" = not found yet)
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -186,6 +188,7 @@ func (a *App) actions() tray.Actions {
 	return tray.Actions{
 		Pair:        a.beginPairing,
 		ConnectApps: func() { go a.connectApps(false) },
+		Opened:      func() { a.fetchCoordinators(a.ctx) },
 		OpenWeb:     func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
 		OpenLogs:    func() { _ = a.os.Desktop.Open(a.LogDir) },
 		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
@@ -387,7 +390,7 @@ func (a *App) connectApps(quiet bool) {
 		Data:           data,
 		Assets:         connect.Assets(),
 		ClaudeCLI:      a.os.Desktop.FindCLI("claude"),
-		CodexCLI:       firstNonEmpty(a.cfg.Codex.Exe, a.os.Desktop.FindCLI("codex")),
+		CodexCLI:       a.codexExe(),
 		ClaudeRuntimes: dirs,
 		CodexRuntime:   RuntimeCodex,
 		AGRuntime:      RuntimeAntigravity,
@@ -557,6 +560,10 @@ func (a *App) fetchCoordinators(ctx context.Context) {
 	cs, err := be.Coordinators(ctx, claude)
 	if err != nil {
 		a.Log.Warn("coordinator list", "err", err)
+		a.mu.Lock()
+		a.coordErr = true
+		a.mu.Unlock()
+		a.refresh()
 		return
 	}
 	list := make([]tray.Coordinator, 0, len(cs))
@@ -569,7 +576,7 @@ func (a *App) fetchCoordinators(ctx context.Context) {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	a.mu.Lock()
-	a.coordinators = list
+	a.coordinators, a.coordErr = list, false
 	a.mu.Unlock()
 	a.refresh()
 }
@@ -695,9 +702,28 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 	return nil
 }
 
+// codexExe is the Codex CLI to run: companion.yaml codex.exe if set, else
+// PATH, else the Microsoft Store app's alias or package (found once).
+func (a *App) codexExe() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg.Codex.Exe != "" {
+		return a.cfg.Codex.Exe
+	}
+	if a.codexPath == "" {
+		a.codexPath = a.os.Desktop.FindCLI("codex")
+		a.Log.Info("codex CLI", "path", a.codexPath)
+	}
+	return a.codexPath
+}
+
 // ensureCodex keeps one `codex app-server` child (spec §6.1). It is light,
 // so it runs in quiet mode too.
 func (a *App) ensureCodex(ctx context.Context) error {
+	exe := a.codexExe()
+	if exe == "" {
+		return errors.New("Codex isn't installed on this PC (no codex on PATH or from the Microsoft Store)")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.codexProc != nil {
@@ -710,7 +736,7 @@ func (a *App) ensureCodex(ctx context.Context) error {
 	}
 	sctx, cancel := context.WithTimeout(ctx, 120*time.Second) // spec §6.3 ready timeout
 	defer cancel()
-	p, err := codex.Start(sctx, a.cfg.Codex.Exe, a.Version, a.Log, a.os.Desktop.HideConsole)
+	p, err := codex.Start(sctx, exe, a.Version, a.Log, a.os.Desktop.HideConsole)
 	if err != nil {
 		return err
 	}
@@ -843,6 +869,7 @@ func (a *App) refresh() {
 		Paused: a.paused, Err: a.lastErr, LastWake: a.lastWake,
 	}
 	v.Coordinators = append(v.Coordinators, a.coordinators...)
+	v.CoordErr = a.coordErr && len(a.coordinators) == 0
 	a.mu.Unlock()
 	for _, r := range a.sup.Runtimes() {
 		v.Runtimes = append(v.Runtimes, tray.Runtime{ID: r.ID, Name: r.Name, State: states[r.ID], Keep: r.KeepRunning})

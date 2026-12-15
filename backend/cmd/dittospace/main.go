@@ -382,10 +382,21 @@ func NewHandler(o Options) http.Handler {
 			p, ok := backlog.ResolveProject(ps, name)
 			return p.ID, ok
 		}
+		mcpDeps.SimilarProject = func(ctx context.Context, name string) (string, bool) {
+			ps, err := bl.Projects(ctx)
+			if err != nil {
+				return "", false
+			}
+			p, ok := backlog.CloseProject(ps, name)
+			return p.Name, ok
+		}
 		mcpDeps.CreateProject = func(ctx context.Context, name string) (string, error) {
 			ps, err := bl.Projects(ctx)
 			if err != nil {
 				return "", err
+			}
+			if len(ps) >= backlog.MaxProjects {
+				return "", fmt.Errorf("already %d projects, the most allowed; ask the owner to add %q", len(ps), name)
 			}
 			p, err := backlog.NewProject(name, ps)
 			if err != nil {

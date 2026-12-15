@@ -268,3 +268,13 @@ a.at { text-decoration: none; }
 .copyline code { font: 12.5px/1.4 var(--mono, ui-monospace, monospace); background: var(--surf-hi, rgba(255,255,255,.06)); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
 .newcoord .row { gap: 10px; flex-wrap: wrap; }
 .nc-grid { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 6px 14px; align-items: center; }
+
+/* Overview › Projects rows (owner 15:30): name in full, count in its own right column, coordinator takes what's left. */
+.rows:has(> a.ovprow) { container-type: inline-size; }
+.rows > a.ovprow { display: grid; grid-template-columns: minmax(0, 1fr) 76px 250px 24px; align-items: center; column-gap: 12px; }
+@container (max-width: 560px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) 76px 24px; } .ovprow .ovlead { display: none !important; } }
+.ovprow .ovname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ovprow .ovname > * { white-space: nowrap; }
+.ovprow .ovcount { justify-self: end; white-space: nowrap; }
+.ovprow .ovlead { justify-content: flex-end; flex-wrap: nowrap; gap: 8px; min-width: 0; overflow: hidden; }
+.ovprow .ovlead .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
