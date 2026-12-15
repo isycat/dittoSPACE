@@ -14,6 +14,12 @@ service cloud.firestore {
     function me() { return request.auth.token.mid; }
     match /channels/{c} {
       allow read: if member() && (resource.data.kind == "channel" || me() in resource.data.members);
+      // Messages, about 200 per chunk doc. DM members come from the id
+      // (dm~a~b), so no extra get() read per request.
+      match /chunks/{n} {
+        allow read: if member() && (!c.matches("g?dm~.*") || me() in c.split("~"));
+      }
+      // Old layout (one doc per message), kept until the web reads chunks.
       match /msgs/{m} {
         allow read: if member() && (!c.matches("g?dm~.*")
           || me() in get(/databases/$(db)/documents/channels/$(c)).data.members);

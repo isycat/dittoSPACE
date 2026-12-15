@@ -31,6 +31,11 @@ data class ChatMessage(
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val via: String? = null,
+    /** Client-only send state: null = saved, "sending", or "failed" (with [error]). */
+    val status: String? = null,
+    val error: String? = null,
+    /** Client id of an unsaved message, for retry. */
+    val local: Int = 0,
 )
 
 /**
@@ -39,6 +44,12 @@ data class ChatMessage(
  */
 interface ChatSource {
     val note: String?
+    /** A problem the screen must show (e.g. the live listener failed). */
+    val problem: String? get() = null
+    /** Try a failed send again. */
+    fun retry(channel: String, local: Int) {}
+    /** Drop a failed send. */
+    fun discard(channel: String, local: Int) {}
     fun channels(): List<ChatChannel>
     /** Top-level messages of a channel, or the replies of one thread (oldest first). */
     fun messages(channel: String, threadOf: Long = 0): List<ChatMessage>

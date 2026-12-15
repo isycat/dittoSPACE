@@ -114,3 +114,33 @@ button:disabled { cursor: default; }
 .rx button.addrx:hover { color: var(--pri); opacity: 1; }
 .rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
 .msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
+
+/* Slack-style message toolbar (owner 13:39): compact icon buttons at the message's own top-right, never over the previous message. */
+.msg { position: relative; }
+.msg .msgtools { display: none; position: absolute; top: 4px; right: 8px; z-index: 3; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
+.msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
+.msgtools .ib.s { width: 32px; height: 32px; border-radius: 10px; }
+.msgtools .ib.s svg { width: 18px; height: 18px; }
+.popmenu .mi .ico svg { width: 20px; height: 20px; fill: currentColor; }
+.popmenu .mi.danger { color: var(--err); }
+.popmenu { position: fixed; z-index: 201; }
+
+/* Slack-style compact stream (owner 13:41-13:42): no bubbles, square-rounded small avatar, name + time on one line,
+   text right under it, tight spacing; follow-ups from the same author within 5 min fold under one header. */
+.thread .stream .msg, .tstream .msg { grid-template-columns: 36px minmax(0, 1fr); gap: 0 10px; padding: 6px 12px; border-radius: 8px; margin: 0; }
+.stream .msg:hover { background: color-mix(in srgb, var(--sc-hh) 55%, transparent); }
+.stream .msg > .av { width: 36px; height: 36px; border-radius: 9px; margin-top: 2px; }
+.stream .msg .hd { gap: 8px; line-height: 20px; }
+.stream .msg .hd b { font-weight: 700; font-size: 15px; }
+.stream .msg .hd time { font-size: 12px; }
+.stream .msg .tx { line-height: 21px; }
+.stream .msg .rx { margin-top: 4px; }
+.stream .msg .rx button { height: 24px; padding: 0 7px; border-radius: 12px; font-size: 12px; }
+.stream .msg .rx button .e { font-size: 14px; }
+.stream .msg.cont { padding-top: 1px; padding-bottom: 1px; }
+.stream .msg.cont > .gut { visibility: hidden; font-size: 11px; color: var(--outline); text-align: right; line-height: 21px; padding-top: 0; white-space: nowrap; }
+.stream .msg.cont:hover > .gut, .stream .msg.cont:focus-within > .gut { visibility: visible; }
+.stream .msg.sending { opacity: .6; }
+.stream .msg.failed .tx { color: var(--mut); }
+.sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }
+.sendfail svg { width: 16px; height: 16px; fill: currentColor; }

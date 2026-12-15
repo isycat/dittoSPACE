@@ -51,6 +51,13 @@ object ApiChat : ChatSource {
     private val top = mutableMapOf<String, List<ChatMessage>>()
     private val threads = mutableMapOf<Pair<String, Long>, List<ChatMessage>>()
     private var listening: String? = null
+    /** Messages this tab sent, from the POST answer (shown at once, deduped by seq when the listener catches up). */
+    private val sent = mutableMapOf<String, List<ChatMessage>>()
+    /** Sends in flight or failed, by channel. */
+    private val pending = mutableMapOf<String, List<ChatMessage>>()
+    private var nextLocal = 1
+    override var problem: String? by mutableStateOf(null)
+        private set
     private var stop: (() -> Unit)? = null
 
     fun start() {
@@ -104,7 +111,9 @@ object ApiChat : ChatSource {
             return threads[key].orEmpty()
         }
         if (listening != channel) listen(channel)
-        return top[channel].orEmpty()
+        val live = top[channel].orEmpty()
+        val seen = live.mapTo(HashSet()) { it.seq }
+        return (live + sent[channel].orEmpty().filter { it.seq !in seen }).sortedBy { it.seq } + pending[channel].orEmpty()
     }
 
     private fun listen(channel: String) {
@@ -116,8 +125,13 @@ object ApiChat : ChatSource {
         )
         stop = onQuerySnapshot(q, { snap ->
             top[channel] = snap.docs.map { msg(it.data()) }.sortedBy { it.seq }
+            problem = null
             version++
-        }, { err -> Ui.toast("Chat: ${err.message}") })
+        }, { err ->
+            console.error("chat listener", channel, err)
+            problem = "Live updates are off: ${err.message}"
+            version++
+        })
     }
 
     private fun loadThread(channel: String, root: Long) {
@@ -131,14 +145,48 @@ object ApiChat : ChatSource {
     }
 
     override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+        if (threadOf != 0L) {
+            scope.launch {
+                try {
+                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel)
+                    api("POST", "/api/chat/channels/$channel/messages", body)
+                    loadThread(channel, threadOf)
+                } catch (e: Throwable) { Ui.toast("Reply not sent: ${e.message ?: "unknown error"}") }
+            }
+            return
+        }
+        val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), status = "sending", local = nextLocal++)
+        pending[channel] = pending[channel].orEmpty() + local
+        version++
+        send(channel, local)
+    }
+
+    private fun send(channel: String, m: ChatMessage) {
         scope.launch {
             try {
-                val body = json("text" to text)
-                if (threadOf != 0L) { body["thread_of"] = threadOf.toDouble(); body["also_channel"] = alsoChannel }
-                api("POST", "/api/chat/channels/$channel/messages", body)
-                if (threadOf != 0L) loadThread(channel, threadOf)
-            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not send") }
+                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text))
+                val saved = msg(d.message ?: d)
+                sent[channel] = sent[channel].orEmpty().filter { it.seq != saved.seq } + saved
+                pending[channel] = pending[channel].orEmpty().filter { it.local != m.local }
+            } catch (e: Throwable) {
+                val err = e.message ?: "unknown error"
+                pending[channel] = pending[channel].orEmpty().map { if (it.local == m.local) it.copy(status = "failed", error = err) else it }
+                Ui.toast("Message not sent: $err")
+            }
+            version++
         }
+    }
+
+    override fun retry(channel: String, local: Int) {
+        val m = pending[channel].orEmpty().firstOrNull { it.local == local } ?: return
+        pending[channel] = pending[channel].orEmpty().map { if (it.local == local) it.copy(status = "sending", error = null) else it }
+        version++
+        send(channel, m)
+    }
+
+    override fun discard(channel: String, local: Int) {
+        pending[channel] = pending[channel].orEmpty().filter { it.local != local }
+        version++
     }
 
     override fun react(channel: String, seq: Long, code: String, me: String) {

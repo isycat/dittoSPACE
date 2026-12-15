@@ -26,99 +26,6 @@ type Page struct {
 	More     bool      `json:"more"`
 }
 
-// Read returns one page of a channel or thread (at most 50 reads, spec §2.6).
-func (s *Service) Read(ctx context.Context, a Actor, in ReadIn) (*Page, error) {
-	if a.Kind != KindMember && a.Kind != KindAgent {
-		return nil, errf(ErrForbidden, "bad actor")
-	}
-	if s.Dir.Kind(a.ID) != a.Kind {
-		return nil, errf(ErrForbidden, "unknown user %s", a.ID)
-	}
-	c, err := s.Channel(ctx, a, in.Channel)
-	if err != nil {
-		return nil, err
-	}
-	n := in.Limit
-	if n <= 0 || n > MaxPage {
-		n = MaxPage
-	}
-	msgs := s.chanRef(c.ID).Collection("msgs")
-	var q firestore.Query
-	newestFirst := true
-	switch {
-	case in.ThreadOf > 0:
-		// The parent, then its replies in order.
-		q = msgs.Where("thread_of", "==", in.ThreadOf).OrderBy("seq", firestore.Asc)
-		if in.SinceSeq > 0 {
-			q = q.Where("seq", ">", in.SinceSeq)
-		}
-		newestFirst = false
-	case in.SinceSeq > 0:
-		q = msgs.Where("in_channel", "==", true).Where("seq", ">", in.SinceSeq).OrderBy("seq", firestore.Asc)
-		newestFirst = false
-	default:
-		q = msgs.Where("in_channel", "==", true).OrderBy("seq", firestore.Desc)
-		if in.BeforeSeq > 0 {
-			q = q.Where("seq", "<", in.BeforeSeq)
-		}
-	}
-	out, err := readAll(ctx, q.Limit(n+1))
-	if err != nil {
-		return nil, err
-	}
-	more := len(out) > n
-	if more {
-		out = out[:n]
-	}
-	if newestFirst {
-		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-			out[i], out[j] = out[j], out[i]
-		}
-	}
-	if in.ThreadOf > 0 && in.SinceSeq == 0 {
-		snap, err := s.msgRef(c.ID, in.ThreadOf).Get(ctx)
-		if notFound(err) {
-			return nil, errf(ErrNotFound, "no message %d", in.ThreadOf)
-		}
-		if err != nil {
-			return nil, err
-		}
-		var p Message
-		if err := snap.DataTo(&p); err != nil {
-			return nil, err
-		}
-		out = append([]Message{p}, out...)
-	}
-	for i := range out {
-		if out[i].Reactions == nil {
-			out[i].Reactions = map[string][]string{}
-		}
-	}
-	return &Page{Channel: c, Messages: out, HeadSeq: c.Seq, More: more}, nil
-}
-
-func readAll(ctx context.Context, q firestore.Query) ([]Message, error) {
-	it := q.Documents(ctx)
-	defer it.Stop()
-	out := []Message{}
-	for {
-		snap, err := it.Next()
-		if err == iterator.Done {
-			return out, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		var m Message
-		if err := snap.DataTo(&m); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-}
-
-// --- per-user state (chat_state/{user}) ---
-
 // UserChan is one channel's state for one user.
 type UserChan struct {
 	LastReadSeq int64 `firestore:"last_read_seq" json:"last_read_seq"`
@@ -268,4 +175,122 @@ func (s *Service) SetPrefs(ctx context.Context, a Actor, channel string, muted, 
 	}
 	_, err = s.stateRef(a.ID).Set(ctx, map[string]any{"channels": map[string]any{c.ID: v}}, firestore.MergeAll)
 	return err
+}
+
+// Read returns one page of a channel or thread, oldest first. It reads
+// whole chunks through the backend cache: a page usually costs 0 or 1
+// Firestore reads.
+func (s *Service) Read(ctx context.Context, a Actor, in ReadIn) (*Page, error) {
+	if a.Kind != KindMember && a.Kind != KindAgent {
+		return nil, errf(ErrForbidden, "bad actor")
+	}
+	if s.Dir.Kind(a.ID) != a.Kind {
+		return nil, errf(ErrForbidden, "unknown user %s", a.ID)
+	}
+	c, err := s.Channel(ctx, a, in.Channel)
+	if err != nil {
+		return nil, err
+	}
+	n := in.Limit
+	if n <= 0 || n > MaxPage {
+		n = MaxPage
+	}
+	page := &Page{Channel: c, Messages: []Message{}, HeadSeq: c.Seq}
+	if len(c.Chunks) == 0 {
+		return page, nil
+	}
+	var out []Message
+	switch {
+	case in.ThreadOf > 0:
+		pn := c.locate(in.ThreadOf)
+		if pn < 0 {
+			return nil, errf(ErrNotFound, "no message %d", in.ThreadOf)
+		}
+		k, err := s.chunk(ctx, c.ID, pn)
+		if err != nil {
+			return nil, err
+		}
+		i := k.find(in.ThreadOf)
+		if i < 0 {
+			return nil, errf(ErrNotFound, "no message %d", in.ThreadOf)
+		}
+		parent := k.Msgs[i]
+		if in.SinceSeq == 0 {
+			out = append(out, parent)
+		}
+		last := parent.LastReplySeq
+		for cn := pn; last > 0 && cn <= c.locate(last); cn++ {
+			if cn != pn {
+				if k, err = s.chunk(ctx, c.ID, cn); err != nil {
+					return nil, err
+				}
+			}
+			for _, m := range k.Msgs {
+				if m.ThreadOf == in.ThreadOf && m.Seq > in.SinceSeq {
+					out = append(out, m)
+				}
+			}
+		}
+		if len(out) > n+1 { // parent + newest n replies
+			page.More = true
+			out = append(out[:1:1], out[len(out)-n:]...)
+		}
+	case in.SinceSeq > 0:
+		for cn := max(c.locate(in.SinceSeq+1), c.Chunks[0].N); cn <= c.newest() && len(out) <= n; cn++ {
+			k, err := s.chunk(ctx, c.ID, cn)
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range k.Msgs {
+				if m.Seq > in.SinceSeq && m.InChannel && len(out) <= n {
+					out = append(out, m)
+				}
+			}
+		}
+		if len(out) > n {
+			out, page.More = out[:n], true
+		}
+	default:
+		start := c.newest()
+		if in.BeforeSeq > 0 {
+			start = c.locate(in.BeforeSeq - 1)
+		}
+		var rev []Message
+		for cn := start; cn >= c.Chunks[0].N && cn >= 0 && len(rev) <= n; cn-- {
+			k, err := s.chunk(ctx, c.ID, cn)
+			if err != nil {
+				return nil, err
+			}
+			for i := len(k.Msgs) - 1; i >= 0 && len(rev) <= n; i-- {
+				m := k.Msgs[i]
+				if m.InChannel && (in.BeforeSeq == 0 || m.Seq < in.BeforeSeq) {
+					rev = append(rev, m)
+				}
+			}
+		}
+		if len(rev) > n {
+			rev, page.More = rev[:n], true
+		}
+		for i := len(rev) - 1; i >= 0; i-- {
+			out = append(out, rev[i])
+		}
+	}
+	for i := range out {
+		if out[i].Reactions == nil {
+			out[i].Reactions = map[string][]string{}
+		}
+	}
+	if out != nil {
+		page.Messages = out
+	}
+	return page, nil
+}
+
+// Chunk returns one raw chunk (the web's scroll-back read through the API,
+// when it does not read Firestore itself).
+func (s *Service) Chunk(ctx context.Context, a Actor, channel string, n int) (*Chunk, error) {
+	if _, err := s.Channel(ctx, a, channel); err != nil {
+		return nil, err
+	}
+	return s.chunk(ctx, channel, n)
 }

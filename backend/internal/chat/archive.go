@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
-	"google.golang.org/api/iterator"
 	"gopkg.in/yaml.v3"
 
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
@@ -178,8 +177,77 @@ func ParseDay(src []byte) (*Channel, []Message, error) {
 	return c, msgs, nil
 }
 
-func (s *Service) query(ctx context.Context, q firestore.Query) ([]Message, error) {
-	return readAll(ctx, q)
+// messagesAfter returns the channel's messages with seq > after, from chunks.
+func (s *Service) messagesAfter(ctx context.Context, c *Channel, after int64) ([]Message, error) {
+	if len(c.Chunks) == 0 || after >= c.Seq {
+		return nil, nil
+	}
+	from := c.locate(after + 1)
+	if from < 0 {
+		from = c.Chunks[0].N
+	}
+	var out []Message
+	for n := from; n <= c.newest(); n++ {
+		k, err := s.chunk(ctx, c.ID, n)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range k.Msgs {
+			if m.Seq > after {
+				out = append(out, m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// messagesOfDay returns one UTC day's messages, reading only the chunks
+// whose time range overlaps it.
+func (s *Service) messagesOfDay(ctx context.Context, c *Channel, day string) ([]Message, error) {
+	start, err := time.Parse("2006-01-02", day)
+	if err != nil {
+		return nil, err
+	}
+	end := start.Add(24 * time.Hour)
+	var out []Message
+	for i, r := range c.Chunks {
+		if !r.FirstAt.Before(end) {
+			break
+		}
+		if i+1 < len(c.Chunks) && c.Chunks[i+1].FirstAt.Before(start) {
+			continue
+		}
+		k, err := s.chunk(ctx, c.ID, r.N)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range k.Msgs {
+			if Day(m.At) == day {
+				out = append(out, m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// packChunks splits seq-ordered messages into chunks by the append rule.
+func packChunks(msgs []Message) ([]*Chunk, []ChunkRef) {
+	var ks []*Chunk
+	var refs []ChunkRef
+	var cur *Chunk
+	for _, m := range msgs {
+		if cur == nil || len(cur.Msgs) >= ChunkMax || cur.Bytes+msgSize(&m) > ChunkMaxBytes {
+			cur = &Chunk{N: len(ks)}
+			ks = append(ks, cur)
+			refs = append(refs, ChunkRef{N: cur.N, FirstSeq: m.Seq, FirstAt: m.At})
+		}
+		cur.Msgs = append(cur.Msgs, m)
+		cur.Bytes += msgSize(&m)
+	}
+	for _, k := range ks {
+		k.recount()
+	}
+	return ks, refs
 }
 
 // FlushChannel writes the channel's new messages and dirty days to git.
@@ -200,9 +268,8 @@ func (s *Service) FlushChannel(ctx context.Context, channel string) error {
 	for _, d := range c.DirtyDays {
 		days[d] = true
 	}
-	msgs := s.chanRef(c.ID).Collection("msgs")
 	if c.Seq > c.ArchivedThroughSeq {
-		fresh, err := s.query(ctx, msgs.Where("seq", ">", c.ArchivedThroughSeq).OrderBy("seq", firestore.Asc))
+		fresh, err := s.messagesAfter(ctx, c, c.ArchivedThroughSeq)
 		if err != nil {
 			return err
 		}
@@ -217,11 +284,7 @@ func (s *Service) FlushChannel(ctx context.Context, channel string) error {
 	}
 	sort.Strings(list)
 	for _, d := range list {
-		start, err := time.Parse("2006-01-02", d)
-		if err != nil {
-			continue
-		}
-		dm, err := s.query(ctx, msgs.Where("at", ">=", start).Where("at", "<", start.Add(24*time.Hour)).OrderBy("at", firestore.Asc))
+		dm, err := s.messagesOfDay(ctx, c, d)
 		if err != nil {
 			return err
 		}
@@ -249,6 +312,8 @@ func (s *Service) FlushChannel(ctx context.Context, channel string) error {
 	if _, err := s.chanRef(c.ID).Update(ctx, ups); err != nil {
 		return err
 	}
+	c.ArchivedThroughSeq, c.DirtyDays = c.Seq, nil
+	s.remember(c)
 	if err := s.SaveIndex(); err != nil {
 		s.log().Warn("chat search index save", "err", err)
 	}
@@ -313,16 +378,8 @@ func (s *Service) Restore(ctx context.Context, files map[string][]byte) error {
 		}
 	}
 	for id, a := range byChan {
-		for i := 0; i < len(a.msgs); i += 400 {
-			b := s.FS.Batch()
-			for _, m := range a.msgs[i:min(i+400, len(a.msgs))] {
-				m := m
-				b.Set(s.msgRef(id, m.Seq), &m)
-			}
-			if _, err := b.Commit(ctx); err != nil {
-				return err
-			}
-		}
+		sort.Slice(a.msgs, func(i, j int) bool { return a.msgs[i].Seq < a.msgs[j].Seq })
+		ks, refs := packChunks(a.msgs)
 		err := s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 			cur, err := s.getChannel(ctx, tx, id)
 			if err != nil && !errors.Is(err, ErrNotFound) {
@@ -331,6 +388,16 @@ func (s *Service) Restore(ctx context.Context, files map[string][]byte) error {
 			if cur == nil {
 				cur = &Channel{Kind: a.ch.Kind, Name: a.ch.Name, Project: a.ch.Project, Members: a.ch.Members, Topic: a.ch.Topic,
 					CreatedBy: KindSystem, CreatedAt: s.now()}
+			}
+			if len(cur.Chunks) > 0 {
+				return errf(ErrInvalid, "channel %s already has messages; restore into an empty database", id)
+			}
+			cur.Chunks = refs
+			for _, k := range ks {
+				k.UpdatedAt = s.now()
+				if err := tx.Set(s.chunkRef(id, k.N), k); err != nil {
+					return err
+				}
 			}
 			if a.max > cur.Seq {
 				cur.Seq, cur.LastAt = a.max, a.last
@@ -344,6 +411,7 @@ func (s *Service) Restore(ctx context.Context, files map[string][]byte) error {
 			return err
 		}
 	}
+	s.ResetCache()
 	return nil
 }
 
@@ -388,22 +456,13 @@ func (s *Service) LoadIndex(ctx context.Context) error {
 		if c.Seq <= from {
 			continue
 		}
-		it := s.chanRef(c.ID).Collection("msgs").Where("seq", ">", from).Documents(ctx)
-		for {
-			snap, err := it.Next()
-			if err == iterator.Done {
-				break
-			}
-			if err != nil {
-				it.Stop()
-				return err
-			}
-			var m Message
-			if snap.DataTo(&m) == nil {
-				x.Put(c.ID, &m)
-			}
+		msgs, err := s.messagesAfter(ctx, c, from)
+		if err != nil {
+			return err
 		}
-		it.Stop()
+		for i := range msgs {
+			x.Put(c.ID, &msgs[i])
+		}
 	}
 	s.Index = x
 	return s.SaveIndex()

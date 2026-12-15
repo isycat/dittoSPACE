@@ -72,28 +72,13 @@ func (s *Service) React(ctx context.Context, a Actor, channel string, seq int64,
 	}
 	var res ReactResult
 	var msg Message
-	var ch *Channel
 	changed := false
-	err := s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+	ch, _, err := s.changeMessage(ctx, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
 		changed = false
-		c, err := s.getChannel(ctx, tx, channel)
-		if err != nil {
-			return err
-		}
 		if !s.canPost(a, c) {
 			return errf(ErrForbidden, "%s may not react in %s", a.ID, channel)
 		}
-		ch = c
-		snap, err := tx.Get(s.msgRef(channel, seq))
-		if notFound(err) {
-			return errf(ErrNotFound, "no message %d", seq)
-		}
-		if err != nil {
-			return err
-		}
-		if err := snap.DataTo(&msg); err != nil {
-			return err
-		}
+		msg = *m
 		if msg.Deleted {
 			return errf(ErrNotFound, "message %d was deleted", seq)
 		}
@@ -126,12 +111,10 @@ func (s *Service) React(ctx context.Context, a Actor, channel string, seq int64,
 		}
 		res.Reactions, res.Added = r, add && changed
 		if !changed {
-			return nil
+			return errUnchanged
 		}
-		if err := s.markDirty(tx, c, &msg); err != nil {
-			return err
-		}
-		return tx.Update(s.msgRef(channel, seq), []firestore.Update{{Path: "reactions", Value: r}})
+		m.Reactions = r
+		return s.markDirty(tx, c, m)
 	})
 	if err != nil {
 		return nil, err

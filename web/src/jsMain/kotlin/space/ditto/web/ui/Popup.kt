@@ -38,3 +38,33 @@ fun RxPicker() {
         }
     }
 }
+
+/** One entry of a [PopMenu]. */
+class MenuItem(val icon: String, val label: String, val danger: Boolean = false, val action: () -> Unit)
+
+/** A small action menu drawn in the overlay layer, anchored at a button. */
+class PopMenu(val left: Double, val top: Double, val bottom: Double, val right: Double, val items: List<MenuItem>)
+
+fun openMenu(e: Event, items: List<MenuItem>) {
+    val el = (e.target as? Element)?.closest("button") ?: return
+    val r = el.getBoundingClientRect()
+    Ui.popMenu = PopMenu(r.left, r.top, r.bottom, r.right, items)
+}
+
+private const val MENU_W = 220
+
+@Composable
+fun MenuLayer() {
+    val p = Ui.popMenu ?: return
+    val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
+    val h = p.items.size * 44.0 + 16
+    val left = (p.right - MENU_W).coerceIn(8.0, (vw - MENU_W - 8).coerceAtLeast(8.0))
+    val below = p.bottom + 6 + h <= vh - 8
+    val top = if (below) p.bottom + 6 else (p.top - 6 - h).coerceAtLeast(8.0)
+    E("div", "pickscrim", onClick = { Ui.popMenu = null })
+    E("div", "pop popmenu", "left:${left}px;top:${top}px;width:${MENU_W}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu")) {
+        p.items.forEach { it ->
+            E("div", "mi" + if (it.danger) " danger" else "", attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) { Icon(it.icon); T(it.label) }
+        }
+    }
+}
