@@ -90,3 +90,9 @@ func (linuxLauncher) Find(r config.Runtime) (supervisor.Process, error) {
 	}
 	return nil, nil
 }
+
+// Alive checks /proc for the pid.
+func (linuxLauncher) Alive(pid int) bool {
+	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	return pid > 0 && err == nil
+}

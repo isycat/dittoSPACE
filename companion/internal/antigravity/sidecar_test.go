@@ -48,13 +48,17 @@ func TestSendRunsAgentAPI(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "args")
 	stub := filepath.Join(dir, "agentapi")
-	_ = os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+log+"\n"), 0o755)
-	s := Sender{AgentAPI: stub}
+	_ = os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$ANTIGRAVITY_LS_ADDRESS\" > "+log+"\n"), 0o755)
+	home := filepath.Join(dir, "home")
+	daemon, _ := Dirs(home)
+	_ = os.MkdirAll(daemon, 0o700)
+	_ = os.WriteFile(filepath.Join(daemon, "hub_7.json"), []byte(`{"csrfToken":"t","httpPort":7,"pid":1}`), 0o600)
+	s := Sender{AgentAPI: stub, Home: home}
 	if err := s.Send(context.Background(), "conv-123"); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(log)
-	if string(b) != "send-message\nconv-123\n"+WakeLine+"\n" {
+	if string(b) != "send-message\nconv-123\n"+WakeLine+"\n127.0.0.1:7\n" {
 		t.Fatalf("args: %q", b)
 	}
 	if s.Send(context.Background(), "bad id; rm -rf /") == nil {

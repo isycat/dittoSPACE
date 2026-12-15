@@ -35,6 +35,7 @@ func (otherLauncher) Start(r config.Runtime) (supervisor.Process, error) {
 	return otherProc{c}, nil
 }
 func (otherLauncher) Find(config.Runtime) (supervisor.Process, error) { return nil, nil }
+func (otherLauncher) Alive(int) bool                                  { return true }
 
 type otherDesktop struct{}
 

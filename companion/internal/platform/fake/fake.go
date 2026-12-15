@@ -194,6 +194,7 @@ func (l launcher) Start(r config.Runtime) (supervisor.Process, error) {
 	return &Proc{ID: len(l.o.Started), done: make(chan struct{})}, nil
 }
 func (launcher) Find(config.Runtime) (supervisor.Process, error) { return nil, nil }
+func (launcher) Alive(int) bool                                  { return true }
 
 type paths struct{ o *OS }
 

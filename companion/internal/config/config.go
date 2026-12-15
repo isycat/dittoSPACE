@@ -67,7 +67,7 @@ type Codex struct {
 
 // Antigravity configures the Antigravity route (spec §5.4).
 type Antigravity struct {
-	AgentAPI string `yaml:"agentapi,omitempty"` // default "agentapi" on PATH
+	AgentAPI string `yaml:"agentapi,omitempty"` // default ~/.gemini/antigravity/bin/agentapi(.bat)
 }
 
 // Config is the whole companion.yaml.

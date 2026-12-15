@@ -37,17 +37,17 @@ const (
 
 // Delivery is the part of deliveries/{wake_id} the companion needs.
 type Delivery struct {
-	WakeID   string    `firestore:"-"`
-	Agent    string    `firestore:"agent"`
-	Runtime  string    `firestore:"runtime"`
-	Route    string    `firestore:"route"`
-	Device   string    `firestore:"device"`
-	State    string    `firestore:"state"`
-	Cmd      string    `firestore:"cmd"`
-	Attempts int       `firestore:"attempts"`
-	Quiet    bool      `firestore:"quiet"`
-	Session  string    `firestore:"session"` // route address: Codex thread id, Antigravity conversation id
-	Created  time.Time `firestore:"created"`
+	WakeID      string    `firestore:"-"`
+	Coordinator string    `firestore:"agent"` // wire name kept until the backend schema renames it
+	Runtime     string    `firestore:"runtime"`
+	Route       string    `firestore:"route"`
+	Device      string    `firestore:"device"`
+	State       string    `firestore:"state"`
+	Cmd         string    `firestore:"cmd"`
+	Attempts    int       `firestore:"attempts"`
+	Quiet       bool      `firestore:"quiet"`
+	Session     string    `firestore:"session"` // route address: Codex thread id, Antigravity conversation id
+	Created     time.Time `firestore:"created"`
 }
 
 // Key identifies one attempt: Resend reuses the wake id with attempts+1.

@@ -98,6 +98,8 @@ type SecretStore interface {
 type Launcher interface {
 	Start(r config.Runtime) (supervisor.Process, error)
 	Find(r config.Runtime) (supervisor.Process, error)
+	// Alive reports whether a process with this pid is running.
+	Alive(pid int) bool
 }
 
 // Paths are per-user locations, looked up per OS.

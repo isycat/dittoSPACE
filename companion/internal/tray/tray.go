@@ -19,18 +19,18 @@ type Runtime struct {
 
 // View is everything the tray shows.
 type View struct {
-	Paired      bool
-	Connected   bool
-	Device      string
-	Version     string
-	QuietOn     bool
-	QuietReason string
-	QuietAuto   bool
-	Paused      bool
-	Err         string
-	LastWake    string // "10:42 cad-coord"
-	Agents      []string
-	Runtimes    []Runtime
+	Paired       bool
+	Connected    bool
+	Device       string
+	Version      string
+	QuietOn      bool
+	QuietReason  string
+	QuietAuto    bool
+	Paused       bool
+	Err          string
+	LastWake     string // "10:42 cad-coord"
+	Coordinators []string
+	Runtimes     []Runtime
 }
 
 // Actions are called from menu clicks.
@@ -87,7 +87,7 @@ func (t *Tray) build(runtimes []Runtime) {
 	t.header.Disable()
 	t.last = systray.AddMenuItem("No wakes yet", "")
 	t.last.Disable()
-	t.agents = systray.AddMenuItem("Agents handled here", "")
+	t.agents = systray.AddMenuItem("Coordinators handled here", "")
 	t.agents.Disable()
 	systray.AddSeparator()
 
@@ -210,8 +210,8 @@ func (t *Tray) apply(v View) {
 	if v.LastWake != "" {
 		t.last.SetTitle("Last wake " + v.LastWake)
 	}
-	if len(v.Agents) > 0 {
-		t.agents.SetTitle("Agents here: " + strings.Join(v.Agents, ", "))
+	if len(v.Coordinators) > 0 {
+		t.agents.SetTitle("Coordinators here: " + strings.Join(v.Coordinators, ", "))
 	}
 	if v.Paired {
 		t.pair.Hide()
