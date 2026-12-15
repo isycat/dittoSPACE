@@ -41,6 +41,12 @@ object Config {
     val authEmulator: String? = c.emulators?.auth as String?
     val firestoreEmulatorHost: String? = c.emulators?.firestoreHost as String?
     val firestoreEmulatorPort: Int = (c.emulators?.firestorePort as Number?)?.toInt() ?: 8080
+    /** Local preview only: no sign-in, sample data. The backend-served config.js never sets it. */
+    val demo: Boolean = c.demo == true
+    /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
+    val dataRepoUrl: String? = c.dataRepoUrl as String?
+    /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
+    val backendOrigin: String = (c.backendOrigin as String?) ?: kotlinx.browser.window.location.origin
     val project: String = (c.project as String?) ?: "examplecad"
     val projectName: String = (c.projectName as String?) ?: "exampleCAD"
 }
@@ -50,7 +56,8 @@ sealed interface SessionState {
     data object SignedOut : SessionState
     data class Checking(val user: User) : SessionState
     data class NotMember(val user: User) : SessionState
-    data class Member(val user: User, val role: String) : SessionState
+    /** [mid] is the member id from the `mid` claim (spec §3.1), the id used in assignees, chat and rules. */
+    data class Member(val user: User, val role: String, val mid: String? = null) : SessionState
     data class Failed(val message: String) : SessionState
 }
 
@@ -61,8 +68,10 @@ sealed interface SessionState {
  */
 object Session {
     private val scope = MainScope()
-    val auth: Auth
-    val db: Firestore
+    lateinit var auth: Auth
+        private set
+    lateinit var db: Firestore
+        private set
 
     var state: SessionState by mutableStateOf(SessionState.Loading)
         private set
@@ -70,6 +79,16 @@ object Session {
         private set
 
     init {
+        if (Config.demo) startDemo() else startFirebase()
+    }
+
+    private fun startDemo() {
+        val u: dynamic = js("({})")
+        u.uid = "erin"; u.displayName = "erin"; u.email = null; u.providerData = arrayOf<dynamic>()
+        state = SessionState.Member(u.unsafeCast<User>(), "owner", "erin")
+    }
+
+    private fun startFirebase() {
         val app = initializeApp(Config.firebase)
         auth = getAuth(app)
         db = getFirestore(app, Config.database)
@@ -107,6 +126,7 @@ object Session {
     }
 
     fun signOutNow() {
+        if (Config.demo) { Ui.toast("Demo mode has no sign-in"); return }
         scope.launch { signOut(auth).await() }
     }
 
@@ -115,7 +135,7 @@ object Session {
         try {
             val claims = user.getIdTokenResult().await().claims
             if (claims.member == true) {
-                state = SessionState.Member(user, (claims.role as String?) ?: "member"); return
+                state = SessionState.Member(user, (claims.role as String?) ?: "member", claims.mid as String?); return
             }
             val token = user.getIdToken().await()
             val res = window.fetch(
@@ -125,7 +145,7 @@ object Session {
             when (res.status.toInt()) {
                 200 -> {
                     val fresh = user.getIdTokenResult(true).await().claims
-                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member")
+                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }
                 403 -> state = SessionState.NotMember(user)

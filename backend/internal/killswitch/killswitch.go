@@ -6,7 +6,7 @@
 //     deleted (spec R24). The owner turns it back on.
 //   - cost ≥ 100 %: dittoSPACE is fully stopped: ingress internal and the
 //     public invoker grant (allUsers → roles/run.invoker) removed from the
-//     backend service. Billing stays attached: the project (my-gcp-project) hosts
+//     backend service. Billing stays attached: the GCP project may host
 //     other services the owner keeps running.
 //     Nothing is deleted. Budget notifications lag behind cost, so the cap is
 //     not guaranteed [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].

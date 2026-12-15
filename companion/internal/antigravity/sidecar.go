@@ -18,8 +18,11 @@
 // keeps its access tokens in ~/.gemini/antigravity/mcp_oauth_tokens.json
 // (accepted by the owner for now).
 //
-// [I] Where agentapi lives on Windows, and whether send-message reaches a
-// closed conversation: proof 5.
+// [V] proof 5, 2026-12-15: send-message woke the owner's existing example3D
+// conversation (idle -> running in ~2 s, it replied by itself). The line
+// reaches the agent as a high-priority system message, so it stays fixed
+// text: the agent fetches everything else over MCP.
+// [I] Sending while the agent is busy; new-conversation in a chosen project.
 package antigravity
 
 import (
@@ -37,13 +40,18 @@ import (
 // WakeLine is the owner's fixed line (plan.md). No event text is ever added.
 const WakeLine = "new notifications, check dittoSPACE inbox immediately"
 
-var convID = regexp.MustCompile(`^[A-Za-z0-9_\-:.]{1,128}$`)
+var convID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // Sender runs agentapi.
 type Sender struct {
-	// AgentAPI is the agentapi executable; empty means "agentapi" on PATH.
+	// AgentAPI is the agentapi executable; empty means Antigravity's own
+	// ~/.gemini/antigravity/bin/agentapi(.bat).
 	AgentAPI string
-	Timeout  time.Duration
+	// Home is the user's home folder (for Antigravity's own folders).
+	Home string
+	// Alive reports whether a pid runs (platform layer); nil skips the check.
+	Alive   func(pid int) bool
+	Timeout time.Duration
 }
 
 // Send delivers the wake line to one conversation. The id comes from the
@@ -53,9 +61,13 @@ func (s Sender) Send(ctx context.Context, conversationID string) error {
 	if !convID.MatchString(conversationID) {
 		return fmt.Errorf("antigravity: bad conversation id %q", conversationID)
 	}
-	exe := s.AgentAPI
-	if exe == "" {
-		exe = "agentapi"
+	daemonDir, exe := Dirs(s.Home)
+	if s.AgentAPI != "" {
+		exe = s.AgentAPI
+	}
+	hub, err := FindHub(daemonDir, s.Alive)
+	if err != nil {
+		return err
 	}
 	to := s.Timeout
 	if to == 0 {
@@ -63,7 +75,9 @@ func (s Sender) Send(ctx context.Context, conversationID string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "send-message", conversationID, WakeLine).CombinedOutput()
+	cmd := exec.CommandContext(ctx, exe, "send-message", conversationID, WakeLine)
+	cmd.Env = append(os.Environ(), hub.Env()...) // this process only
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("antigravity: agentapi send-message: %w: %s", err, truncate(out, 300))
 	}

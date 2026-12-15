@@ -41,7 +41,7 @@ func TestProof3OnEmulator(t *testing.T) {
 	defer cancel()
 
 	// Backend part: admin client ("Bearer owner" bypasses rules on the emulator).
-	admin, err := Connect(ctx, project, fsHost, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}))
+	admin, err := Connect(ctx, project, "dittospace", fsHost, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "owner"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestProof3OnEmulator(t *testing.T) {
 		t.Fatalf("custom claims missing from ID token: %v", claims)
 	}
 	ts := fbauth.NewTokenSource(ac, tok.RefreshToken, nil) // exercises the refresh path
-	fs, err := Connect(ctx, project, fsHost, ts)
+	fs, err := Connect(ctx, project, "dittospace", fsHost, ts)
 	if err != nil {
 		t.Fatal(err)
 	}

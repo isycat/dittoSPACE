@@ -142,7 +142,7 @@ func TestFirestoreLock(t *testing.T) {
 	}))
 	defer api.Close()
 	h := &Handler{
-		Cfg:    Config{Project: "remy", Region: "europe-north1", Service: "dittospace", FirestoreDB: "dittospace"},
+		Cfg:    Config{Project: "remy", Region: "region-1", Service: "dittospace", FirestoreDB: "dittospace"},
 		Token:  func(context.Context) (string, error) { return "tok", nil },
 		RunAPI: api.URL, RulesAPI: api.URL,
 	}

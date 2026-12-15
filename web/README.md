@@ -13,7 +13,10 @@ What is in the spike:
 - Responsive from xs: rail on desktop, `[ ]` logo toggles the labelled sidebar; bottom bar and drawer on phones.
 - Ctrl+Space or `/` palette (actions + item search from the loaded board), `?` cheat sheet, `g b`, `g k`,
   `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
-- Not in the spike: any write (assign, state, reactions, comments), chat, the other screens.
+- Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
+- Data goes through `DataSource` (Data.kt): Firestore, or the sample exampleCAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
+- `demo: true` in config.js: no sign-in, sample data (local previews only; the backend never serves it).
+- Icons: `cd tools && go run ./genicons` regenerates ui/Icons.kt from the mockup sprite.
 
 ## Run locally (no Firebase project needed)
 
@@ -68,15 +71,16 @@ app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 u
 
 ## Publish
 
-Live at https://my-site.web.app (Firebase Hosting site `dittospace` in `my-gcp-project`). Hosting sends `/api/**` and
-`/companion/**` to the Cloud Run service in europe-north1. `/mcp` and OAuth stay on the Cloud Run address, because the
-OAuth metadata names that address (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+Firebase Hosting serves the bundle. It sends `/api/**`, `/companion/**`, `/img/**` and `/items/**` to the Cloud Run
+service. `/mcp` and OAuth stay on the Cloud Run address, because the OAuth metadata names that address
+(`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
+
+Settings come from `~/.dittospace/deploy.yaml` (see `backend/deploy/deploy.example.yaml`).
 
 ```sh
 ./gradlew jsBrowserDistribution
-gcloud auth print-access-token | node deploy/hosting.mjs <web API key>
+gcloud auth print-access-token | node deploy/hosting.mjs
 ```
 
 Hosting forwards only a cookie named `__session` to Cloud Run
-[V: https://firebase.google.com/docs/hosting/manage-cache], so the `__Host-ds_session` cookie of spec §3.1 will not
-reach the backend through this address. Nothing reads that cookie yet; it needs a new name before `/img/*` does.
+[V: https://firebase.google.com/docs/hosting/manage-cache], so the session cookie has that name.

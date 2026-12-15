@@ -72,3 +72,29 @@ func TestCoreOnFakePlatform(t *testing.T) {
 	}
 	fos.FireResume() // must not panic when not paired
 }
+
+func TestPairLinkAsksBeforeNewBackend(t *testing.T) {
+	fos := fake.New(t.TempDir())
+	a, err := Load(fos.Platform(), "test", "/opt/dsc", slog.Default(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.cfg.Backend != "" {
+		t.Fatalf("no backend may be built in, got %q", a.cfg.Backend)
+	}
+	a.ctx = context.Background()
+	link := "dittospace://pair?backend=https://ds.example"
+
+	fos.ConfirmAnswer = false
+	a.pairFromLink(link)
+	if len(fos.Asked) != 1 || a.cfg.Backend != "" {
+		t.Fatalf("declined link must not set backend: asked=%v backend=%q", fos.Asked, a.cfg.Backend)
+	}
+
+	a.cfg.Device = "dev_1" // paired elsewhere: a link must not switch it
+	a.cfg.Backend = "https://mine.example"
+	a.pairFromLink(link)
+	if len(fos.Asked) != 1 || a.cfg.Backend != "https://mine.example" {
+		t.Fatalf("paired companion switched backend: %q", a.cfg.Backend)
+	}
+}

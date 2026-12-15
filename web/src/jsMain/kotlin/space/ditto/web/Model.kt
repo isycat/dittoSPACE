@@ -14,6 +14,18 @@ data class BoardRow(
     val updated: String,
     val claim: String?,
     val invalid: String?,
+    /** Enum tags without priority (spec §2.12), key -> values in config order. */
+    val enumTags: Map<String, List<String>> = emptyMap(),
+    val tags: List<String> = emptyList(),
+    /** Optional row extras for the list meta line. Absent on older board docs. */
+    val comments: Int = 0,
+    val approvals: Int = 0,
+    val pr: Int? = null,
+    val issue: Int? = null,
+    /** Repo path of an item file that failed to parse, for the "Open file" link. */
+    val path: String? = null,
+    /** Sortable order within a priority (spec §2.12); null sorts by id. */
+    val rank: String? = null,
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -45,6 +57,11 @@ data class Item(
     val log: List<LogEntry>,
     /** target (`body` or a log entry id) -> emoji shortcode -> user ids */
     val reactions: Map<String, Map<String, List<String>>>,
+    val enumTags: Map<String, List<String>> = emptyMap(),
+    val tags: List<String> = emptyList(),
+    val roadmap: String? = null,
+    val thread: String? = null,
+    val claim: String? = null,
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -58,14 +75,25 @@ fun parsePriority(v: dynamic): Int {
     return s.removePrefix("P").toIntOrNull()?.coerceIn(0, 4) ?: 2
 }
 
+/** `enum_tags` {key: value or [values]} -> key -> values, without priority (it has its own field). */
+fun parseEnumTags(o: dynamic): Map<String, List<String>> =
+    keys(o).filter { it != "priority" }.associateWith { k ->
+        val v = o[k]
+        if (js("Array").isArray(v) as Boolean) strList(v) else listOf(str(v))
+    }.filterValues { it.isNotEmpty() }
+
+private fun intOrNull(v: dynamic): Int? = (v as? Number)?.toInt()
+
 private fun keys(o: dynamic): List<String> = if (o == null || o == undefined) emptyList() else js("Object").keys(o).unsafeCast<Array<String>>().toList()
 
 fun parseBoard(project: String, d: dynamic): Board {
     val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r ->
         BoardRow(
             id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
-            priority = parsePriority(r.priority), assignees = strList(r.assignees), area = str(r.area),
-            updated = str(r.updated), claim = strOrNull(r.claim), invalid = strOrNull(r.invalid),
+            priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
+            updated = str(r.updated), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
+            enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
+            approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank),
         )
     }
     val done = (d?.counts?.done as? Number)?.toInt() ?: 0
@@ -91,9 +119,11 @@ fun parseItem(d: dynamic): Item {
     }
     return Item(
         id = str(d.id), kind = str(d.kind, "task"), project = str(d.project), title = str(d.title), state = str(d.state, "inbox"),
-        priority = parsePriority(d.priority), area = str(d.area), goal = strOrNull(d.goal), doneWhen = strOrNull(d.done_when),
+        priority = parsePriority(d.enum_tags?.priority ?: d.priority), area = str(d.area), goal = strOrNull(d.goal), doneWhen = strOrNull(d.done_when),
         assignees = strList(d.assignees), reporter = str(d.reporter), links = links, created = str(d.created), updated = str(d.updated),
         bodyHtml = str(d.body_html), log = log, reactions = rx,
+        enumTags = parseEnumTags(d.enum_tags), tags = strList(d.tags), roadmap = strOrNull(d.roadmap), thread = strOrNull(d.thread),
+        claim = strOrNull(d.claim),
     )
 }
 
@@ -123,7 +153,7 @@ val PRIO_NAME = listOf("Urgent", "High", "Medium", "Low", "Lowest")
 val KIND_ICON = mapOf("bug" to "bug_report", "task" to "task_alt", "feature" to "star", "spec" to "description")
 
 /** GitHub's default reaction row; 👍 from a member is approval (spec §2.7). */
-val REACTIONS = listOf("+1" to "👍", "-1" to "👎", "smile" to "😄", "tada" to "🎉", "confused" to "😕", "heart" to "❤️", "rocket" to "🚀", "eyes" to "👀")
+val REACTIONS = listOf("+1" to "👍", "-1" to "👎", "laugh" to "😄", "hooray" to "🎉", "confused" to "😕", "heart" to "❤️", "rocket" to "🚀", "eyes" to "👀")
 
 fun ago(iso: String, now: Double = Date.now()): String {
     if (iso.isEmpty()) return ""
@@ -151,4 +181,37 @@ fun clock(iso: String): String {
     val sameDay = Date().toDateString() == d.toDateString()
     val hm = "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
     return if (sameDay) hm else "${shortDate(iso)} $hm"
+}
+
+/** `claim` on a board row is a string or {agent, until}. */
+fun parseClaim(v: dynamic): String? = when {
+    v == null || v == undefined -> null
+    jsTypeOf(v) == "string" -> (v as String).ifEmpty { null }
+    else -> (v.agent as String?)
+}
+
+/** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
+fun parseApiItem(d: dynamic): Item {
+    val f = d.front
+    val links = if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
+    val log = if (d.log == null) emptyList() else (d.log as Array<dynamic>).map {
+        val body = it.untrusted?.text as String?
+        val agent = it.agent
+        LogEntry(str(it.id), str(it.at), str(it.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(it.what), body?.let { b -> Markdown.toHtml(b) })
+    }
+    val rx = mutableMapOf<String, Map<String, List<String>>>()
+    val r = d.reactions
+    keys(r).forEach { target -> rx[target] = keys(r[target]).associateWith { e -> strList(r[target][e]) } }
+    (d.log as Array<dynamic>?)?.forEach { e ->
+        val per = e.reactions
+        if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
+    }
+    return Item(
+        id = str(f.id), kind = str(f.kind, "task"), project = str(f.project), title = str(f.title), state = str(f.state, "inbox"),
+        priority = parsePriority(f.priority), area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
+        assignees = strList(f.assignees), reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
+        bodyHtml = Markdown.toHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
+        enumTags = parseEnumTags(f.enum_tags), tags = strList(f.tags), roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
+        thread = strOrNull(f.thread)?.ifEmpty { null },
+    )
 }

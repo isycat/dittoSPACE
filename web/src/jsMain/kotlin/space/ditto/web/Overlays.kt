@@ -34,6 +34,7 @@ fun Palette(board: BoardState) {
         Hotkeys.item?.let { it ->
             add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
         }
+        add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
         add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
         add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })

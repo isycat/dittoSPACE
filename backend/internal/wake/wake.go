@@ -85,7 +85,7 @@ type EventIn struct {
 
 // Outcome reports what happened for one target.
 type Outcome struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"coordinator"`
 	Result string `json:"result"` // new_wake | resent | coalesced | skipped | paused | unknown_agent
 	WakeID string `json:"wake_id,omitempty"`
 	Reason string `json:"reason,omitempty"`
@@ -113,7 +113,7 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 	var jobs []sendJob
 	err := d.Store.Update(func(st *store.State) error {
 		// Depth (spec §5.6, R6).
-		if in.Origin == "agent" {
+		if in.Origin == "coordinator" {
 			ev.Depth = 1
 			cause := in.CauseWake
 			if a := st.Agents[in.Actor]; cause == "" && a != nil && a.Status != "idle" {
@@ -163,7 +163,7 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 		}
 	}
 	for _, o := range outs {
-		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "agent", o.Agent,
+		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "coordinator", o.Agent,
 			"result", o.Result, "wake_id", o.WakeID, "reason", o.Reason, "state", o.State, "err", o.Error)
 	}
 	return ev.ID, outs, nil
@@ -215,10 +215,10 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 	if ev.Depth > lim.MaxDepth {
 		return skip("depth")
 	}
-	if ev.Origin == "agent" && !d.pairAllowed(ev.Actor, target, false, now, lim.PairCapPerHour) {
+	if ev.Origin == "coordinator" && !d.pairAllowed(ev.Actor, target, false, now, lim.PairCapPerHour) {
 		return skip("pair_cap")
 	}
-	if ev.Origin != "agent" {
+	if ev.Origin != "coordinator" {
 		d.pairAllowed("", target, true, now, 0)
 	}
 	a := st.Agent(target)
@@ -505,7 +505,7 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 }
 
 // Register records where an agent's session lives (spec §4 register). The
-// stub does not create agents; they come from agents.yaml.
+// stub does not create agents; they come from coordinators.yaml.
 func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 	if where != "" && where != "cloud" && where != "local" {
 		return errors.New("invalid: where must be cloud or local")

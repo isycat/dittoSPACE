@@ -70,7 +70,7 @@ func DefaultLimits() Limits {
 	return Limits{AckTimeoutMin: 10, WorkingTimeoutMin: 15, MaxDepth: 3, PairCapPerHour: 3}
 }
 
-// Load reads members.yaml, runtimes.yaml, agents.yaml and (optional)
+// Load reads members.yaml, runtimes.yaml, coordinators.yaml and (optional)
 // limits.yaml from dir and validates them.
 func Load(dir string) (*Config, error) {
 	var m struct {
@@ -80,7 +80,7 @@ func Load(dir string) (*Config, error) {
 		Runtimes []Runtime `yaml:"runtimes"`
 	}
 	var a struct {
-		Agents []Agent `yaml:"agents"`
+		Agents []Agent `yaml:"coordinators"`
 	}
 	if err := readYAML(filepath.Join(dir, "members.yaml"), &m, true); err != nil {
 		return nil, err
@@ -88,7 +88,7 @@ func Load(dir string) (*Config, error) {
 	if err := readYAML(filepath.Join(dir, "runtimes.yaml"), &r, true); err != nil {
 		return nil, err
 	}
-	if err := readYAML(filepath.Join(dir, "agents.yaml"), &a, true); err != nil {
+	if err := readYAML(filepath.Join(dir, "coordinators.yaml"), &a, true); err != nil {
 		return nil, err
 	}
 	lim := DefaultLimits()
@@ -140,9 +140,21 @@ func (c *Config) Validate() error {
 		if k, ok := seen[a.ID]; ok {
 			return fmt.Errorf("id %q used twice (%s and agent)", a.ID, k)
 		}
-		seen[a.ID] = "agent"
+		seen[a.ID] = "coordinator"
 		if !rt[a.Runtime] {
-			return fmt.Errorf("agent %q: unknown runtime %q", a.ID, a.Runtime)
+			return fmt.Errorf("coordinator %q: unknown runtime %q", a.ID, a.Runtime)
+		}
+	}
+	// A Claude project has exactly one coordinator; Codex and Antigravity
+	// projects may have many.
+	one := map[string]string{}
+	for _, a := range c.Agents {
+		if r, _ := c.Runtime(a.Runtime); r.Kind == "claude" {
+			k := a.Runtime + "/" + a.Project
+			if o, ok := one[k]; ok {
+				return fmt.Errorf("coordinators %q and %q: a Claude project has only one coordinator (runtime %s, project %s)", o, a.ID, a.Runtime, a.Project)
+			}
+			one[k] = a.ID
 		}
 	}
 	return nil

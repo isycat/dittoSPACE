@@ -1,0 +1,162 @@
+package space.ditto.web
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.browser.window
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.await
+import kotlinx.coroutines.launch
+import org.w3c.fetch.RequestInit
+import space.ditto.web.fb.collection
+import space.ditto.web.fb.limit
+import space.ditto.web.fb.onQuerySnapshot
+import space.ditto.web.fb.orderBy
+import space.ditto.web.fb.query
+import space.ditto.web.fb.where
+import kotlin.js.json
+
+/** JSON call to the backend web API (same origin, `__session` cookie). Throws with the API's message on error. */
+suspend fun api(method: String, path: String, body: Any? = null): dynamic {
+    val init = RequestInit(
+        method = method,
+        headers = json("Content-Type" to "application/json", "Accept" to "application/json"),
+        body = body?.let { JSON.stringify(it) },
+        credentials = "same-origin".asDynamic(),
+    )
+    val res = window.fetch(path, init).await()
+    val text = res.text().await()
+    val data: dynamic = if (text.isEmpty()) null else try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
+    if (!res.ok) throw ApiError(res.status.toInt(), (data?.message as String?) ?: (data?.error as String?) ?: "HTTP ${res.status}")
+    return data
+}
+
+class ApiError(val status: Int, message: String) : Exception(message)
+
+/**
+ * Chat on the real backend (backend/internal/chat/http.go). Reads of the open channel come from a Firestore
+ * listener on channels/{c}/msgs (in_channel == true, newest 50), so new messages arrive live with no polling;
+ * threads, the channel list and every write go through /api/chat.
+ */
+object ApiChat : ChatSource {
+    override val note: String? = null
+    override var version: Int by mutableStateOf(0)
+        private set
+    /** Set when the API answered; false makes the screen fall back to the sample. */
+    var available: Boolean? by mutableStateOf(null)
+        private set
+
+    private val scope = MainScope()
+    private var chans = listOf<ChatChannel>()
+    private val top = mutableMapOf<String, List<ChatMessage>>()
+    private val threads = mutableMapOf<Pair<String, Long>, List<ChatMessage>>()
+    private var listening: String? = null
+    private var stop: (() -> Unit)? = null
+
+    fun start() {
+        if (available != null) return
+        scope.launch {
+            try { loadChannels(); available = true } catch (e: Throwable) { available = false }
+        }
+    }
+
+    private suspend fun loadChannels() {
+        val d = api("GET", "/api/chat/channels")
+        chans = (d.channels as Array<dynamic>).map { c ->
+            ChatChannel(
+                id = c.id as String, kind = c.kind as String, name = (c.name as String?) ?: (c.id as String),
+                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.agents),
+                pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
+                unread = (c.unread as Number?)?.toInt() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = (c.created_at as String?) ?: "",
+            )
+        }
+        version++
+    }
+
+    private fun strs(v: dynamic): List<String> = (v as Array<String>?)?.toList() ?: emptyList()
+
+    /** Firestore Timestamp or ISO string -> ISO string. */
+    private fun iso(v: dynamic): String? = when {
+        v == null || v == undefined -> null
+        jsTypeOf(v) == "string" -> v as String
+        v.toDate != undefined -> (v.toDate() as kotlin.js.Date).toISOString()
+        else -> null
+    }
+
+    private fun msg(m: dynamic): ChatMessage {
+        val rx = m.reactions
+        val reactions: Map<String, List<String>> = if (rx == null) emptyMap()
+        else (js("Object").keys(rx) as Array<String>).associateWith { k -> strs(rx[k]) }
+        return ChatMessage(
+            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = (m.kind as String?) ?: "member",
+            text = (m.text as String?) ?: "", at = iso(m.at) ?: "", threadOf = (m.thread_of as Number?)?.toLong() ?: 0,
+            replyCount = (m.reply_count as Number?)?.toInt() ?: 0, lastReplyAt = iso(m.last_reply_at), reactions = reactions,
+            edited = iso(m.edited_at) != null, deleted = m.deleted == true,
+        )
+    }
+
+    override fun channels() = chans
+
+    override fun messages(channel: String, threadOf: Long): List<ChatMessage> {
+        if (threadOf != 0L) {
+            val key = channel to threadOf
+            if (key !in threads) { threads[key] = emptyList(); loadThread(channel, threadOf) }
+            return threads[key].orEmpty()
+        }
+        if (listening != channel) listen(channel)
+        return top[channel].orEmpty()
+    }
+
+    private fun listen(channel: String) {
+        stop?.invoke()
+        listening = channel
+        val q = query(
+            collection(Session.db, "channels", channel, "msgs"),
+            where("in_channel", "==", true), orderBy("seq", "desc"), limit(50),
+        )
+        stop = onQuerySnapshot(q, { snap ->
+            top[channel] = snap.docs.map { msg(it.data()) }.sortedBy { it.seq }
+            version++
+        }, { err -> Ui.toast("Chat: ${err.message}") })
+    }
+
+    private fun loadThread(channel: String, root: Long) {
+        scope.launch {
+            try {
+                val p = api("GET", "/api/chat/channels/$channel/messages?thread=$root")
+                threads[channel to root] = (p.messages as Array<dynamic>).map { msg(it) }
+                version++
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not load the thread") }
+        }
+    }
+
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+        scope.launch {
+            try {
+                val body = json("text" to text)
+                if (threadOf != 0L) { body["thread_of"] = threadOf.toDouble(); body["also_channel"] = alsoChannel }
+                api("POST", "/api/chat/channels/$channel/messages", body)
+                if (threadOf != 0L) loadThread(channel, threadOf)
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not send") }
+        }
+    }
+
+    override fun react(channel: String, seq: Long, code: String, me: String) {
+        val m = (top[channel].orEmpty() + threads.filterKeys { it.first == channel }.values.flatten()).firstOrNull { it.seq == seq }
+        val add = me !in m?.reactions?.get(code).orEmpty()
+        scope.launch {
+            try {
+                api("POST", "/api/chat/channels/$channel/messages/$seq/reactions", json("emoji" to code, "add" to add))
+                threads.keys.filter { it.first == channel }.forEach { loadThread(it.first, it.second) }
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not react") }
+        }
+    }
+
+    override fun markRead(channel: String) {
+        val head = top[channel]?.maxOfOrNull { it.seq } ?: return
+        if (chans.none { it.id == channel && it.unread > 0 }) return
+        chans = chans.map { if (it.id == channel) it.copy(unread = 0) else it }
+        version++
+        scope.launch { try { api("POST", "/api/chat/channels/$channel/read", json("seq" to head.toDouble())) } catch (_: Throwable) {} }
+    }
+}

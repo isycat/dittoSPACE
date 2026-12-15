@@ -1,14 +1,14 @@
-# Deploy the proof stub to Cloud Run
+# Deploy dittoSPACE's backend to Cloud Run
 
-Owner approved Cloud Run in the owner's existing `my-gcp-project` GCP project, with a budget guard
-of about USD 50 a month (50 USD, the billing account's currency) (2026-12-15). `my-gcp-project` also hosts another package repo
-(`my-gcp-project-repo`, Artifact Registry), so the budget counts the whole project.
-The guard never touches billing: at 50 % (25 USD) the
-backend's ingress goes internal; at 100 % (50 USD) its public access is
-removed too, so dittoSPACE is fully stopped. Nothing is deleted and the rest of
-`my-gcp-project` keeps running. Run from
-`backend/` on a machine where `gcloud` is signed in as the owner. Git Bash
-syntax.
+Every value that belongs to one deployment (GCP project, region, budget, database, bucket,
+URLs) comes from `deploy.yaml`, kept outside the code repo (spec §0). Copy
+`deploy/deploy.example.yaml` to `~/.dittospace/deploy.yaml`, fill it in, and
+`source deploy/env.sh` before the commands below. The project may host other
+services: the budget counts the whole project, but the guard only ever stops
+dittoSPACE and never touches billing. At 50 % of the budget the backend's ingress
+goes internal; at 100 % its public access is removed and the Firestore rules go
+deny-all. Nothing is deleted. Run from `backend/` on a machine where `gcloud` is
+signed in as the owner. Git Bash syntax.
 
 What gets created (all in one project, all deletable): APIs enabled, two
 service accounts, one private bucket, one secret, one Pub/Sub topic and push
@@ -16,24 +16,18 @@ subscription, two Cloud Run services (backend and kill switch), one Artifact
 Registry repo (made by `--source` deploys), one budget. No billing rights for
 anyone new.
 
-Region `europe-north1` for everything. Cloud
-Storage's always-free tier does not cover it (US regions only [V:
-https://cloud.google.com/storage/pricing]); the state object is a few KB.
+Every regional resource goes in `region` from deploy.yaml. Cloud Storage's always-free tier
+covers US regions only [V: https://cloud.google.com/storage/pricing]; the state object is a few KB.
 
 Git Bash on Windows, two fixes before anything else:
 - gcloud may pick up a system Python and fail at start. Point it at its bundled one:
-  `export CLOUDSDK_PYTHON='D:\Program Files\Google Cloud SDK\google-cloud-sdk\platform\bundledpython\python.exe'`
-  (path on the owner's PC).
+  `export CLOUDSDK_PYTHON='<Cloud SDK folder>\google-cloud-sdk\platform\bundledpython\python.exe'`.
 - Git Bash rewrites arguments that look like POSIX paths (`/secrets/ds.yaml` becomes
   `E:/Program Files/git/secrets/ds.yaml`). The `MSYS2_ARG_CONV_EXCL` export below
-  stops that for the two arguments that need it; step 6 checks the result.
+  stops that for the two arguments that need it (env.sh sets it); step 6 checks the result.
 
 ```bash
-P=my-gcp-project
-export MSYS2_ARG_CONV_EXCL='/secrets;DS_SECRETS_FILE='   # Git Bash only; harmless elsewhere
-R=europe-north1
-SA=dittospace-run@$P.iam.gserviceaccount.com
-B=$P-dittospace
+source deploy/env.sh     # P, R, BUDGET, DB, B, SA, KSA from ~/.dittospace/deploy.yaml
 gcloud config set project $P
 
 # 1. APIs
@@ -57,18 +51,20 @@ gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$S
 OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
 KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | tr -d '\r')
 { echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
-  | gcloud secrets create dittospace-secrets --replication-policy=user-managed --locations=europe-north1 --data-file=-
+  | gcloud secrets create dittospace-secrets --replication-policy=user-managed --locations=$R --data-file=-
 unset OK KEY
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 
-# 4b. Firebase (done on my-gcp-project 2026-12-15): Firestore database "dittospace", web app, Google
+# 4b. Firebase: Firestore database $DB, web app, Google
 #     sign-in, authorised domain, rules. Only the named database is used, never "(default)".
 gcloud services enable firestore.googleapis.com firebaserules.googleapis.com identitytoolkit.googleapis.com
-gcloud firestore databases create --database=dittospace --location=$R --type=firestore-native --delete-protection
+gcloud firestore databases create --database=$DB --location=$R --type=firestore-native --delete-protection
 #     Web app "dittoSPACE" and Google sign-in: POST firebase.googleapis.com/v1alpha/firebase:provisionFirebaseApp,
 #     the call behind `firebase deploy --only auth` (firebase-tools 15.40.0); it makes the OAuth client itself.
-#     Authorised domains (Identity Toolkit admin v2 config): my-gcp-project.firebaseapp.com and the service's host.
-#     Rules: deploy/firestore.rules, released as cloud.firestore/dittospace (Firebase Rules API).
+#     Authorised domains (Identity Toolkit admin v2 config): <project>.firebaseapp.com and the service's host.
+#     Rules: deploy/firestore.rules, released as cloud.firestore/$DB (Firebase Rules API).
+#     Indexes: deploy/firestore.indexes.json (chat history, threads, announcements), e.g.
+#     firebase deploy --only firestore:indexes with "database": $DB in the firestore block.
 #     GitHub sign-in is off: it needs a GitHub OAuth App (spec Q8). Then add "github" to Providers in main.go.
 #     The backend may only read users, set claims and create session cookies:
 gcloud iam roles create dittospaceSession --project $P --title "dittoSPACE session check" --stage GA \
@@ -91,7 +87,7 @@ gcloud pubsub topics create dittospace-budget
 #    Kill-switch rights: change the backend service's ingress and IAM policy
 #    (roles/run.admin), and act as the backend's service account to update it.
 #    Granted after step 6 on the backend service only (see there), so it cannot
-#    touch my-gcp-project-repo. Here only the actAs grant:
+#    touch anything else in the project. Here only the actAs grant:
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
 #    Rules lock at the hard stop: only these four Firebase Rules permissions.
 gcloud iam roles create dittospaceRulesLock --project $P --title "dittoSPACE rules lock" --stage GA \
@@ -100,14 +96,12 @@ gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=pr
 #    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
 gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
   --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
-  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_FIRESTORE_DB=dittospace,DS_KILL_SIMULATE=true
+  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_FIRESTORE_DB=$DB,DS_KILL_SIMULATE=true
 KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(status.url)')
 gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
 gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
   --push-endpoint=$KURL --push-auth-service-account=$KSA --ack-deadline=60
-#    Budget about USD 50 a month. The amount must be in the billing
-#    account's currency [I]; enter it in that currency. E-mails at 10/50/90/100 %.
-BUDGET=${BUDGET:-50 USD}
+#    Budget from deploy.yaml, in the billing account's currency [I]. E-mails at 10/50/90/100 %.
 gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=$BUDGET \
   --filter-projects=projects/$P \
   --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
@@ -133,7 +127,7 @@ gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_FIRESTORE_DB=$DB
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Give the kill switch admin rights on this one service only (not project-wide).
@@ -159,8 +153,8 @@ T=$(gcloud auth print-access-token); RA=https://firebaserules.googleapis.com/v1/
 curl -s -H "Authorization: Bearer $T" "$RA/rulesets?pageSize=5" | grep '"name"'   # newest first [I]
 RS=projects/$P/rulesets/<id of the ruleset before the lock>
 curl -s -X PATCH -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
-  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore/dittospace\",\"rulesetName\":\"$RS\"}}" \
-  "$RA/releases/cloud.firestore/dittospace"
+  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore/$DB\",\"rulesetName\":\"$RS\"}}" \
+  "$RA/releases/cloud.firestore/$DB"
 ```
 
 Budget notifications lag behind cost, so the cap is not guaranteed

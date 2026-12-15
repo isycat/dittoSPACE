@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,21 +46,21 @@ type App struct {
 	cfg config.Config
 	os  platform.Platform
 
-	mu        sync.Mutex
-	ctx       context.Context
-	creds     Creds
-	ts        *fbauth.TokenSource
-	be        *backend.Client
-	fs        *firestore.Client
-	listener  *deliveries.Listener
-	stopListn context.CancelFunc
-	codexProc *codex.Process
-	pending   *pairing.Pending
-	paused    bool
-	connected bool
-	lastWake  string
-	lastErr   string
-	agents    map[string]bool
+	mu           sync.Mutex
+	ctx          context.Context
+	creds        Creds
+	ts           *fbauth.TokenSource
+	be           *backend.Client
+	fs           *firestore.Client
+	listener     *deliveries.Listener
+	stopListn    context.CancelFunc
+	codexProc    *codex.Process
+	pending      *pairing.Pending
+	paused       bool
+	connected    bool
+	lastWake     string
+	lastErr      string
+	coordinators map[string]bool
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -74,13 +75,10 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 		return nil, err
 	}
 	a := &App{Version: version, Exe: exe, Log: log, LogDir: logDir, os: p,
-		CfgPath: filepath.Join(dir, "companion.yaml"),
-		agents:  map[string]bool{}}
+		CfgPath:      filepath.Join(dir, "companion.yaml"),
+		coordinators: map[string]bool{}}
 	if a.cfg, err = config.Load(a.CfgPath); err != nil {
 		return nil, err
-	}
-	if a.cfg.Backend == "" {
-		a.cfg.Backend = DefaultBackend // baked in at build time: no hand-editing
 	}
 	if _, err := os.Stat(a.CfgPath); errors.Is(err, os.ErrNotExist) {
 		_ = config.Save(a.CfgPath, a.cfg) // so "Edit game list…" has a file to open
@@ -199,6 +197,10 @@ func (a *App) actions() tray.Actions {
 
 // handleLine processes a line from the pipe (second instance).
 func (a *App) handleLine(line string) {
+	if strings.HasPrefix(line, pairing.Scheme+"://pair?") {
+		go a.pairFromLink(line)
+		return
+	}
 	if strings.HasPrefix(line, pairing.Scheme+"://") {
 		go a.finishPairing(line)
 		return
@@ -210,7 +212,9 @@ func (a *App) handleLine(line string) {
 
 func (a *App) beginPairing() {
 	if a.cfg.Backend == "" {
-		a.setErr("this build has no backend URL; set backend in " + a.CfgPath)
+		// Nothing about a deployment is built in: the web app's "Connect this
+		// PC" button sends a dittospace://pair link that names the backend.
+		a.toast("dittoSPACE", "Open your dittoSPACE in the browser and press \"Connect this PC\".")
 		return
 	}
 	if err := a.os.Secrets.Available(); err != nil {
@@ -235,6 +239,54 @@ func (a *App) beginPairing() {
 	if err := a.os.Desktop.Open(p.URL); err != nil {
 		a.setErr("open browser: " + err.Error())
 	}
+}
+
+// pairFromLink handles dittospace://pair?backend=... from the web app. A web
+// page can open that link, so a backend the companion is not already using
+// is confirmed in a native dialog first, and a paired companion never
+// switches backend from a link (Unpair first).
+func (a *App) pairFromLink(uri string) {
+	backend, err := pairing.ParsePairLink(uri)
+	if err != nil {
+		a.setErr(err.Error())
+		return
+	}
+	a.mu.Lock()
+	cur, paired := a.cfg.Backend, a.cfg.Device != ""
+	a.mu.Unlock()
+	if backend != cur {
+		if paired {
+			a.setErr("this PC is paired with " + cur + "; choose Unpair in the tray first")
+			return
+		}
+		host := backend
+		if u, err := url.Parse(backend); err == nil {
+			host = u.Host
+		}
+		if !a.os.Desktop.Confirm("dittoSPACE", "Connect this PC to the dittoSPACE at "+host+"?\n\n"+
+			"Only say yes if you just pressed \"Connect this PC\" on your own dittoSPACE.") {
+			a.Log.Info("pair link declined", "backend", backend)
+			return
+		}
+		a.mu.Lock()
+		a.cfg.Backend = backend
+		a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey, a.cfg.Firebase.Database = "", "", ""
+		a.mu.Unlock()
+		if err := config.Save(a.CfgPath, a.cfg); err != nil {
+			a.setErr(err.Error())
+			return
+		}
+	}
+	a.beginPairing()
+}
+
+// firestoreDB falls back to the standard dittoSPACE database id for configs
+// written before /companion/config named one.
+func firestoreDB(db string) string {
+	if db == "" {
+		return pairing.DefaultDatabase
+	}
+	return db
 }
 
 func (a *App) finishPairing(uri string) {
@@ -377,14 +429,9 @@ func (a *App) discover() error {
 	if err != nil {
 		return err
 	}
-	a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey = c.ProjectID, c.APIKey
+	a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey, a.cfg.Firebase.Database = c.ProjectID, c.APIKey, c.Database
 	return config.Save(a.CfgPath, a.cfg)
 }
-
-// DefaultBackend is the live backend (Cloud Run, project my-gcp-project). Override
-// at build time with
-// -ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://..."
-var DefaultBackend = "https://dittospace.example"
 
 // ---------------------------------------------------------------- connection
 
@@ -403,7 +450,7 @@ func (a *App) connect(c Creds) {
 		t, err := ts.IDToken(ctx)
 		return t.IDToken, err
 	}}
-	fs, err := deliveries.Connect(a.ctx, a.cfg.Firebase.ProjectID, a.cfg.Firebase.FirestoreEmulator, ts)
+	fs, err := deliveries.Connect(a.ctx, a.cfg.Firebase.ProjectID, firestoreDB(a.cfg.Firebase.Database), a.cfg.Firebase.FirestoreEmulator, ts)
 	if err != nil {
 		a.setErr("firestore: " + err.Error())
 		return
@@ -493,7 +540,7 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 			ack.Result, ack.Error = "failed", err.Error()
 			a.Log.Warn("delivery failed", "wake", d.WakeID, "route", d.Route, "err", err)
 			if d.Route != deliveries.RouteControl {
-				a.toast("dittoSPACE: wake failed", d.Agent+": "+err.Error())
+				a.toast("dittoSPACE: wake failed", d.Coordinator+": "+err.Error())
 			}
 		}
 		p := a.presenceNow("online")
@@ -531,15 +578,15 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 		codex.ThreadOptions{Cwd: a.cfg.Codex.Cwd, ApprovalPolicy: a.cfg.Codex.ApprovalPolicy})
 	if err == nil {
 		a.mu.Lock()
-		a.lastWake = time.Now().Format("15:04") + " " + d.Agent
-		a.agents[d.Agent] = true
+		a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
+		a.coordinators[d.Coordinator] = true
 		a.mu.Unlock()
 		a.refresh()
 	}
 	return thread, err
 }
 
-// wakeAntigravity sends the owner's fixed line to the agent's conversation.
+// wakeAntigravity sends the owner's fixed line to the coordinator's own thread.
 // A wake for a closed app starts it first (spec §6.3).
 func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error {
 	a.mu.Lock()
@@ -551,12 +598,12 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 	if err := a.sup.EnsureRunning(ctx, RuntimeAntigravity); err != nil && !strings.Contains(err.Error(), "unknown runtime") {
 		return fmt.Errorf("runtime_not_ready: %w", err)
 	}
-	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI}).Send(ctx, d.Session); err != nil {
+	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI, Home: userHome(), Alive: a.os.Launcher.Alive}).Send(ctx, d.Session); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.lastWake = time.Now().Format("15:04") + " " + d.Agent
-	a.agents[d.Agent] = true
+	a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
+	a.coordinators[d.Coordinator] = true
 	a.mu.Unlock()
 	a.refresh()
 	return nil
@@ -712,8 +759,8 @@ func (a *App) refresh() {
 		QuietOn: q.On, QuietReason: q.Reason, QuietAuto: a.cfg.Quiet.AutoSteam,
 		Paused: a.paused, Err: a.lastErr, LastWake: a.lastWake,
 	}
-	for ag := range a.agents {
-		v.Agents = append(v.Agents, ag)
+	for ag := range a.coordinators {
+		v.Coordinators = append(v.Coordinators, ag)
 	}
 	a.mu.Unlock()
 	if q.Detail != "" {
@@ -730,4 +777,9 @@ func (a *App) toast(title, body string) {
 	if err := a.os.Notifier.Toast(title, body); err != nil {
 		a.Log.Info("toast not shown", "err", err)
 	}
+}
+
+func userHome() string {
+	h, _ := os.UserHomeDir()
+	return h
 }

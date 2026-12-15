@@ -1,0 +1,95 @@
+package space.ditto.web
+
+import kotlinx.coroutines.await
+import space.ditto.web.fb.doc
+import space.ditto.web.fb.getDoc
+import space.ditto.web.fb.onSnapshot
+import kotlinx.coroutines.launch
+import kotlin.js.json
+
+/**
+ * Where the screens get their data. [FirestoreData] reads what the backend writes (spec §2.5; clients never
+ * write Firestore). [SampleData] is an in-memory exampleCAD backlog for the parts the backend does not serve yet:
+ * the app falls back to it when the project has no board doc, and `demo: true` in config.js uses it with no
+ * sign-in at all (local previews only; the backend's config.js never sets it).
+ *
+ * Reads of the board come from Firestore; item detail and every write go through the backlog API
+ * (/api/items, session cookie). [SampleData] applies writes in memory only.
+ */
+interface DataSource {
+    /** Short note shown on screens that show this data, or null for real data. */
+    val note: String?
+
+    /** Live board. [onNext] gets null when the project has no board doc yet. Returns the unsubscribe call. */
+    fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (code: String, message: String) -> Unit): () -> Unit
+
+    suspend fun people(): Map<String, Person>
+
+    /** One item; null when it does not exist. Firestore: one read when opened (the board listener carries live changes). */
+    fun watchItem(id: String, onNext: (Item?) -> Unit, onError: (String) -> Unit): () -> Unit
+
+    suspend fun react(itemId: String, target: String, code: String, me: String)
+    suspend fun comment(itemId: String, me: String, markdown: String)
+    suspend fun setState(itemId: String, state: String, me: String)
+    /** Creates an item and returns its id. */
+    suspend fun create(kind: String, title: String, priority: Int, me: String): String
+}
+
+
+object FirestoreData : DataSource {
+    override val note: String? = null
+    private val scope = kotlinx.coroutines.MainScope()
+    private var itemListeners = mapOf<String, List<(Item?) -> Unit>>()
+
+    override fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (String, String) -> Unit): () -> Unit =
+        onSnapshot(
+            doc(Session.db, "boards", project),
+            { snap -> onNext(if (snap.exists()) parseBoard(project, snap.data()) else null) },
+            { err -> onError(err.code, err.message) },
+        )
+
+    override suspend fun people(): Map<String, Person> {
+        val snap = getDoc(doc(Session.db, "sys", "people")).await()
+        return if (snap.exists()) parsePeople(snap.data()) else emptyMap()
+    }
+
+    private fun path(id: String) = "/api/items/${Config.project}/$id"
+
+    /** Item detail from the backlog API (one read when opened; refreshed after each write from this tab). */
+    override fun watchItem(id: String, onNext: (Item?) -> Unit, onError: (String) -> Unit): () -> Unit {
+        itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() + onNext))
+        scope.launch {
+            try { onNext(parseApiItem(api("GET", path(id)))) }
+            catch (e: ApiError) { if (e.status == 404) onNext(null) else onError(e.message ?: "Could not load $id") }
+            catch (e: Throwable) { onError(e.message ?: "Could not load $id") }
+        }
+        return { itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() - onNext)) }
+    }
+
+    private suspend fun refresh(id: String) {
+        val i = parseApiItem(api("GET", path(id)))
+        itemListeners[id].orEmpty().forEach { it(i) }
+    }
+
+    override suspend fun react(itemId: String, target: String, code: String, me: String) {
+        val item = parseApiItem(api("GET", path(itemId)))
+        val on = me !in item.reactions[target]?.get(code).orEmpty()
+        api("POST", "${path(itemId)}/reactions", json("part" to target, "emoji" to code, "on" to on))
+        refresh(itemId)
+    }
+
+    override suspend fun comment(itemId: String, me: String, markdown: String) {
+        api("POST", "${path(itemId)}/comments", json("text_md" to markdown))
+        refresh(itemId)
+    }
+
+    override suspend fun setState(itemId: String, state: String, me: String) {
+        api("PATCH", path(itemId), json("state" to state))
+        refresh(itemId)
+    }
+
+    override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
+        val d = api("POST", "/api/items", json("project" to Config.project, "kind" to kind, "title" to title, "priority" to "P$priority"))
+        return d.front.id as String
+    }
+}

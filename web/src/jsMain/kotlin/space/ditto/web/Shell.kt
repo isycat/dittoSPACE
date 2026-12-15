@@ -4,28 +4,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.await
 import org.jetbrains.compose.web.dom.A
+import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
+import org.jetbrains.compose.web.dom.H1
 import org.jetbrains.compose.web.dom.Header
 import org.jetbrains.compose.web.dom.Main
 import org.jetbrains.compose.web.dom.Nav
+import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
-import space.ditto.web.fb.doc
-import space.ditto.web.fb.getDoc
-import space.ditto.web.fb.onSnapshot
-import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.LogoButton
-import space.ditto.web.ui.Wordmark
 
 /** What the one board listener delivers. */
 sealed interface BoardState {
@@ -34,61 +32,77 @@ sealed interface BoardState {
     data class Error(val code: String, val message: String) : BoardState
 }
 
+/** The data source the screens read and write through (real Firestore, or the sample backlog). */
+val LocalData = compositionLocalOf<DataSource> { FirestoreData }
+
 @Composable
 fun Workspace(s: SessionState.Member) {
     var board: BoardState by remember { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
+    // Demo config uses the sample backlog outright. Otherwise Firestore, falling back to the sample when the
+    // project has no board doc yet (the backend that writes it is not live), so the screens are never empty.
+    var data: DataSource by remember { mutableStateOf(if (Config.demo) SampleData else FirestoreData) }
 
-    // The one Firestore listener of proof 7: boards/{project}. Each update costs one read per open tab (spec §2.5).
-    DisposableEffect(Config.project) {
-        val unsubscribe = onSnapshot(
-            doc(Session.db, "boards", Config.project),
-            { snap -> board = if (snap.exists()) BoardState.Ready(parseBoard(Config.project, snap.data())) else BoardState.Ready(Board(Config.project, emptyList(), 0)) },
-            { err -> board = BoardState.Error(err.code, err.message) },
+    // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
+    DisposableEffect(data, Config.project) {
+        val unsubscribe = data.watchBoard(
+            Config.project,
+            { b -> if (b == null) data = SampleData else board = BoardState.Ready(b) },
+            { code, msg -> board = BoardState.Error(code, msg) },
         )
         onDispose { unsubscribe() }
     }
     // People directory: one read on start, no listener.
-    LaunchedEffect(Unit) {
-        try {
-            val snap = getDoc(doc(Session.db, "sys", "people")).await()
-            if (snap.exists()) people = parsePeople(snap.data())
-        } catch (_: Throwable) { /* avatars fall back to ids */ }
+    LaunchedEffect(data) {
+        try { people = data.people() } catch (_: Throwable) { /* avatars fall back to ids */ }
     }
 
-    CompositionLocalProvider(LocalPeople provides people) {
+    CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {
         Shell(s, board)
         Palette(board)
         KeysSheet()
+        NewItemDialog(s)
         Snack()
     }
 }
 
-private data class Dest(val route: Route, val icon: String, val label: String, val key: String)
-private val DESTS = listOf(Dest(Route.Backlog, "list", "Backlog", "G B"), Dest(Route.Board, "view_kanban", "Board", "G K"))
+private data class Dest(val route: Route, val icon: String, val label: String, val key: String? = null)
+
+private val RAIL = listOf(
+    Dest(Route.Later("overview"), "home", "Overview"),
+    Dest(Route.Backlog, "list", "Backlog", "G B"),
+    Dest(Route.Board, "view_kanban", "Board", "G K"),
+    Dest(Route.Later("chat"), "forum", "Chat"),
+    Dest(Route.Later("coordinators"), "smart_toy", "Coordinators"),
+    Dest(Route.Later("deliveries"), "send", "Deliveries"),
+)
+private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
+private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[3], RAIL[4], Dest(Route.Later("settings"), "more_horiz", "More"))
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
     val route = Ui.route
-    val navRoute = if (route is Route.Item) Route.Backlog else route
+    val navRoute = when (route) { is Route.Item -> Route.Backlog; else -> route }
+    val sidebarOpen = if (Ui.compact()) Ui.drawer else Ui.railOpen
     Div({
         classes("app"); id("shell")
-        if (Ui.railOpen) classes("rail-open")
+        if (!Ui.railOpen) classes("rail-closed")
         if (Ui.drawer) classes("drawer")
+        if (Ui.toggled) classes("toggled")
     }) {
         Nav({ classes("rail"); attr("aria-label", "Main") }) {
-            Div({ classes("rhead") }) {
-                LogoButton("Toggle sidebar", Ui.railOpen || Ui.drawer) { Ui.toggleSidebar() }
-                A(Route.Backlog.hash, { classes("wordmark", "rw") }) { Text("ditto"); org.jetbrains.compose.web.dom.B { Text("SPACE") } }
+            Button({ classes("fab"); attr("title", "New item  C"); onClick { newItem() } }) {
+                Icon("add", "l"); Span({ classes("fabl") }) { Text("New item") }
             }
-            Div({ style { property("height", "12px") } })
-            DESTS.forEach { DestLink(it, it.route == navRoute) }
+            RAIL.forEach { DestLink(it, it.route == navRoute) }
             Span({ classes("gap") })
+            DestLink(SETTINGS, SETTINGS.route == navRoute)
         }
         Div({ classes("scrim"); onClick { Ui.drawer = false } })
         Header({ classes("top") }) {
-            LogoButton("Open navigation", Ui.drawer, "only-c") { Ui.toggleSidebar() }
-            TopLeft(route, board)
+            LogoButton("Toggle sidebar", sidebarOpen) { Ui.toggleSidebar() }
+            A(Route.Backlog.hash, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
+            TopLeft(route)
             Div({
                 classes("searchbar"); attr("role", "search"); attr("tabindex", "0"); attr("title", "Search and commands (Ctrl+Space)")
                 onClick { Ui.palette = true }
@@ -100,39 +114,93 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             UserMenu(s)
         }
-        Main({ classes("page"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog" }) }) {
+        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog"; is Route.Later -> route.name }) }) {
             when (route) {
-                Route.Backlog, Route.Board -> BoardScreen(board, route)
+                Route.Backlog, Route.Board -> BoardScreen(board, route, s)
                 is Route.Item -> ItemScreen(route.id, s)
+                is Route.Later -> when (route.name) {
+                    "overview" -> OverviewScreen()
+                    "chat" -> ChatScreen(s)
+                    "coordinators" -> CoordinatorsScreen()
+                    "deliveries" -> DeliveriesScreen()
+                    "settings" -> SettingsScreen()
+                    else -> LaterScreen(route)
+                }
             }
         }
         Nav({ classes("bottom"); attr("aria-label", "Main") }) {
-            DESTS.forEach { DestLink(it, it.route == navRoute) }
+            BOTTOM.forEach { DestLink(it, it.route == navRoute) }
+        }
+        if (route == Route.Backlog || route == Route.Board) {
+            Button({ classes("fabx", "only-c"); onClick { newItem() } }) { Icon("add", "l"); Text("New item") }
         }
     }
 }
+
+private fun newItem() { Ui.newItem = true }
 
 @Composable
 private fun DestLink(d: Dest, active: Boolean) {
     A(d.route.hash, {
-        classes("dest"); if (active) attr("aria-current", "page"); attr("title", "${d.label}  ${d.key}")
+        classes("dest"); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
     }) {
-        Span({ classes("ind") }) { Icon(d.icon, "l", fill = active) }
+        Span({ classes("ind") }) {
+            Span({ classes("line") }) { Icon(d.icon, "l") }
+            Span({ classes("fill") }) { Icon(d.icon, "l", fill = true) }
+        }
         Span({ classes("dl") }) { Text(d.label) }
     }
 }
 
+/** "exampleCAD" -> ditto + bold accent "CAD", like the ditto wordmarks. */
 @Composable
-private fun TopLeft(route: Route, board: BoardState) {
-    if (route is Route.Item) {
-        Div({ classes("row"); style { property("gap", "4px") } }) {
+fun ProjectWordmark(name: String, size: String = "18px") {
+    Span({ classes("wordmark"); style { property("font-size", size) } }) {
+        Span({ classes("nw") }) {
+            if (name.startsWith("ditto")) { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(name.removePrefix("ditto")) } }
+            else Text(name)
+        }
+    }
+}
+
+@Composable
+private fun ProjectMark() {
+    Span({ classes("mark", "sm") }) { B { Text(Config.projectName.removePrefix("ditto").take(1).uppercase()) } }
+}
+
+@Composable
+private fun TopLeft(route: Route) {
+    when (route) {
+        is Route.Item -> Div({ classes("row"); style { property("gap", "4px") } }) {
             A(Route.Backlog.hash, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
-            Span({ classes("wordmark", "hide-c"); style { property("font-size", "18px") } }) { Text(Config.projectName) }
+            A(Route.Backlog.hash, { classes("row", "hide-c"); style { property("gap", "8px"); property("color", "inherit"); property("text-decoration", "none") } }) {
+                ProjectMark(); ProjectWordmark(Config.projectName)
+            }
             Span({ classes("faint", "hide-c") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
-    } else {
-        Span({ attr("data-top-default", ""); classes("wordmark") }) { Text("ditto"); org.jetbrains.compose.web.dom.B { Text("SPACE") } }
+        Route.Backlog, Route.Board -> A(Route.Backlog.hash, {
+            classes("row", "projpill"); attr("title", Config.projectName)
+        }) { ProjectMark(); ProjectWordmark(Config.projectName) }
+        else -> {}
+    }
+}
+
+/** Screens of the approved design that wait for their backend. Calm placeholder, no dead controls. */
+@Composable
+private fun LaterScreen(r: Route.Later) {
+    val (icon, title) = when (r.name) {
+        "overview" -> "home" to "Overview"
+        "chat" -> "forum" to "Chat"
+        "coordinators" -> "smart_toy" to "Coordinators"
+        "deliveries" -> "send" to "Deliveries"
+        else -> "tune" to "Settings"
+    }
+    Div({ classes("pagehead") }) { H1 { Text(title) } }
+    Div({ classes("card", "empty", "later") }) {
+        Span({ classes("kind", "spec", "big-kind") }) { Icon(icon, "l") }
+        P({ classes("mut") }) { Text("Coming soon") }
+        A(Route.Backlog.hash, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
     }
 }
 
@@ -154,6 +222,7 @@ private fun UserMenu(s: SessionState.Member) {
                     }
                 }
                 MenuItem(if (Ui.theme == "dark") "light_mode" else "dark_mode", "Light or dark") { Ui.toggleTheme() }
+                MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
                 MenuItem("keyboard", "Keyboard shortcuts", "?") { Ui.menu = false; Ui.keys = true }
                 MenuItem("logout", "Sign out") { Ui.menu = false; Session.signOutNow() }
             }
@@ -162,7 +231,7 @@ private fun UserMenu(s: SessionState.Member) {
 }
 
 private fun providerLabel(s: SessionState.Member): String =
-    when (s.user.providerData.firstOrNull()?.providerId) { "github.com" -> "GitHub"; "google.com" -> "Google"; else -> "signed in" }
+    when (s.user.providerData.firstOrNull()?.providerId) { "github.com" -> "GitHub"; "google.com" -> "Google"; else -> if (Config.demo) "demo" else "signed in" }
 
 @Composable
 private fun MenuItem(icon: String, label: String, key: String? = null, onClick: () -> Unit) {

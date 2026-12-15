@@ -29,3 +29,19 @@ external fun onSnapshot(
     onNext: (DocumentSnapshot) -> Unit,
     onError: (FirestoreError) -> Unit,
 ): () -> Unit
+
+external interface Query
+external interface CollectionReference : Query
+external interface QueryConstraint
+external interface QuerySnapshot {
+    val docs: Array<DocumentSnapshot>
+}
+
+external fun collection(db: Firestore, path: String, vararg pathSegments: String): CollectionReference
+external fun query(q: Query, vararg constraints: QueryConstraint): Query
+external fun where(field: String, op: String, value: Any?): QueryConstraint
+external fun orderBy(field: String, direction: String = definedExternally): QueryConstraint
+external fun limit(n: Int): QueryConstraint
+
+@JsName("onSnapshot")
+external fun onQuerySnapshot(q: Query, onNext: (QuerySnapshot) -> Unit, onError: (FirestoreError) -> Unit): () -> Unit

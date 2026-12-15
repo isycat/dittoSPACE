@@ -12,12 +12,18 @@ sealed interface Route {
     data object Backlog : Route { override val hash = "#/backlog" }
     data object Board : Route { override val hash = "#/board" }
     data class Item(val id: String) : Route { override val hash = "#/item/$id" }
+    /** Screens of the approved design that are not built yet (overview, chat, agents, deliveries, settings). */
+    data class Later(val name: String) : Route { override val hash = "#/$name" }
 }
+
+val LATER = listOf("overview", "chat", "coordinators", "deliveries", "settings")
 
 fun parseRoute(hash: String): Route {
     val parts = hash.removePrefix("#").trim('/').split('/')
     return when (parts.firstOrNull()) {
         "board" -> Route.Board
+        "agents" -> Route.Later("coordinators") // old link
+        in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Backlog
     }
@@ -27,14 +33,18 @@ fun parseRoute(hash: String): Route {
 object Ui {
     var route: Route by mutableStateOf(parseRoute(window.location.hash))
         private set
-    /** Desktop/tablet: rail expanded to a labelled sidebar. Remembered per browser. */
-    var railOpen: Boolean by mutableStateOf(localStorage.getItem("ds-rail") == "open")
+    /** Desktop/tablet: the standard rail is shown; closed hides it completely. Remembered per browser. */
+    var railOpen: Boolean by mutableStateOf(localStorage.getItem("ds-rail").let { it != "0" && it != "closed" })
+        private set
+    /** Set after the first toggle so the bracket bounce and rail spring play only on a real toggle, not on load. */
+    var toggled: Boolean by mutableStateOf(false)
         private set
     /** Compact: modal navigation drawer. */
     var drawer: Boolean by mutableStateOf(false)
     var palette: Boolean by mutableStateOf(false)
     var keys: Boolean by mutableStateOf(false)
     var menu: Boolean by mutableStateOf(false)
+    var newItem: Boolean by mutableStateOf(false)
     /** Index of the keyboard-focused row in the current list or board (j/k). */
     var focus: Int by mutableStateOf(-1)
     var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
@@ -58,9 +68,10 @@ object Ui {
 
     /** The `[ ]` logo and the `[` hotkey: on compact screens a drawer, otherwise the rail. */
     fun toggleSidebar() {
+        toggled = true
         if (compact()) { drawer = !drawer; return }
         railOpen = !railOpen
-        localStorage.setItem("ds-rail", if (railOpen) "open" else "closed")
+        localStorage.setItem("ds-rail", if (railOpen) "1" else "0")
     }
 
     /** Only reachable from the user dropdown (no bar button, hotkey or palette entry). */
@@ -72,8 +83,8 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
-        val any = palette || keys || menu || drawer
-        palette = false; keys = false; menu = false; drawer = false
+        val any = palette || keys || menu || drawer || newItem
+        palette = false; keys = false; menu = false; drawer = false; newItem = false
         return any
     }
 

@@ -43,10 +43,10 @@ Nothing polls. Time enters only through one-shot timers and reconnect backoff.
 ```sh
 cd companion
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -H windowsgui -X main.version=0.1.0 -X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=$BACKEND" \
+  -ldflags "-s -w -H windowsgui -X main.version=0.1.0" \
   -o dist/dittospace-companion.exe ./cmd/dittospace-companion
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X main.version=0.1.0 -X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=$BACKEND" -o dist/dittospace-companion ./cmd/dittospace-companion
+  -ldflags "-s -w -X main.version=0.1.0" -o dist/dittospace-companion ./cmd/dittospace-companion
 ```
 
 CI (`.github/workflows/companion.yml`) vets, tests and cross-compiles on Windows and Linux, and runs the emulator test.
@@ -71,8 +71,9 @@ The emulator test plays the backend's part (custom token, admin writes) and chec
 The companion keeps everything of its own (config and logs; credentials go to the OS credential store) in `~/.dittospace` (`%USERPROFILE%\.dittospace` on Windows), on every OS. It never uses AppData. `DITTOSPACE_HOME` overrides the folder.
 
 Nothing to type (ultra-minimal setup):
-- The backend URL is baked into the build: `-ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://<backend>"`.
-- On pairing, the companion fetches the public Firebase web config from `GET <backend>/companion/config` (`{project_id, api_key}`) and saves it.
+- Nothing about a deployment is built in, so one binary works for anyone's dittoSPACE (spec §0).
+- The web app's "Connect this PC" button opens `dittospace://pair?backend=https://<backend>`. The companion asks in a native dialog before it uses a backend it has not used before, and a paired companion never switches backend from a link (Unpair first). It then runs the normal PKCE pairing.
+- On pairing, it fetches the public Firebase web config from `GET <backend>/companion/config` (`{project_id, api_key, database}`, where `database` defaults to `dittospace`) and saves it.
 - Everything else has defaults. `~/.dittospace/companion.yaml` holds overrides and the runtimes to supervise. The installer step that fills `runtimes` from each app's shortcut is not built yet.
 
 ## Unverified [I]

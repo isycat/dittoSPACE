@@ -8,5 +8,22 @@ service cloud.firestore {
     match /boards/{id}  { allow read: if member(); }
     match /items/{id}   { allow read: if member(); }
     match /sys/people   { allow read: if member(); }
+
+    // Chat (spec §2.11): open channels for every member; DMs (ids dm~... and
+    // gdm~...) only for the members listed on the channel.
+    function me() { return request.auth.token.mid; }
+    match /channels/{c} {
+      allow read: if member() && (resource.data.kind == "channel" || me() in resource.data.members);
+      match /msgs/{m} {
+        allow read: if member() && (!c.matches("g?dm~.*")
+          || me() in get(/databases/$(db)/documents/channels/$(c)).data.members);
+      }
+    }
+    match /chat_state/{u}   { allow read: if member() && u == me(); }
+    // Announcements and their delivery log (spec §2.9).
+    match /announcements/{a} {
+      allow read: if member();
+      match /receipts/{u} { allow read: if member(); }
+    }
   }
 }

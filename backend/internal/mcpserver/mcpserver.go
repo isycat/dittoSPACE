@@ -16,6 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/backlog"
+	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
@@ -31,6 +33,11 @@ type Deps struct {
 	Items   items.Store
 	Wake    *wake.Dispatcher
 	Auth    *authz.Server
+	// Chat enables the chat tools (nil: Firestore not configured).
+	Chat *chat.Service
+	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
+	// instead of the proof task_get and task_comment.
+	Backlog *backlog.Service
 	// PublicServer disables the SDK's localhost DNS-rebinding guard. Needed
 	// behind a local tunnel (the tunnel connects over loopback with the
 	// public Host header). Every /mcp call is bearer-authenticated anyway.
@@ -58,8 +65,19 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "register", Description: "Record where this agent's session lives. Call on start and after every session swap."}, t.register)
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_relay", Description: "Only for the Claude wake task: get the pending wake sentence and the session to relay it to. Never acknowledges."}, t.wakeRelay)
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
-	mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
-	mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)
+	if d.Backlog != nil {
+		registerBacklog(s, t)
+	} else {
+		mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
+		mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)
+	}
+	if d.Chat != nil {
+		addChatTools(s, t)
+	}
+	if d.Backlog != nil || d.Chat != nil {
+		mcp.AddTool(s, &mcp.Tool{Name: "reaction_add", Description: "React to an item (target item + part: body or c<n>) or a chat message (target channel + seq). An agent's reaction is never an approval."}, t.reactionAdd)
+		mcp.AddTool(s, &mcp.Tool{Name: "reaction_remove", Description: "Remove your reaction from an item or a chat message."}, t.reactionRemove)
+	}
 	return s
 }
 
@@ -130,14 +148,14 @@ func (t *tools) whoami(ctx context.Context, req *mcp.CallToolRequest, _ struct{}
 	}
 	return nil, map[string]any{
 		"runtime": id.Runtime, "runtime_label": rt.Label, "auth": id.Auth,
-		"agents": ags, "server_version": t.d.Version,
+		"coordinators": ags, "server_version": t.d.Version,
 	}, nil
 }
 
 // --- register ---
 
 type registerIn struct {
-	Agent   string `json:"agent" jsonschema:"agent id"`
+	Agent   string `json:"coordinator" jsonschema:"agent id"`
 	Project string `json:"project,omitempty" jsonschema:"project id (must match the agent's project)"`
 	Where   string `json:"where,omitempty" jsonschema:"cloud or local"`
 	Address struct {
@@ -158,7 +176,7 @@ func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in regis
 		return toolErr("invalid", err.Error()), nil, nil
 	}
 	return nil, map[string]any{
-		"agent":         map[string]any{"id": a.ID, "project": a.Project, "runtime": a.Runtime, "route": a.Route, "where": in.Where, "address": in.Address},
+		"coordinator":   map[string]any{"id": a.ID, "project": a.Project, "runtime": a.Runtime, "route": a.Route, "where": in.Where, "address": in.Address},
 		"created":       false,
 		"subscriptions": nonNil(a.Subscriptions),
 	}, nil
@@ -174,7 +192,7 @@ func nonNil(s []string) []string {
 // --- wake_relay ---
 
 type wakeRelayIn struct {
-	Agent           string `json:"agent"`
+	Agent           string `json:"coordinator"`
 	CallerSessionID string `json:"caller_session_id" jsonschema:"your own Claude session id"`
 }
 
@@ -196,7 +214,7 @@ func (t *tools) wakeRelay(ctx context.Context, req *mcp.CallToolRequest, in wake
 // --- inbox_read ---
 
 type inboxIn struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"coordinator"`
 	WakeID string `json:"wake_id,omitempty"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"1 to 20, default 10"`
 }
@@ -218,7 +236,7 @@ func (t *tools) inboxRead(ctx context.Context, req *mcp.CallToolRequest, in inbo
 // --- task_get ---
 
 type taskGetIn struct {
-	Agent    string `json:"agent"`
+	Agent    string `json:"coordinator"`
 	ID       string `json:"id"`
 	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50"`
 }
@@ -262,7 +280,7 @@ func (t *tools) taskGet(ctx context.Context, req *mcp.CallToolRequest, in taskGe
 // --- task_comment ---
 
 type taskCommentIn struct {
-	Agent  string `json:"agent"`
+	Agent  string `json:"coordinator"`
 	ID     string `json:"id"`
 	TextMD string `json:"text_md" jsonschema:"≤8 KB markdown"`
 	WakeID string `json:"wake_id,omitempty"`
@@ -308,7 +326,7 @@ func (t *tools) taskComment(ctx context.Context, req *mcp.CallToolRequest, in ta
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	evID, _, err := t.d.Wake.Emit(ctx, wake.EventIn{
-		Type: "item.commented", Project: it.Project, Item: it.ID, Origin: "agent", Actor: a.ID,
+		Type: "item.commented", Project: it.Project, Item: it.ID, Origin: "coordinator", Actor: a.ID,
 		Title: "Comment on " + it.ID, Body: in.TextMD, Targets: targets, CauseWake: in.WakeID,
 	})
 	if err != nil {

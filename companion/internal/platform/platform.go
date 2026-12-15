@@ -98,6 +98,8 @@ type SecretStore interface {
 type Launcher interface {
 	Start(r config.Runtime) (supervisor.Process, error)
 	Find(r config.Runtime) (supervisor.Process, error)
+	// Alive reports whether a process with this pid is running.
+	Alive(pid int) bool
 }
 
 // Paths are per-user locations, looked up per OS.
@@ -115,6 +117,9 @@ type Desktop interface {
 	// HideConsole keeps a console child (codex app-server, PowerShell)
 	// from opening a window.
 	HideConsole(cmd *exec.Cmd)
+	// Confirm asks the person a yes/no question in a native dialog. It
+	// returns false when no dialog can be shown, so callers fail closed.
+	Confirm(title, question string) bool
 }
 
 // Platform bundles one implementation of each touchpoint.

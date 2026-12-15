@@ -1,0 +1,13 @@
+# dittoSPACE deploy settings (spec §0). Copy to ~/.dittospace/deploy.yaml and fill in.
+# Keep the filled copy OUT of the code repo: it holds this deployment's values.
+# No secrets here: keys live in Secret Manager. Flat "key: value" lines only.
+gcp_project: my-gcp-project        # GCP project that hosts dittoSPACE
+region: europe-west1               # every regional resource goes here
+budget: 50 USD                     # monthly guard, in the billing account's currency
+firestore_db: dittospace           # named Firestore database (never "(default)")
+state_bucket: my-gcp-project-dittospace
+data_repo: my-github-user/dittoSPACE-data
+web_url: https://my-site.web.app   # Firebase Hosting site serving the web UI
+hosting_site: my-site
+default_project: my-project       # project the web app opens
+default_project_name: My project

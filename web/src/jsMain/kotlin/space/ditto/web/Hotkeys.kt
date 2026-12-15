@@ -24,7 +24,7 @@ object Hotkeys {
         "Everywhere" to listOf(
             Entry(listOf("Ctrl", "Space"), "Search and commands"), Entry(listOf("/"), "Search and commands"),
             Entry(listOf("?"), "This list"), Entry(listOf("G", "B"), "Go to Backlog"), Entry(listOf("G", "K"), "Go to Board"),
-            Entry(listOf("["), "Toggle the sidebar"), Entry(listOf("Esc"), "Close dialog or menu"),
+            Entry(listOf("["), "Toggle the sidebar"), Entry(listOf("C"), "New item"), Entry(listOf("Esc"), "Close dialog or menu"),
         ),
         "Backlog and board" to listOf(Entry(listOf("J"), "Next item"), Entry(listOf("K"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")),
         "Item" to listOf(Entry(listOf("Y"), "Copy item link"), Entry(listOf("Shift", "G"), "Open linked GitHub issue or PR"), Entry(listOf("Backspace"), "Back to the list")),
@@ -45,7 +45,7 @@ object Hotkeys {
         if (e.ctrlKey && (e.code == "Space" || e.key == " ")) { e.preventDefault(); Ui.keys = false; Ui.palette = !Ui.palette; return }
         if (e.key == "Escape") { if (Ui.closeOverlays()) e.preventDefault(); return }
         if (e.ctrlKey || e.metaKey || e.altKey || typing(e)) return
-        if (Ui.palette) return
+        if (Ui.palette || Ui.newItem) return
 
         val now = window.performance.now()
         if (now - gPending < 1500) {
@@ -58,6 +58,7 @@ object Hotkeys {
         }
         when (e.key) {
             "/" -> { e.preventDefault(); Ui.palette = true }
+            "c" -> { e.preventDefault(); Ui.newItem = true }
             "?" -> { e.preventDefault(); Ui.keys = !Ui.keys }
             "[" -> { e.preventDefault(); Ui.toggleSidebar() }
             "g" -> gPending = now
