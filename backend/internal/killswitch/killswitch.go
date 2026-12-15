@@ -44,6 +44,9 @@ type Config struct {
 	Simulate bool
 	SoftStop float64 // ratio, default 0.5
 	HardStop float64 // ratio, default 1.0
+	// FirestoreDB is the named Firestore database whose rules the hard stop
+	// replaces with deny-all (spec §10). Empty skips that step.
+	FirestoreDB string
 }
 
 type Handler struct {
@@ -52,7 +55,7 @@ type Handler struct {
 	Token func(ctx context.Context) (string, error)
 	Log   *slog.Logger
 	// API base URLs (tests override).
-	RunAPI, BillingAPI string
+	RunAPI, BillingAPI, RulesAPI string
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -129,7 +132,10 @@ func (h *Handler) Act(ctx context.Context, n Notification) error {
 		}
 	}
 	if ratio >= hard {
-		return h.hardStop(ctx)
+		if err := h.hardStop(ctx); err != nil {
+			return err
+		}
+		return h.lockFirestore(ctx)
 	}
 	return nil
 }
@@ -253,4 +259,72 @@ func MetadataToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("metadata token: %v", err)
 	}
 	return t.AccessToken, nil
+}
+
+// DenyAllRules replaces the Firestore rules at the hard stop: no client can
+// read or write, so web clients cause no Firestore cost. The Admin SDK (the
+// backend) ignores rules, but its public access is already removed.
+const DenyAllRules = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /{path=**} { allow read, write: if false; }
+  }
+}
+`
+
+// lockFirestore creates a deny-all ruleset and points the database's release
+// at it (Firebase Rules API v1: projects.rulesets.create, then
+// projects.releases.patch [V: https://firebase.google.com/docs/reference/rules/rest]).
+// The release of a named database is "cloud.firestore/<db>" [V: Terraform's
+// google_firebaserules_release example; same name as deploy/CLOUDRUN.md step 4b].
+// The patch body {release:{name,rulesetName}} is [I] from firebase-tools.
+// Restore: re-release deploy/firestore.rules (CLOUDRUN.md "Restore").
+func (h *Handler) lockFirestore(ctx context.Context) error {
+	db := h.Cfg.FirestoreDB
+	if db == "" {
+		return nil
+	}
+	if h.Cfg.Simulate {
+		h.log().Warn("killswitch SIMULATE: would lock Firestore rules", "database", db)
+		return nil
+	}
+	base := h.RulesAPI
+	if base == "" {
+		base = "https://firebaserules.googleapis.com"
+	}
+	proj := "projects/" + h.Cfg.Project
+	rel := proj + "/releases/cloud.firestore/" + db
+	// Budget alerts repeat several times a day; skip if already locked so
+	// rulesets do not pile up.
+	var cur struct {
+		RulesetName string `json:"rulesetName"`
+	}
+	if err := h.doJSON(ctx, "GET", base+"/v1/"+rel, nil, &cur); err == nil && cur.RulesetName != "" {
+		var have struct {
+			Source struct {
+				Files []struct {
+					Content string `json:"content"`
+				} `json:"files"`
+			} `json:"source"`
+		}
+		if h.doJSON(ctx, "GET", base+"/v1/"+cur.RulesetName, nil, &have) == nil && len(have.Source.Files) == 1 && have.Source.Files[0].Content == DenyAllRules {
+			h.log().Info("killswitch: Firestore rules already deny-all", "database", db)
+			return nil
+		}
+	}
+	var rs struct {
+		Name string `json:"name"`
+	}
+	if err := h.doJSON(ctx, "POST", base+"/v1/"+proj+"/rulesets", map[string]any{
+		"source": map[string]any{"files": []map[string]string{{"name": "firestore.rules", "content": DenyAllRules}}},
+	}, &rs); err != nil {
+		return err
+	}
+	if rs.Name == "" {
+		return fmt.Errorf("rulesets.create returned no name")
+	}
+	h.log().Warn("killswitch: hard stop, Firestore rules deny-all", "database", db, "ruleset", rs.Name)
+	return h.do(ctx, "PATCH", base+"/v1/"+rel, map[string]any{
+		"release": map[string]string{"name": rel, "rulesetName": rs.Name},
+	})
 }

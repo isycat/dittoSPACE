@@ -221,12 +221,14 @@ func isLocal(base string) bool {
 //
 //	DS_KILL_PROJECT, DS_KILL_REGION, DS_KILL_SERVICE (default dittospace),
 //	DS_KILL_BUDGET (budget display name, default dittoSPACE),
+//	DS_KILL_FIRESTORE_DB (named database locked to deny-all at the hard stop; empty skips),
 //	DS_KILL_SIMULATE (default true; set "false" to arm)
 func runKillswitch(log *slog.Logger) error {
 	cfg := killswitch.Config{
 		Project: os.Getenv("DS_KILL_PROJECT"), Region: os.Getenv("DS_KILL_REGION"),
 		Service: getenv("DS_KILL_SERVICE", "dittospace"), Budget: getenv("DS_KILL_BUDGET", "dittoSPACE"),
-		Simulate: os.Getenv("DS_KILL_SIMULATE") != "false",
+		Simulate:    os.Getenv("DS_KILL_SIMULATE") != "false",
+		FirestoreDB: os.Getenv("DS_KILL_FIRESTORE_DB"),
 	}
 	if cfg.Project == "" || cfg.Region == "" {
 		return errors.New("DS_KILL_PROJECT and DS_KILL_REGION are required")

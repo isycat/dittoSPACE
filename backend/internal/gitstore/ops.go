@@ -98,7 +98,7 @@ func (o SetState) Apply(it *Item, now time.Time, by Actor) error {
 
 // SetFields is task_set_fields. Nil pointers are left unchanged.
 type SetFields struct {
-	Title, Priority, Area, Goal, Roadmap, DoneWhen *string
+	Title, Priority, Area, Goal, Roadmap, DoneWhen, Thread, Needs, Rank *string
 }
 
 func (o SetFields) pairs() [][2]any {
@@ -106,7 +106,8 @@ func (o SetFields) pairs() [][2]any {
 	for _, p := range []struct {
 		k string
 		v *string
-	}{{"title", o.Title}, {"priority", o.Priority}, {"area", o.Area}, {"goal", o.Goal}, {"roadmap", o.Roadmap}, {"done_when", o.DoneWhen}} {
+	}{{"title", o.Title}, {"priority", o.Priority}, {"area", o.Area}, {"goal", o.Goal}, {"roadmap", o.Roadmap}, {"done_when", o.DoneWhen},
+		{"thread", o.Thread}, {"needs", o.Needs}, {"rank", o.Rank}} {
 		if p.v != nil {
 			out = append(out, [2]any{p.k, *p.v})
 		}
@@ -219,25 +220,25 @@ func (o AddLink) Describe() string { return "link " + o.Link.Type }
 func (o AddLink) Apply(it *Item, now time.Time, by Actor) error {
 	links := it.Meta().Links
 	for _, l := range links {
-		if l.URL == o.Link.URL {
+		if (o.Link.URL != "" && l.URL == o.Link.URL) || (o.Link.ID != "" && l.Type == o.Link.Type && l.ID == o.Link.ID) {
 			return nil
 		}
 	}
 	if err := it.Set("links", append(links, o.Link)); err != nil {
 		return err
 	}
-	it.AppendLog(now, by, "linked "+o.Link.Type+" "+o.Link.URL, "")
+	it.AppendLog(now, by, "linked "+o.Link.Type+" "+o.Link.URL+o.Link.ID, "")
 	return nil
 }
 
-// RemoveLink is link_remove.
+// RemoveLink is link_remove. URL may also be the id of an item link.
 type RemoveLink struct{ URL string }
 
 func (o RemoveLink) Sets() []string   { return nil }
 func (o RemoveLink) Describe() string { return "unlink" }
 func (o RemoveLink) Apply(it *Item, now time.Time, by Actor) error {
 	links := it.Meta().Links
-	i := slices.IndexFunc(links, func(l Link) bool { return l.URL == o.URL })
+	i := slices.IndexFunc(links, func(l Link) bool { return l.URL == o.URL || (l.URL == "" && l.ID == o.URL) })
 	if i < 0 {
 		return nil
 	}
@@ -301,4 +302,94 @@ func (o Create) Sets() []string   { return nil }
 func (o Create) Describe() string { return "create " + o.Meta.ID }
 func (o Create) Apply(it *Item, now time.Time, by Actor) error {
 	return nil // handled by the writer, which builds the item from Meta
+}
+
+// SetEnum sets or clears enum tags (spec §2.12). Values are checked by the
+// caller against config/tags.yaml; a nil value clears the key. Each key is
+// its own field for the merge rule ("enum_tags.priority").
+type SetEnum struct {
+	Set map[string]any // string, or []string for multi keys; nil clears
+}
+
+func (o SetEnum) Sets() []string {
+	out := make([]string, 0, len(o.Set))
+	for k := range o.Set {
+		out = append(out, "enum_tags."+k)
+	}
+	slices.Sort(out)
+	return out
+}
+func (o SetEnum) Describe() string { return "set " + strings.Join(o.Sets(), ", ") }
+func (o SetEnum) Apply(it *Item, now time.Time, by Actor) error {
+	keys := make([]string, 0, len(o.Set))
+	for k := range o.Set {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var changed []string
+	for _, k := range keys {
+		v := o.Set[k]
+		if it.FieldString("enum_tags."+k) == canonicalOrEmpty(v) {
+			continue
+		}
+		if err := it.SetIn("enum_tags", k, v); err != nil {
+			return err
+		}
+		if v == nil {
+			changed = append(changed, k+" cleared")
+		} else {
+			changed = append(changed, fmt.Sprintf("%s → %s", k, enumText(v)))
+		}
+	}
+	if len(changed) > 0 {
+		it.AppendLog(now, by, strings.Join(changed, ", "), "")
+	}
+	return nil
+}
+
+func canonicalOrEmpty(v any) string {
+	if v == nil {
+		return ""
+	}
+	return canonical(v)
+}
+
+func enumText(v any) string {
+	if l, ok := v.([]string); ok {
+		return "[" + strings.Join(l, ", ") + "]"
+	}
+	return fmt.Sprint(v)
+}
+
+// SetTags adds and removes general tags. Element op: always merges.
+type SetTags struct{ Add, Remove []string }
+
+func (o SetTags) Sets() []string   { return nil }
+func (o SetTags) Describe() string { return "tags" }
+func (o SetTags) Apply(it *Item, now time.Time, by Actor) error {
+	cur := it.Meta().Tags
+	next := slices.Clone(cur)
+	var did []string
+	for _, t := range o.Add {
+		if !slices.Contains(next, t) {
+			next = append(next, t)
+			did = append(did, "+"+t)
+		}
+	}
+	for _, t := range o.Remove {
+		if i := slices.Index(next, t); i >= 0 {
+			next = slices.Delete(next, i, i+1)
+			did = append(did, "-"+t)
+		}
+	}
+	if len(did) == 0 {
+		return nil
+	}
+	if len(next) == 0 {
+		it.Delete("tags")
+	} else if err := it.Set("tags", next); err != nil {
+		return err
+	}
+	it.AppendLog(now, by, "tags "+strings.Join(did, " "), "")
+	return nil
 }

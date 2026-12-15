@@ -83,7 +83,8 @@ rm -rf web-dist && cp -r ../web/build/dist/js/productionExecutable web-dist
 # 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).
 #    Budget → Pub/Sub topic → push to the kill-switch service:
 #    ≥ 50 % sets the backend's ingress to internal (soft stop, R24),
-#    ≥ 100 % also removes allUsers from the backend's invoker role (hard stop).
+#    ≥ 100 % also removes allUsers from the backend's invoker role and sets the
+#    Firestore database's rules to deny-all (hard stop).
 #    Billing is never touched.
 BA=$(gcloud billing projects describe $P --format='value(billingAccountName)' | sed 's#billingAccounts/##')
 gcloud pubsub topics create dittospace-budget
@@ -92,10 +93,14 @@ gcloud pubsub topics create dittospace-budget
 #    Granted after step 6 on the backend service only (see there), so it cannot
 #    touch isycat-repo. Here only the actAs grant:
 gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
+#    Rules lock at the hard stop: only these four Firebase Rules permissions.
+gcloud iam roles create dittospaceRulesLock --project $P --title "dittoSPACE rules lock" --stage GA \
+  --permissions firebaserules.rulesets.create,firebaserules.rulesets.get,firebaserules.releases.get,firebaserules.releases.update
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=projects/$P/roles/dittospaceRulesLock --condition=None
 #    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
 gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
   --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
-  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_SIMULATE=true
+  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_FIRESTORE_DB=dittospace,DS_KILL_SIMULATE=true
 KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(status.url)')
 gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
 gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
@@ -112,7 +117,8 @@ gcloud pubsub topics publish dittospace-budget \
   --message='{"budgetDisplayName":"dittoSPACE","costAmount":12,"budgetAmount":10,"currencyCode":"USD"}'
 sleep 20
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="dittospace-kill" AND jsonPayload.msg:"killswitch"' --limit 10 --freshness 5m --format='value(jsonPayload.msg)'
-#    Expect "killswitch SIMULATE: would set ingress internal" and "... would remove public access".
+#    Expect "killswitch SIMULATE: would set ingress internal", "... would remove public access"
+#    and "... would lock Firestore rules".
 #    Then arm it:
 gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL_SIMULATE=false
 
@@ -145,13 +151,22 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/j
 
 Turn dittoSPACE back on after a stop:
 `gcloud run services update dittospace --region $R --ingress all` and, after a
-hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --member=allUsers --role=roles/run.invoker`.
+hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --member=allUsers --role=roles/run.invoker`,
+then put the Firestore rules back by pointing the release at the ruleset it had before the
+lock (the newest one is the deny-all ruleset, the one below it the real rules):
+```bash
+T=$(gcloud auth print-access-token); RA=https://firebaserules.googleapis.com/v1/projects/$P
+curl -s -H "Authorization: Bearer $T" "$RA/rulesets?pageSize=5" | grep '"name"'   # newest first [I]
+RS=projects/$P/rulesets/<id of the ruleset before the lock>
+curl -s -X PATCH -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore/dittospace\",\"rulesetName\":\"$RS\"}}" \
+  "$RA/releases/cloud.firestore/dittospace"
+```
 
 Budget notifications lag behind cost, so the cap is not guaranteed
 [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
-**Gap:** the hard stop does not touch Firestore yet. Spec §10 wants it to set the
-database's rules to deny-all, and to remove public read on the image bucket once
-that exists. Until then, signed-in members can still read the database after a stop.
+**Gap:** spec §10 also wants the hard stop to remove public read on the image bucket
+once that bucket exists.
 Unverified [I]: that the budget service can publish to the topic without an
 extra grant (gcloud is expected to set it up when the topic is attached).
 
