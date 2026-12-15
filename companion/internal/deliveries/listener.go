@@ -38,7 +38,7 @@ const (
 // Delivery is the part of deliveries/{wake_id} the companion needs.
 type Delivery struct {
 	WakeID      string    `firestore:"-"`
-	Coordinator string    `firestore:"agent"` // wire name kept until the backend schema renames it
+	Coordinator string    `firestore:"coordinator"`
 	Runtime     string    `firestore:"runtime"`
 	Route       string    `firestore:"route"`
 	Device      string    `firestore:"device"`

@@ -60,7 +60,7 @@ object Markdown {
         h = LINK.replace(h) { m -> "<a href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener nofollow\">${m.groupValues[1]}</a>" }
         h = BOLD.replace(h) { m -> "<b>${m.groupValues[1]}</b>" }
         h = EM.replace(h) { m -> "<i>${m.groupValues[1]}</i>" }
-        h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"#/item/${m.groupValues[1]}\">${m.groupValues[1]}</a>" }
+        h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
         return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes[m.groupValues[1].toInt()])}</code>" }
     }
 }

@@ -163,21 +163,17 @@ func (s *Service) loadLocked(ctx context.Context) error {
 	} else if !errors.Is(err, gitstore.ErrNotFound) {
 		return err
 	}
-	files, err := r.ListFiles(ctx, head, "items/")
+	files, err := gitstore.ReadAll(ctx, r, head, "items/")
 	if err != nil {
 		return err
 	}
 	items := map[string]*Entry{}
-	for path, sha := range files {
+	for path, f := range files {
 		project, id, ok := itemPath(path)
 		if !ok {
 			continue
 		}
-		b, err := r.ReadBlob(ctx, sha)
-		if err != nil {
-			return err
-		}
-		e := makeEntry(project, id, sha, b)
+		e := makeEntry(project, id, f.BlobSHA, f.Content)
 		items[e.Key()] = e
 	}
 	s.head, s.schema, s.projects, s.items, s.loaded = head, schema, projects, items, true

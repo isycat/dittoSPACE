@@ -15,19 +15,51 @@ import space.ditto.web.ui.T
 private class Delivery(
     val id: String, val state: String, val to: String, val toKind: String, val what: String, val sub: String,
     val route: String, val time: String, val cat: String,
+    val events: List<OpsEvent>? = null, val attempts: Int = 1, val pickupSecs: Int? = null,
 )
 
-private val DELIVERIES = listOf(
-    Delivery("w_8f31", "sent", "cmp-coord", "agent", "2 events", "No inbox read after 10 min", "Wake task", "10:47", "waiting"),
-    Delivery("w_8f2c", "acked", "cad-coord", "agent", "Approval on CAD-142", "25 s", "Wake task", "10:57", "wake"),
-    Delivery("w_8f2b", "skipped", "cad-coord", "agent", "Mention", "Own event", "—", "10:56", "skipped"),
+private fun secs(a: String?, b: String?): Int? {
+    if (a == null || b == null) return null
+    val d = (kotlin.js.Date.parse(b) - kotlin.js.Date.parse(a)) / 1000
+    return if (d.isNaN() || d < 0) null else d.toInt()
+}
+
+private fun dur(s: Int) = if (s < 90) "$s s" else "${s / 60} min"
+
+private fun Wake.toDelivery(): Delivery {
+    val pick = secs(sentAt ?: created, ackedAt)
+    val what = when {
+        events.isEmpty() -> "Wake"
+        events.size == 1 -> events[0].title.ifEmpty { events[0].type.replace('_', ' ') }
+        else -> "${events.size} events"
+    }
+    val sub = when (state) {
+        "acked" -> pick?.let { dur(it) } ?: "Picked up"
+        "skipped" -> skipReason ?: "Skipped"
+        "failed" -> lastError ?: "Failed"
+        "sent", "relayed" -> "Waiting for inbox read"
+        else -> "Not sent yet"
+    }
+    val cat = when (state) { "acked" -> "wake"; "failed" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
+    return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick)
+}
+
+private fun routeName(r: String) = when (r) {
+    "wake_task", "claude_wake_task" -> "Wake task"; "app_server", "codex_app_server" -> "App server"
+    "tray", "agentapi", "antigravity_tray" -> "Tray"; "" -> "—"; else -> r.replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private val SAMPLE = listOf(
+    Delivery("w_8f31", "sent", "cmp-coord", "coordinator", "2 events", "No inbox read after 10 min", "Wake task", "10:47", "waiting"),
+    Delivery("w_8f2c", "acked", "cad-coord", "coordinator", "Approval on CAD-142", "25 s", "Wake task", "10:57", "wake"),
+    Delivery("w_8f2b", "skipped", "cad-coord", "coordinator", "Mention", "Own event", "—", "10:56", "skipped"),
     Delivery("a_0412", "acked", "6 recipients", "announcement", "Alert from Corin", "4 of 6 acknowledged", "Announcement", "10:51", "announcement"),
     Delivery("c_0412", "acked", "DESKTOP-ERIN", "device", "Quiet on", "0.4 s", "Control", "10:31", "control"),
-    Delivery("w_8f20", "acked", "code-coord", "agent", "Assigned DSP-31", "6 s", "App server", "10:39", "wake"),
-    Delivery("w_8f1a", "skipped", "d3d-coord", "agent", "State change D3D-77", "Agent paused", "Tray", "10:38", "skipped"),
-    Delivery("w_8f02", "skipped", "host-coord", "agent", "Comment by code-coord", "Pair cap, 3 this hour", "—", "10:30", "skipped"),
-    Delivery("w_8e99", "failed", "dsp-coord", "agent", "Issue dittoSPACE#9", "429 · retry after 120 s", "Wake task", "10:22", "failed"),
-    Delivery("w_8e71", "relayed", "dsp-coord", "agent", "Mention", "Waiting for inbox read", "Wake task", "09:40", "waiting"),
+    Delivery("w_8f20", "acked", "code-coord", "coordinator", "Assigned DSP-31", "6 s", "App server", "10:39", "wake"),
+    Delivery("w_8f1a", "skipped", "d3d-coord", "coordinator", "State change D3D-77", "Agent paused", "Tray", "10:38", "skipped"),
+    Delivery("w_8f02", "skipped", "host-coord", "coordinator", "Comment by code-coord", "Pair cap, 3 this hour", "—", "10:30", "skipped"),
+    Delivery("w_8e99", "failed", "dsp-coord", "coordinator", "Issue dittoSPACE#9", "429 · retry after 120 s", "Wake task", "10:22", "failed"),
+    Delivery("w_8e71", "relayed", "dsp-coord", "coordinator", "Mention", "Waiting for inbox read", "Wake task", "09:40", "waiting"),
 )
 
 private fun statePill(s: String): Triple<String, String, String> = when (s) { // tone, icon, label
@@ -43,11 +75,23 @@ private fun statePill(s: String): Triple<String, String, String> = when (s) { //
 @Composable
 fun DeliveriesScreen() {
     var filter by remember { mutableStateOf("all") }
-    var sel by remember { mutableStateOf("w_8f31") }
-    PageHead("Deliveries")
+    var sel by remember { mutableStateOf<String?>(null) }
+    val load = useApi("/api/deliveries?limit=200") { (it.deliveries as Array<dynamic>).map { w -> parseWake(w).toDelivery() } }
+    val live = load is Load.Ready
+    val DELIVERIES = if (load is Load.Ready) load.value else if (load is Load.Loading) emptyList() else SAMPLE
+    PageHead("Deliveries", sample = !live)
+    if (load is Load.Loading) { E("p", "mut") { T("Loading deliveries…") }; return }
+    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load deliveries (${load.message}). Showing sample data.") } }
     E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px") {
-        Stat("47", "Wakes today"); Stat("21 s", "Median pickup"); Stat("6", "Merged into one wake")
-        Stat("3", "Skipped by loop guard", "var(--warn)"); Stat("1", "Failed", "var(--err)")
+        if (live) {
+            val picks = DELIVERIES.mapNotNull { it.pickupSecs }.sorted()
+            Stat(DELIVERIES.size.toString(), "Recent wakes"); Stat(if (picks.isEmpty()) "—" else dur(picks[picks.size / 2]), "Median pickup")
+            Stat(DELIVERIES.count { it.cat == "waiting" }.toString(), "Waiting", "var(--warn)")
+            Stat(DELIVERIES.count { it.cat == "skipped" }.toString(), "Skipped"); Stat(DELIVERIES.count { it.cat == "failed" }.toString(), "Failed", "var(--err)")
+        } else {
+            Stat("47", "Wakes today"); Stat("21 s", "Median pickup"); Stat("6", "Merged into one wake")
+            Stat("3", "Skipped by loop guard", "var(--warn)"); Stat("1", "Failed", "var(--err)")
+        }
     }
     E("div", "row wrap chips-x", "gap:6px;margin:0 4px 12px") {
         listOf("all" to "All", "waiting" to "Waiting", "failed" to "Failed", "skipped" to "Skipped", "announcement" to "Announcements", "control" to "Control").forEach { (k, l) ->
@@ -58,14 +102,15 @@ fun DeliveriesScreen() {
         }
     }
     val rows = DELIVERIES.filter { filter == "all" || it.cat == filter }
-    val d = DELIVERIES.first { it.id == sel }
+    if (DELIVERIES.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No wakes yet.") } }; return }
+    val d = DELIVERIES.firstOrNull { it.id == sel } ?: DELIVERIES.first()
     E("div", "detail", "--side:340px") {
         E("section", "card tight") {
             E("div", "dg", "grid-template-columns:auto minmax(140px,auto) minmax(160px,1fr) auto auto auto auto") {
                 E("div", "h") { listOf("State", "To", "What", "Route", "Id", "Time", "").forEach { E("span") { T(it) } } }
                 rows.forEach { r ->
                     val (tone, icon, label) = statePill(r.state)
-                    E("div", "r" + if (r.id == sel) " sel" else "", "cursor:pointer", onClick = { sel = r.id }) {
+                    E("div", "r" + if (r.id == d.id) " sel" else "", "cursor:pointer", onClick = { sel = r.id }) {
                         E("span", "pill $tone") { Icon(icon, fill = r.state == "acked" || r.state == "failed"); T(label) }
                         E("div") { Recipient(r) }
                         E("div", "small") { E("div", style = "font-weight:500") { T(r.what) }; E("div", "mut") { T(r.sub) } }
@@ -91,7 +136,7 @@ private fun Stat(n: String, label: String, color: String? = null) {
 @Composable
 private fun Recipient(r: Delivery) {
     when (r.toKind) {
-        "agent" -> E("span", "who bot") { Avatar(r.to, "s"); T(r.to) }
+        "coordinator" -> E("span", "who bot") { Avatar(r.to, "s"); T(r.to) }
         "announcement" -> E("span", "who") { E("span", "av sys s") { Icon("campaign", "s") }; T(r.to) }
         else -> E("span", "who") { E("span", "av sys s") { Icon("computer", "s") }; T(r.to) }
     }
@@ -115,18 +160,31 @@ private fun DeliveryAside(d: Delivery) {
                 }
             }
         }
-        if (d.id == "w_8f31") {
+        val evs = d.events
+        if (!evs.isNullOrEmpty()) E("div") {
+            E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
+            E("div", "rows", "margin:0 -12px") {
+                evs.forEach { ev ->
+                    E("a", href = ev.item?.let { Route.Item(it).path } ?: ev.link ?: Route.Later("chat").path) {
+                        E("span", "kind spec") { Icon(if (ev.type.contains("mention")) "alternate_email" else "bolt") }
+                        E("div", "grow") { E("div", "t") { T(ev.title.ifEmpty { ev.type.replace('_', ' ') }) }; E("div", "sub") { T(listOfNotNull(ev.item, "by ${ev.actor}".takeIf { ev.actor.isNotEmpty() }).joinToString(" · ")) } }
+                        E("span", "time") { T(hhmm(ev.at)) }
+                    }
+                }
+            }
+        }
+        if (d.events == null && d.id == "w_8f31") {
             E("div") {
                 E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
                 E("div", "rows", "margin:0 -12px") {
-                    E("a", href = Route.Item("CMP-33").hash) { KindBadge("bug"); E("div", "grow") { E("div", "t") { T("Item created") }; E("div", "sub key") { T("CMP-33") } }; E("span", "time") { T("10:20") } }
-                    E("a", href = Route.Later("chat").hash) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #library") }; E("div", "sub") { T("by erin") } }; E("span", "time") { T("10:46") } }
+                    E("a", href = Route.Item("CMP-33").path) { KindBadge("bug"); E("div", "grow") { E("div", "t") { T("Item created") }; E("div", "sub key") { T("CMP-33") } }; E("span", "time") { T("10:20") } }
+                    E("a", href = Route.Later("chat").path) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #library") }; E("div", "sub") { T("by erin") } }; E("span", "time") { T("10:46") } }
                 }
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
         if (d.state == "sent" || d.state == "failed") E("div", "row") {
-            E("span", "small mut") { T("Tries 1 · sent again on the next event") }
+            E("span", "small mut") { T("Tries ${d.attempts} · sent again on the next event") }
             E("button", "btn sm end", onClick = { notYet("Resend ${d.id}") }) { Icon("refresh"); T("Resend") }
         }
     }

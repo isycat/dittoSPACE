@@ -101,6 +101,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	var msg Message
 	var ch *Channel
 	overBudget := false
+	var written []*Chunk
 	err = s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		overBudget = false
 		c, err := s.getChannel(ctx, tx, in.Channel)
@@ -130,22 +131,12 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 				return errf(ErrBudget, "chat budget of %d posts per hour used", AgentPostsPerHour)
 			}
 		}
-		var parent *Message
-		if in.ThreadOf > 0 {
-			snap, err := tx.Get(s.msgRef(c.ID, in.ThreadOf))
-			if notFound(err) {
-				return errf(ErrNotFound, "no message %d in %s", in.ThreadOf, c.ID)
-			}
-			if err != nil {
-				return err
-			}
-			parent = &Message{}
-			if err := snap.DataTo(parent); err != nil {
-				return err
-			}
-			if parent.ThreadOf != 0 {
-				return errf(ErrInvalid, "reply to the thread's first message (%d)", parent.ThreadOf)
-			}
+		plan, parent, err := s.readForAppend(tx, c, in.ThreadOf)
+		if err != nil {
+			return err
+		}
+		if parent != nil && parent.ThreadOf != 0 {
+			return errf(ErrInvalid, "reply to the thread's first message (%d)", parent.ThreadOf)
 		}
 		// In a DM only its members can see a mention.
 		if c.Kind != ChanChannel {
@@ -164,18 +155,8 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 			InChannel: in.ThreadOf == 0 || in.AlsoChannel, Reactions: map[string][]string{}, At: now,
 		}
 		// Reads are done; writes follow.
-		if err := tx.Create(s.msgRef(c.ID, seq), &msg); err != nil {
+		if written, err = s.writeAppend(tx, plan, msg, now); err != nil {
 			return err
-		}
-		if err := tx.Update(s.chanRef(c.ID), []firestore.Update{{Path: "seq", Value: seq}, {Path: "last_at", Value: now}}); err != nil {
-			return err
-		}
-		if parent != nil {
-			if err := tx.Update(s.msgRef(c.ID, parent.Seq), []firestore.Update{
-				{Path: "reply_count", Value: firestore.Increment(1)}, {Path: "last_reply_at", Value: now},
-			}); err != nil {
-				return err
-			}
 		}
 		if a.Kind == KindAgent {
 			agentCount.N++
@@ -205,6 +186,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	if err != nil {
 		return nil, err
 	}
+	s.remember(ch, written...)
 	s.indexPut(ch.ID, &msg)
 	if s.Archive != nil && msg.Seq-ch.ArchivedThroughSeq >= FlushEvery {
 		if err := s.FlushChannel(ctx, ch.ID); err != nil {
@@ -288,18 +270,25 @@ func (s *Service) pauseForBudget(ctx context.Context, agent, reason string) {
 // notices and similar. Missing channel: nothing is posted.
 func (s *Service) PostSystem(ctx context.Context, channel, text string) error {
 	now := s.now()
-	return s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
-		c, err := s.getChannel(ctx, tx, channel)
+	var c *Channel
+	var written []*Chunk
+	err := s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		var err error
+		if c, err = s.getChannel(ctx, tx, channel); err != nil {
+			return err
+		}
+		plan, _, err := s.readForAppend(tx, c, 0)
 		if err != nil {
 			return err
 		}
-		seq := c.Seq + 1
-		if err := tx.Create(s.msgRef(c.ID, seq), &Message{Seq: seq, Author: KindSystem, Kind: KindSystem, Text: text,
-			InChannel: true, Reactions: map[string][]string{}, At: now}); err != nil {
-			return err
-		}
-		return tx.Update(s.chanRef(c.ID), []firestore.Update{{Path: "seq", Value: seq}, {Path: "last_at", Value: now}})
+		written, err = s.writeAppend(tx, plan, Message{Seq: c.Seq + 1, Author: KindSystem, Kind: KindSystem, Text: text,
+			InChannel: true, Reactions: map[string][]string{}, At: now}, now)
+		return err
 	})
+	if err == nil {
+		s.remember(c, written...)
+	}
+	return err
 }
 
 // Edit replaces the text of the actor's own message (spec Q30). Mentions
@@ -327,11 +316,7 @@ func (s *Service) Edit(ctx context.Context, a Actor, channel string, seq int64, 
 		now := s.now()
 		m.Text, m.Mentions, m.EditedAt = text, mentions, &now
 		out = *m
-		if err := s.markDirty(tx, c, m); err != nil {
-			return err
-		}
-		return tx.Update(s.msgRef(channel, seq), []firestore.Update{
-			{Path: "text", Value: text}, {Path: "mentions", Value: mentions}, {Path: "edited_at", Value: now}})
+		return s.markDirty(tx, c, m)
 	})
 	if err == nil {
 		s.indexPut(channel, &out)
@@ -339,20 +324,17 @@ func (s *Service) Edit(ctx context.Context, a Actor, channel string, seq int64, 
 	return &out, err
 }
 
-// Delete blanks the actor's own message. The doc stays (seq order, thread
-// counts) with deleted=true; the archive rewrites that day at the next flush.
+// Delete blanks the actor's own message. It stays in its chunk (seq order,
+// thread counts) with deleted=true; the archive rewrites that day at the
+// next flush.
 func (s *Service) Delete(ctx context.Context, a Actor, channel string, seq int64) error {
 	if err := s.checkActor(a); err != nil {
 		return err
 	}
 	err := s.ownMessage(ctx, a, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
 		now := s.now()
-		if err := s.markDirty(tx, c, m); err != nil {
-			return err
-		}
-		return tx.Update(s.msgRef(channel, seq), []firestore.Update{
-			{Path: "text", Value: ""}, {Path: "mentions", Value: firestore.Delete},
-			{Path: "reactions", Value: map[string][]string{}}, {Path: "deleted", Value: true}, {Path: "edited_at", Value: now}})
+		m.Text, m.Mentions, m.Reactions, m.Deleted, m.EditedAt = "", nil, map[string][]string{}, true, &now
+		return s.markDirty(tx, c, m)
 	})
 	if err == nil {
 		s.indexPut(channel, &Message{Seq: seq, Deleted: true})
@@ -360,25 +342,11 @@ func (s *Service) Delete(ctx context.Context, a Actor, channel string, seq int64
 	return err
 }
 
+// ownMessage changes the actor's own, not deleted message in place.
 func (s *Service) ownMessage(ctx context.Context, a Actor, channel string, seq int64, f func(*firestore.Transaction, *Channel, *Message) error) error {
-	return s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
-		c, err := s.getChannel(ctx, tx, channel)
-		if err != nil {
-			return err
-		}
+	_, _, err := s.changeMessage(ctx, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
 		if !s.canRead(a, c) {
 			return errf(ErrForbidden, "not in %s", channel)
-		}
-		snap, err := tx.Get(s.msgRef(channel, seq))
-		if notFound(err) {
-			return errf(ErrNotFound, "no message %d", seq)
-		}
-		if err != nil {
-			return err
-		}
-		var m Message
-		if err := snap.DataTo(&m); err != nil {
-			return err
 		}
 		if m.Author != a.ID {
 			return errf(ErrForbidden, "only the author may change a message")
@@ -386,17 +354,23 @@ func (s *Service) ownMessage(ctx context.Context, a Actor, channel string, seq i
 		if m.Deleted {
 			return errf(ErrNotFound, "message %d was deleted", seq)
 		}
-		return f(tx, c, &m)
+		return f(tx, c, m)
 	})
+	return err
 }
 
 // markDirty notes that an archived day changed, so the next flush rewrites
-// that day's file (spec §2.11).
+// that day's file (spec §2.11). Call before the chunk write in the same
+// transaction (it only writes).
 func (s *Service) markDirty(tx *firestore.Transaction, c *Channel, m *Message) error {
 	if m.Seq > c.ArchivedThroughSeq {
 		return nil // not archived yet; the next flush picks it up anyway
 	}
-	return tx.Update(s.chanRef(c.ID), []firestore.Update{{Path: "dirty_days", Value: firestore.ArrayUnion(Day(m.At))}})
+	d := Day(m.At)
+	if !contains(c.DirtyDays, d) {
+		c.DirtyDays = append(c.DirtyDays, d)
+	}
+	return tx.Update(s.chanRef(c.ID), []firestore.Update{{Path: "dirty_days", Value: firestore.ArrayUnion(d)}})
 }
 
 // Day is a message's archive day (UTC).

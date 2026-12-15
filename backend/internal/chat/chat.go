@@ -5,7 +5,7 @@
 // Storage is Firestore (database "dittospace", spec §2.5):
 //
 //	channels/{c}                  channel, DM or group DM; seq counter
-//	channels/{c}/msgs/{seq}       one doc per message, permanent (no TTL)
+//	channels/{c}/chunks/{n}       ~200 messages per doc, permanent (chunks.go)
 //	chat_state/{user}             per channel: last_read_seq, mentions, muted, starred
 //	agents/{agent}                counters.chat: posts in the current hour (§5.6)
 //	announcements/{id}            + receipts/{user}: the delivery log (§2.9)
@@ -15,10 +15,7 @@
 // (Waker), so depth, pair cap, self-wake and wake budgets apply unchanged.
 // Plain channel chat never wakes; a mention or a DM does.
 //
-// Composite indexes needed in production (the emulator does not check):
-//
-//	msgs: in_channel ASC, seq DESC   (channel history)
-//	msgs: thread_of ASC, seq ASC     (thread replies)
+// Indexes: deploy/firestore.indexes.json (announcement lists only).
 //
 // Not in this package yet: the git archive flush of chat/<channel>/...
 // (Archive renders the day files; the git writer commits them), full-text
@@ -35,6 +32,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -166,6 +164,10 @@ type Service struct {
 	Now       func() time.Time
 
 	flushMu sync.Mutex
+	cache   cache
+
+	// Stats counts chunk reads and cache hits (tests and logs).
+	Stats struct{ CacheHits, ChunkReads atomic.Int64 }
 }
 
 func (s *Service) now() time.Time {
@@ -192,46 +194,44 @@ func notFound(err error) bool { return status.Code(err) == codes.NotFound }
 
 // Channel is channels/{c}.
 type Channel struct {
-	ID                 string    `firestore:"-" json:"id"`
-	Kind               string    `firestore:"kind" json:"kind"`
-	Name               string    `firestore:"name" json:"name"`
-	Project            string    `firestore:"project,omitempty" json:"project,omitempty"`
-	Members            []string  `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
-	Agents             []string  `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
-	Seq                int64     `firestore:"seq" json:"seq"`
-	LastAt             time.Time `firestore:"last_at" json:"last_at"`
-	ArchivedThroughSeq int64     `firestore:"archived_through_seq" json:"archived_through_seq"`
-	DirtyDays          []string  `firestore:"dirty_days,omitempty" json:"-"` // archived days changed since (edits, deletes, reactions)
-	Topic              string    `firestore:"topic,omitempty" json:"topic,omitempty"`
-	Pins               []int64   `firestore:"pins,omitempty" json:"pins,omitempty"`
-	CreatedBy          string    `firestore:"created_by" json:"created_by"`
-	CreatedAt          time.Time `firestore:"created_at" json:"created_at"`
+	ID                 string     `firestore:"-" json:"id"`
+	Kind               string     `firestore:"kind" json:"kind"`
+	Name               string     `firestore:"name" json:"name"`
+	Project            string     `firestore:"project,omitempty" json:"project,omitempty"`
+	Members            []string   `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
+	Agents             []string   `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
+	Seq                int64      `firestore:"seq" json:"seq"`
+	LastAt             time.Time  `firestore:"last_at" json:"last_at"`
+	ArchivedThroughSeq int64      `firestore:"archived_through_seq" json:"archived_through_seq"`
+	DirtyDays          []string   `firestore:"dirty_days,omitempty" json:"-"` // archived days changed since (edits, deletes, reactions)
+	Chunks             []ChunkRef `firestore:"chunks" json:"chunks"`          // message chunks, oldest first
+	Topic              string     `firestore:"topic,omitempty" json:"topic,omitempty"`
+	Pins               []int64    `firestore:"pins,omitempty" json:"pins,omitempty"`
+	CreatedBy          string     `firestore:"created_by" json:"created_by"`
+	CreatedAt          time.Time  `firestore:"created_at" json:"created_at"`
 }
 
 // Message is channels/{c}/msgs/{seq}.
 type Message struct {
-	Seq         int64               `firestore:"seq" json:"seq"`
-	Author      string              `firestore:"author" json:"author"`
-	Kind        string              `firestore:"kind" json:"kind"` // member | coordinator | system
-	Text        string              `firestore:"text" json:"text"`
-	Mentions    []string            `firestore:"mentions,omitempty" json:"mentions,omitempty"`
-	ThreadOf    int64               `firestore:"thread_of" json:"thread_of,omitempty"`
-	AlsoChannel bool                `firestore:"also_channel,omitempty" json:"also_channel,omitempty"`
-	InChannel   bool                `firestore:"in_channel" json:"-"` // top level or also sent to channel
-	ReplyCount  int                 `firestore:"reply_count" json:"reply_count"`
-	LastReplyAt *time.Time          `firestore:"last_reply_at,omitempty" json:"last_reply_at,omitempty"`
-	Reactions   map[string][]string `firestore:"reactions,omitempty" json:"reactions"`
-	EditedAt    *time.Time          `firestore:"edited_at,omitempty" json:"edited_at,omitempty"`
-	Deleted     bool                `firestore:"deleted,omitempty" json:"deleted,omitempty"`
-	At          time.Time           `firestore:"at" json:"at"`
+	Seq          int64               `firestore:"seq" json:"seq"`
+	Author       string              `firestore:"author" json:"author"`
+	Kind         string              `firestore:"kind" json:"kind"` // member | coordinator | system
+	Text         string              `firestore:"text" json:"text"`
+	Mentions     []string            `firestore:"mentions,omitempty" json:"mentions,omitempty"`
+	ThreadOf     int64               `firestore:"thread_of" json:"thread_of,omitempty"`
+	AlsoChannel  bool                `firestore:"also_channel,omitempty" json:"also_channel,omitempty"`
+	InChannel    bool                `firestore:"in_channel" json:"-"` // top level or also sent to channel
+	ReplyCount   int                 `firestore:"reply_count" json:"reply_count"`
+	LastReplyAt  *time.Time          `firestore:"last_reply_at,omitempty" json:"last_reply_at,omitempty"`
+	LastReplySeq int64               `firestore:"last_reply_seq,omitempty" json:"last_reply_seq,omitempty"`
+	Reactions    map[string][]string `firestore:"reactions,omitempty" json:"reactions"`
+	EditedAt     *time.Time          `firestore:"edited_at,omitempty" json:"edited_at,omitempty"`
+	Deleted      bool                `firestore:"deleted,omitempty" json:"deleted,omitempty"`
+	At           time.Time           `firestore:"at" json:"at"`
 }
 
 func (s *Service) chanRef(id string) *firestore.DocumentRef {
 	return s.FS.Collection("channels").Doc(id)
-}
-
-func (s *Service) msgRef(c string, seq int64) *firestore.DocumentRef {
-	return s.chanRef(c).Collection("msgs").Doc(fmt.Sprintf("%012d", seq))
 }
 
 func (s *Service) getChannel(ctx context.Context, tx *firestore.Transaction, id string) (*Channel, error) {
@@ -258,7 +258,7 @@ func (s *Service) getChannel(ctx context.Context, tx *firestore.Transaction, id 
 
 // Channel returns one channel if the actor may read it.
 func (s *Service) Channel(ctx context.Context, a Actor, id string) (*Channel, error) {
-	c, err := s.getChannel(ctx, nil, id)
+	c, err := s.channelCached(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +462,7 @@ func (s *Service) AddAgent(ctx context.Context, a Actor, channel, agent string) 
 		return errf(ErrInvalid, "agents join DMs by a new DM, not by adding")
 	}
 	_, err = s.chanRef(channel).Update(ctx, []firestore.Update{{Path: "coordinators", Value: firestore.ArrayUnion(agent)}})
+	s.forget(channel)
 	return err
 }
 
@@ -478,6 +479,7 @@ func (s *Service) SetTopic(ctx context.Context, a Actor, channel, topic string) 
 		return err
 	}
 	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "topic", Value: topic}})
+	s.forget(c.ID)
 	return err
 }
 
@@ -486,6 +488,7 @@ func (s *Service) Pin(ctx context.Context, a Actor, channel string, seq int64, p
 	if err := s.checkActor(a); err != nil {
 		return err
 	}
+	defer s.forget(channel)
 	return s.FS.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		c, err := s.getChannel(ctx, tx, channel)
 		if err != nil {

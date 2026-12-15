@@ -104,7 +104,7 @@ fun parsePeople(d: dynamic): Map<String, Person> {
     if (d?.people == null) return emptyMap()
     return (d.people as Array<dynamic>).associate { p ->
         val id = str(p.id)
-        id to Person(id, str(p.name, id), str(p.kind) == "agent", str(p.role))
+        id to Person(id, str(p.name, id), str(p.kind) in setOf("coordinator", "agent"), str(p.role))
     }
 }
 
@@ -183,11 +183,11 @@ fun clock(iso: String): String {
     return if (sameDay) hm else "${shortDate(iso)} $hm"
 }
 
-/** `claim` on a board row is a string or {agent, until}. */
+/** `claim` on a board row is a string or {coordinator, until}. */
 fun parseClaim(v: dynamic): String? = when {
     v == null || v == undefined -> null
     jsTypeOf(v) == "string" -> (v as String).ifEmpty { null }
-    else -> (v.agent as String?)
+    else -> (v.coordinator as String?) ?: (v.agent as String?)
 }
 
 /** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
@@ -196,7 +196,7 @@ fun parseApiItem(d: dynamic): Item {
     val links = if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
     val log = if (d.log == null) emptyList() else (d.log as Array<dynamic>).map {
         val body = it.untrusted?.text as String?
-        val agent = it.agent
+        val agent = if (it.coordinator == true) it.actor_id else it.agent
         LogEntry(str(it.id), str(it.at), str(it.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(it.what), body?.let { b -> Markdown.toHtml(b) })
     }
     val rx = mutableMapOf<String, Map<String, List<String>>>()

@@ -26,7 +26,7 @@ class Filter(val text: String) {
         "kind" -> r.kind == t.value
         "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
         "assignee" -> (if (t.value == "me") me else t.value)?.let { it in r.assignees } ?: false
-        "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")
+        "coordinator", "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")
         else -> r.enumTags[t.key].orEmpty().any { it.lowercase() == t.value }
     }
 

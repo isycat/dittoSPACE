@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import org.jetbrains.compose.web.attributes.AttrsScope
+import org.jetbrains.compose.web.dom.H3
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
@@ -99,6 +100,16 @@ fun Avatars(ids: List<String>) {
     Span({ classes("avs") }) { ids.forEach { Avatar(it, "s") } }
 }
 
+/** M3 list subheader for a state group: small state icon + name in the state colour, then the count. No pill. */
+@Composable
+fun StateSubhead(state: String, count: Int) {
+    val s = stateInfo(state)
+    H3({ classes("subhead"); if (s.tone.isNotEmpty()) classes(s.tone) }) {
+        Icon(s.icon, fill = s.filled); Span { Text(s.label) }
+        Span({ classes("count") }) { Text(count.toString()) }
+    }
+}
+
 @Composable
 fun StatePill(state: String, big: Boolean = false) {
     val s = stateInfo(state)
@@ -147,8 +158,9 @@ fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean =
                 attr("title", "$emoji ${who.joinToString(", ")}"); attr("aria-label", "$emoji ${who.size}: ${who.joinToString(", ")}")
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
+        Button({ classes("z", "addrx"); attr("title", "Add reaction"); attr("aria-label", "Add reaction"); onClick { e -> openRxPicker(e.nativeEvent) { code -> onToggle(code) } } }) { Icon("add_reaction", "s") }
         if (compact) return@Span
-        if (on.isNotEmpty() && off.isNotEmpty()) Span({ classes("sepv") })
+        if (off.isNotEmpty()) Span({ classes("sepv") })
         off.forEach { (code, emoji) -> Button({ classes("z"); attr("title", emoji); onClick { onToggle(code) } }) { Span({ classes("e") }) { Text(emoji) } } }
     }
 }

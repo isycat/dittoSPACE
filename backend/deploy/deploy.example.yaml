@@ -9,5 +9,7 @@ state_bucket: my-gcp-project-dittospace
 data_repo: my-github-user/dittoSPACE-data
 web_url: https://my-site.web.app   # Firebase Hosting site serving the web UI
 hosting_site: my-site
+custom_domain:                     # optional: own domain for the web UI (Hosting custom domain + Auth authorized domain)
 default_project: my-project       # project the web app opens
 default_project_name: My project
+mcp_url: https://my-backend.example.run.app/mcp   # MCP endpoint coordinators connect to (integrations/install.sh)

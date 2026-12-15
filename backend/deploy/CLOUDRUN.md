@@ -62,6 +62,10 @@ gcloud firestore databases create --database=$DB --location=$R --type=firestore-
 #     Web app "dittoSPACE" and Google sign-in: POST firebase.googleapis.com/v1alpha/firebase:provisionFirebaseApp,
 #     the call behind `firebase deploy --only auth` (firebase-tools 15.40.0); it makes the OAuth client itself.
 #     Authorised domains (Identity Toolkit admin v2 config): <project>.firebaseapp.com and the service's host.
+#     Own domain (optional, custom_domain in deploy.yaml): POST firebasehosting.googleapis.com/v1beta1/
+#     projects/$P/sites/$SITE/customDomains?customDomainId=<domain>, add the DNS records in its
+#     requiredDnsUpdates (a CNAME to $SITE.web.app plus the _acme-challenge TXT), and add the domain to
+#     the authorised domains. The __session cookie is host-only, so it works on any domain unchanged.
 #     Rules: deploy/firestore.rules, released as cloud.firestore/$DB (Firebase Rules API).
 #     Indexes: deploy/firestore.indexes.json (chat history, threads, announcements), e.g.
 #     firebase deploy --only firestore:indexes with "database": $DB in the firestore block.

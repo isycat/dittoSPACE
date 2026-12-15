@@ -81,3 +81,66 @@ textarea.area::placeholder { color: var(--mut); }
 .pagehead.chathead { margin-bottom: 12px; }
 @media (max-width: 599px) { .pagehead.chathead { display: none; } }
 @media (max-width: 839px) { .chat:not(.side-open) > .side { display: none !important; } }
+
+/* Backlog group headers = M3 list subheaders): icon + state name in the state colour, count in on-surface-variant, no pill. */
+.subhead { display: flex; align-items: center; gap: 8px; margin: 0; font: 500 14px/20px var(--font, inherit); letter-spacing: .1px; color: var(--mut); }
+.subhead .ico { display: inline-grid; } .subhead svg { width: 18px; height: 18px; fill: currentColor; transition: transform .45s cubic-bezier(.34,1.56,.64,1); }
+.igroup:hover .subhead svg { transform: scale(1.15) rotate(-6deg); }
+.subhead.pri { color: var(--pri); } .subhead.ter { color: var(--ter); } .subhead.warn { color: var(--warn); } .subhead.err { color: var(--err); } .subhead.ok { color: var(--ok); }
+.subhead .count { color: var(--mut); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* Chat side pane): only there while a thread or the details are open; the chat takes the full width otherwise. */
+.chat:not(.side-open) { --chatcols: 260px minmax(0, 1fr); }
+.chat:not(.side-open) > .side { display: none !important; }
+
+/* app.css hover rule sets BOTH brackets' outline on each path, which drew "[[ ]]" on hover). Keep one bracket per path. */
+.mark.logo:hover svg path.bl { d: path("M9 4.5H5.5v15H9"); }
+.mark.logo:hover svg path.br { d: path("M15 4.5h3.5v15H15"); }
+
+/* Reaction picker in the top-level overlay layer: it was clipped under the channel pane). */
+.pickscrim { position: fixed; inset: 0; z-index: 200; }
+.pop.rxpick { position: fixed; z-index: 201; min-width: 0; padding: 6px; border-radius: 999px; flex-wrap: nowrap; gap: 2px; }
+.pop.rxpick button.z { height: 40px; width: 40px; padding: 0; justify-content: center; opacity: 1; filter: none; }
+.pop.rxpick button .e { font-size: 20px; }
+.msg.hov .hoverbar, .msg:hover .hoverbar { z-index: 3; }
+
+/* Everything clickable shows the pointer). */
+button:not(:disabled), a[href], [role="button"], [role="menuitem"], [role="option"], [role="tab"], summary, label[for], select,
+.chip, .mi, .pr, .rx button, .r[onclick], .dg .r, .rows > a, .rows > .hov, .msg .replies { cursor: pointer; }
+button:disabled { cursor: default; }
+
+/* GitHub-style smiley-plus "add reaction" button). */
+.rx button.addrx { padding: 0 6px; opacity: .8; filter: none; color: var(--mut); }
+.rx button.addrx:hover { color: var(--pri); opacity: 1; }
+.rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
+.msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
+
+/* Slack-style message toolbar): compact icon buttons at the message's own top-right, never over the previous message. */
+.msg { position: relative; }
+.msg .msgtools { display: none; position: absolute; top: 4px; right: 8px; z-index: 3; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
+.msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
+.msgtools .ib.s { width: 32px; height: 32px; border-radius: 10px; }
+.msgtools .ib.s svg { width: 18px; height: 18px; }
+.popmenu .mi .ico svg { width: 20px; height: 20px; fill: currentColor; }
+.popmenu .mi.danger { color: var(--err); }
+.popmenu { position: fixed; z-index: 201; }
+
+/* Slack-style compact stream: no bubbles, square-rounded small avatar, name + time on one line,
+   text right under it, tight spacing; follow-ups from the same author within 5 min fold under one header. */
+.thread .stream .msg, .tstream .msg { grid-template-columns: 36px minmax(0, 1fr); gap: 0 10px; padding: 6px 12px; border-radius: 8px; margin: 0; }
+.stream .msg:hover { background: color-mix(in srgb, var(--sc-hh) 55%, transparent); }
+.stream .msg > .av { width: 36px; height: 36px; border-radius: 9px; margin-top: 2px; }
+.stream .msg .hd { gap: 8px; line-height: 20px; }
+.stream .msg .hd b { font-weight: 700; font-size: 15px; }
+.stream .msg .hd time { font-size: 12px; }
+.stream .msg .tx { line-height: 21px; }
+.stream .msg .rx { margin-top: 4px; }
+.stream .msg .rx button { height: 24px; padding: 0 7px; border-radius: 12px; font-size: 12px; }
+.stream .msg .rx button .e { font-size: 14px; }
+.stream .msg.cont { padding-top: 1px; padding-bottom: 1px; }
+.stream .msg.cont > .gut { visibility: hidden; font-size: 11px; color: var(--outline); text-align: right; line-height: 21px; padding-top: 0; white-space: nowrap; }
+.stream .msg.cont:hover > .gut, .stream .msg.cont:focus-within > .gut { visibility: visible; }
+.stream .msg.sending { opacity: .6; }
+.stream .msg.failed .tx { color: var(--mut); }
+.sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }
+.sendfail svg { width: 16px; height: 16px; fill: currentColor; }

@@ -240,21 +240,17 @@ func (s *Sync) catchUp(ctx context.Context, target string) error {
 }
 
 func (s *Sync) rebuild(ctx context.Context, target string) error {
-	files, err := s.Remote.ListFiles(ctx, target, "items/")
+	files, err := gitstore.ReadAll(ctx, s.Remote, target, "items/")
 	if err != nil {
 		return err
 	}
 	u := Update{Head: target, FullRebuild: true}
-	for path := range files {
+	for path, f := range files {
 		id, project, ok := itemPath(path)
 		if !ok {
 			continue
 		}
-		b, sha, err := s.Remote.ReadFile(ctx, target, path)
-		if err != nil {
-			return err
-		}
-		u.Upserts = append(u.Upserts, BuildDoc(project, id, path, b, sha, target))
+		u.Upserts = append(u.Upserts, BuildDoc(project, id, path, f.Content, f.BlobSHA, target))
 	}
 	if err := s.Store.Apply(ctx, u); err != nil {
 		return err

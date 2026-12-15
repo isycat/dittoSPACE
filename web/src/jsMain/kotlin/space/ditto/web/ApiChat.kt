@@ -8,12 +8,6 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.await
 import kotlinx.coroutines.launch
 import org.w3c.fetch.RequestInit
-import space.ditto.web.fb.collection
-import space.ditto.web.fb.limit
-import space.ditto.web.fb.onQuerySnapshot
-import space.ditto.web.fb.orderBy
-import space.ditto.web.fb.query
-import space.ditto.web.fb.where
 import kotlin.js.json
 
 /** JSON call to the backend web API (same origin, `__session` cookie). Throws with the API's message on error. */
@@ -35,7 +29,7 @@ class ApiError(val status: Int, message: String) : Exception(message)
 
 /**
  * Chat on the real backend (backend/internal/chat/http.go). Reads of the open channel come from a Firestore
- * listener on channels/{c}/msgs (in_channel == true, newest 50), so new messages arrive live with no polling;
+ * listener on the newest chunk doc channels/{c}/chunks/{n} (backend 60688f8), so new messages arrive live with no polling;
  * threads, the channel list and every write go through /api/chat.
  */
 object ApiChat : ChatSource {
@@ -51,6 +45,13 @@ object ApiChat : ChatSource {
     private val top = mutableMapOf<String, List<ChatMessage>>()
     private val threads = mutableMapOf<Pair<String, Long>, List<ChatMessage>>()
     private var listening: String? = null
+    /** Messages this tab sent, from the POST answer (shown at once, deduped by seq when the listener catches up). */
+    private val sent = mutableMapOf<String, List<ChatMessage>>()
+    /** Sends in flight or failed, by channel. */
+    private val pending = mutableMapOf<String, List<ChatMessage>>()
+    private var nextLocal = 1
+    override var problem: String? by mutableStateOf(null)
+        private set
     private var stop: (() -> Unit)? = null
 
     fun start() {
@@ -65,7 +66,7 @@ object ApiChat : ChatSource {
         chans = (d.channels as Array<dynamic>).map { c ->
             ChatChannel(
                 id = c.id as String, kind = c.kind as String, name = (c.name as String?) ?: (c.id as String),
-                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.agents),
+                topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
                 pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
                 unread = (c.unread as Number?)?.toInt() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = (c.created_at as String?) ?: "",
             )
@@ -88,7 +89,7 @@ object ApiChat : ChatSource {
         val reactions: Map<String, List<String>> = if (rx == null) emptyMap()
         else (js("Object").keys(rx) as Array<String>).associateWith { k -> strs(rx[k]) }
         return ChatMessage(
-            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = (m.kind as String?) ?: "member",
+            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = ((m.kind as String?) ?: "member").let { if (it == "agent") "coordinator" else it },
             text = (m.text as String?) ?: "", at = iso(m.at) ?: "", threadOf = (m.thread_of as Number?)?.toLong() ?: 0,
             replyCount = (m.reply_count as Number?)?.toInt() ?: 0, lastReplyAt = iso(m.last_reply_at), reactions = reactions,
             edited = iso(m.edited_at) != null, deleted = m.deleted == true,
@@ -104,21 +105,55 @@ object ApiChat : ChatSource {
             return threads[key].orEmpty()
         }
         if (listening != channel) listen(channel)
-        return top[channel].orEmpty()
+        val live = top[channel].orEmpty()
+        val seen = live.mapTo(HashSet()) { it.seq }
+        return (live + sent[channel].orEmpty().filter { it.seq !in seen }).sortedBy { it.seq } + pending[channel].orEmpty()
     }
 
+    /** Older chunk under the live one, fetched once so a fresh chunk still shows history. */
+    private val older = mutableMapOf<String, List<ChatMessage>>()
+    private val current = mutableMapOf<String, List<ChatMessage>>()
+    private var stopChunk: (() -> Unit)? = null
+    private var chunkN = -1
+
+    /**
+     * Live view (backend 60688f8): messages live in chunk docs channels/{c}/chunks/{n:06d}, ~200 each. Listen to the
+     * channel doc for its `chunks` list and to the newest chunk only; move when a new chunk appears.
+     */
     private fun listen(channel: String) {
-        stop?.invoke()
+        stop?.invoke(); stopChunk?.invoke(); stopChunk = null; chunkN = -1
         listening = channel
-        val q = query(
-            collection(Session.db, "channels", channel, "msgs"),
-            where("in_channel", "==", true), orderBy("seq", "desc"), limit(50),
-        )
-        stop = onQuerySnapshot(q, { snap ->
-            top[channel] = snap.docs.map { msg(it.data()) }.sortedBy { it.seq }
+        val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err ->
+            console.error("chat listener", channel, err)
+            problem = "Live updates are off: ${err.message}"
             version++
-        }, { err -> Ui.toast("Chat: ${err.message}") })
+        }
+        stop = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel), { snap ->
+            val chunks = snap.data()?.chunks as Array<dynamic>?
+            val last = chunks?.lastOrNull()?.n as Number?
+            val n = last?.toInt() ?: return@onSnapshot
+            if (n == chunkN) return@onSnapshot
+            chunkN = n
+            stopChunk?.invoke()
+            stopChunk = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", n.toString().padStart(6, '0')), { cs ->
+                current[channel] = chunkMsgs(cs.data())
+                top[channel] = (older[channel].orEmpty() + current[channel].orEmpty()).distinctBy { it.seq }.sortedBy { it.seq }
+                problem = null
+                version++
+            }, fail)
+            if (n > 0) scope.launch {
+                try {
+                    val od = space.ditto.web.fb.getDoc(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", (n - 1).toString().padStart(6, '0'))).await()
+                    older[channel] = chunkMsgs(od.data())
+                    top[channel] = (older[channel].orEmpty() + current[channel].orEmpty()).distinctBy { it.seq }.sortedBy { it.seq }
+                    version++
+                } catch (e: Throwable) { console.warn("older chunk", e) }
+            } else older.remove(channel)
+        }, fail)
     }
+
+    private fun chunkMsgs(d: dynamic): List<ChatMessage> =
+        if (d == null) emptyList() else (d.msgs as Array<dynamic>?).orEmpty().filter { it.in_channel == true || (it.thread_of == null || it.thread_of == 0) }.map { msg(it) }
 
     private fun loadThread(channel: String, root: Long) {
         scope.launch {
@@ -131,14 +166,48 @@ object ApiChat : ChatSource {
     }
 
     override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+        if (threadOf != 0L) {
+            scope.launch {
+                try {
+                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel)
+                    api("POST", "/api/chat/channels/$channel/messages", body)
+                    loadThread(channel, threadOf)
+                } catch (e: Throwable) { Ui.toast("Reply not sent: ${e.message ?: "unknown error"}") }
+            }
+            return
+        }
+        val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), status = "sending", local = nextLocal++)
+        pending[channel] = pending[channel].orEmpty() + local
+        version++
+        send(channel, local)
+    }
+
+    private fun send(channel: String, m: ChatMessage) {
         scope.launch {
             try {
-                val body = json("text" to text)
-                if (threadOf != 0L) { body["thread_of"] = threadOf.toDouble(); body["also_channel"] = alsoChannel }
-                api("POST", "/api/chat/channels/$channel/messages", body)
-                if (threadOf != 0L) loadThread(channel, threadOf)
-            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not send") }
+                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text))
+                val saved = msg(d.message ?: d)
+                sent[channel] = sent[channel].orEmpty().filter { it.seq != saved.seq } + saved
+                pending[channel] = pending[channel].orEmpty().filter { it.local != m.local }
+            } catch (e: Throwable) {
+                val err = e.message ?: "unknown error"
+                pending[channel] = pending[channel].orEmpty().map { if (it.local == m.local) it.copy(status = "failed", error = err) else it }
+                Ui.toast("Message not sent: $err")
+            }
+            version++
         }
+    }
+
+    override fun retry(channel: String, local: Int) {
+        val m = pending[channel].orEmpty().firstOrNull { it.local == local } ?: return
+        pending[channel] = pending[channel].orEmpty().map { if (it.local == local) it.copy(status = "sending", error = null) else it }
+        version++
+        send(channel, m)
+    }
+
+    override fun discard(channel: String, local: Int) {
+        pending[channel] = pending[channel].orEmpty().filter { it.local != local }
+        version++
     }
 
     override fun react(channel: String, seq: Long, code: String, me: String) {

@@ -11,6 +11,10 @@ import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
+import org.jetbrains.compose.web.dom.Button
+import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.openMenu
+import space.ditto.web.ui.openRxPicker
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
@@ -24,10 +28,12 @@ import kotlin.js.Date
 /** Chat UI state that outlives the screen: open channel, open thread, side pane. */
 object ChatUi {
     var channel: String by mutableStateOf("examplecad")
-    var thread: Long by mutableStateOf(6)
+    var thread: Long by mutableStateOf(0)
     /** "thread" or "details" in the right pane; null = closed (phones and narrow screens). */
     var side: String? by mutableStateOf(null)
     var rooms: Boolean by mutableStateOf(false)
+    /** Text to drop into a composer ("main" or "thread"), e.g. a quote; the box consumes it. */
+    var insert: Pair<String, String>? by mutableStateOf(null)
 }
 
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
@@ -64,10 +70,11 @@ fun ChatScreen(s: SessionState.Member) {
                     E("button", "ib", title = "Search", onClick = { Ui.palette = true }) { Icon("search") }
                 }
             }
+            src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
             SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
         }
-        E("aside", "people side") {
+        if (ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(ch) else ThreadPane(src, ch, me)
         }
     }
@@ -75,14 +82,15 @@ fun ChatScreen(s: SessionState.Member) {
 
 @Composable
 private fun Rooms(chans: List<ChatChannel>, current: String) {
+    @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     fun open(id: String) { ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
     E("nav", "rooms") {
-        E("a", href = "#/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
-        E("a", href = "#/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
-        E("a", href = "#/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
+        E("a", href = "/chat", onClick = { notYet("Threads you follow") }) { Icon("forum"); E("span") { T("Threads") } }
+        E("a", href = "/chat", onClick = { notYet("Mentions and reactions") }) { Icon("alternate_email"); T("Mentions") }
+        E("a", href = "/chat", onClick = { notYet("Announcements") }) { Icon("campaign"); T("Announcements") }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
         chans.filter { it.kind == "channel" }.forEach { c ->
-            E("a", href = "#/chat", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
             }
@@ -91,7 +99,7 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
             val others = c.members.filter { it != "erin" }
-            E("a", href = "#/chat", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: others[0].endsWith("-coord"))
                 E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null).joinToString(" ")) { T(c.name) }
@@ -103,6 +111,7 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
 
 @Composable
 private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
+    @Suppress("UNUSED_VARIABLE") val v = src.version // the parent read alone does not recompose a skipped child
     val list = src.messages(ch.id)
     DisposableEffect(ch.id, list.size) {
         window.setTimeout({ kotlinx.browser.document.querySelector(".thread > .stream")?.let { it.scrollTop = it.scrollHeight.toDouble() } }, 0)
@@ -114,12 +123,23 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
             E("div") { E("h2") { T(ch.name) }; E("p", "mut small") { T("Created by ${ch.createdBy}. History is kept for good.") } }
         }
         var lastDay = ""
+        var prev: ChatMessage? = null
         list.forEach { m ->
             val d = dayLabel(m.at)
-            if (d != lastDay) { lastDay = d; E("div", "day") { E("span") { T(d) } } }
-            Msg(src, ch, m, me, inThread = false)
+            val newDay = d != lastDay
+            if (newDay) { lastDay = d; E("div", "day") { E("span") { T(d) } } }
+            Msg(src, ch, m, me, inThread = false, cont = !newDay && grouped(prev, m))
+            prev = m
         }
     }
+}
+
+/** Slack-style grouping: same author and kind, within 5 minutes, and the earlier one has no thread under it. */
+private fun grouped(prev: ChatMessage?, m: ChatMessage): Boolean {
+    if (prev == null || prev.deleted || m.deleted || prev.kind == "system" || m.kind == "system") return false
+    if (prev.author != m.author || prev.kind != m.kind || prev.replyCount > 0) return false
+    val gap = Date.parse(m.at) - Date.parse(prev.at)
+    return !gap.isNaN() && gap in 0.0..300_000.0
 }
 
 private fun dayLabel(iso: String): String {
@@ -147,13 +167,13 @@ private fun render(text: String, me: String, agents: (String) -> Boolean): Strin
         val cls = if (id == me) "at me" else "at"
         "<span class=\"$cls\">@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
-    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"#/item/${m.groupValues[1]}\">${m.groupValues[1]}</a>" }
+    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
     return h
 }
 
 @Composable
-private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean) {
+private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
     val people = LocalPeople.current
     val isAgent = { id: String -> people[id]?.agent ?: id.endsWith("-coord") }
     if (m.deleted) {
@@ -164,25 +184,32 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
     val approvers = m.reactions["+1"].orEmpty().filter { !isAgent(it) }
     val cls = when {
         m.kind == "system" -> "msg sys"
-        pinged && m.kind == "agent" -> "msg ping"
+        pinged && m.kind == "coordinator" -> "msg ping"
         !inThread && ChatUi.thread == m.seq && ChatUi.side == "thread" -> "msg open"
         else -> "msg"
-    }
-    E("div", cls) {
-        if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
+    } + (if (cont) " cont" else "") + (m.status?.let { " $it" } ?: "")
+    E("div", cls, attrs = mapOf("tabindex" to "-1")) {
+        if (cont) E("time", "gut") { T(hm(m.at)) }
+        else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
         E("div") {
-            E("div", "hd") {
+            if (!cont) E("div", "hd") {
                 if (m.kind == "system") E("b") { T("dittoSPACE") }
                 else E("b", if (isAgent(m.author)) "who bot" else "") { T(people[m.author]?.name ?: m.author) }
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
-                if (pinged && m.kind == "agent" && approvers.isNotEmpty()) E("span", "verdict") {
+                if (pinged && m.kind == "coordinator" && approvers.isNotEmpty()) E("span", "verdict") {
                     Icon("check_circle", fill = true); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
                 }
             }
             E("div", "tx") {
                 RawHtml(render(m.text, me, isAgent))
                 if (m.edited) E("span", "edited") { T(" (edited)") }
+            }
+            if (m.status == "sending") E("div", "small mut") { T("Sending…") }
+            if (m.status == "failed") E("div", "sendfail small") {
+                Icon("error", fill = true); E("span") { T("Not sent: ${m.error ?: "error"}") }
+                E("button", "btn sm tonal", onClick = { src.retry(ch.id, m.local) }) { T("Retry") }
+                E("button", "btn sm txt", onClick = { src.discard(ch.id, m.local) }) { T("Discard") }
             }
             if (m.reactions.isNotEmpty()) E("div", "rxrow") { Reactions(m.reactions, me, compact = true) { code -> src.react(ch.id, m.seq, code, me) } }
             if (!inThread && m.replyCount > 0) {
@@ -195,18 +222,45 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
                 }
             }
         }
-        if (m.kind != "system") E("div", "rx hoverbar") {
-            if (!inThread) E("button", "z", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum", "s") }
-            REACTIONS.forEach { (code, e) -> E("button", "z", title = e, onClick = { src.react(ch.id, m.seq, code, me) }) { E("span", "e") { T(e) } } }
-        }
+        if (m.kind != "system" && m.status == null) MsgTools(src, ch, m, me, inThread)
+    }
+}
+
+/** Slack-style hover toolbar: small icon buttons at the message's top-right, inside its own box. */
+@Composable
+private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean) {
+    val target = if (inThread) "thread" else "main"
+    fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
+    fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
+    fun link() = window.location.origin + "/chat/" + ch.id + "/" + m.seq
+    E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
+        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
+        E("button", "ib s", title = "Quote", onClick = { quote() }) { Icon("format_quote") }
+        E("button", "ib s", title = "Copy text", onClick = { copy() }) { Icon("content_copy") }
+        Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
+            val own = m.author == me
+            openMenu(ev.nativeEvent, listOfNotNull(
+                if (own) MenuItem("edit", "Edit message") { notYet("Edit message") } else null,
+                MenuItem("link", "Copy link") { window.navigator.clipboard.writeText(link()); Ui.toast("Link copied") },
+                MenuItem("mark_chat_unread", "Mark unread") { notYet("Mark unread") },
+                if (own) MenuItem("delete", "Delete message", danger = true) { notYet("Delete message") } else null,
+            ))
+        } }) { Icon("more_horiz") }
     }
 }
 
 @Composable
-private fun SendBox(ph: String, extra: String = "", onSend: (String) -> Unit) {
+private fun SendBox(ph: String, extra: String = "", target: String = "main", onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
+    val ins = ChatUi.insert
+    if (ins != null && ins.first == target) {
+        text = if (text.isBlank()) ins.second else text.trimEnd() + "\n" + ins.second
+        ChatUi.insert = null
+        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLElement)?.focus() }, 0)
+    }
     fun send() { if (text.isNotBlank()) { onSend(text.trim()); text = "" } }
-    E("div", "send anchor $extra") {
+    E("div", "send anchor ${extra.ifEmpty { "main" }}") {
         E("button", "ib", title = "Attach image", onClick = { notYet("Images in chat") }) { Icon("attach_file") }
         TextArea(text) {
             classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
@@ -219,6 +273,7 @@ private fun SendBox(ph: String, extra: String = "", onSend: (String) -> Unit) {
 
 @Composable
 private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
+    @Suppress("UNUSED_VARIABLE") val v = src.version
     val root = ChatUi.thread
     var also by remember(root) { mutableStateOf(false) }
     E("div", "pane") {
@@ -233,11 +288,11 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
         val list = src.messages(ch.id, root)
         E("div", "stream tstream") {
             list.forEachIndexed { i, m ->
-                Msg(src, ch, m, me, inThread = true)
+                Msg(src, ch, m, me, inThread = true, cont = i > 1 && grouped(list[i - 1], m))
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox("Reply…", "tsend") { text -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also) }
+        SendBox("Reply…", "tsend", "thread") { text -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also) }
         E("label", "also small mut") {
             Input(InputType.Checkbox) { classes("cb"); checked(also); onChange { also = it.value } }
             T("Also send to #${ch.name}")

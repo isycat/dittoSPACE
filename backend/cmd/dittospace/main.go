@@ -383,6 +383,14 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 			}
 		}
 	}
+	// One-time move from one doc per message to chunks; must finish before
+	// any post, or older messages would be left behind.
+	mctx, mcancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer mcancel()
+	if _, err := cs.MigrateToChunks(mctx); err != nil {
+		fs.Close()
+		return nil, fmt.Errorf("chat: move messages into chunks: %w", err)
+	}
 	return fs, nil
 }
 

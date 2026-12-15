@@ -35,7 +35,8 @@ type ghError struct {
 
 func (e *ghError) Error() string { return fmt.Sprintf("github: HTTP %d: %s", e.Status, e.Body) }
 
-func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error {
+// send makes one authenticated API request. The caller closes the body.
+func (g *GitHub) send(ctx context.Context, method, path string, in any) (*http.Response, error) {
 	base := g.BaseURL
 	if base == "" {
 		base = "https://api.github.com"
@@ -44,20 +45,20 @@ func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+"/repos/"+g.Owner+"/"+g.Repo+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if g.Token != nil {
 		tok, err := g.Token(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -65,7 +66,11 @@ func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	resp, err := hc.Do(req)
+	return hc.Do(req)
+}
+
+func (g *GitHub) do(ctx context.Context, method, path string, in, out any) error {
+	resp, err := g.send(ctx, method, path, in)
 	if err != nil {
 		return err
 	}
