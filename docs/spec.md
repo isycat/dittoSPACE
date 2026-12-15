@@ -7,7 +7,7 @@ Legend:
 - **[O]** observed by the owner (plan.md, tests on 2026-12-15).
 - **[I]** inferred or unverified. Must be confirmed by a proof or a doc before code depends on it.
 
-Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
+Review: `docs/spec-review-fable.md` (Fable 5.2, draft 1). Draft 2 applies all 3 blockers, all 22 should-fix items and the nits; the finding number is noted as (R#) where it changed the text. Draft 3 adds emoji reactions and thumbs-up approval (§2.7, owner request 10:37). Draft 4 makes agents first-class users with a 🤖 icon, assignable like people (§2.8, owner request 10:40). Draft 5 adds the UI direction: M3 Expressive, responsive xs up, mobile and desktop (§11). Draft 10 moves hosting to the existing project `isycat` with a named Firestore database `dittospace` and a 500 SEK budget guard that stops only dittoSPACE (§2.6, §10, Q14, Q32, Q33), and puts all companion files under `~/.dittospace`, never AppData (§6.0, §6.6). Draft 9 makes the companion cross-platform ready (§6.0). Draft 8 makes chat persistent, modelled on Slack (§2.11, owner request 11:15; replaces the ring buffer in plan.md). Draft 7 adds the Ctrl+Space palette (§11). Draft 6 adds the wiki as the first feature after v1 (§2.10) and announcements (owner's name for send-to-many): alerts and messages to a selected set of people and agents at once (§2.9, owner request 11:04).
 
 Mockups: `docs/mockups/index.html` (static HTML, dark-mode-first, M3 tokens). Names, items and numbers in the mockups are illustrative.
 
@@ -436,7 +436,7 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 4. Companion POSTs `code + verifier` to `/pair/token` and receives:
    - a Firebase custom token with claims `{companion: true, device: "pc-main", runtimes: [...]}`;
    - nothing else: the companion generates the static tokens for `codex-local` and `antigravity` itself and sends only their hashes (R14).
-5. It signs in to Firebase with the custom token, keeps the refresh token with Windows DPAPI (user scope) in `%APPDATA%\dittoSPACE\cred.bin`, and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
+5. It signs in to Firebase with the custom token, keeps the refresh token with Windows DPAPI (user scope) in `~/.dittospace/cred.bin`, and from then on uses short ID tokens for the Firestore listener and as bearer for `/companion/*` calls.
 - No service account key on the PC (review G2).
 - Unpair: Settings → Devices → Unpair (revokes the Firebase user's refresh tokens and the static tokens).
 
@@ -685,7 +685,7 @@ Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be f
 | `Tray` (icon, menu, tooltip) | Shell notify icon | StatusNotifierItem over D-Bus (AppIndicator) |
 | `Notifier` (toasts) | Windows toast notifications | freedesktop Notifications over D-Bus |
 | `SecretStore` (refresh token) | DPAPI, user scope | Secret Service (libsecret / KWallet over D-Bus); fallback file mode 0600 |
-| `SingleInstance` + local IPC | named mutex + per-user named pipe | lock file + Unix socket in `$XDG_RUNTIME_DIR` (0600). Still no network port. |
+| `SingleInstance` + local IPC | named mutex + per-user named pipe | lock file + Unix socket in `~/.dittospace/run/` (dir 0700). Still no network port. |
 | `URIScheme` (`dittospace://`) | HKCU protocol key | `.desktop` file with `x-scheme-handler/dittospace` (xdg-mime) |
 | `Autostart` | HKCU Run key | `~/.config/autostart/*.desktop` or a systemd user unit |
 | `ProcessWatcher` / launcher | process-handle wait; `.lnk` targets; command line via WMI/NtQuery | `pidfd` wait; `.desktop` Exec lines; `/proc/<pid>/cmdline` |
@@ -693,9 +693,9 @@ Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be f
 | `GameDetector` (Steam) | `HKCU\Software\Valve\Steam\RunningAppID` + `RegNotifyChangeKeyValue` | Steam's `registry.vdf` RunningAppID watched with inotify |
 | `ForegroundWatcher` (manual game list) | `SetWinEventHook` | X11 `_NET_ACTIVE_WINDOW`; on Wayland not generally available, so the manual list falls back to process start/exit |
 | `IdleDetector` (AFK, lock, display off) | WTS session lock + console display state | logind `LockedHint`/`IdleHint`, screensaver D-Bus |
-| `Paths` | `%APPDATA%`, `%LOCALAPPDATA%` | `os.UserConfigDir` / `os.UserCacheDir` (XDG) |
+| `Paths` | `%USERPROFILE%\.dittospace` | `$HOME/.dittospace` |
 
-- File paths everywhere come from `Paths` (Go's `os.UserConfigDir`, `os.UserCacheDir`), never hard-coded `C:\` or `%APPDATA%` in core code. Runtime config locations (Codex config, Antigravity `~/.gemini/...`) are looked up per OS through the same layer.
+- All local files live under `~/.dittospace` (Go `os.UserHomeDir()` + `.dittospace`) on every OS. **AppData is forbidden** (owner 2026-12-15 12:14): no `%APPDATA%`, `%LOCALAPPDATA%`, `os.UserConfigDir` or `os.UserCacheDir`, and no hard-coded `C:\`. Paths come only from `Paths`. Runtime config locations (Codex config, Antigravity `~/.gemini/...`) are looked up per OS through the same layer.
 - CI builds and unit-tests both `GOOS=windows` and `GOOS=linux` from day one, even before the Linux implementations exist (stubs return "not supported" and the tray falls back to a log line), so Windows-only code cannot leak into core unnoticed.
 - The pairing custom-token claims, Firestore rules and backend routes are already OS-neutral; a Linux device pairs the same way.
 - Wording: "companion" (not "Windows companion") in UI, docs and binary names (`dittospace-companion` + `.exe` on Windows).
@@ -752,9 +752,11 @@ Open question G15 (Q2). Recommended default: event-based, no timer.
 
 ### 6.6 Credentials and files
 
-- `%APPDATA%\dittoSPACE\cred.bin`: Firebase refresh token, DPAPI user scope.
-- `%APPDATA%\dittoSPACE\companion.yaml`: runtimes, shortcuts, heavy flags, game list.
-- `%LOCALAPPDATA%\dittoSPACE\logs\`: rotating, 5 × 5 MB.
+Everything local is under `~/.dittospace/` (`%USERPROFILE%\.dittospace` on Windows). Never AppData (owner 2026-12-15 12:14).
+- `~/.dittospace/cred.bin`: Firebase refresh token, DPAPI user scope (Linux: Secret Service, else a 0600 file).
+- `~/.dittospace/companion.yaml`: runtimes, shortcuts, heavy flags, game list.
+- `~/.dittospace/logs/`: rotating, 5 × 5 MB.
+- `~/.dittospace/run/`: single-instance lock and, on Linux, the IPC socket.
 - Writes Codex config and Antigravity `mcp_config.json` (with the static token) on pairing and rotation.
 - No auto-update; version shown in the web app (Agents → Devices) and the tray.
 

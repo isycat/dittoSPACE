@@ -13,11 +13,14 @@
 //	                and the key file in DS_STATE_DIR
 //	DS_STATE_GCS    bucket/object for the state snapshot instead of a file
 //	                (Cloud Run: the local disk is lost on scale to zero)
+//	DS_FIREBASE_PROJECT_ID, DS_FIREBASE_API_KEY
+//	                non-secret Firebase web config served at /companion/config
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -158,6 +161,18 @@ func NewHandler(o Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az,
 		PublicServer: !isLocal(o.Base)}))
+	// Non-secret Firebase web config for the companion (same values the web
+	// bundle ships). 503 until set.
+	mux.Handle("GET /companion/config", (&admin.Limiter{PerMinute: 30}).Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pid, key := os.Getenv("DS_FIREBASE_PROJECT_ID"), os.Getenv("DS_FIREBASE_API_KEY")
+		if pid == "" || key == "" {
+			http.Error(w, "firebase config not set", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key})
+	})))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))

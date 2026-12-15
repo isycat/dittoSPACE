@@ -84,3 +84,21 @@ func TestStaticToken(t *testing.T) {
 		t.Fatal("bad hash")
 	}
 }
+
+func TestDiscover(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/companion/config" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{"project_id":"dittospace","api_key":"AIza-test"}`))
+	}))
+	defer srv.Close()
+	c, err := Discover(context.Background(), nil, srv.URL+"/")
+	if err != nil || c.ProjectID != "dittospace" || c.APIKey != "AIza-test" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := Discover(context.Background(), nil, srv.URL+"/nope"); err == nil {
+		t.Fatal("want error")
+	}
+}

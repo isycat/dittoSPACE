@@ -6,18 +6,29 @@ import (
 	"path/filepath"
 )
 
-// stdPaths uses Go's per-OS user dirs: %APPDATA% / %LOCALAPPDATA% on
-// Windows, $XDG_CONFIG_HOME / $XDG_CACHE_HOME on Linux.
+// stdPaths keeps everything of the companion's own in ~/.dittospace
+// (%USERPROFILE%\.dittospace on Windows), the same folder the backend tools
+// use. Never AppData (owner, 2026-12-15). DITTOSPACE_HOME overrides it
+// (tests, a second copy).
 type stdPaths struct{}
 
-func (stdPaths) ConfigDir() (string, error) {
-	d, err := os.UserConfigDir()
-	return filepath.Join(d, "dittoSPACE"), err
+// DataDir is the companion's own folder: config, credentials, logs.
+func DataDir() (string, error) {
+	if d := os.Getenv("DITTOSPACE_HOME"); d != "" {
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".dittospace"), nil
 }
 
+func (stdPaths) ConfigDir() (string, error) { return DataDir() }
+
 func (stdPaths) LogDir() (string, error) {
-	d, err := os.UserCacheDir()
-	return filepath.Join(d, "dittoSPACE", "logs"), err
+	d, err := DataDir()
+	return filepath.Join(d, "logs"), err
 }
 
 // CodexConfig is ~/.codex/config.toml (CODEX_HOME overrides the folder).

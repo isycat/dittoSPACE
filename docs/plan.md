@@ -57,6 +57,7 @@ A central PROJECT hub (not an "agent hub") for all ditto projects (dittoCAD, dit
 - Trust: only members (and GitHub OWNER/MEMBER/COLLABORATOR) wake agents; others wait in triage. Agent-made assignments marked as such. Agents can't change members, agents, subscriptions or tokens.
 
 ## Companion app (tray app in Go, single small binary; Windows first, cross-platform ready, Linux later: owner 2026-12-15 11:49)
+- All local files under `~/.dittospace` on every OS. AppData is forbidden (owner 2026-12-15 12:14).
 - NO ports exposed. Outbound only (Firestore listener over HTTPS); Codex via stdio child process; Antigravity via its sidecar.
 - Tray icon always visible; visibly different in quiet mode. Shows connected/offline, agents handled, last wake; menu: pause, quit, open dittoSPACE, quiet mode; toast when a wake fails.
 - Supervisor: keeps runtimes running (both Claude accounts launched exactly as their shortcuts do, Codex, Antigravity + sidecar); relaunches missing ones minimised, never stealing focus; per-app on/off; a wake for a closed app starts it first.

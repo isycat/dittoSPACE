@@ -20,6 +20,9 @@ func (a *App) RunSidecar() error {
 	if err != nil {
 		return err
 	}
+	if err := a.discover(); err != nil {
+		a.Log.Warn("client config discovery", "err", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	ts := fbauth.NewTokenSource(a.authClient(), c.RefreshToken, nil)

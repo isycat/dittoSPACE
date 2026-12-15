@@ -79,6 +79,9 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 	if a.cfg, err = config.Load(a.CfgPath); err != nil {
 		return nil, err
 	}
+	if a.cfg.Backend == "" {
+		a.cfg.Backend = DefaultBackend // baked in at build time: no hand-editing
+	}
 	if _, err := os.Stat(a.CfgPath); errors.Is(err, os.ErrNotExist) {
 		_ = config.Save(a.CfgPath, a.cfg) // so "Edit game list…" has a file to open
 	}
@@ -207,7 +210,11 @@ func (a *App) handleLine(line string) {
 
 func (a *App) beginPairing() {
 	if a.cfg.Backend == "" {
-		a.setErr("set backend in " + a.CfgPath)
+		a.setErr("this build has no backend URL; set backend in " + a.CfgPath)
+		return
+	}
+	if err := a.discover(); err != nil {
+		a.setErr("backend not reachable: " + err.Error())
 		return
 	}
 	p, err := pairing.Begin(a.cfg.Backend, a.cfg.Device, a.os.Desktop.ComputerName())
@@ -349,6 +356,26 @@ func (a *App) unpair() {
 	a.toast("dittoSPACE", "This PC is unpaired. Revoke it in Settings → Devices to drop its tokens on the server.")
 }
 
+// discover fills the Firebase web config from the backend if it is not set
+// yet, and saves it, so the owner never edits companion.yaml.
+func (a *App) discover() error {
+	if a.cfg.Firebase.ProjectID != "" && a.cfg.Firebase.APIKey != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	c, err := pairing.Discover(ctx, nil, a.cfg.Backend)
+	if err != nil {
+		return err
+	}
+	a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey = c.ProjectID, c.APIKey
+	return config.Save(a.CfgPath, a.cfg)
+}
+
+// DefaultBackend is set at build time with
+// -ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://..."
+var DefaultBackend = ""
+
 // ---------------------------------------------------------------- connection
 
 func (a *App) authClient() *fbauth.Client {
@@ -356,6 +383,9 @@ func (a *App) authClient() *fbauth.Client {
 }
 
 func (a *App) connect(c Creds) {
+	if err := a.discover(); err != nil {
+		a.Log.Warn("client config discovery", "err", err)
+	}
 	ts := fbauth.NewTokenSource(a.authClient(), c.RefreshToken, func(r string) error {
 		c2 := a.currentCreds()
 		c2.RefreshToken = r

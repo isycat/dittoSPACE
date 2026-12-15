@@ -34,10 +34,11 @@ func main() {
 	if *sidecar {
 		name = "sidecar"
 	}
+	plat := platform.Native()
 	var out io.Writer = os.Stderr
-	logDir := ""
-	if w, err := logfile.Default(name); err == nil {
-		out, logDir = w, w.Dir
+	logDir, _ := plat.Paths.LogDir()
+	if w, err := logfile.Default(logDir, name); err == nil {
+		out = w
 	}
 	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
@@ -46,7 +47,7 @@ func main() {
 	if err == nil {
 		exe, _ = filepath.EvalSymlinks(exe)
 	}
-	a, err := app.Load(platform.Native(), version, exe, log, logDir)
+	a, err := app.Load(plat, version, exe, log, logDir)
 	if err != nil {
 		log.Error("load", "err", err)
 		os.Exit(1)

@@ -95,8 +95,8 @@ type Launcher interface {
 
 // Paths are per-user locations, looked up per OS.
 type Paths interface {
-	ConfigDir() (string, error) // %APPDATA%\dittoSPACE, ~/.config/dittoSPACE
-	LogDir() (string, error)    // %LOCALAPPDATA%\dittoSPACE\logs, ~/.cache/dittoSPACE/logs
+	ConfigDir() (string, error) // ~/.dittospace on every OS (never AppData)
+	LogDir() (string, error)    // ~/.dittospace/logs
 	CodexConfig() (string, error)
 	GeminiConfigDir() (string, error)
 }

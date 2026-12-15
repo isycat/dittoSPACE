@@ -17,7 +17,7 @@ These create cloud resources, so they wait for the owner's go-ahead:
 
 1. Build `dist/dittospace-companion.exe` (README) and put `companion.yaml` with `firebase.project_id` and `firebase.api_key`.
 2. Pair with the minted token (a stub `/pair/token` that returns it, or a debug flag to be added for this run).
-3. Check `%APPDATA%\dittoSPACE\` holds `cred.bin` and no JSON key file. Search the disk for `"private_key"` to be sure.
+3. Check `%USERPROFILE%\.dittospace\` holds `cred.bin` and no JSON key file. Search the disk for `"private_key"` to be sure.
 4. In the console, add `deliveries/w_t1` with `device: pc-main, state: pending, route: control, cmd: quiet_on, attempts: 1`. The tray should turn quiet in under 2 s. Note the time from the companion log.
 5. Try the denied reads from the PC with the companion's token (a debug command, or the emulator test pointed at production): `items/<any>`, another device's delivery. Both must fail with PERMISSION_DENIED.
 6. Sleep the PC 45 min. Wake it. Without touching the companion, add `deliveries/w_t2` (`cmd: quiet_off`). It must apply in under 30 s.

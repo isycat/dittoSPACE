@@ -11,7 +11,7 @@ Status: first build, not yet run on Windows or Linux. Everything marked **[I]** 
 | Tray icon and menu | `internal/tray` | `[ ]` mark in the ditto palette. Icons for connected, offline, quiet (moon), paused and error. Menu as in spec §6.2. Uses `fyne.io/systray`, which is pure Go: Shell notify icon on Windows, StatusNotifierItem over D-Bus on Linux. |
 | Pairing, no ports | `internal/pairing`, `internal/platform` | PKCE S256, browser to `/pair`, callback `dittospace://paired?code=…`. The second instance hands the URI to the running one over local IPC: a per-user named pipe on Windows (ACL: current user and SYSTEM), a 0600 unix socket on Linux. |
 | Firebase sign-in | `internal/fbauth` | Custom token to ID and refresh token over the Auth REST API. No service account key on the PC. |
-| Credentials | `platform.SecretStore` | Windows: `%APPDATA%\dittoSPACE\cred.bin`, DPAPI user scope. Linux: Secret Service keyring, or a 0600 file when no keyring runs. Holds the refresh token and the runtime static tokens. |
+| Credentials | `platform.SecretStore` | Windows: `~\.dittospace\cred.bin`, DPAPI user scope. Linux: Secret Service keyring, or a 0600 file when no keyring runs. Holds the refresh token and the runtime static tokens. |
 | Delivery listener | `internal/deliveries` | Firestore snapshot listener on `deliveries where device == me and state == pending`, authenticated as the companion's Firebase user, so rules apply. Reconnects on stream errors and on resume from sleep. |
 | Backend calls | `internal/backend` | `/companion/ack`, `/companion/presence`, `/companion/token` with the ID token as bearer. |
 | Quiet mode | `internal/quiet` | Manual, web control, Steam `RunningAppID`, listed games, 10 min cooldown, long AFK. Event-driven state machine with one-shot timers. |
@@ -43,10 +43,10 @@ Nothing polls. Time enters only through one-shot timers and reconnect backoff.
 ```sh
 cd companion
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -H windowsgui -X main.version=0.1.0" \
+  -ldflags "-s -w -H windowsgui -X main.version=0.1.0 -X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=$BACKEND" \
   -o dist/dittospace-companion.exe ./cmd/dittospace-companion
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X main.version=0.1.0" -o dist/dittospace-companion ./cmd/dittospace-companion
+  -ldflags "-s -w -X main.version=0.1.0 -X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=$BACKEND" -o dist/dittospace-companion ./cmd/dittospace-companion
 ```
 
 CI (`.github/workflows/companion.yml`) vets, tests and cross-compiles on Windows and Linux, and runs the emulator test.
@@ -68,21 +68,12 @@ The emulator test plays the backend's part (custom token, admin writes) and chec
 
 ## Config
 
-`companion.yaml` in the user config folder (`%APPDATA%\dittoSPACE` on Windows, `~/.config/dittoSPACE` on Linux), created on first run:
+The companion keeps everything of its own (config, credentials, logs) in `~/.dittospace` (`%USERPROFILE%\.dittospace` on Windows), on every OS. It never uses AppData (owner, 2026-12-15). `DITTOSPACE_HOME` overrides the folder.
 
-```yaml
-backend: https://dittospace-xxxx.run.app
-firebase: {project_id: dittospace, api_key: <web API key>}
-runtimes:
-  - {id: claude-1, name: Claude (account 1), exe: 'C:\...\Claude.exe', args: [...], match: '<arg that tells it apart>', keep_running: true}
-  - {id: codex-local, name: Codex, exe: 'C:\...\Codex.exe', keep_running: true, heavy: true}
-  - {id: antigravity, name: Antigravity, exe: 'C:\...\Antigravity.exe', keep_running: true, heavy: true}
-quiet: {auto_steam: true, games: [factorio.exe], cooldown: 10m, afk_after: 30m}
-codex: {cwd: 'D:\w', approval_policy: ''}
-antigravity: {mcp_config_path: ''}   # [I] found in proof 5
-```
-
-The installer step (reading each `.lnk` shortcut into `runtimes`) is not built yet. Until then the runtimes are entered by hand.
+Nothing to type (ultra-minimal setup):
+- The backend URL is baked into the build: `-ldflags "-X github.com/isycat/dittoSPACE/companion/internal/app.DefaultBackend=https://<backend>"`.
+- On pairing, the companion fetches the public Firebase web config from `GET <backend>/companion/config` (`{project_id, api_key}`) and saves it.
+- Everything else has defaults. `~/.dittospace/companion.yaml` holds overrides and the runtimes to supervise. The installer step that fills `runtimes` from each app's shortcut is not built yet.
 
 ## Unverified [I]
 

@@ -1,5 +1,5 @@
-// Package logfile is a size-rotated log file: %LOCALAPPDATA%\dittoSPACE\logs,
-// 5 files of 5 MB (spec §6.6).
+// Package logfile is a size-rotated log file: 5 files of 5 MB (spec §6.6),
+// in the folder the platform layer names (~/.dittospace/logs).
 package logfile
 
 import (
@@ -20,13 +20,9 @@ type Writer struct {
 	size int64
 }
 
-// Default returns the companion's log writer.
-func Default(name string) (*Writer, error) {
-	base, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
-	if err != nil {
-		return nil, err
-	}
-	w := &Writer{Dir: filepath.Join(base, "dittoSPACE", "logs"), Name: name, Max: 5 << 20, Keep: 5}
+// Default returns the companion's log writer in dir.
+func Default(dir, name string) (*Writer, error) {
+	w := &Writer{Dir: dir, Name: name, Max: 5 << 20, Keep: 5}
 	return w, w.open()
 }
 
