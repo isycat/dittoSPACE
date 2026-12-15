@@ -244,8 +244,20 @@ func run(log *slog.Logger) error {
 		upd = &updates.Server{Bucket: b, Prefix: b.Object, Key: k, Log: log}
 	}
 	var chatSvc *chat.Service
+	// Claude routine fire tokens live only in Secret Manager (DS_WAKE_SECRET =
+	// projects/<p>/secrets/<name>), never in the state store.
+	var wakeSecrets wake.Secrets
+	if sec := os.Getenv("DS_WAKE_SECRET"); sec != "" {
+		hc, err := google.DefaultClient(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+		if err != nil {
+			return err
+		}
+		wakeSecrets = &wake.SecretManager{Secret: sec, HTTP: hc}
+	} else if os.Getenv("DS_CONFIG_DIR") != "" {
+		wakeSecrets = &wake.MemSecrets{} // local runs
+	}
 	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -297,6 +309,7 @@ type Options struct {
 	Store          *store.Store
 	Items          items.Store
 	Firer          wake.Firer
+	WakeSecrets    wake.Secrets // fire tokens (Secret Manager); nil: wake tasks refused
 	Firestore      *firestore.Client   // nil: chat off
 	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
 	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
@@ -321,7 +334,7 @@ func NewHandler(o Options) http.Handler {
 			return m.ID, m.Role, err
 		}
 	}
-	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Firer: o.Firer, Log: o.Log, Now: o.Now}
+	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Secrets: o.WakeSecrets, Firer: o.Firer, Log: o.Log, Now: o.Now}
 
 	var cs *chat.Service
 	if o.Firestore != nil {
@@ -384,6 +397,9 @@ func NewHandler(o Options) http.Handler {
 	public := http.NewServeMux()
 	az.Register(public)
 	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
+	if cs != nil {
+		public.Handle("POST /admin/announce", adminAnnounce(o.OwnerKey, o.Config, cs))
+	}
 
 	mux := http.NewServeMux()
 	webAPI(mux)
@@ -1036,4 +1052,44 @@ func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logg
 			log.Warn("chat: project channel", "project", p.ID, "err", err)
 		}
 	}
+}
+
+// adminAnnounce sends an announcement as the owner, authorised by the owner
+// key (headless use, e.g. from a script): {text, kind?, ack_required?,
+// recipients?, groups?}. Same as the web's POST /api/announcements.
+func adminAnnounce(ownerKey string, cfg *config.Config, cs *chat.Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authz.CheckOwnerKey(ownerKey, r.Header.Get("X-DS-Owner-Key")) {
+			http.Error(w, "owner key required", http.StatusUnauthorized)
+			return
+		}
+		owner := ""
+		for _, m := range cfg.Members {
+			if m.Role == "owner" {
+				owner = m.ID
+				break
+			}
+		}
+		var in struct {
+			Kind        string   `json:"kind"`
+			Text        string   `json:"text"`
+			AckRequired bool     `json:"ack_required"`
+			Recipients  []string `json:"recipients"`
+			Groups      []string `json:"groups"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || owner == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		ann, rc, err := cs.Announce(r.Context(), chat.Member(owner), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
+			AckRequired: in.AckRequired, Recipients: in.Recipients, Groups: in.Groups})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"announcement": ann, "receipts": rc})
+	})
 }

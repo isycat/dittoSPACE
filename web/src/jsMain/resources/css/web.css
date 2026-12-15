@@ -272,7 +272,7 @@ a.at { text-decoration: none; }
 /* Overview › Projects rows (owner 15:30): name in full, count in its own right column, coordinator takes what's left. */
 .rows:has(> a.ovprow) { container-type: inline-size; }
 .rows > a.ovprow { display: grid; grid-template-columns: minmax(96px, 1fr) 76px 340px 24px; align-items: center; column-gap: 12px; }
-@container (max-width: 640px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) 76px 24px; } .ovprow .ovlead { display: none !important; } }
+@container (max-width: 640px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) auto 52px 24px; } .ovprow .ovlead .ovln, .ovprow .ovlead .pill, .ovprow .ovlead > .small { display: none; } }
 .ovprow .ovname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ovprow .ovname > * { white-space: nowrap; }
 .ovprow .ovcount { justify-self: end; white-space: nowrap; }
@@ -356,3 +356,56 @@ a.at { text-decoration: none; }
 .follows .chip .x:hover, .projfollow .chip .x:hover { background: var(--sc-hhh, #322E63); color: var(--on-s); }
 .follows .chip.add, .projfollow .chip.add { cursor: pointer; padding-right: 10px; color: var(--pri); }
 .projfollow .chip .av { margin-left: -4px; }
+
+/* ---------- Phone fixes (owner 17:21: "prioritize mobile fixes") ---------- */
+/* Settings section tabs: a scrolling row whose tabs never squash into each other. */
+@media (max-width: 839px) { .snav a { flex: none; } .snav { margin: 0 -10px; padding: 0 10px; gap: 4px; } }
+@media (max-width: 599px) {
+  /* User menu: a bottom sheet sized to its items (the inline top:48px stretched it to full height). */
+  .pop.sheet { top: auto !important; width: auto !important; max-height: calc(100dvh - 80px); overflow-y: auto; }
+  /* Long rows and headers never push the page sideways. */
+  .page { overflow-x: clip; }
+  .pagehead { flex-wrap: wrap; row-gap: 8px; }
+  .pagehead h1 { min-width: 0; overflow-wrap: anywhere; }
+  .projfollow { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -10px; padding-right: 10px; }
+  .projfollow > * { flex: none; }
+  /* Dialogs fill the screen and scroll inside. */
+  .itemmodal .imbody { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .assignpick, .popmenu, .personpop { max-width: calc(100vw - 16px); }
+  .assignpick { max-height: min(380px, calc(100dvh - 120px)) !important; }
+  .assignpick .apopt { min-height: 44px; }
+  /* Overview project rows: name + count + chevron; the coordinator column is hidden by the container query. */
+  .ovprow { min-height: 44px; }
+}
+/* Touch: tap targets at least 40-44px, hover-only controls always reachable. */
+@media (pointer: coarse) {
+  .ib { min-width: 44px; min-height: 44px; }
+  .ib.s { min-width: 40px; min-height: 40px; }
+  .asgbtn { min-height: 40px; min-width: 40px; justify-content: center; }
+  .asgbtn.none { opacity: 1; }
+  .rx button, .rxrow .rx button { min-height: 36px; min-width: 40px; }
+  .linkbtn { min-height: 36px; }
+  .chip { min-height: 36px; }
+  .popmenu .mi, .pop .mi { min-height: 48px; }
+  .follows .chip .x, .projfollow .chip .x { width: 32px; height: 32px; }
+  .msg .rxrow .rx button.addrx { opacity: .8; }
+  input.inp, .apsearch { font-size: 16px; } /* iOS: no zoom-in on focus */
+}
+/* Phone in landscape (short screens): rail scrolls and drops its labels, bars get shorter, chat shows only the conversation. */
+@media (max-height: 500px) and (min-width: 600px) {
+  .rail { overflow-y: auto; scrollbar-width: none; gap: 4px; padding: 6px 0; }
+  .rail .dest .dl { display: none; }
+  .rail .fab { width: 44px; height: 44px; margin: 2px 0 6px; }
+  .top { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+  .page { padding-top: 4px; }
+  h1 { font-size: 22px; }
+  .chat { grid-template-columns: minmax(0, 1fr) !important; } .chat > .rooms, .chat > .people { display: none !important; }
+  .itemmodal { top: 4px !important; bottom: 4px !important; }
+}
+@media (max-width: 599px) {
+  /* Deliveries numbers: three small tiles per row, no orphan tile. */
+  .statgrid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px !important; }
+  .statgrid .stat { padding: 12px !important; border-radius: 18px; }
+  .statgrid .stat b.num { font-size: 22px !important; }
+  .statgrid .stat span { font-size: 12px; overflow-wrap: anywhere; }
+}

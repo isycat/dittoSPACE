@@ -1,5 +1,7 @@
 package space.ditto.web.ui
 
+import space.ditto.web.statusShown
+import space.ditto.web.needsWakeTask
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,14 +69,15 @@ fun PersonPopLayer() {
         }
         E("div", "row wrap small", "gap:6px;margin-top:10px") {
             if (agent) E("span", "pill ter") { T("🤖 Coordinator") } else E("span", "pill" + if (p?.role == "owner") " pri" else "") { T(if (p?.role == "owner") "Owner" else "Member") }
-            if (c != null) { val (tone, label) = statusTone(c.status); E("span", "pill $tone") { T(label) } }
+            if (c != null) { val (tone, label) = c.statusShown(); E("span", "pill $tone") { T(label) } }
         }
         if (agent) E("dl", "pp-dl small") {
             val project = c?.project ?: p?.role
             if (!project.isNullOrEmpty()) { E("dt") { T("Project") }; E("dd") { T(project) } }
             if (c != null) { E("dt") { T("Runtime") }; E("dd") { T(c.runtimeLabel) } }
-            if (c != null && c.subscriptions.any { !it.equals(c.project, true) }) { E("dt") { T("Follows") }; E("dd") { T(c.subscriptions.filter { !it.equals(c.project, true) }.joinToString { space.ditto.web.Follows.projectName(it) }) } }
+            if (c != null && c.follows.any { !it.equals(c.project, true) }) { E("dt") { T("Joined") }; E("dd") { T(c.follows.filter { !it.equals(c.project, true) }.joinToString { space.ditto.web.Follows.projectName(it) }) } }
             if (c?.pauseReason != null) { E("dt") { T("Paused") }; E("dd") { T(c.pauseReason) } }
+            if (c != null && c.needsWakeTask) { E("dt") { T("Wake") }; E("dd", style = "color:var(--warn)") { T("Can't be woken yet: no wake routine") } }
         }
         E("div", "row", "gap:8px;margin-top:12px") {
             E("button", "btn sm tonal grow", onClick = { PersonPop.at = null; message(a.id, name) }) { Icon("forum"); E("span") { T("Message") } }

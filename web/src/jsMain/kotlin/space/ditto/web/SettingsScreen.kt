@@ -268,9 +268,22 @@ private fun Apps() {
                 if (cloud && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
                 if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
             }
+            if (cloud) E("div", "set wakeset") {
+                E("span", "av sys") { Icon("alarm") }
+                E("div", "l") { E("b") { T("Claude wake (fallback)") }; E("div") { T("Optional: one relay routine for ${r.label}'s coordinators that have no wake routine of their own") } }
+                when (r.wakeReady) {
+                    true -> E("span", "pill ok") { Icon("check_circle", fill = true); T("Wake-ready") }
+                    false -> E("span", "pill warn") { T("Not set up: can't wake") }
+                    null -> E("span", "pill") { T("Unknown") }
+                }
+                E("button", "btn sm" + if (r.wakeReady == true) " tonal" else "", title = "Paste the routine's fire URL and token", onClick = { WakeSetup.forRuntime(r.id, r.label) }) {
+                    Icon("alarm"); T(if (r.wakeReady == true) "Replace" else "Paste fire URL + token")
+                }
+            }
             SignInHow(r)
         }
     }
+    WakeSetupDialog { RuntimeRefresh.now() }
 }
 
 /** One copyable command or address. */

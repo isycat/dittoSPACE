@@ -24,6 +24,8 @@ private class AgentRow(
     val action: String? = null, val actionIcon: String? = null,
     val maxWakesH: Int = 12, val maxWritesH: Int = 120, val maxWakesD: Int = 80, val maxWritesD: Int = 400,
     val paused: Boolean = status == "Paused", val subscriptions: List<String> = emptyList(), val live: Boolean = false,
+    /** A Claude coordinator with no wake task: it can't be woken. */
+    val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
 )
 
 private val AGENTS = listOf(
@@ -46,9 +48,10 @@ private fun routeLabel(route: String) = when (route) {
 }
 
 private fun Coord.toRow(): AgentRow {
-    val (tone, label) = statusTone(status)
+    val (tone, label) = statusShown()
     val note = when {
         pauseReason != null -> pauseReason
+        needsWakeTask -> "Can't be woken yet: no wake routine"
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
         lastRead != null -> "Read ${hhmm(lastRead)}"
         lastWake != null -> "Last wake ${hhmm(lastWake)}"
@@ -59,7 +62,7 @@ private fun Coord.toRow(): AgentRow {
         wakesLastHour, -1, -1, -1,
         action = if (status == "paused") "Resume" else null, actionIcon = if (status == "paused") "play_arrow" else null,
         maxWakesH = budget.wakesH, maxWritesH = budget.writesH, maxWakesD = budget.wakesD, maxWritesD = budget.writesD,
-        paused = status == "paused", subscriptions = subscriptions, live = true,
+        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime,
     )
 }
 
@@ -136,6 +139,7 @@ fun CoordinatorsScreen() {
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
         AgentAside(a, { if (a.paused) resume(a) else pause(a) }, { reload++ })
+        WakeSetupDialog { reload++ }
     }
 }
 
@@ -162,6 +166,13 @@ private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAc
             }) {
                 Icon(r.actionIcon ?: "send", fill = r.action == "Resume"); T(r.action)
             } else E("button", "ib s", title = "Pause", onClick = { onAction() }) { Icon("pause") }
+            if (r.live) org.jetbrains.compose.web.dom.Button({
+                classes("ib", "s"); attr("title", "More actions"); attr("aria-label", "More actions for ${r.id}"); attr("aria-haspopup", "menu")
+                onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
+                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake routine: paste URL + token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project)) } else null,
+                    space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
+                )) }
+            }) { Icon("more_vert") }
         }
     }
 }
@@ -291,13 +302,18 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit =
             E("a", "btn sm tonal grow", href = Route.Later("chat").path) { Icon("forum"); T("Message") }
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
+        if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {
+            Icon("warning", fill = true)
+            E("span", "grow") { T("Can't be woken yet: no wake routine. Claude coordinators are woken through their project's claude.ai routine.") }
+            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project)) }) { Icon("alarm"); T("Paste wake routine") }
+        }
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
             E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.cloud) " · cloud" else " · this PC") }
         }
         E("div") {
-            E("div", "lab", "margin-bottom:8px") { T("Follows") }
-            if (a.live) FollowsEditor(a.id, a.project, Follows.coords.firstOrNull { it.id == a.id }?.subscriptions ?: a.subscriptions, onChanged)
+            E("div", "lab", "margin-bottom:8px") { T("Projects it joined") }
+            if (a.live) FollowsEditor(a.id, a.project, Follows.coords.firstOrNull { it.id == a.id }?.follows ?: a.subscriptions, onChanged)
             else E("div", "row wrap", "gap:4px") { (listOf(a.project) + a.subscriptions).distinct().forEach { s -> E("span", "lbl") { T(s) } } }
         }
         E("div") {

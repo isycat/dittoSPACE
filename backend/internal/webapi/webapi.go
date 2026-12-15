@@ -304,7 +304,7 @@ func (a *API) runtimes(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, map[string]any{
 				"id": rt.ID, "kind": rt.Kind, "label": rt.Label, "auth": rt.Auth, "device": deviceName(st, rt), "device_id": deviceID(st, rt),
-				"signed_in": grants > 0 || static, "oauth_grants": grants, "static_token": static, "wake_task_set": st.RuntimeWakeTasks[rt.ID] != nil,
+				"signed_in": grants > 0 || static, "oauth_grants": grants, "static_token": static, "wake_task_set": st.RuntimeWakeTasks[rt.ID] != nil, "wake_ready": st.RuntimeWakeTasks[rt.ID] != nil,
 				"last_used": ts(lastUsed), "last_seen": ts(a.Seen.LastIn(st, "runtime:"+rt.ID)), "state": a.useState(st, "runtime:"+rt.ID, rt.ID), "coordinators": nonNil(ags),
 				"budget": map[string]any{"wakes_per_hour": rt.Budget.WakesPerHour, "wakes_per_day": rt.Budget.WakesPerDay},
 			})

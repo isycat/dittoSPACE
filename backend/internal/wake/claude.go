@@ -124,7 +124,7 @@ func (d *Dispatcher) FireRuntime(ctx context.Context, runtime, text string) (Fir
 	if fireURL == "" {
 		return FireResult{}, ErrNoRuntimeTask
 	}
-	tok, err := d.Keys.Decrypt(enc)
+	tok, err := d.token(ctx, enc)
 	if err != nil {
 		return FireResult{}, err
 	}

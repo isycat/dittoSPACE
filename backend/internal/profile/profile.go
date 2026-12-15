@@ -91,6 +91,10 @@ func view(m config.Member, p *store.Profile) map[string]any {
 	switch {
 	case kind == "upload" && p.AvatarHash != "":
 		url = "/api/avatars/" + m.ID + "?v=" + p.AvatarHash[:12]
+	// A "provider" choice saved before photo_from existed was meant as the GitHub photo but stored the
+	// Google sign-in picture (owner 16:29, 17:08: the orange "I"). Use the GitHub photo when one is linked.
+	case kind == "provider" && p.PhotoFrom == "" && githubPhoto(m) != "":
+		url = githubPhoto(m)
 	case kind == "provider" && p.Photo != "":
 		url = p.Photo
 	default:

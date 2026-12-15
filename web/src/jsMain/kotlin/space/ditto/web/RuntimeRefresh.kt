@@ -21,6 +21,9 @@ object RuntimeRefresh {
         document.addEventListener("visibilitychange", { if (document.asDynamic().visibilityState == "visible") tick++ })
     }
 
+    /** Re-read once now (after a save). */
+    fun now() { tick++ }
+
     fun burst() {
         tick++
         burstEnd = kotlin.js.Date.now() + 120_000

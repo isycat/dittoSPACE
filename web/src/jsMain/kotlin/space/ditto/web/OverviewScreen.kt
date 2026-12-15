@@ -250,17 +250,17 @@ private fun LiveOverview(o: Overview, coords: List<Coord>) {
 
 @Composable
 private fun LiveAttention(coords: List<Coord>, o: Overview) {
-    val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") }
+    val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") || it.needsWakeTask }
     val failed = o.deliveries24h["failed"] ?: 0
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Needs you") }; if (trouble.size + (if (failed > 0) 1 else 0) > 0) E("span", "bdg") { T("${trouble.size + if (failed > 0) 1 else 0}") } }
         if (trouble.isEmpty() && failed == 0) { E("p", "mut", "margin:0") { T("Nothing right now.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
             trouble.forEach { c ->
-                val (tone, label) = statusTone(c.status)
-                E("a", href = Route.Later("coordinators").path) {
+                val (tone, label) = c.statusShown()
+                E("a", href = "/coordinators?c=${c.id}") {
                     Avatar(c.id, "s")
-                    E("div", "grow") { E("div", "t who bot") { T(c.id) }; E("div", "sub") { T(c.pauseReason ?: "${c.project} · ${c.runtimeLabel}") } }
+                    E("div", "grow") { E("div", "t who bot") { T(c.id) }; E("div", "sub") { T(c.pauseReason ?: if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") } }
                     E("span", "pill $tone") { T(label) }
                 }
             }
@@ -294,13 +294,13 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
                 E("a", "ovprow", href = "/p/$pid/items") {
                     E("span", "ovname", title = name) { ProjectWordmark(name, "17px") }
                     E("span", "small mut num ovcount") { T("${counts[pid] ?: 0} open") }
-                    E("div", "row ovlead hide-c") {
+                    E("div", "row ovlead") {
                         if (lead != null) {
                             // All of the project's coordinators as one avatar stack, the lead's full name beside it (no "+1" chip, owner 16:51).
-                            E("span", "who bot", title = cs.joinToString { it.id }) { space.ditto.web.ui.Avatars(cs.map { it.id }.take(3)); T(lead.id) }
-                            val (tone, label) = statusTone(lead.status)
+                            E("span", "who bot", title = cs.joinToString { it.id }) { space.ditto.web.ui.Avatars(cs.map { it.id }.take(3)); E("span", "ovln") { T(lead.id) } }
+                            val (tone, label) = lead.statusShown()
                             E("span", "pill $tone") { T(label) }
-                        } else E("span", "small mut") { T("No coordinator") }
+                        } else E("span", "small mut") { T(if (Projects.list.firstOrNull { it.id.equals(pid, true) }?.shared == true) "Shared, no owner" else "No coordinator") }
                     }
                     Icon("chevron_right")
                 }

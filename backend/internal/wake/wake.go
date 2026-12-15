@@ -46,9 +46,11 @@ type Dispatcher struct {
 	Store  *store.Store
 	Config *config.Config
 	Keys   Decryptor
-	Firer  Firer
-	Log    *slog.Logger
-	Now    func() time.Time
+	// Secrets holds fire tokens (Secret Manager); nil refuses new wake tasks.
+	Secrets Secrets
+	Firer   Firer
+	Log     *slog.Logger
+	Now     func() time.Time
 	// Mirror, when set, gets every new or re-sent delivery on a companion
 	// route (not the Claude wake task, not manual) after it is stored, so the
 	// companion's Firestore listener sees it (spec §2.5).
@@ -350,7 +352,7 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 
 func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	o := Outcome{Agent: j.agent, WakeID: j.wakeID}
-	tok, err := d.Keys.Decrypt(j.tokenEnc)
+	tok, err := d.token(ctx, j.tokenEnc)
 	var res FireResult
 	if err == nil {
 		res, err = d.Firer.Fire(ctx, j.fireURL, tok, WakeText(j.agent))
@@ -377,7 +379,8 @@ func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	return o
 }
 
-// SetWakeTask stores a Claude wake task's fire URL and token (encrypted).
+// SetWakeTask stores a Claude wake task: its fire URL in the state, its token
+// in Secret Manager (Secrets).
 func (d *Dispatcher) SetWakeTask(agent, fireURL, token string) error {
 	if _, ok := d.Config.Agent(agent); !ok {
 		return errors.New("unknown agent")
@@ -385,7 +388,7 @@ func (d *Dispatcher) SetWakeTask(agent, fireURL, token string) error {
 	if !ValidFireURL(fireURL) {
 		return errors.New("fire URL must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire")
 	}
-	enc, err := d.Keys.Encrypt(token)
+	enc, err := d.storeToken(context.Background(), "coordinator:"+agent, token)
 	if err != nil {
 		return err
 	}
@@ -409,7 +412,7 @@ func (d *Dispatcher) SetRuntimeWakeTask(runtime, fireURL, token string) error {
 	if token == "" {
 		return errors.New("token required")
 	}
-	enc, err := d.Keys.Encrypt(token)
+	enc, err := d.storeToken(context.Background(), "runtime:"+runtime, token)
 	if err != nil {
 		return err
 	}

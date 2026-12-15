@@ -83,7 +83,7 @@ fun DeliveriesScreen() {
     PageHead("Deliveries", sample = Config.demo && !live)
     if (load is Load.Loading) { E("p", "mut") { T("Loading deliveries…") }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load deliveries (${load.message}).") } }
-    E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px") {
+    E("div", "grid statgrid", "grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px") {
         if (live) {
             val picks = DELIVERIES.mapNotNull { it.pickupSecs }.sorted()
             Stat(DELIVERIES.size.toString(), "Recent wakes"); Stat(if (picks.isEmpty()) "—" else dur(picks[picks.size / 2]), "Median pickup")
