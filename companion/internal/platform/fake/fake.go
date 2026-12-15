@@ -136,6 +136,8 @@ func (f fg) SetGames(g []string) { f.o.mu.Lock(); f.o.Games = g; f.o.mu.Unlock()
 
 type notifier struct{ o *OS }
 
+func (notifier) Register(string, []byte) error { return nil }
+
 func (n notifier) Toast(t, b string) error {
 	n.o.mu.Lock()
 	n.o.Toasts = append(n.o.Toasts, [2]string{t, b})
@@ -213,6 +215,7 @@ func (d desktop) Open(t string) error {
 }
 func (desktop) ComputerName() string  { return "FAKE-PC" }
 func (desktop) HideConsole(*exec.Cmd) {}
+func (desktop) LightTaskbar() bool    { return false }
 func (d desktop) Confirm(title, q string) bool {
 	d.o.mu.Lock()
 	defer d.o.mu.Unlock()

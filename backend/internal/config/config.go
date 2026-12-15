@@ -33,7 +33,7 @@ type Runtime struct {
 	ID     string `yaml:"id"`
 	Kind   string `yaml:"kind"` // claude | codex-local | antigravity | manual
 	Label  string `yaml:"label"`
-	Auth   string `yaml:"auth"` // oauth | static
+	Auth   string `yaml:"auth"` // oauth | static | both (Codex: OAuth sign-in or a static token)
 	Device string `yaml:"device,omitempty"`
 	Budget Budget `yaml:"budget"`
 }
@@ -197,3 +197,9 @@ func (c *Config) AgentsOn(runtime string) []Agent {
 	}
 	return out
 }
+
+// OAuth reports whether the runtime may sign in with OAuth.
+func (r Runtime) OAuth() bool { return r.Auth == "oauth" || r.Auth == "both" }
+
+// Static reports whether the runtime may use a static token.
+func (r Runtime) Static() bool { return r.Auth == "static" || r.Auth == "both" }

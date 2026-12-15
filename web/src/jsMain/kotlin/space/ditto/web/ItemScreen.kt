@@ -75,7 +75,7 @@ fun ItemScreen(id: String, s: SessionState.Member) {
 fun me(s: SessionState.Member): String? {
     s.mid?.let { return it }
     val people = LocalPeople.current
-    val keys = listOfNotNull(s.user.displayName, s.user.email?.substringBefore('@'))
+    val keys = listOfNotNull(Profile.me?.id, s.user.email?.substringBefore('@'))
     return people.values.firstOrNull { p -> keys.any { it.equals(p.id, true) || it.equals(p.name, true) } }?.id
 }
 

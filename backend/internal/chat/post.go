@@ -14,7 +14,8 @@ import (
 
 // ParseMentions returns the known user ids mentioned as @id in text, in
 // order of first use. Unknown @words are ignored (emails, handles).
-func ParseMentions(text string, known func(string) bool) []string {
+// resolve maps a typed @word to a user id (nil: exact match only).
+func ParseMentions(text string, resolve func(string) (string, bool)) []string {
 	var out []string
 	seen := map[string]bool{}
 	for i := 0; i < len(text); i++ {
@@ -28,8 +29,9 @@ func ParseMentions(text string, known func(string) bool) []string {
 		for j < len(text) && isIDByte(text[j]) {
 			j++
 		}
-		id := strings.TrimRight(text[i+1:j], ".-_")
-		if id != "" && !seen[id] && known(id) {
+		word := strings.TrimRight(text[i+1:j], ".-_")
+		id, ok := resolve(word)
+		if word != "" && ok && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
@@ -95,7 +97,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	if in.ThreadOf < 0 {
 		return nil, errf(ErrInvalid, "bad thread_of")
 	}
-	mentions := ParseMentions(text, func(id string) bool { return s.Dir.Kind(id) != "" })
+	mentions := ParseMentions(text, s.Dir.Resolve)
 	now := s.now()
 	hour := now.Format("2006010215")
 	var msg Message
@@ -171,8 +173,13 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 			if s.Dir.Kind(u) != KindMember {
 				continue
 			}
-			if err := tx.Set(s.stateRef(u), map[string]any{"channels": map[string]any{c.ID: map[string]any{
-				"mentions": firestore.Increment(1)}}}, firestore.MergeAll); err != nil {
+			// last_mention lets the web raise a browser notification from
+			// the one chat_state listener it already has (no extra read).
+			if err := tx.Set(s.stateRef(u), map[string]any{
+				"channels": map[string]any{c.ID: map[string]any{"mentions": firestore.Increment(1)}},
+				"last_mention": map[string]any{"channel": c.ID, "channel_name": c.Name, "kind": c.Kind, "seq": seq,
+					"thread_of": in.ThreadOf, "author": a.ID, "author_kind": a.Kind, "snippet": snippetOf(text, 140), "at": now},
+			}, firestore.MergeAll); err != nil {
 				return err
 			}
 		}
@@ -303,7 +310,7 @@ func (s *Service) Edit(ctx context.Context, a Actor, channel string, seq int64, 
 	}
 	var out Message
 	err = s.ownMessage(ctx, a, channel, seq, func(tx *firestore.Transaction, c *Channel, m *Message) error {
-		mentions := ParseMentions(text, func(id string) bool { return s.Dir.Kind(id) != "" })
+		mentions := ParseMentions(text, s.Dir.Resolve)
 		if c.Kind != ChanChannel {
 			var keep []string
 			for _, u := range mentions {
@@ -375,3 +382,12 @@ func (s *Service) markDirty(tx *firestore.Transaction, c *Channel, m *Message) e
 
 // Day is a message's archive day (UTC).
 func Day(t time.Time) string { return t.UTC().Format("2006-01-02") }
+
+// snippetOf cuts text to n runes on one line.
+func snippetOf(text string, n int) string {
+	t := strings.Join(strings.Fields(text), " ")
+	if r := []rune(t); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return t
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
+	"github.com/isycat/dittoSPACE/backend/internal/profile"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
@@ -140,7 +141,7 @@ func (t *tools) peopleList(ctx context.Context, req *mcp.CallToolRequest, in peo
 	out := []map[string]any{}
 	if in.Kind != "coordinator" && in.Project == "" {
 		for _, m := range t.d.Config.Members {
-			out = append(out, map[string]any{"id": m.ID, "kind": "member", "name": m.Name, "icon": ""})
+			out = append(out, map[string]any{"id": m.ID, "kind": "member", "name": profile.DisplayName(t.d.Config, t.d.Store, m.ID), "icon": ""})
 		}
 	}
 	if in.Kind != "member" {

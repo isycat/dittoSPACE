@@ -24,6 +24,7 @@ type Project struct {
 	Followable   bool     `yaml:"followable,omitempty" json:"followable"`
 	Participants []string `yaml:"participants,omitempty" json:"participants"`
 	IDPrefixes   []Prefix `yaml:"id_prefixes,omitempty" json:"id_prefixes"`
+	Hidden       bool     `yaml:"hidden,omitempty" json:"hidden"` // test projects: kept, but left out of pickers
 }
 
 // Prefixes returns the project's id prefixes; the first is the default.

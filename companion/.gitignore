@@ -1,2 +1,4 @@
 dist/
 testdata/*-debug.log
+winres/icon*.png
+cmd/dittospace-companion/rsrc_windows_*.syso

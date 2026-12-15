@@ -54,6 +54,7 @@ func (otherDesktop) ComputerName() string {
 }
 func (otherDesktop) HideConsole(*exec.Cmd)       {}
 func (otherDesktop) Confirm(string, string) bool { return false }
+func (otherDesktop) LightTaskbar() bool          { return false }
 
 // Native returns what exists on this OS.
 func Native() Platform {

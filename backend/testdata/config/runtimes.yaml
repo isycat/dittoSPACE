@@ -12,12 +12,10 @@ runtimes:
   - id: codex-local
     kind: codex-local
     label: Codex (desktop PC)
-    auth: static
-    device: pc-main
+    auth: both             # Codex signs in with OAuth (codex mcp login) or a static token
     budget: {wakes_per_hour: 60, wakes_per_day: 400}
   - id: antigravity
     kind: antigravity
     label: Antigravity (desktop PC)
     auth: oauth            # owner 12:19: Antigravity does its own OAuth, like Claude
-    device: pc-main
     budget: {wakes_per_hour: 60, wakes_per_day: 400}

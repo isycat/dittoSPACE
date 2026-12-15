@@ -68,6 +68,11 @@ private fun SignIn(error: String?) {
             if ("google" in Config.providers) ProviderButton("google", "Continue with Google", G_SVG)
             if ("github" in Config.providers) ProviderButton("github", "Continue with GitHub", GH_SVG)
         }
+        Session.linkHint?.let { hint ->
+            Div({ classes("banner"); style { property("margin-top", "20px") }; attr("role", "status") }) {
+                Icon("link"); Span({ classes("grow", "small") }) { Text(hint) }
+            }
+        }
         if (error != null) {
             Div({ classes("banner", "err"); style { property("margin-top", "20px") }; attr("role", "alert") }) {
                 Icon("error", fill = true); Span({ classes("grow", "small") }) { Text(error) }

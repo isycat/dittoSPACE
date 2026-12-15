@@ -275,9 +275,11 @@ private fun LiveAttention(coords: List<Coord>, o: Overview) {
 @Composable
 private fun LiveProjects(o: Overview, coords: List<Coord>) {
     val byProject = coords.groupBy { it.project }
-    val names = (o.byProject.keys + byProject.keys).distinct().sortedByDescending { o.byProject[it] ?: 0 }
+    // Projects marked hidden/test in projects.yaml stay off the overview.
+    val hidden = Projects.list.filter { it.hidden }.flatMap { listOf(it.id, it.name.lowercase()) }.toSet()
+    val names = (o.byProject.keys + byProject.keys).distinct().filter { it.lowercase() !in hidden }.sortedByDescending { o.byProject[it] ?: 0 }
     E("section", "card") {
-        E("div", "ch") { E("h3") { T("Projects") }; o.openItems?.let { E("span", "small mut num") { T("$it open") } } }
+        E("div", "ch") { E("h3") { T("Projects") }; E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open items" } ?: "")) } }
         if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
             names.forEach { name ->
@@ -285,7 +287,7 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
                 val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
                 E("a", href = Route.Backlog.path) {
                     E("div", "grow") {
-                        E("div", "row sp") {
+                        E("div", "row sp ovp") {
                             ProjectWordmark(name, "17px")
                             E("span", "small mut num") { T("${o.byProject[name] ?: 0} open") }
                         }

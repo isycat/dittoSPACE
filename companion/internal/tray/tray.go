@@ -1,7 +1,6 @@
 package tray
 
 import (
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ type View struct {
 	LastWake     string // "10:42 cad-coord"
 	Coordinators []string
 	Runtimes     []Runtime
+	LightTaskbar bool // draw the dark mark variant
 }
 
 // Actions are called from menu clicks.
@@ -179,26 +179,20 @@ func Tooltip(v View) string {
 	if v.QuietOn {
 		parts = append(parts, "quiet: "+v.QuietReason)
 	}
-	if v.LastWake != "" {
-		parts = append(parts, "last wake "+v.LastWake)
-	}
 	if v.Err != "" {
-		parts = append(parts, "error: "+v.Err)
+		parts = append(parts, "error, see menu")
 	}
+	// Windows 11 cuts tray tooltips at about 60 characters, so the tooltip
+	// is the state only; details (last wake, the error) are in the menu.
 	s := strings.Join(parts, " · ")
-	if len(s) > 127 { // NOTIFYICONDATA.szTip holds 128 chars
-		s = s[:124] + "..."
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:57]) + "..."
 	}
 	return s
 }
 
-func (t *Tray) apply(v View) {
-	if runtime.GOOS == "windows" {
-		systray.SetIcon(ICO(State(v)))
-	} else {
-		systray.SetIcon(PNG(State(v), 32))
-	}
-	systray.SetTooltip(Tooltip(v))
+// Header is the first menu line, skipping empty parts.
+func Header(v View) string {
 	status := "offline"
 	if v.Connected {
 		status = "connected"
@@ -206,8 +200,31 @@ func (t *Tray) apply(v View) {
 	if !v.Paired {
 		status = "not paired"
 	}
-	t.header.SetTitle(fmt.Sprintf("dittoSPACE · %s · %s · v%s", status, v.Device, v.Version))
-	if v.LastWake != "" {
+	parts := []string{"dittoSPACE", status}
+	if v.Device != "" {
+		parts = append(parts, v.Device)
+	}
+	if v.Version != "" {
+		parts = append(parts, "v"+strings.TrimPrefix(v.Version, "v"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (t *Tray) apply(v View) {
+	theme := DarkSurface
+	if v.LightTaskbar {
+		theme = LightSurface
+	}
+	if runtime.GOOS == "windows" {
+		systray.SetIcon(ICO(State(v), theme))
+	} else {
+		systray.SetIcon(PNG(State(v), 32, theme))
+	}
+	systray.SetTooltip(Tooltip(v))
+	t.header.SetTitle(Header(v))
+	if v.Err != "" {
+		t.last.SetTitle("Error: " + v.Err)
+	} else if v.LastWake != "" {
 		t.last.SetTitle("Last wake " + v.LastWake)
 	}
 	if len(v.Coordinators) > 0 {

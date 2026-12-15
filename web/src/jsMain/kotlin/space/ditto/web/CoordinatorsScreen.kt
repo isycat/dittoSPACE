@@ -112,12 +112,12 @@ fun CoordinatorsScreen() {
         E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Add them in coordinators.yaml in the data repo.") } }
         return
     }
-    E("div", "detail", "--side:360px") {
+    E("div", "detail co", "--side:360px") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg", "grid-template-columns:minmax(200px,1.2fr) minmax(150px,1.3fr) minmax(120px,.8fr) auto auto auto") {
+                E("div", "dg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }) }
                 }
@@ -189,7 +189,15 @@ private fun Runtimes(rts: List<Rt>) {
                     E("div", "row") {
                         E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${if (r.connected) "ok" else "warn"}") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
-                        E("button", "ib s", title = if (r.cloud) "Reconnect" else "Rotate token", onClick = { notYet(if (r.cloud) "Reconnect" else "Rotate token") }) { Icon("more_vert") }
+                        // The overflow button opens the card's actions; nothing runs until one is picked (owner 14:28). Destructive ones confirm.
+                        org.jetbrains.compose.web.dom.Button({ classes("ib", "s"); attr("title", "More actions"); attr("aria-haspopup", "menu"); onClick { ev ->
+                            space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
+                                if (r.cloud) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { notYet("Reconnect ${r.name}") } else null,
+                                if (!r.cloud) space.ditto.web.ui.MenuItem("key", "Rotate token…") { if (kotlinx.browser.window.confirm("Rotate the token for ${r.name}? The old token stops working.")) notYet("Rotate token") } else null,
+                                space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
+                                space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { if (kotlinx.browser.window.confirm("Remove ${r.name}? Its coordinators stop getting wakes.")) notYet("Remove runtime") },
+                            ))
+                        } }) { Icon("more_vert") }
                     }
                     E("div", "row sp small") { E("span", "mut") { T(r.where) }; E("span", "num") { T("${r.used} / ${r.max}") } }
                     E("div", "bar") { E("i", style = "width:${(r.used * 100 / r.max.coerceAtLeast(1)).coerceAtMost(100)}%"); E("i", "rest") }

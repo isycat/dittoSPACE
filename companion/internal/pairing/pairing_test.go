@@ -116,6 +116,9 @@ func TestParsePairLink(t *testing.T) {
 	if err != nil || b != "https://example.run.app" {
 		t.Fatalf("got %q, %v", b, err)
 	}
+	if b, err := ParsePairLink("dittospace://pair/?backend=https://example.run.app"); err != nil || b != "https://example.run.app" {
+		t.Fatalf("slash form: %q, %v", b, err)
+	}
 	if b, err := ParsePairLink("dittospace://pair?backend=http://localhost:8080"); err != nil || b != "http://localhost:8080" {
 		t.Fatalf("localhost: %q, %v", b, err)
 	}
@@ -130,6 +133,14 @@ func TestParsePairLink(t *testing.T) {
 	} {
 		if _, err := ParsePairLink(bad); err == nil {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestDeviceFromName(t *testing.T) {
+	for in, want := range map[string]string{"BABYBUNNY": "pc-babybunny", "Ella's PC.local": "pc-ellas-pc-local", "": "", "???": ""} {
+		if got := DeviceFromName(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
 		}
 	}
 }

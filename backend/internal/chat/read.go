@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"sort"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
@@ -35,7 +36,8 @@ type UserChan struct {
 }
 
 type stateDoc struct {
-	Channels map[string]UserChan `firestore:"channels"`
+	Channels    map[string]UserChan `firestore:"channels"`
+	LastMention *LastMention        `firestore:"last_mention"`
 }
 
 func (s *Service) stateRef(user string) *firestore.DocumentRef {
@@ -293,4 +295,34 @@ func (s *Service) Chunk(ctx context.Context, a Actor, channel string, n int) (*C
 		return nil, err
 	}
 	return s.chunk(ctx, channel, n)
+}
+
+// LastMention is chat_state/{user}.last_mention: the newest mention or DM
+// to that person (browser notification source).
+type LastMention struct {
+	Channel     string    `firestore:"channel" json:"channel"`
+	ChannelName string    `firestore:"channel_name" json:"channel_name"`
+	Kind        string    `firestore:"kind" json:"kind"`
+	Seq         int64     `firestore:"seq" json:"seq"`
+	ThreadOf    int64     `firestore:"thread_of" json:"thread_of,omitempty"`
+	Author      string    `firestore:"author" json:"author"`
+	AuthorKind  string    `firestore:"author_kind" json:"author_kind"`
+	Snippet     string    `firestore:"snippet" json:"snippet"`
+	At          time.Time `firestore:"at" json:"at"`
+}
+
+// LastMentionOf returns a person's newest mention (nil if none).
+func (s *Service) LastMentionOf(ctx context.Context, user string) (*LastMention, error) {
+	snap, err := s.stateRef(user).Get(ctx)
+	if notFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var d stateDoc
+	if err := snap.DataTo(&d); err != nil {
+		return nil, err
+	}
+	return d.LastMention, nil
 }

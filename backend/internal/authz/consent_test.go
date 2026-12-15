@@ -1,0 +1,116 @@
+package authz
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/isycat/dittoSPACE/backend/internal/config"
+)
+
+func consentServer(t *testing.T, member func(*http.Request) (string, string, error)) (*Server, string) {
+	s := newServer(t, nil, nil)
+	s.OwnerKey = "owner-key-0123456789"
+	s.Config = &config.Config{Runtimes: []config.Runtime{
+		{ID: "claude-1", Label: "Claude account 1", Auth: "oauth"},
+		{ID: "claude-2", Label: "Claude account 2", Auth: "oauth"},
+		{ID: "codex-local", Label: "Codex", Auth: "both"},
+		{ID: "static-only", Label: "Static", Auth: "static"},
+	}}
+	s.Member = member
+	rec := httptest.NewRecorder()
+	s.register(rec, httptest.NewRequest("POST", "/oauth/register", strings.NewReader(`{"client_name":"Claude","redirect_uris":["http://localhost:5/callback"]}`)))
+	id := rec.Body.String()
+	id = id[strings.Index(id, `"dcr.`)+1:]
+	return s, id[:strings.Index(id, `"`)]
+}
+
+var chal = func() string { s := sha256.Sum256([]byte(strings.Repeat("v", 50))); return base64.RawURLEncoding.EncodeToString(s[:]) }()
+
+func authzQuery(client, resource string) url.Values {
+	return url.Values{"response_type": {"code"}, "client_id": {client}, "redirect_uri": {"http://localhost:7/callback"},
+		"code_challenge": {chal}, "code_challenge_method": {"S256"}, "state": {"st"}, "resource": {resource}}
+}
+
+func TestConsentSignedOutOffersSignIn(t *testing.T) {
+	s, id := consentServer(t, func(*http.Request) (string, string, error) { return "", "", errors.New("no session") })
+	rec := httptest.NewRecorder()
+	s.authorizeGet(rec, httptest.NewRequest("GET", "/oauth/authorize?"+authzQuery(id, s.ResourceFor("claude-2")).Encode(), nil))
+	b := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(b, "Sign in to connect Claude") || !strings.Contains(b, `href="/?next=%2Foauth%2Fauthorize%3F`) {
+		t.Fatalf("%d %s", rec.Code, b)
+	}
+}
+
+func TestConsentOwnerOneClickWithHint(t *testing.T) {
+	s, id := consentServer(t, func(*http.Request) (string, string, error) { return "ella", "owner", nil })
+	res := s.ResourceFor("claude-2")
+	rec := httptest.NewRecorder()
+	s.authorizeGet(rec, httptest.NewRequest("GET", "/oauth/authorize?"+authzQuery(id, res).Encode(), nil))
+	b := rec.Body.String()
+	if !strings.Contains(b, "Signed in as ella") || !strings.Contains(b, "Claude account 2") || strings.Contains(b, `name="owner_key"`) ||
+		!strings.Contains(b, "Codex") || strings.Contains(b, ">Static<") {
+		t.Fatalf("page: %s", b)
+	}
+	post := func(form url.Values, site string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		s.authorizePost(w, r)
+		return w
+	}
+	form := url.Values{"client_id": {id}, "redirect_uri": {"http://localhost:7/callback"}, "code_challenge": {chal}, "state": {"st"}, "resource": {res}}
+	if w := post(form, "cross-site"); w.Code != 403 {
+		t.Fatalf("cross-site: %d", w.Code)
+	}
+	w := post(form, "same-origin") // no runtime field: the URL's hint decides
+	if w.Code != 302 {
+		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	code := loc.Query().Get("code")
+	if ac := s.codes[HashToken(code)]; ac == nil || ac.Runtime != "claude-2" {
+		t.Fatalf("code runtime: %+v", ac)
+	}
+	// Override to Codex (auth both).
+	form.Set("runtime", "codex-local")
+	if w := post(form, "same-origin"); w.Code != 302 {
+		t.Fatalf("override: %d", w.Code)
+	}
+}
+
+func TestConsentNonOwnerAndBadResource(t *testing.T) {
+	s, id := consentServer(t, func(*http.Request) (string, string, error) { return "corin", "member", nil })
+	rec := httptest.NewRecorder()
+	s.authorizeGet(rec, httptest.NewRequest("GET", "/oauth/authorize?"+authzQuery(id, s.Resource()).Encode(), nil))
+	if !strings.Contains(rec.Body.String(), "Only the owner") {
+		t.Fatal(rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	s.authorizeGet(rec, httptest.NewRequest("GET", "/oauth/authorize?"+authzQuery(id, s.ResourceFor("static-only")).Encode(), nil))
+	if rec.Code != 302 || !strings.Contains(rec.Header().Get("Location"), "invalid_target") {
+		t.Fatalf("static-only hint: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestPerRuntimeResourceMetadata(t *testing.T) {
+	s, _ := consentServer(t, nil)
+	mux := http.NewServeMux()
+	s.Register(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/.well-known/oauth-protected-resource/mcp/claude-2", nil))
+	if !strings.Contains(rec.Body.String(), `"resource":"https://ds.test/mcp/claude-2"`) {
+		t.Fatal(rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/.well-known/oauth-protected-resource/mcp/nope", nil))
+	if rec.Code != 404 {
+		t.Fatal(rec.Code)
+	}
+}

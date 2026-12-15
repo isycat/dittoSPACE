@@ -45,12 +45,16 @@ type Deps struct {
 }
 
 // Handler returns the authenticated /mcp handler.
-func Handler(d *Deps) http.Handler {
+func Handler(d *Deps) http.Handler { return HandlerAt(d, d.Auth.ResourceMetadataURL()) }
+
+// HandlerAt serves MCP with a 401 challenge pointing at metaURL (RFC 9728
+// metadata for the URL the client was configured with).
+func HandlerAt(d *Deps, metaURL string) http.Handler {
 	s := NewServer(d)
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: d.PublicServer})
 	bearer := auth.RequireBearerToken(d.Auth.Verify, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: d.Auth.ResourceMetadataURL(),
+		ResourceMetadataURL: metaURL,
 	})
 	return http.MaxBytesHandler(bearer(h), MaxBody)
 }

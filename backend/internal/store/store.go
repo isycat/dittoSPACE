@@ -89,15 +89,27 @@ type Delivery struct {
 	FireSession string    `yaml:"fire_session,omitempty"` // claude_code_session_id from the fire response
 }
 
+// Profile is a member's own settings. The id (handle) never changes.
+type Profile struct {
+	Name       string    `yaml:"name,omitempty"`
+	Status     string    `yaml:"status,omitempty"`
+	Avatar     string    `yaml:"avatar,omitempty"`      // initial | provider | upload
+	AvatarHash string    `yaml:"avatar_hash,omitempty"` // of the uploaded image
+	Photo      string    `yaml:"photo,omitempty"`       // last provider photo URL seen
+	Updated    time.Time `yaml:"updated,omitempty"`
+}
+
 // State is everything the stub keeps. Maps are never nil after New.
 type State struct {
-	StaticTokens map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
-	Grants       map[string]*Grant                 `yaml:"grants"`
-	WakeTasks    map[string]*WakeTask              `yaml:"wake_tasks"` // agent -> task
-	Agents       map[string]*AgentState            `yaml:"coordinators"`
-	Events       map[string]*Event                 `yaml:"events"`
-	Inbox        map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
-	Deliveries   map[string]*Delivery              `yaml:"deliveries"`
+	StaticTokens   map[string]string                 `yaml:"static_tokens"` // sha256 hex -> runtime
+	Grants         map[string]*Grant                 `yaml:"grants"`
+	WakeTasks      map[string]*WakeTask              `yaml:"wake_tasks"` // agent -> task
+	Agents         map[string]*AgentState            `yaml:"coordinators"`
+	Events         map[string]*Event                 `yaml:"events"`
+	Inbox          map[string]map[string]*InboxEntry `yaml:"inbox"` // agent -> event id -> entry
+	Deliveries     map[string]*Delivery              `yaml:"deliveries"`
+	RuntimeDevices map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
+	Profiles       map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
 }
 
 func (s *State) init() {
@@ -121,6 +133,12 @@ func (s *State) init() {
 	}
 	if s.Deliveries == nil {
 		s.Deliveries = map[string]*Delivery{}
+	}
+	if s.RuntimeDevices == nil {
+		s.RuntimeDevices = map[string]string{}
+	}
+	if s.Profiles == nil {
+		s.Profiles = map[string]*Profile{}
 	}
 }
 

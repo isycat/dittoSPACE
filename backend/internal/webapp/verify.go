@@ -56,6 +56,7 @@ type sessionClaims struct {
 	jwt.RegisteredClaims
 	Email         string `json:"email"`
 	EmailVerified bool   `json:"email_verified"`
+	Picture       string `json:"picture"`
 	Firebase      struct {
 		Identities map[string][]any `json:"identities"`
 	} `json:"firebase"`
@@ -63,9 +64,22 @@ type sessionClaims struct {
 
 // Member returns the signed-in member behind a request.
 func (v *Verifier) Member(r *http.Request) (config.Member, error) {
+	m, _, err := v.signIn(r)
+	return m, err
+}
+
+// SignIn is what the session says about how the member signed in. It is
+// never used for the display name: that comes from the member record.
+type SignIn struct {
+	Providers []string // e.g. google.com, github.com
+	Email     string
+	Picture   string // provider photo URL, if any
+}
+
+func (v *Verifier) signIn(r *http.Request) (config.Member, SignIn, error) {
 	c, err := r.Cookie("__session")
 	if err != nil || c.Value == "" {
-		return config.Member{}, ErrNoSession
+		return config.Member{}, SignIn{}, ErrNoSession
 	}
 	var cl sessionClaims
 	_, err = jwt.ParseWithClaims(c.Value, &cl, func(t *jwt.Token) (any, error) {
@@ -75,23 +89,30 @@ func (v *Verifier) Member(r *http.Request) (config.Member, error) {
 		jwt.WithIssuer("https://session.firebase.google.com/"+v.Project), jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(), jwt.WithTimeFunc(v.now), jwt.WithLeeway(time.Minute))
 	if err != nil {
-		return config.Member{}, fmt.Errorf("%w: %v", ErrNoSession, err)
+		return config.Member{}, SignIn{}, fmt.Errorf("%w: %v", ErrNoSession, err)
 	}
 	if m, ok := matchMember(v.Members, cl); ok {
-		return m, nil
+		si := SignIn{Email: cl.Email, Picture: cl.Picture}
+		for p := range cl.Firebase.Identities {
+			if p != "email" {
+				si.Providers = append(si.Providers, p)
+			}
+		}
+		slices.Sort(si.Providers)
+		return m, si, nil
 	}
-	return config.Member{}, fmt.Errorf("%w: not a member", ErrNoSession)
+	return config.Member{}, SignIn{}, fmt.Errorf("%w: not a member", ErrNoSession)
 }
 
-// matchMember uses the same rules as sign-in: Google by verified email,
-// GitHub by numeric id.
+// matchMember uses the same rules as sign-in: verified email from a Google or
+// GitHub sign-in, or GitHub by numeric id.
 func matchMember(ms []config.Member, cl sessionClaims) (config.Member, bool) {
 	gh := map[string]bool{}
 	for _, x := range cl.Firebase.Identities["github.com"] {
 		gh[fmt.Sprint(x)] = true
 	}
 	for _, m := range ms {
-		if m.Google != "" && cl.EmailVerified && strings.EqualFold(m.Google, cl.Email) && len(cl.Firebase.Identities["google.com"]) > 0 {
+		if m.Google != "" && cl.EmailVerified && strings.EqualFold(m.Google, cl.Email) && (len(cl.Firebase.Identities["google.com"]) > 0 || len(gh) > 0) {
 			return m, true
 		}
 		if m.GitHubID != 0 && gh[strconv.FormatInt(m.GitHubID, 10)] {
@@ -179,7 +200,7 @@ func MemberFrom(ctx context.Context) (config.Member, bool) {
 // Content-Type: application/json, which a cross-site form cannot.
 func (v *Verifier) Require(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m, err := v.Member(r)
+		m, si, err := v.signIn(r)
 		if err != nil {
 			reply(w, http.StatusUnauthorized, map[string]any{"error": "not_signed_in"})
 			return
@@ -189,6 +210,39 @@ func (v *Verifier) Require(h http.Handler) http.Handler {
 			reply(w, http.StatusUnsupportedMediaType, map[string]any{"error": "json_only"})
 			return
 		}
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), memberKey{}, m)))
+		ctx := context.WithValue(r.Context(), memberKey{}, m)
+		h.ServeHTTP(w, r.WithContext(context.WithValue(ctx, signInKey{}, si)))
 	})
+}
+
+// IDTokenKeysURL serves the certificates that sign Firebase ID tokens
+// (https://firebase.google.com/docs/auth/admin/verify-id-tokens, "Verify ID
+// tokens using a third-party JWT library").
+const IDTokenKeysURL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+
+// ParseIDToken checks a Firebase ID token (RS256, issuer
+// https://securetoken.google.com/<project>, audience <project>) into cl.
+// Use a Verifier whose KeysURL is IDTokenKeysURL.
+func (v *Verifier) ParseIDToken(ctx context.Context, raw string, cl jwt.Claims) error {
+	_, err := jwt.ParseWithClaims(raw, cl, func(t *jwt.Token) (any, error) {
+		kid, _ := t.Header["kid"].(string)
+		return v.key(ctx, kid)
+	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithAudience(v.Project),
+		jwt.WithIssuer("https://securetoken.google.com/"+v.Project), jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(), jwt.WithTimeFunc(v.now), jwt.WithLeeway(time.Minute))
+	return err
+}
+
+type signInKey struct{}
+
+// SignInFrom returns how the member that Require let through signed in.
+func SignInFrom(ctx context.Context) SignIn {
+	si, _ := ctx.Value(signInKey{}).(SignIn)
+	return si
+}
+
+// WithMember puts a member in the context as Require does (tests and
+// handlers composed outside Require).
+func WithMember(ctx context.Context, m config.Member) context.Context {
+	return context.WithValue(ctx, memberKey{}, m)
 }

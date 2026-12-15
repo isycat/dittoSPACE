@@ -46,9 +46,15 @@ fun parseRoute(path: String): Route {
 /** Current location as an app path: a legacy #/… hash wins, so old links keep working. */
 private fun currentPath(): String = window.location.hash.takeIf { it.startsWith("#/") } ?: window.location.pathname
 
-/** /chat/{channel}[/{seq}] opens that channel. */
+/** ?item={id} on the current URL. */
+private fun itemParam(): String? = org.w3c.dom.url.URLSearchParams(window.location.search).get("item")?.takeIf { it.isNotBlank() }
+
+private external fun encodeURIComponent(s: String): String
+
+/** /chat/{channel}[/{seq}] opens that channel; /p/{project}/… opens that project. */
 private fun applyChatPath(p: String) {
     val parts = p.removePrefix("#").trim('/').split('/')
+    if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
     if (parts.firstOrNull() == "chat") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { ChatUi.channel = it }
 }
 
@@ -71,6 +77,10 @@ object Ui {
     /** Open emoji picker, drawn in the top-level overlay layer so no pane clips it. */
     var rxPick: space.ditto.web.ui.RxPick? by mutableStateOf(null)
     var popMenu: space.ditto.web.ui.PopMenu? by mutableStateOf(null)
+    /** Item shown in the quick-view modal (?item= on the current URL). */
+    var modalItem: String? by mutableStateOf(itemParam())
+        private set
+    private var modalPushed = false
     /** Index of the keyboard-focused row in the current list or board (j/k). */
     var focus: Int by mutableStateOf(-1)
     var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
@@ -89,6 +99,7 @@ object Ui {
             val p = currentPath()
             applyChatPath(p)
             route = parseRoute(p)
+            modalItem = itemParam(); modalPushed = false
             drawer = false
         })
         // Shallow navigation: same-origin links to app paths update the route without a page load.
@@ -110,11 +121,25 @@ object Ui {
         if (window.location.pathname + window.location.search != p) window.history.pushState(null, "", p)
         applyChatPath(p)
         route = parseRoute(p.substringBefore('?'))
+        modalItem = null; modalPushed = false
         drawer = false
         window.scrollTo(0.0, 0.0)
     }
 
     fun go(r: Route) = navigate(r.path)
+
+    /** Open an item from a list or the board: as a modal over the current view (?item=). */
+    fun openItem(id: String) {
+        val url = window.location.pathname + "?item=" + encodeURIComponent(id)
+        if (modalItem == null) { window.history.pushState(null, "", url); modalPushed = true } else window.history.replaceState(null, "", url)
+        modalItem = id
+    }
+
+    fun closeItem() {
+        if (modalItem == null) return
+        modalItem = null
+        if (modalPushed) { modalPushed = false; window.history.back() } else window.history.replaceState(null, "", window.location.pathname)
+    }
 
     fun compact() = window.matchMedia("(max-width: 599px)").matches
 
@@ -136,6 +161,8 @@ object Ui {
 
     fun closeOverlays(): Boolean {
         val any = palette || keys || menu || drawer || newItem || rxPick != null || popMenu != null
+        if (!any && Profile.open) { Profile.open = false; return true }
+        if (!any && modalItem != null) { closeItem(); return true }
         rxPick = null; popMenu = null
         if (!any && ChatUi.side != null) { ChatUi.side = null; return true }
         palette = false; keys = false; menu = false; drawer = false; newItem = false

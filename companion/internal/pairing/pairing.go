@@ -47,6 +47,9 @@ type Pending struct {
 // Begin creates a pending pairing for this PC.
 func Begin(backend, device, pcName string) (Pending, error) {
 	if device == "" {
+		device = DeviceFromName(pcName)
+	}
+	if device == "" {
 		d, err := randomID(12)
 		if err != nil {
 			return Pending{}, err
@@ -64,6 +67,31 @@ func Begin(backend, device, pcName string) (Pending, error) {
 		URL:      strings.TrimRight(backend, "/") + "/pair?" + q.Encode(),
 		Started:  time.Now(),
 	}, nil
+}
+
+// DeviceFromName turns the PC name into a stable, readable device id
+// ("BABYBUNNY" -> "pc-babybunny"), so runtimes in the backend config can
+// name it. companion.yaml `device:` overrides it. Empty if nothing usable.
+func DeviceFromName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '-' || r == '_' || r == ' ' || r == '.':
+			if b.Len() > 0 {
+				b.WriteByte('-')
+			}
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		return ""
+	}
+	return "pc-" + s
 }
 
 // Challenge returns the S256 code challenge for a verifier.
@@ -93,11 +121,11 @@ func randomID(n int) (string, error) {
 // only the exact scheme and host are accepted and the code must be short and
 // plain.
 func ParseCallback(raw string) (code string, err error) {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != Scheme || u.Host != "paired" {
+	if u.Scheme != Scheme || u.Host != "paired" || (u.Path != "" && u.Path != "/") {
 		return "", fmt.Errorf("pairing: unexpected URI %q", u.Scheme+"://"+u.Host)
 	}
 	code = u.Query().Get("code")
@@ -118,11 +146,11 @@ func ParseCallback(raw string) (code string, err error) {
 // is built into the binary. The link comes from a web page, so it is
 // untrusted: the caller must still ask the person before using a new backend.
 func ParsePairLink(raw string) (backend string, err error) {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != Scheme || u.Host != "pair" {
+	if u.Scheme != Scheme || u.Host != "pair" || (u.Path != "" && u.Path != "/") {
 		return "", fmt.Errorf("pairing: unexpected URI %q", u.Scheme+"://"+u.Host)
 	}
 	return NormalizeBackend(u.Query().Get("backend"))

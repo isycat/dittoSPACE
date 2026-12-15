@@ -18,6 +18,9 @@
 //	                and, with DS_WEB_DIR, to the web app
 //	DS_WEB_DIR      built web bundle; unset serves no web app
 //	DS_OWNER_GOOGLE Google account of the owner, kept out of git (members.yaml)
+//	DS_OWNER_GITHUB_ID numeric GitHub user id of the owner, kept out of git
+//	DS_AUTH_PROVIDERS sign-in buttons shown: google, github (split on , ; or space)
+//	                (default google; add github once Firebase Auth has the GitHub provider)
 //	DS_FIRESTORE_PROJECT GCP project for Firestore (chat); DS_FIRESTORE_DB database (default dittospace)
 //	DS_CHAT_INDEX_GCS bucket/object of the chat search index (unset: chat search off)
 //	PORT            listen port (default 8080; Cloud Run sets it)
@@ -33,6 +36,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,10 +55,13 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
+	"github.com/isycat/dittoSPACE/backend/internal/pairing"
+	"github.com/isycat/dittoSPACE/backend/internal/profile"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
+	"golang.org/x/oauth2/google"
 )
 
 var version = "proof-stub-0.1"
@@ -125,6 +132,17 @@ func run(log *slog.Logger) error {
 			}
 		}
 	}
+	if s := os.Getenv("DS_OWNER_GITHUB_ID"); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("DS_OWNER_GITHUB_ID must be a numeric GitHub user id, got %q", s)
+		}
+		for i := range cfg.Members {
+			if cfg.Members[i].Role == "owner" && cfg.Members[i].GitHubID == 0 {
+				cfg.Members[i].GitHubID = id
+			}
+		}
+	}
 	stateDir := getenv("DS_STATE_DIR", ".dsstate")
 	if keys == nil {
 		if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -168,9 +186,19 @@ func run(log *slog.Logger) error {
 			return err
 		}
 	}
+	// Companion pairing signs Firebase custom tokens as the service account
+	// (DS_SIGNER_EMAIL, else the metadata server); needs Firestore and sign-in.
+	var signer pairing.Signer
+	if fs != nil && ver != nil {
+		hc, err := google.DefaultClient(context.Background(), "https://www.googleapis.com/auth/cloud-platform")
+		if err != nil {
+			return err
+		}
+		signer = &pairing.IAMSigner{Email: os.Getenv("DS_SIGNER_EMAIL"), HTTP: hc}
+	}
 	var chatSvc *chat.Service
 	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(),
+		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -227,6 +255,7 @@ type Options struct {
 	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
 	Verifier       *webapp.Verifier    // session cookie check for the web API; nil: no web API
 	Guard          func() webapi.Guard // bill guard for /api/overview; nil: not shown
+	Signer         pairing.Signer      // Firebase custom tokens for companion pairing; nil: no pairing routes
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
 	Log            *slog.Logger
@@ -236,11 +265,19 @@ type Options struct {
 // NewHandler wires every route. Exported shape kept small so tests can use it.
 func NewHandler(o Options) http.Handler {
 	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
+	if v := o.Verifier; v != nil {
+		az.Member = func(r *http.Request) (string, string, error) {
+			m, err := v.Member(r)
+			return m.ID, m.Role, err
+		}
+	}
 	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Firer: o.Firer, Log: o.Log, Now: o.Now}
 
 	var cs *chat.Service
 	if o.Firestore != nil {
-		cs = &chat.Service{FS: o.Firestore, Dir: chat.DirectoryFrom(o.Config), Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
+		dir := chat.DirectoryFrom(o.Config)
+		dir.NameOf = func(id string) string { return profile.DisplayName(o.Config, o.Store, id) }
+		cs = &chat.Service{FS: o.Firestore, Dir: dir, Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
 		cs.IndexBlob = o.ChatIndex
 		if o.DataRepo != nil {
 			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
@@ -262,6 +299,13 @@ func NewHandler(o Options) http.Handler {
 			api.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 		if o.Verifier != nil {
+			pa := &profile.API{Config: o.Config, State: o.Store, Now: o.Now}
+			if o.Firestore != nil {
+				pa.Images = profile.FirestoreImages{FS: o.Firestore}
+			}
+			pa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil {
 			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Now: o.Now}
 			if bl != nil {
 				wa.Items = bl
@@ -276,6 +320,12 @@ func NewHandler(o Options) http.Handler {
 
 	mux := http.NewServeMux()
 	webAPI(mux)
+	if o.Firestore != nil && o.Verifier != nil && o.Signer != nil {
+		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
+			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Log: o.Log, Now: o.Now}
+		wd.Mirror = ps.Mirror
+		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
+	}
 	if bl != nil && o.DataHookSecret != "" {
 		branch := getenv("DS_DATA_BRANCH", "main")
 		mux.Handle("POST /github/webhook", &gitstore.PushHook{Secret: []byte(o.DataHookSecret), Branch: branch,
@@ -290,8 +340,16 @@ func NewHandler(o Options) http.Handler {
 				}
 			}})
 	}
-	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
-		PublicServer: !isLocal(o.Base)}))
+	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
+		PublicServer: !isLocal(o.Base)}
+	mux.Handle("/mcp", mcpserver.Handler(mcpDeps))
+	// /mcp/<runtime>: the same server; the URL tells the consent page which
+	// install is connecting.
+	for _, rt := range o.Config.Runtimes {
+		if rt.OAuth() {
+			mux.Handle("/mcp/"+rt.ID, mcpserver.HandlerAt(mcpDeps, az.ResourceMetadataURL()+"/mcp/"+rt.ID))
+		}
+	}
 	if cs != nil && o.Verifier != nil {
 		v := o.Verifier
 		(&chat.HTTP{Chat: cs, Log: o.Log, Auth: func(r *http.Request) (string, error) {
@@ -330,7 +388,7 @@ func withWeb(api http.Handler, dir string, cfg *config.Config, log *slog.Logger)
 		Project: pid, APIKey: key, Members: cfg.Members, Token: killswitch.MetadataToken, Log: log}))
 	err := webapp.RegisterStatic(mux, dir, webapp.ClientConfig{
 		ProjectID: pid, APIKey: key, AuthDomain: pid + ".firebaseapp.com", Database: "dittospace",
-		Providers: []string{"google"}, Board: "sample", BoardName: "Sample project",
+		Providers: authProviders(os.Getenv("DS_AUTH_PROVIDERS")), Board: "sample", BoardName: "Sample project",
 	})
 	return mux, err
 }
@@ -470,4 +528,21 @@ func parseBudget(s string) (webapi.Guard, bool) {
 		return webapi.Guard{}, false
 	}
 	return webapi.Guard{Currency: strings.ToUpper(strings.TrimSpace(s[i:])), Budget: v, HardStop: v}, true
+}
+
+// authProviders parses DS_AUTH_PROVIDERS, split on commas, semicolons or
+// spaces (gcloud --set-env-vars treats commas as its own separator). Only
+// providers the web app knows pass; empty means Google only.
+func authProviders(s string) []string {
+	var out []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if (p == "google" || p == "github") && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{"google"}
+	}
+	return out
 }

@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"log/slog"
 	"net"
@@ -64,6 +63,10 @@ type Server struct {
 	HTTP      *http.Client // for CIMD; nil = default with timeout
 	Log       *slog.Logger
 	Now       func() time.Time
+	// Member returns the signed-in dittoSPACE member (web session cookie).
+	// nil: no web sign-in configured; the consent page then asks for the
+	// owner key (headless/local use).
+	Member func(r *http.Request) (id, role string, err error)
 
 	mu    sync.Mutex
 	codes map[string]*authCode
@@ -108,6 +111,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("GET /.well-known/oauth-protected-resource", prm)
 	// RFC 9728 §3.1: path-suffixed form for a resource with a path.
 	mux.Handle("GET /.well-known/oauth-protected-resource/mcp", prm)
+	mux.Handle("GET /.well-known/oauth-protected-resource/mcp/{rt}", prm)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.asMetadata)
 	mux.HandleFunc("POST /oauth/register", s.register)
 	mux.HandleFunc("GET /oauth/authorize", s.authorizeGet)
@@ -128,8 +132,16 @@ func oauthErr(w http.ResponseWriter, code int, e, desc string) {
 }
 
 func (s *Server) protectedResource(w http.ResponseWriter, r *http.Request) {
+	res := s.Resource()
+	if rt := r.PathValue("rt"); rt != "" {
+		if _, ok := s.resourceRuntime(s.ResourceFor(rt)); !ok {
+			http.NotFound(w, r)
+			return
+		}
+		res = s.ResourceFor(rt)
+	}
 	writeJSON(w, 200, map[string]any{
-		"resource":                 s.Resource(),
+		"resource":                 res,
 		"authorization_servers":    []string{s.Base},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         []string{"offline_access"},
@@ -391,55 +403,11 @@ func (s *Server) authorizeGet(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, p, "invalid_request", "PKCE S256 required")
 		return
 	}
-	if p.Resource != "" && p.Resource != s.Resource() {
+	if _, ok := s.resourceRuntime(p.Resource); !ok {
 		s.redirectErr(w, r, p, "invalid_target", "unknown resource")
 		return
 	}
-	s.renderConsent(w, p, c, "")
-}
-
-var consentTmpl = template.Must(template.New("c").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect to dittoSPACE</title>
-<style>body{font:16px system-ui,sans-serif;background:#121316;color:#e3e2e6;display:grid;place-items:center;min-height:100vh;margin:0}
-form{background:#1e1f23;padding:32px;border-radius:28px;max-width:420px;width:calc(100% - 32px);box-sizing:border-box}
-h1{font-size:22px;margin:0 0 16px}label{display:block;margin:16px 0 6px}select,input{width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #444;background:#121316;color:inherit;font:inherit}
-button{margin-top:24px;width:100%;padding:12px;border:0;border-radius:20px;background:#adc6ff;color:#002e69;font:600 16px system-ui}.err{color:#ffb4ab}.note{color:#c4c6d0;font-size:13px}</style></head>
-<body><form method="post" action="/oauth/authorize">
-<h1>Connect <b>{{.Name}}</b> to dittoSPACE</h1>
-<p class="note">Client: {{.ClientID}}<br>Returns to: {{.Redirect}}</p>
-{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
-<label for="rt">As runtime</label>
-<select id="rt" name="runtime">{{range .Runtimes}}<option value="{{.ID}}">{{.Label}} ({{.ID}})</option>{{end}}</select>
-<label for="k">Owner key (stub sign-in)</label>
-<input id="k" name="owner_key" type="password" autocomplete="current-password" required>
-{{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
-<button type="submit">Approve</button>
-<p class="note">Stub: real sign-in is Firebase, owner only (spec §3.2).</p>
-</form></body></html>`))
-
-func (s *Server) renderConsent(w http.ResponseWriter, p authzParams, c client, errMsg string) {
-	var rts []config.Runtime
-	for _, rt := range s.Config.Runtimes {
-		if rt.Auth == "oauth" {
-			rts = append(rts, rt)
-		}
-	}
-	name := c.Name
-	if name == "" {
-		name = "MCP client"
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' "+formActionHosts(p.Redirect))
-	w.Header().Set("Cache-Control", "no-store")
-	_ = consentTmpl.Execute(w, map[string]any{
-		"Name": name, "ClientID": short(c.ID), "Redirect": p.Redirect, "Err": errMsg, "Runtimes": rts,
-		"Hidden": map[string]string{
-			"client_id": p.ClientID, "redirect_uri": p.Redirect, "code_challenge": p.Challenge,
-			"state": p.State, "resource": p.Resource, "scope": p.Scope,
-		},
-	})
+	s.renderConsent(w, r, p, c, "", 200)
 }
 
 // formActionHosts lets the browser follow the post-submit redirect (Chrome
@@ -467,52 +435,6 @@ func CheckOwnerKey(configured, got string) bool {
 	a := sha256.Sum256([]byte(configured))
 	b := sha256.Sum256([]byte(got))
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
-}
-
-func (s *Server) authorizePost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", 400)
-		return
-	}
-	p, c, err := s.parseAuthz(r, r.PostForm)
-	if err != nil {
-		http.Error(w, "Invalid authorization request: "+err.Error(), 400)
-		return
-	}
-	if len(p.Challenge) < 43 {
-		s.redirectErr(w, r, p, "invalid_request", "PKCE S256 required")
-		return
-	}
-	if !CheckOwnerKey(s.OwnerKey, r.PostForm.Get("owner_key")) {
-		w.WriteHeader(403)
-		s.renderConsent(w, p, c, "Wrong owner key.")
-		return
-	}
-	rtID := r.PostForm.Get("runtime")
-	rt, ok := s.Config.Runtime(rtID)
-	if !ok || rt.Auth != "oauth" {
-		s.renderConsent(w, p, c, "Pick a runtime.")
-		return
-	}
-	code := randToken()
-	s.mu.Lock()
-	for k, v := range s.codes { // drop expired codes
-		if s.now().After(v.Exp) {
-			delete(s.codes, k)
-		}
-	}
-	s.codes[HashToken(code)] = &authCode{
-		ClientID: p.ClientID, ClientName: c.Name, Redirect: p.Redirect, Challenge: p.Challenge,
-		Runtime: rtID, Resource: p.Resource, Exp: s.now().Add(CodeTTL),
-	}
-	s.mu.Unlock()
-	s.log().Info("oauth consent", "runtime", rtID, "client", c.Name)
-	q := url.Values{"code": {code}, "iss": {s.Base}}
-	if p.State != "" {
-		q.Set("state", p.State)
-	}
-	http.Redirect(w, r, addQuery(p.Redirect, q), http.StatusFound)
 }
 
 func (s *Server) log() *slog.Logger {
@@ -760,7 +682,7 @@ func (s *Server) Verify(_ context.Context, tok string, _ *http.Request) (*auth.T
 		if got == "" || got != rt {
 			return nil, auth.ErrInvalidToken
 		}
-		if r, ok := s.Config.Runtime(rt); !ok || r.Auth != "static" {
+		if r, ok := s.Config.Runtime(rt); !ok || !r.Static() {
 			return nil, auth.ErrInvalidToken
 		}
 		return &auth.TokenInfo{
@@ -781,7 +703,7 @@ func (s *Server) Verify(_ context.Context, tok string, _ *http.Request) (*auth.T
 	if revoked {
 		return nil, auth.ErrInvalidToken
 	}
-	if r, ok := s.Config.Runtime(c.Subject); !ok || r.Auth != "oauth" {
+	if r, ok := s.Config.Runtime(c.Subject); !ok || !r.OAuth() {
 		return nil, auth.ErrInvalidToken
 	}
 	return &auth.TokenInfo{
@@ -796,7 +718,7 @@ func (s *Server) AddStatic(tok string) error {
 	if !ok {
 		return errors.New("not a static token")
 	}
-	if r, ok := s.Config.Runtime(rt); !ok || r.Auth != "static" {
+	if r, ok := s.Config.Runtime(rt); !ok || !r.Static() {
 		return fmt.Errorf("runtime %q is not a static-token runtime", rt)
 	}
 	return s.Store.Update(func(st *store.State) error {

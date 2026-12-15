@@ -75,6 +75,9 @@ type ForegroundWatcher interface {
 
 // Notifier shows toasts. Text comes from our code or ids, never event text.
 type Notifier interface {
+	// Register gives notifications the app's own name and icon (on Windows
+	// an AppUserModelID; elsewhere a no-op). Called once at start.
+	Register(name string, iconPNG []byte) error
 	Toast(title, body string) error
 }
 
@@ -120,6 +123,9 @@ type Desktop interface {
 	// Confirm asks the person a yes/no question in a native dialog. It
 	// returns false when no dialog can be shown, so callers fail closed.
 	Confirm(title, question string) bool
+	// LightTaskbar reports a light taskbar/panel, so the tray draws the
+	// dark variant of the mark. Unknown means false (dark).
+	LightTaskbar() bool
 }
 
 // Platform bundles one implementation of each touchpoint.

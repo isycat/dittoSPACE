@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 type winSingle struct{}
@@ -73,6 +74,17 @@ func (winDesktop) Confirm(title, q string) bool {
 	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)),
 		mbYesNo|mbIconQuestion|mbTopmost|mbSetForeground)
 	return r == idYes
+}
+
+// LightTaskbar reads the taskbar theme (SystemUsesLightTheme = 1).
+func (winDesktop) LightTaskbar() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("SystemUsesLightTheme")
+	return err == nil && v == 1
 }
 
 // Native returns the Windows implementations.

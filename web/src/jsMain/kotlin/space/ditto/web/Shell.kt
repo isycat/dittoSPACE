@@ -37,11 +37,13 @@ val LocalData = compositionLocalOf<DataSource> { FirestoreData }
 
 @Composable
 fun Workspace(s: SessionState.Member) {
-    var board: BoardState by remember { mutableStateOf(BoardState.Loading) }
+    LaunchedEffect(Unit) { Projects.start() }
+    val project = Config.project
+    var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
     // Demo config uses the sample backlog outright. Otherwise Firestore, falling back to the sample when the
     // project has no board doc yet (the backend that writes it is not live), so the screens are never empty.
-    var data: DataSource by remember { mutableStateOf(if (Config.demo) SampleData else FirestoreData) }
+    var data: DataSource by remember(project) { mutableStateOf(if (Config.demo) SampleData else FirestoreData) }
 
     // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
     DisposableEffect(data, Config.project) {
@@ -55,6 +57,11 @@ fun Workspace(s: SessionState.Member) {
     // People directory: one read on start, no listener.
     LaunchedEffect(data) {
         try { people = data.people() } catch (_: Throwable) { /* avatars fall back to ids */ }
+        if (!Config.demo || Config.demoApi) try {
+            val names = loadMemberNames()
+            if (names.isNotEmpty()) people = people.mapValues { (id, p) -> names[id]?.let { p.copy(name = it) } ?: p } +
+                names.filterKeys { it !in people }.mapValues { (id, n) -> Person(id, n, false, "member") }
+        } catch (_: Throwable) { /* keep directory names */ }
     }
 
     CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {
@@ -63,6 +70,8 @@ fun Workspace(s: SessionState.Member) {
         KeysSheet()
         space.ditto.web.ui.RxPicker()
         space.ditto.web.ui.MenuLayer()
+        ItemModal(s)
+        ProfileDialog(s)
         NewItemDialog(s)
         Snack()
     }
@@ -181,9 +190,15 @@ private fun TopLeft(route: Route) {
             Span({ classes("faint", "hide-c") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
-        Route.Backlog, Route.Board -> A(Route.Backlog.path, {
-            classes("row", "projpill"); attr("title", Config.projectName)
-        }) { ProjectMark(); ProjectWordmark(Config.projectName) }
+        Route.Backlog, Route.Board -> Button({
+            classes("row", "projpill"); attr("title", "Switch project"); attr("aria-haspopup", "menu")
+            onClick { e ->
+                val board = route == Route.Board
+                space.ditto.web.ui.openMenu(e.nativeEvent, Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
+                    space.ditto.web.ui.MenuItem(if (p.id == Config.project) "check" else "folder", p.name) { Ui.navigate("/p/${p.id}/" + if (board) "board" else "items") }
+                })
+            }
+        }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
     }
 }
@@ -208,7 +223,8 @@ private fun LaterScreen(r: Route.Later) {
 
 @Composable
 private fun UserMenu(s: SessionState.Member) {
-    val name = s.user.label()
+    LaunchedEffect(Unit) { Profile.load() }
+    val name = myName(s)
     Div({ classes("anchor", "row"); style { property("gap", "4px") } }) {
         Button({ classes("ib"); attr("title", name); attr("aria-haspopup", "menu"); attr("aria-expanded", Ui.menu.toString()); onClick { Ui.menu = !Ui.menu } }) {
             Span({ classes("av") }) { Text(name.take(1).uppercase()) }
@@ -223,6 +239,7 @@ private fun UserMenu(s: SessionState.Member) {
                         Div({ classes("small", "mut") }) { Text(s.role.replaceFirstChar { it.uppercase() } + " · " + providerLabel(s)) }
                     }
                 }
+                MenuItem("account_circle", "Edit profile") { Ui.menu = false; Profile.open = true }
                 MenuItem(if (Ui.theme == "dark") "light_mode" else "dark_mode", "Light or dark") { Ui.toggleTheme() }
                 MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
                 MenuItem("keyboard", "Keyboard shortcuts", "?") { Ui.menu = false; Ui.keys = true }

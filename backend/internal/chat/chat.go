@@ -121,16 +121,21 @@ type Agents interface {
 // id namespace, plus saved groups and collaborative-project participants.
 type Directory struct {
 	Members      map[string]bool
+	Names        map[string]string // member id -> display name
 	Agents       map[string]config.Agent
 	Groups       map[string][]string // config/groups.yaml
 	Participants map[string][]string // project -> participant agent ids
+	// NameOf, when set, gives a member's current display name (profile name,
+	// then config name, then handle). Names is the config-only fallback.
+	NameOf func(id string) string
 }
 
 // DirectoryFrom builds the directory from the compiled config.
 func DirectoryFrom(c *config.Config) Directory {
-	d := Directory{Members: map[string]bool{}, Agents: map[string]config.Agent{}, Groups: map[string][]string{}, Participants: map[string][]string{}}
+	d := Directory{Members: map[string]bool{}, Names: map[string]string{}, Agents: map[string]config.Agent{}, Groups: map[string][]string{}, Participants: map[string][]string{}}
 	for _, m := range c.Members {
 		d.Members[m.ID] = true
+		d.Names[m.ID] = m.Name
 	}
 	for _, a := range c.Agents {
 		if a.Enabled {
@@ -138,6 +143,17 @@ func DirectoryFrom(c *config.Config) Directory {
 		}
 	}
 	return d
+}
+
+// Name is a member's display name.
+func (d Directory) Name(id string) string {
+	if d.NameOf != nil {
+		return d.NameOf(id)
+	}
+	if n := d.Names[id]; n != "" {
+		return n
+	}
+	return id
 }
 
 // Kind returns member, agent or "" for an unknown id.
@@ -509,4 +525,26 @@ func (s *Service) Pin(ctx context.Context, a Actor, channel string, seq int64, p
 		}
 		return tx.Update(s.chanRef(channel), []firestore.Update{{Path: "pins", Value: v}})
 	})
+}
+
+// Resolve maps a typed @word to a user id: exact id first, then the id or
+// display name compared without case (so @Sam finds sam).
+func (d Directory) Resolve(word string) (string, bool) {
+	if word == "" {
+		return "", false
+	}
+	if d.Kind(word) != "" {
+		return word, true
+	}
+	for id := range d.Members {
+		if strings.EqualFold(id, word) || strings.EqualFold(d.Name(id), word) {
+			return id, true
+		}
+	}
+	for id := range d.Agents {
+		if strings.EqualFold(id, word) {
+			return id, true
+		}
+	}
+	return "", false
 }

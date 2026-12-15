@@ -54,7 +54,9 @@ fun ChatScreen(s: SessionState.Member) {
         E("h1", "hide-c") { T("Chat") }
         src.note?.let { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } }
     }
-    E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
+    val coordIds = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } }
+    val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
+    androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
         Rooms(chans, ch.id)
         E("section", "thread") {
             E("header") {
@@ -77,7 +79,7 @@ fun ChatScreen(s: SessionState.Member) {
         if (ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(ch) else ThreadPane(src, ch, me)
         }
-    }
+    } }
 }
 
 @Composable
@@ -127,8 +129,12 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
         list.forEach { m ->
             val d = dayLabel(m.at)
             val newDay = d != lastDay
-            if (newDay) { lastDay = d; E("div", "day") { E("span") { T(d) } } }
-            Msg(src, ch, m, me, inThread = false, cont = !newDay && grouped(prev, m))
+            if (newDay) lastDay = d
+            val cont = !newDay && grouped(prev, m)
+            androidx.compose.runtime.key(if (m.local > 0) "l${m.local}" else "s${m.seq}") {
+                if (newDay) E("div", "day") { E("span") { T(d) } }
+                Msg(src, ch, m, me, inThread = false, cont = cont)
+            }
             prev = m
         }
     }
@@ -157,11 +163,13 @@ private fun hm(iso: String): String {
 
 private val ITEM_REF = Regex("\\b([A-Z]{2,6}-\\d+)\\b")
 private val REPO_REF = Regex("\\b([A-Za-z0-9]+#\\d+|[a-z]+@[0-9a-f]{4,})\\b")
+private val CHAN_REF = Regex("(^|[\\s(])#([a-z0-9][a-z0-9_-]*)")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
 /** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
-private fun render(text: String, me: String, agents: (String) -> Boolean): String {
+private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet()): String {
     var h = escapeHtml(text)
+    h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
@@ -202,10 +210,10 @@ private fun Msg(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, in
                 }
             }
             E("div", "tx") {
-                RawHtml(render(m.text, me, isAgent))
+                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }))
                 if (m.edited) E("span", "edited") { T(" (edited)") }
+                if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
-            if (m.status == "sending") E("div", "small mut") { T("Sending…") }
             if (m.status == "failed") E("div", "sendfail small") {
                 Icon("error", fill = true); E("span") { T("Not sent: ${m.error ?: "error"}") }
                 E("button", "btn sm tonal", onClick = { src.retry(ch.id, m.local) }) { T("Retry") }
@@ -253,6 +261,25 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 @Composable
 private fun SendBox(ph: String, extra: String = "", target: String = "main", onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
+    var caret by remember { mutableStateOf(0) }
+    var pickIdx by remember { mutableStateOf(0) }
+    var pickOff by remember { mutableStateOf(false) }
+    val cands = LocalMentionCands.current
+    // @ or # token right before the caret (start of text or after whitespace/punctuation).
+    val tok = Regex("(^|[\\s(\\[{,;:])([@#])([A-Za-z0-9._-]*)\$").find(text.take(caret))
+    val sigil = tok?.groupValues?.get(2)
+    val q = tok?.groupValues?.get(3)?.lowercase() ?: ""
+    val matches = if (tok == null || pickOff) emptyList() else cands.filter { it.sigil == sigil && (it.id.lowercase().startsWith(q) || it.label.lowercase().split(' ').any { w -> w.startsWith(q) } || (q.length >= 2 && it.id.lowercase().contains(q))) }.take(8)
+    fun accept(c: MentionCand) {
+        val m = tok ?: return
+        val start = m.range.first + m.groupValues[1].length
+        val before = text.substring(0, start); val after = text.substring(caret)
+        val ins = "${c.sigil}${c.id} "
+        text = before + ins + after.trimStart()
+        val pos = before.length + ins.length
+        caret = pos; pickIdx = 0
+        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
+    }
     val ins = ChatUi.insert
     if (ins != null && ins.first == target) {
         text = if (text.isBlank()) ins.second else text.trimEnd() + "\n" + ins.second
@@ -264,8 +291,28 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
         E("button", "ib", title = "Attach image", onClick = { notYet("Images in chat") }) { Icon("attach_file") }
         TextArea(text) {
             classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
-            onInput { text = it.value }
-            onKeyDown { e -> if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() } }
+            onInput { text = it.value; caret = (it.target.selectionStart ?: it.value.length); pickOff = false; pickIdx = 0 }
+            onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
+            onClick { e -> caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
+            onKeyDown { e ->
+                if (matches.isNotEmpty()) when (e.key) {
+                    "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % matches.size; return@onKeyDown }
+                    "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + matches.size) % matches.size; return@onKeyDown }
+                    "Enter", "Tab" -> { e.preventDefault(); accept(matches[pickIdx.coerceIn(0, matches.size - 1)]); return@onKeyDown }
+                    "Escape" -> { e.preventDefault(); e.stopPropagation(); pickOff = true; return@onKeyDown }
+                }
+                if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
+            }
+        }
+        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
+            matches.forEachIndexed { i, c ->
+                E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
+                    if (c.sigil == "#") Icon("tag") else Avatar(c.id, "s")
+                    E("span", if (c.bot) "who bot" else "who") { T(c.label) }
+                    if (c.label != c.id) E("span", "small mut mono") { T("${c.sigil}${c.id}") }
+                    if (c.bot) E("span", "small mut end") { T("Coordinator") }
+                }
+            }
         }
         E("button", "btn", title = "Send", onClick = { send() }) { Icon("send", fill = true) }
     }
@@ -336,3 +383,19 @@ private fun Details(ch: ChatChannel) {
     }
 }
 
+
+/** One @mention or #channel suggestion. The id is what goes into the text: the backend wakes on plain @id. */
+data class MentionCand(val sigil: String, val id: String, val label: String, val bot: Boolean = false)
+
+val LocalMentionCands = androidx.compose.runtime.compositionLocalOf { emptyList<MentionCand>() }
+
+/** People and coordinators (directory, channel members, project coordinators) plus open channels. */
+private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: List<ChatChannel>, extraCoords: List<String>): List<MentionCand> {
+    val ids = (people.keys + ch.members + ch.agents + extraCoords).distinct()
+    val ppl = ids.map { id ->
+        val p = people[id]
+        MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: id.endsWith("-coord"))
+    }.sortedWith(compareBy({ it.id !in ch.members && it.id !in ch.agents }, { it.bot }, { it.label.lowercase() }))
+    val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
+    return ppl + hashes
+}

@@ -49,6 +49,10 @@ type Dispatcher struct {
 	Firer  Firer
 	Log    *slog.Logger
 	Now    func() time.Time
+	// Mirror, when set, gets every new or re-sent delivery on a companion
+	// route (not the Claude wake task, not manual) after it is stored, so the
+	// companion's Firestore listener sees it (spec §2.5).
+	Mirror func(ctx context.Context, dl store.Delivery)
 
 	pairMu sync.Mutex
 	pairs  map[string][]time.Time // "A>B" -> wake times in the last hour
@@ -141,6 +145,19 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 	})
 	if err != nil {
 		return "", nil, err
+	}
+	if d.Mirror != nil {
+		var mirror []store.Delivery
+		d.Store.View(func(st *store.State) {
+			for _, o := range outs {
+				if dl := st.Deliveries[o.WakeID]; dl != nil && (o.Result == "new_wake" || o.Result == "resent") && dl.Route != RouteClaude && dl.Route != RouteManual {
+					mirror = append(mirror, *dl)
+				}
+			}
+		})
+		for _, dl := range mirror {
+			d.Mirror(ctx, dl)
+		}
 	}
 	// Send outside the lock, in parallel, 5 s each (spec §5.1, R33).
 	if len(jobs) > 0 {

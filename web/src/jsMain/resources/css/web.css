@@ -144,3 +144,111 @@ button:disabled { cursor: default; }
 .stream .msg.failed .tx { color: var(--mut); }
 .sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }
 .sendfail svg { width: 16px; height: 16px; fill: currentColor; }
+
+/* Tables (owner 13:47): nothing truncates or overlaps. Cells keep their text on one line, the detail aside drops
+   below the table before the table gets too narrow, and the table scrolls sideways as a last resort. */
+.dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
+.dg .pill { max-width: none; overflow: visible; }
+.dg > .r > * { min-width: 0; }
+.card.tight:has(> .dg) { overflow-x: auto; }
+@media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
+
+/* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends (owner 13:47-13:48). */
+.board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
+.board .tc { cursor: pointer; }
+.board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+
+.kind.none { background: none !important; }
+
+/* Backlog rows (owner 13:50-13:51): key, priority and "updated" stay left on line 2; tags join the right-aligned
+   meta cluster. The list is capped so the cluster stays near the title on very wide windows. */
+.igroups, .boardhead, .chips-x { max-width: 1320px; }
+.it .side .tags { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 360px; }
+@media (max-width: 599px) { .it .side .tags { max-width: none; justify-content: flex-start; } }
+
+/* Collapsible state groups (owner 13:51): click the subheader; the chevron turns, the list folds with a spring. */
+.igroup > header { cursor: pointer; user-select: none; border-radius: 16px; }
+.igroup > header:hover { background: var(--sc-h); }
+.igroup > header:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
+.igroup > header .chev { margin-left: auto; display: inline-grid; color: var(--mut); transition: transform .45s var(--spring); }
+.igroup > header .chev svg { width: 20px; height: 20px; fill: currentColor; }
+.igroup.shut > header .chev { transform: rotate(-90deg); }
+.igroup.shut > header { border-bottom-color: transparent; margin-bottom: 0; }
+.igroup > .fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .5s var(--spring); }
+.igroup.shut > .fold { grid-template-rows: 0fr; }
+.igroup > .fold > .ilist { overflow: hidden; min-height: 0; }
+
+/* Priority filter = one M3 segmented button (owner 13:51): connected, outlined, dividers between values. */
+.seg.pstrip { gap: 0; border: 1px solid var(--outline-v, var(--line)); border-radius: 999px; overflow: hidden; }
+.seg.pstrip > button { border-radius: 0 !important; background: transparent; min-height: 32px; padding: 0 10px; transition: background .2s; }
+.seg.pstrip > button + button { border-left: 1px solid var(--outline-v, var(--line)); }
+.seg.pstrip > button:hover { background: var(--sc-h); }
+.seg.pstrip > button[aria-pressed=true] { background: var(--sec-c); color: var(--on-sec-c); }
+
+/* @mention / #channel picker above the composer (owner 13:53). */
+.send.anchor { position: relative; }
+.mentionpick { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 30; background: var(--sc-h); border-radius: 16px; box-shadow: var(--md-sys-elevation-3); padding: 6px; max-height: 320px; overflow: auto; animation: pop .2s var(--spring); transform-origin: bottom; }
+.mentionpick .mi { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 10px; cursor: pointer; }
+.mentionpick .mi.on, .mentionpick .mi:hover { background: var(--sc-hh); }
+.mentionpick .mi .end { margin-left: auto; }
+.mentionpick .mi .ico svg { width: 18px; height: 18px; fill: currentColor; }
+a.at { text-decoration: none; }
+
+/* The [ ] mark never sits on a tile, anywhere: sign-in, loading, overview, settings (owner 13:13, 13:50). */
+.mark.logo { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+.mark.logo svg { width: 76%; height: 76%; }
+
+/* Item quick view (owner 13:49): M3 dialog over the list; full-screen sheet on phones. */
+.itemscrim { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, #000 45%, transparent); animation: fade .2s ease-out; }
+.itemmodal { position: fixed; z-index: 91; left: 50%; top: 5vh; transform: translateX(-50%); width: min(1080px, calc(100vw - 48px)); max-height: 90vh;
+  display: flex; flex-direction: column; background: var(--sc); border-radius: 28px; box-shadow: var(--md-sys-elevation-3); overflow: hidden;
+  animation: modal-in .45s var(--spring); }
+@keyframes modal-in { from { opacity: 0; transform: translateX(-50%) translateY(24px) scale(.96); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes fade { from { opacity: 0; } }
+.itemmodal .imbar { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px 24px; }
+.itemmodal .imbar .end { margin-left: auto; }
+.itemmodal .imbody { overflow: auto; padding: 0 24px 24px; }
+.itemmodal .imbody h1 { font-size: 24px; }
+@media (max-width: 1023px) { .itemmodal .detail { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 599px) {
+  .itemmodal { inset: 0; left: 0; top: 0; transform: none; width: 100vw; max-height: none; height: 100dvh; border-radius: 0; animation: sheet-in .4s var(--spring); }
+  @keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
+  .itemmodal .imbody { padding: 0 14px 20px; }
+}
+
+/* Pending send renders exactly like the saved message (owner 14:15): same group and header, only dimmed, tiny inline status. */
+.stream .msg.sending { opacity: .62; transition: opacity .25s; }
+.stream .msg .sendst { font-size: 11px; color: var(--outline); }
+
+/* Overview projects: name left, count right on one line (owner 14:15). */
+.row.sp.ovp { flex-wrap: nowrap; gap: 12px; }
+.row.sp.ovp > .wordmark { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.row.sp.ovp > .num { white-space: nowrap; flex: none; }
+
+/* Motion perf + pace (owner 14:22: "slow" and "a little laggy"). Keep the bounce, drop layout-driven animation:
+   - the rail column no longer animates its width (that relaid out the whole page, hundreds of rows, every frame);
+     the rail itself still springs in with transform + opacity;
+   - folding a backlog group no longer animates grid rows; the list pops in with transform + opacity;
+   - rows off screen skip rendering (content-visibility);
+   - shorter durations everywhere we set them. */
+.app { transition: none !important; }
+.rail { transition: transform .3s var(--spring), opacity .18s, visibility 0s; will-change: transform; }
+.app.rail-closed .rail { transition: transform .22s var(--std), opacity .15s, visibility 0s .22s; }
+.toggled:not(.rail-closed) .rail .dest, .toggled:not(.rail-closed) .rail .fab { animation-duration: .36s; }
+.toggled .rail .fab { animation-delay: .02s; }
+.toggled .rail .dest:nth-of-type(1) { animation-delay: .03s; } .toggled .rail .dest:nth-of-type(2) { animation-delay: .045s; }
+.toggled .rail .dest:nth-of-type(3) { animation-delay: .06s; } .toggled .rail .dest:nth-of-type(4) { animation-delay: .075s; }
+.toggled .rail .dest:nth-of-type(5) { animation-delay: .09s; } .toggled .rail .dest:nth-of-type(6) { animation-delay: .105s; }
+.toggled .rail .dest:nth-of-type(7) { animation-delay: .12s; }
+.toggled .top > button.mark.logo .bl, .toggled .top > button.mark.logo .br { animation-duration: .4s !important; }
+.igroup > .fold { display: block; transition: none; }
+.igroup.shut > .fold { display: none; }
+.igroup:not(.shut) > .fold > .ilist { animation: fold-in .26s var(--spring); }
+@keyframes fold-in { from { opacity: 0; transform: translateY(-6px); } }
+.igroup > header .chev { transition-duration: .28s; }
+.subhead svg { transition-duration: .3s; }
+.ilist > .it { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.ilist > .it { transition: background .15s, border-radius .22s var(--spring), transform .15s var(--spring); }
+.itemmodal { animation-duration: .3s; }
+.itemmodal .imbody, .chat .stream { overscroll-behavior: contain; }

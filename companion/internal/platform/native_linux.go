@@ -40,6 +40,8 @@ func (linuxDesktop) Open(t string) error   { return openURL(t) }
 func (linuxDesktop) ComputerName() string  { return computerName() }
 func (linuxDesktop) HideConsole(*exec.Cmd) {}
 
+func (linuxDesktop) LightTaskbar() bool { return false }
+
 // Confirm uses zenity or kdialog when present; with neither it says no.
 func (linuxDesktop) Confirm(title, q string) bool {
 	if p, err := exec.LookPath("zenity"); err == nil {

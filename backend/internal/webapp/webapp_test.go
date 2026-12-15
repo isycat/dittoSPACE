@@ -53,6 +53,8 @@ func TestSession(t *testing.T) {
 		"unverified": `{"localId":"u2","email":"owner@example.com","providerUserInfo":[{"providerId":"google.com","email":"owner@example.com"}]}`,
 		"password":   `{"localId":"u3","email":"owner@example.com","emailVerified":true,"providerUserInfo":[{"providerId":"password","email":"owner@example.com"}]}`,
 		"github":     `{"localId":"u4","providerUserInfo":[{"providerId":"github.com","rawId":"42"}]}`,
+		"ghmail":     `{"localId":"u6","email":"owner@example.com","emailVerified":true,"providerUserInfo":[{"providerId":"github.com","rawId":"9","email":"owner@example.com"}]}`,
+		"ghunver":    `{"localId":"u7","email":"owner@example.com","providerUserInfo":[{"providerId":"github.com","rawId":"9","email":"owner@example.com"}]}`,
 		"stranger":   `{"localId":"u5","email":"x@example.com","emailVerified":true,"providerUserInfo":[{"providerId":"google.com","email":"x@example.com"},{"providerId":"github.com","rawId":"7"}]}`,
 	}
 	const owner = `{"member":true,"mid":"owner","role":"owner"}`
@@ -60,7 +62,7 @@ func TestSession(t *testing.T) {
 		token, claims string
 		code          int
 	}{
-		{"google", "u1 " + owner, 200}, {"github", "u4 " + owner, 200},
+		{"google", "u1 " + owner, 200}, {"github", "u4 " + owner, 200}, {"ghmail", "u6 " + owner, 200}, {"ghunver", "", 403},
 		{"unverified", "", 403}, {"password", "", 403}, {"stranger", "", 403}, {"forged", "", 401},
 	} {
 		t.Run(c.token, func(t *testing.T) {

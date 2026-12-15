@@ -143,6 +143,9 @@ func (a *App) init(ctx context.Context) {
 }
 
 func (a *App) start(ctx context.Context, args []string) {
+	if err := a.os.Notifier.Register("dittoSPACE", tray.PNG(tray.Connected, 256, tray.AppIcon)); err != nil {
+		a.Log.Warn("notifier register", "err", err)
+	}
 	if a.cfg.Quiet.AutoSteam {
 		if err := a.os.Steam.Watch(ctx, a.quiet.SetSteamApp); err != nil {
 			a.Log.Info("steam watch off", "err", err)
@@ -197,12 +200,17 @@ func (a *App) actions() tray.Actions {
 
 // handleLine processes a line from the pipe (second instance).
 func (a *App) handleLine(line string) {
-	if strings.HasPrefix(line, pairing.Scheme+"://pair?") {
-		go a.pairFromLink(line)
-		return
-	}
-	if strings.HasPrefix(line, pairing.Scheme+"://") {
-		go a.finishPairing(line)
+	// Route by the URI's host, not by a string prefix: Windows and browsers
+	// may hand the link over as dittospace://pair/?backend=... (with a slash).
+	if u, err := url.Parse(strings.TrimSpace(line)); err == nil && u.Scheme == pairing.Scheme {
+		switch u.Host {
+		case "pair":
+			go a.pairFromLink(line)
+		case "paired":
+			go a.finishPairing(line)
+		default:
+			a.setErr("unknown dittoSPACE link: " + u.Host)
+		}
 		return
 	}
 	a.Log.Info("pipe", "line", line)
@@ -754,7 +762,7 @@ func (a *App) refresh() {
 	q := a.quiet.State()
 	states := a.sup.States()
 	a.mu.Lock()
-	v := tray.View{
+	v := tray.View{LightTaskbar: a.os.Desktop.LightTaskbar(),
 		Paired: a.creds.RefreshToken != "", Connected: a.connected, Device: a.creds.Device, Version: a.Version,
 		QuietOn: q.On, QuietReason: q.Reason, QuietAuto: a.cfg.Quiet.AutoSteam,
 		Paused: a.paused, Err: a.lastErr, LastWake: a.lastWake,
