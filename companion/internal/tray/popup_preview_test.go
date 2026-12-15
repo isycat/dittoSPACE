@@ -16,7 +16,7 @@ func TestPopupMenusPreview(t *testing.T) {
 	for name, v := range map[string]View{
 		"unpaired": {AutoSteam: true, AutoGames: true},
 		"paired": {Paired: true, Connected: true, Device: "pc-babybunny", QuietOn: true, QuietReason: "game", QuietDetail: "factorio.exe",
-			AutoSteam: true, AutoGames: true, Coordinators: []Coordinator{{"code-coord", "Codex"}, {"d3d-coord", "Antigravity"}},
+			AutoSteam: true, AutoGames: true, Coordinators: []Coordinator{{Name: "code-coord", Runtime: "Codex"}, {Name: "d3d-coord", Runtime: "Antigravity", Status: "working"}},
 			Runtimes: []Runtime{{ID: "codex-local", Name: "Codex", State: "running", Keep: true}}},
 	} {
 		main, fly := PopupMenus(v, time.Now())

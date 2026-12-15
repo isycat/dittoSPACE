@@ -39,7 +39,25 @@ type View struct {
 // Coordinator is one row in the menu: a coordinator this PC wakes.
 type Coordinator struct {
 	Name    string // e.g. code-coord
-	Runtime string // e.g. Codex, Antigravity
+	Runtime string // e.g. Codex, Antigravity, Claude 2
+	Status  string // idle | woken | working | paused | disabled ("" = idle)
+}
+
+// NoCoordinators is shown when this PC's apps have no coordinators yet.
+const (
+	NoCoordinators     = "No coordinators on this PC yet."
+	NoCoordinatorsHint = "Run /dittospace:own <project> in a thread"
+)
+
+// state is what a coordinator row shows on its right.
+func (c Coordinator) state(paused bool) string {
+	if paused && c.Status != "disabled" {
+		return "paused"
+	}
+	if c.Status == "" {
+		return "idle"
+	}
+	return c.Status
 }
 
 // Actions are called from menu clicks.
@@ -129,7 +147,7 @@ func (t *Tray) build(runtimes []Runtime) {
 	t.last.Hide()
 	systray.AddSeparator()
 
-	t.noCoord = systray.AddMenuItem("No coordinators woken here yet", "")
+	t.noCoord = systray.AddMenuItem(NoCoordinators, NoCoordinatorsHint)
 	t.noCoord.Disable()
 	for i := 0; i < maxCoordRows; i++ {
 		m := systray.AddMenuItem("", "")
@@ -263,10 +281,7 @@ func StatusLine(v View) string {
 // CoordRow is "code-coord<TAB>Codex · idle"; Win32 menus right-align the
 // text after a tab.
 func CoordRow(c Coordinator, paused bool) string {
-	state := "idle"
-	if paused {
-		state = "paused"
-	}
+	state := c.state(paused)
 	if c.Runtime == "" {
 		return c.Name + "\t" + state
 	}

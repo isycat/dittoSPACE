@@ -83,6 +83,8 @@ type Config struct {
 	// ClaudeDirs maps each Claude Code config dir found on this PC to its
 	// dittoSPACE runtime id (claude-1, claude-2, …), kept stable once given.
 	ClaudeDirs map[string]string `yaml:"claude_dirs,omitempty"`
+	// AppliedAssets is the connect.AssetsHash last set up in the apps.
+	AppliedAssets string `yaml:"applied_assets,omitempty"`
 }
 
 // Default returns the settings used when no file exists yet.

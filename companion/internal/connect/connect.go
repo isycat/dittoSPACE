@@ -37,6 +37,24 @@ func Assets() fs.FS {
 	return sub
 }
 
+// AssetsHash is a short hash of every integration file built into this
+// exe. The app re-runs Connect quietly after an update that changed it.
+func AssetsHash(src fs.FS) string {
+	h := sha256.New()
+	_ = fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || p == "README.md" {
+			return nil
+		}
+		b, err := fs.ReadFile(src, p)
+		if err == nil {
+			fmt.Fprintf(h, "%s\x00%d\x00", p, len(b))
+			h.Write(b)
+		}
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
 // Env is everything Run needs from the app and the OS.
 type Env struct {
 	Home    string

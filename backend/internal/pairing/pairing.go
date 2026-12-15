@@ -132,6 +132,7 @@ func (s *Service) Register(mux *http.ServeMux, limit func(http.Handler) http.Han
 	mux.Handle("POST /pair/token", limit(http.HandlerFunc(s.token)))
 	mux.Handle("POST /companion/ack", limit(s.companion(s.ack)))
 	mux.Handle("POST /companion/presence", limit(s.companion(s.presence)))
+	mux.Handle("GET /companion/coordinators", limit(s.companion(s.coordinators)))
 	// /companion/token (static runtime tokens) is gone: every runtime signs
 	// in with OAuth now, Codex included.
 }
@@ -454,6 +455,49 @@ func (s *Service) savePresence(ctx context.Context, device string, p presenceIn)
 		"state": p.State, "version": clip(p.Version, 40), "quiet": q, "runtimes": rts,
 		"last_error": clip(p.LastError, 500), "at": s.now().UTC(),
 	}})
+}
+
+// Coordinator is one coordinator on a runtime this companion serves, for
+// the tray menu.
+type Coordinator struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Runtime string `json:"runtime"`
+	Kind    string `json:"kind"`   // claude | codex-local | antigravity | manual
+	Label   string `json:"label"`  // the runtime's label, e.g. "Codex"
+	Status  string `json:"status"` // idle | woken | working | paused | disabled
+}
+
+// coordinators lists the coordinators on the runtimes this device serves,
+// plus the Claude Code installs it connected (?claude=claude-1,claude-2:
+// the same accounts whether a session runs locally or in the cloud), with
+// their live status.
+func (s *Service) coordinators(w http.ResponseWriter, r *http.Request, device string) {
+	claude := map[string]bool{}
+	for _, id := range strings.Split(r.URL.Query().Get("claude"), ",") {
+		if id = strings.TrimSpace(id); id != "" && len(claude) < 16 {
+			claude[id] = true
+		}
+	}
+	out := []Coordinator{}
+	s.State.View(func(st *store.State) {
+		for _, rt := range s.Config.Runtimes {
+			if !(rt.Kind == "claude" && claude[rt.ID]) && !s.servesIn(st, device, rt.ID) {
+				continue
+			}
+			for _, a := range s.Config.AgentsOn(rt.ID) {
+				c := Coordinator{ID: a.ID, Project: a.Project, Runtime: rt.ID, Kind: rt.Kind, Label: rt.Label, Status: "idle"}
+				if as := st.Agents[a.ID]; as != nil && as.Status != "" {
+					c.Status = as.Status
+				}
+				if !a.Enabled {
+					c.Status = "disabled"
+				}
+				out = append(out, c)
+			}
+		}
+	})
+	reply(w, 200, map[string]any{"coordinators": out})
 }
 
 func (s *Service) presence(w http.ResponseWriter, r *http.Request, device string) {

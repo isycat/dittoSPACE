@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -69,6 +70,35 @@ func (c *Client) Presence(ctx context.Context, p Presence) error {
 	return c.post(ctx, "/companion/presence", p)
 }
 
+// Coordinator is one coordinator on this PC's runtimes, with its live
+// status (GET /companion/coordinators).
+type Coordinator struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Runtime string `json:"runtime"`
+	Kind    string `json:"kind"`
+	Label   string `json:"label"`
+	Status  string `json:"status"` // idle | woken | working | paused | disabled
+}
+
+// Coordinators lists the coordinators on the runtimes this PC serves plus
+// the Claude Code installs it connected (claude: their runtime ids).
+func (c *Client) Coordinators(ctx context.Context, claude []string) ([]Coordinator, error) {
+	var out struct {
+		Coordinators []Coordinator `json:"coordinators"`
+	}
+	q := url.Values{}
+	if len(claude) > 0 {
+		q.Set("claude", strings.Join(claude, ","))
+	}
+	path := "/companion/coordinators"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out.Coordinators, err
+}
+
 // TokenHash posts the SHA-256 of a new static runtime token (spec §3.3, R14).
 func (c *Client) TokenHash(ctx context.Context, runtime, hash string) error {
 	return c.post(ctx, "/companion/token", map[string]string{"runtime": runtime, "hash": hash})
@@ -79,11 +109,23 @@ func (c *Client) post(ctx context.Context, path string, v any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+path, bytes.NewReader(body))
+	return c.do(ctx, http.MethodPost, path, body, nil)
+}
+
+// do sends a request; body nil means no body. out, if set, gets the JSON
+// reply.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Base, "/")+path, rd)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.Bearer != nil {
 		tok, err := c.Bearer(ctx)
 		if err != nil {
@@ -100,12 +142,18 @@ func (c *Client) post(ctx context.Context, path string, v any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("%w: %s", ErrUnauthorized, path)
 	case resp.StatusCode/100 != 2:
+		if len(b) > 300 {
+			b = b[:300]
+		}
 		return fmt.Errorf("backend: %s HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	if out != nil {
+		return json.Unmarshal(b, out)
 	}
 	return nil
 }

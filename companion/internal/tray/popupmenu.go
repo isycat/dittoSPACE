@@ -43,10 +43,18 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		paused = false
 	}
 	for i, c := range coords {
-		state := "idle"
+		if !v.Paired && i == 1 { // demo: show the paused look too
+			c.Status = "paused"
+		}
+		state := c.state(paused)
 		var col = popup.Row{}.RColor
-		if paused || (!v.Paired && i == 1) { // demo: show the paused look too
-			state, col = "paused", popup.Red
+		switch state {
+		case "paused":
+			col = popup.Red
+		case "woken", "working":
+			col = popup.Green
+		case "disabled":
+			col = popup.Grey
 		}
 		right := state
 		if c.Runtime != "" {
@@ -55,7 +63,8 @@ func PopupMenus(v View, now time.Time) (*popup.Menu, map[string]*popup.Menu) {
 		rows = append(rows, popup.Row{Icon: "robot", Label: c.Name, Mono: true, Right: right, RColor: col})
 	}
 	if len(coords) == 0 {
-		rows = append(rows, popup.Row{Label: "No coordinators woken here yet", RColor: popup.Grey})
+		rows = append(rows, popup.Row{Label: NoCoordinators},
+			popup.Row{Label: NoCoordinatorsHint, Mono: true, RColor: popup.Grey})
 	}
 	rows = append(rows, popup.Row{Kind: popup.Sep})
 	if !v.Paired {

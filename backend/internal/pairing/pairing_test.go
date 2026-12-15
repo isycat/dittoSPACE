@@ -205,6 +205,16 @@ func TestPairingFlow(t *testing.T) {
 	if w := do("POST", "/companion/presence", `{"state":"online","version":"1","quiet":{"on":true,"reason":"game"}}`, "application/json", bearer); w.Code != 204 {
 		t.Fatalf("presence %d %s", w.Code, w.Body.String())
 	}
+	var cl struct{ Coordinators []Coordinator }
+	w = do("GET", "/companion/coordinators?claude=claude-2", "", "", bearer)
+	_ = json.Unmarshal(w.Body.Bytes(), &cl)
+	got := map[string]string{}
+	for _, c := range cl.Coordinators {
+		got[c.ID] = c.Status
+	}
+	if w.Code != 200 || got["proof2-coord"] != "idle" || got["codex-proof"] == "" || got["ag-proof"] == "" || got["proof-coord"] != "" {
+		t.Fatalf("coordinators %d %s", w.Code, w.Body.String())
+	}
 	rt := res.Runtimes[0]
 	_ = st.Update(func(s *store.State) error {
 		s.Deliveries["w_1"] = &store.Delivery{WakeID: "w_1", Agent: "codex-proof", Runtime: rt, Route: "codex-app-server", State: "pending", Created: time.Now()}
@@ -244,7 +254,9 @@ func TestControlDelivery(t *testing.T) {
 	mux := http.NewServeMux()
 	as := config.Member{ID: "ella", Role: "owner"}
 	s.RegisterWeb(mux, func(h http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r.WithContext(webapp.WithMember(r.Context(), as))) })
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(webapp.WithMember(r.Context(), as)))
+		})
 	})
 	post := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/devices/control", strings.NewReader(body))

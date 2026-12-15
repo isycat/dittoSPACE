@@ -40,11 +40,14 @@ const (
 
 // App is the tray process.
 type App struct {
-	Version string
-	Exe     string
-	CfgPath string
-	Log     *slog.Logger
-	LogDir  string
+	// AfterUpdate is set when a self-update started this process: it waits
+	// for the old version to let go of the single-instance lock.
+	AfterUpdate bool
+	Version     string
+	Exe         string
+	CfgPath     string
+	Log         *slog.Logger
+	LogDir      string
 
 	cfg config.Config
 	os  platform.Platform
@@ -63,7 +66,7 @@ type App struct {
 	connected    bool
 	lastWake     string
 	lastErr      string
-	coordinators map[string]string // name -> runtime label
+	coordinators []tray.Coordinator // from the server, with live status
 
 	quiet *quiet.Machine
 	sup   *supervisor.Supervisor
@@ -78,8 +81,7 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 		return nil, err
 	}
 	a := &App{Version: version, Exe: exe, Log: log, LogDir: logDir, os: p,
-		CfgPath:      filepath.Join(dir, "companion.yaml"),
-		coordinators: map[string]string{}}
+		CfgPath: filepath.Join(dir, "companion.yaml")}
 	if a.cfg, err = config.Load(a.CfgPath); err != nil {
 		return nil, err
 	}
@@ -95,6 +97,10 @@ func Load(p platform.Platform, version, exe string, log *slog.Logger, logDir str
 // arguments (a dittospace:// URI when Windows starts us for the scheme).
 func (a *App) RunTray(args []string) error {
 	inst, err := a.os.Instance.Acquire()
+	for i := 0; a.AfterUpdate && errors.Is(err, platform.ErrRunning) && i < 60; i++ {
+		time.Sleep(250 * time.Millisecond) // the old version is still quitting
+		inst, err = a.os.Instance.Acquire()
+	}
 	if errors.Is(err, platform.ErrRunning) {
 		line := "show"
 		if len(args) > 0 {
@@ -164,8 +170,10 @@ func (a *App) start(ctx context.Context, args []string) {
 		a.Log.Info("idle detection off", "err", err)
 	}
 	a.sup.Start(ctx)
+	go a.selfUpdateLoop(ctx)
 	if c, err := loadCreds(a.os.Secrets); err == nil {
 		a.connect(c)
+		a.reapplyApps()
 	} else if !errors.Is(err, platform.ErrNoSecret) {
 		a.setErr("credential store: " + err.Error())
 	}
@@ -177,7 +185,7 @@ func (a *App) start(ctx context.Context, args []string) {
 func (a *App) actions() tray.Actions {
 	return tray.Actions{
 		Pair:        a.beginPairing,
-		ConnectApps: func() { go a.connectApps() },
+		ConnectApps: func() { go a.connectApps(false) },
 		OpenWeb:     func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
 		OpenLogs:    func() { _ = a.os.Desktop.Open(a.LogDir) },
 		EditGames:   func() { _ = a.os.Desktop.Open(a.CfgPath) },
@@ -344,14 +352,16 @@ func (a *App) finishPairing(uri string) {
 	a.mu.Unlock()
 	a.connect(c)
 	a.toast("dittoSPACE", "This PC is paired as "+res.Device+". Connecting your apps…")
-	go a.connectApps()
+	go a.connectApps(false)
 }
 
 // connectApps sets up every app found on this PC (Claude Code in each
 // config dir, Codex, Antigravity) to use this dittoSPACE, then starts each
 // app's own sign-in so the user only clicks Approve. Each app keeps its
-// OAuth tokens in its own store; the companion holds none.
-func (a *App) connectApps() {
+// OAuth tokens in its own store; the companion holds none. quiet (after a
+// self-update) refreshes the files only: no sign-in pages, no toast unless
+// something failed.
+func (a *App) connectApps(quiet bool) {
 	a.mu.Lock()
 	backendURL := a.cfg.Backend
 	known := a.cfg.ClaudeDirs
@@ -384,18 +394,30 @@ func (a *App) connectApps() {
 		Prepare:        a.os.Desktop.HideConsole,
 		Background:     a.background,
 	}
+	if quiet {
+		env.Background = nil
+	}
 	res := connect.Run(context.Background(), env)
 	for _, r := range res {
 		a.Log.Info("connect", "app", r.App, "ok", r.OK, "detail", r.Detail)
 	}
+	failed := false
+	for _, r := range res {
+		failed = failed || !r.OK
+	}
 	a.mu.Lock()
 	a.cfg.ClaudeDirs = dirs
+	if !failed || quiet { // a quiet retry would only fail the same way each start
+		a.cfg.AppliedAssets = connect.AssetsHash(env.Assets)
+	}
 	cfg := a.cfg
 	a.mu.Unlock()
 	if err := config.Save(a.CfgPath, cfg); err != nil {
 		a.Log.Warn("save config", "err", err)
 	}
-	a.toast("dittoSPACE: apps connected", connect.Summary(res))
+	if !quiet || failed {
+		a.toast("dittoSPACE: apps connected", connect.Summary(res))
+	}
 }
 
 // background runs a sign-in command that waits for the browser, and kills
@@ -503,6 +525,52 @@ func (a *App) connect(c Creds) {
 	a.creds, a.ts, a.be, a.fs, a.listener, a.stopListn = c, ts, be, fs, l, cancel
 	a.mu.Unlock()
 	go l.Run(lctx)
+	go a.coordinatorLoop(lctx)
+	a.refresh()
+}
+
+// coordinatorLoop keeps the tray's coordinator list (every coordinator on
+// this PC's apps, Claude installs included) and their status current.
+func (a *App) coordinatorLoop(ctx context.Context) {
+	for {
+		a.fetchCoordinators(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+func (a *App) fetchCoordinators(ctx context.Context) {
+	a.mu.Lock()
+	be := a.be
+	var claude []string
+	for _, rt := range a.cfg.ClaudeDirs {
+		claude = append(claude, rt)
+	}
+	a.mu.Unlock()
+	if be == nil {
+		return
+	}
+	sort.Strings(claude)
+	cs, err := be.Coordinators(ctx, claude)
+	if err != nil {
+		a.Log.Warn("coordinator list", "err", err)
+		return
+	}
+	list := make([]tray.Coordinator, 0, len(cs))
+	for _, c := range cs {
+		label := c.Label
+		if label == "" {
+			label = c.Runtime
+		}
+		list = append(list, tray.Coordinator{Name: c.ID, Runtime: label, Status: c.Status})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	a.mu.Lock()
+	a.coordinators = list
+	a.mu.Unlock()
 	a.refresh()
 }
 
@@ -519,6 +587,7 @@ func (a *App) disconnect() {
 	}
 	a.ts, a.be, a.fs, a.listener, a.stopListn, a.codexProc = nil, nil, nil, nil, nil, nil
 	a.connected = false
+	a.coordinators = nil
 	a.mu.Unlock()
 }
 
@@ -598,9 +667,8 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	if err == nil {
 		a.mu.Lock()
 		a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
-		a.coordinators[d.Coordinator] = "Codex"
 		a.mu.Unlock()
-		a.refresh()
+		go a.fetchCoordinators(a.ctx)
 	}
 	return thread, err
 }
@@ -622,7 +690,6 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 	}
 	a.mu.Lock()
 	a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
-	a.coordinators[d.Coordinator] = "Antigravity"
 	a.mu.Unlock()
 	a.refresh()
 	return nil
@@ -663,7 +730,7 @@ func (a *App) control(ctx context.Context, cmd string) error {
 	case "resume":
 		a.setPaused(false)
 	case "connect_apps", "rotate":
-		go a.connectApps()
+		go a.connectApps(false)
 	default:
 		return fmt.Errorf("unknown control %q", cmd)
 	}
@@ -775,10 +842,7 @@ func (a *App) refresh() {
 		AutoSteam: a.cfg.Quiet.AutoSteam, AutoGames: !a.cfg.Quiet.NoGameWatch,
 		Paused: a.paused, Err: a.lastErr, LastWake: a.lastWake,
 	}
-	for name, rt := range a.coordinators {
-		v.Coordinators = append(v.Coordinators, tray.Coordinator{Name: name, Runtime: rt})
-	}
-	sort.Slice(v.Coordinators, func(i, j int) bool { return v.Coordinators[i].Name < v.Coordinators[j].Name })
+	v.Coordinators = append(v.Coordinators, a.coordinators...)
 	a.mu.Unlock()
 	for _, r := range a.sup.Runtimes() {
 		v.Runtimes = append(v.Runtimes, tray.Runtime{ID: r.ID, Name: r.Name, State: states[r.ID], Keep: r.KeepRunning})
