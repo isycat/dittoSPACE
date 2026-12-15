@@ -130,7 +130,7 @@ object SampleData : DataSource {
     override suspend fun comment(itemId: String, me: String, markdown: String) {
         val i = items[itemId] ?: return
         val n = i.log.count { it.bodyHtml != null } + 1
-        val html = markdown.split(Regex("\n{2,}")).joinToString("") { "<p>${space.ditto.web.ui.escapeHtml(it).replace("\n", "<br>")}</p>" }
+        val html = Markdown.toHtml(markdown)
         val e = LogEntry("c${n + 3}", Date().toISOString(), me, null, "commented", html)
         items[itemId] = i.copy(log = listOf(e) + i.log, updated = e.at)
         changed(itemId)
@@ -142,6 +142,15 @@ object SampleData : DataSource {
         val e = LogEntry("e${i.log.size + 10}", Date().toISOString(), me, null, "moved this to ${stateInfo(state).label}", null)
         items[itemId] = i.copy(state = state, log = listOf(e) + i.log, updated = e.at)
         changed(itemId)
+    }
+
+    override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
+        val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
+        val id = "CAD-$n"
+        val at = Date().toISOString()
+        items[id] = Item(id, kind, "dittocad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at, "", listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap())
+        changed(id)
+        return id
     }
 
     private const val CAD142_BODY =

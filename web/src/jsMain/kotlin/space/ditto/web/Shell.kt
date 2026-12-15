@@ -61,6 +61,7 @@ fun Workspace(s: SessionState.Member) {
         Shell(s, board)
         Palette(board)
         KeysSheet()
+        NewItemDialog(s)
         Snack()
     }
 }
@@ -90,7 +91,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         if (Ui.toggled) classes("toggled")
     }) {
         Nav({ classes("rail"); attr("aria-label", "Main") }) {
-            Button({ classes("fab"); attr("title", "New item"); onClick { newItem() } }) {
+            Button({ classes("fab"); attr("title", "New item  C"); onClick { newItem() } }) {
                 Icon("add", "l"); Span({ classes("fabl") }) { Text("New item") }
             }
             RAIL.forEach { DestLink(it, it.route == navRoute) }
@@ -136,7 +137,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
     }
 }
 
-private fun newItem() = Ui.toast("New items from the web app come with the web API. Agents can file them now.")
+private fun newItem() { Ui.newItem = true }
 
 @Composable
 private fun DestLink(d: Dest, active: Boolean) {

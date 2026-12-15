@@ -43,6 +43,7 @@ object Ui {
     var palette: Boolean by mutableStateOf(false)
     var keys: Boolean by mutableStateOf(false)
     var menu: Boolean by mutableStateOf(false)
+    var newItem: Boolean by mutableStateOf(false)
     /** Index of the keyboard-focused row in the current list or board (j/k). */
     var focus: Int by mutableStateOf(-1)
     var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
@@ -81,8 +82,8 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
-        val any = palette || keys || menu || drawer
-        palette = false; keys = false; menu = false; drawer = false
+        val any = palette || keys || menu || drawer || newItem
+        palette = false; keys = false; menu = false; drawer = false; newItem = false
         return any
     }
 

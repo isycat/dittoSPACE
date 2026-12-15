@@ -91,7 +91,7 @@ fun parseBoard(project: String, d: dynamic): Board {
         BoardRow(
             id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
-            updated = str(r.updated), claim = strOrNull(r.claim), invalid = strOrNull(r.invalid),
+            updated = str(r.updated), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank),
         )
@@ -181,4 +181,37 @@ fun clock(iso: String): String {
     val sameDay = Date().toDateString() == d.toDateString()
     val hm = "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
     return if (sameDay) hm else "${shortDate(iso)} $hm"
+}
+
+/** `claim` on a board row is a string or {agent, until}. */
+fun parseClaim(v: dynamic): String? = when {
+    v == null || v == undefined -> null
+    jsTypeOf(v) == "string" -> (v as String).ifEmpty { null }
+    else -> (v.agent as String?)
+}
+
+/** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
+fun parseApiItem(d: dynamic): Item {
+    val f = d.front
+    val links = if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
+    val log = if (d.log == null) emptyList() else (d.log as Array<dynamic>).map {
+        val body = it.untrusted?.text as String?
+        val agent = it.agent
+        LogEntry(str(it.id), str(it.at), str(it.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(it.what), body?.let { b -> Markdown.toHtml(b) })
+    }
+    val rx = mutableMapOf<String, Map<String, List<String>>>()
+    val r = d.reactions
+    keys(r).forEach { target -> rx[target] = keys(r[target]).associateWith { e -> strList(r[target][e]) } }
+    (d.log as Array<dynamic>?)?.forEach { e ->
+        val per = e.reactions
+        if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
+    }
+    return Item(
+        id = str(f.id), kind = str(f.kind, "task"), project = str(f.project), title = str(f.title), state = str(f.state, "inbox"),
+        priority = parsePriority(f.priority), area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
+        assignees = strList(f.assignees), reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
+        bodyHtml = Markdown.toHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
+        enumTags = parseEnumTags(f.enum_tags), tags = strList(f.tags), roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
+        thread = strOrNull(f.thread)?.ifEmpty { null },
+    )
 }

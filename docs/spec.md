@@ -67,7 +67,8 @@ A new user deploys their own copy by filling `deploy.yaml`, running the deploy, 
 | Project | A ditto product: dittoCAD, dittoCODE, compost, ditto3D, host/editor-module, ... Has a short key (`CAD`, `CODE`, `CMP`, `D3D`, `HOST`) used in item ids. |
 | Item | One tracked thing: `task`, `bug`, `feature` or `spec`. One markdown file in the data repo. |
 | Member | A person on the allow-list. Signs in with Google or GitHub. |
-| Agent | A project has one coordinator (plan: never per app or account) and any number of other agents tied to it (owner 2026-12-15 13:01). Has its own record, inbox, wake and budgets. Shows up as a user everywhere, with a 🤖 icon, and is assignable like a member (§2.8). |
+| Runtime project | A project inside one runtime install (Antigravity › dittomesh, Codex › dittoCAD, Claude 2 › dittoCAD). It is the container: linked to one dittoSPACE project, holding any number of agents (owner 2026-12-15 13:21: "multiple agents in that project sure, but 1 project"). |
+| Agent | One thread in a runtime project: a Claude session, a Codex thread or an Antigravity conversation, with its own id, inbox, wakes, claims and budgets. A new thread is a new agent in the same runtime project, never a new project. A dittoSPACE project may also have a coordinator agent (plan), but needn't. |
 | User | Anyone who appears in the people directory: a member (person) or an agent (🤖). |
 | Runtime | Where an agent lives: `claude-1`, `claude-2` (Claude accounts), `codex-local`, `antigravity`. MCP credentials identify the runtime. |
 | Event | Something that happened (item created, assigned, mention, GitHub issue, ...). Firestore doc, TTL. |
@@ -244,7 +245,7 @@ runtimes:
     device: pc-main
 ```
 
-`config/agents.yaml`: each agent binds to one runtime instance and to a target inside it: a project in that runtime, plus a session, thread or conversation (set by `register`; empty → a new one is started there). Many agents may share a dittoSPACE project or a runtime project (§5.6).
+`config/agents.yaml`: each agent is one thread of a runtime project: it binds to the runtime instance, the runtime project (the container, shared by all its agents) and its own session, thread or conversation (set by `register`; empty → a new one is started there). Many agents may share a dittoSPACE project or a runtime project (§5.6).
 ```yaml
 agents:
   - id: cad-coord
@@ -735,6 +736,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
+- **Each conversation is its own agent in the one runtime project** (owner 2026-12-15 13:20-13:21: "antigravity has multiple threads, not a single coordinator"; "multiple agents in that project sure, but 1 project"). The first time a conversation calls `register`, it becomes an agent of its own (id chosen by it or generated, e.g. `mesh-sculpt`, bound to its `ANTIGRAVITY_CONVERSATION_ID`). A wake goes only to the conversation the event concerns: the item's assignee, a mentioned agent, or a subscriber. How a conversation works inside (several threads in parallel) is its own business: dittoSPACE sends one wake line per pending batch, coalesced (§5.5), and the conversation reads its whole inbox.
 - **Projects, not one conversation** (owner 2026-12-15 13:00). A dittoSPACE project links to an Antigravity project (`runtime_projects.antigravity` in `projects.yaml`, e.g. `dittomesh`), and each Antigravity agent links to one conversation inside it (`bind.conversation` in `agents.yaml`, set by `register`; editable on Agents → agent → Antigravity). Many agents can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation (owner 2026-12-15 13:01). Wakes, assignment, inbox and loop budgets are always per agent, never per project.
 - A wake goes to that conversation with `agentapi send-message <conversation_id> ...`. If the agent has no conversation yet, or it no longer exists, the tray starts a new one in the linked project (`agentapi new-conversation`, with the agent's standing instructions plus the wake line) and stores the new id on the agent [I: how `new-conversation` picks the project is checked in proof 5].
 - The agent registers its own conversation id at first connect, read from `ANTIGRAVITY_CONVERSATION_ID` in its environment, so the owner never types ids [per companion thread; I until proof 5] (R18).
@@ -782,7 +784,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 **Scale: many agents on one project** (owner 2026-12-15 13:01-13:02: "I could have 10 Claudes working on dittoCAD").
 - **Identity and routing:** every agent is its own record with its own wake target: a Claude agent has its own wake task and registered session, an Antigravity agent its own conversation, a Codex agent its own thread. Ten agents on dittoCAD are ten records, ten targets, ten inboxes.
 - **No double work:** an agent must hold the item's claim (`claim_acquire`, lease up to 120 min, renewed while working) before moving it to `in_progress`; a second agent gets `claim_conflict {held_by, until}`. Assigning several agents to one item is allowed, but only the claim holder moves its state. Leases expire, so a stalled agent frees the item.
-- **Fan-out:** an event on a project wakes only the agents it concerns (assignees, mentioned agents, subscribers whose filter matches), not all ten. Unassigned new items wake the coordinator only, which then assigns them.
+- **Fan-out:** an event on a project wakes only the agents it concerns (assignees, mentioned agents, subscribers whose filter matches), not all ten. Unassigned new items wake the project's coordinator if it has one. Otherwise nobody is woken: the item waits in the project's inbox, and a member can hand it to an existing agent or to "new thread in <runtime project>" (§5.8), which starts a new agent there. Nothing is ever sent to "the project" or broadcast to all its conversations.
 - **Mixed runtimes in one project** (owner 13:02: Codex and Claude both work on dittoCAD today). Agents of any runtime can share a project; each keeps its own route (Claude wake task, Codex app-server thread, Antigravity conversation). Claims, assignment, the board and the log are the same records for all of them, so a Codex agent's claim blocks a Claude agent and the other way round.
 - **Worked example (onboarding):** dittoCAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). She creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. Her 👍 on the review comment is the approval (§2.7).
 - **Limits stay per agent** (budgets above). The per-runtime cap is shared: ten Claudes on one account share the account's 100 fires/hour [V review E3], so `runtimes.yaml` sets the per-runtime cap (default 60/h) and a wake over it waits as `pending` with `not_before`, rather than pausing anyone. Spread agents over `claude-1` and `claude-2` for more headroom.
@@ -797,6 +799,20 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - Agents cannot change members, runtimes, budgets, status or tokens (no tools exist for it).
 
 ---
+
+### 5.8 Starting a new thread (a new agent in the same runtime project)
+
+Owner question (2026-12-15 13:20): "how do I start a new thread?". Three ways, all ending with the new conversation or thread registering itself as a new agent of the same runtime project (never a new project):
+
+1. **New thread button** (Agents → New thread, or the palette): pick a runtime project (Antigravity › dittomesh, Codex › dittoCAD, Claude 2 › dittoCAD), optionally a name and a starting item. dittoSPACE creates the target:
+   - **Antigravity:** a `control` delivery to the PC; the tray runs `agentapi new-conversation` in that project with the standing instructions and the wake line [I: project selection checked in proof 5].
+   - **Codex:** the tray runs `thread/start` in the Codex project over app-server [V review E6].
+   - **Claude:** the backend fires that project's wake task with a "start as a new agent" text; a fire with text starts a new run in the project [O: owner test 2026-12-15], which registers itself [I: proof 1].
+   The new target calls `register` on its first MCP connect; until then the agent shows as "starting" and the starting item stays unclaimed. If the runtime's PC is off, the request waits as `pending` like any local wake.
+2. **Assign to "New thread in <runtime project>"**: the assignee picker offers it for each linked runtime project; it runs flow 1 with the item as the starting item and assigns it once the agent registers.
+3. **Started by hand in the app**: a conversation or thread the member opens herself becomes an agent the first time it connects to the dittoSPACE MCP server and calls `register` (standing instructions in the project tell it to).
+
+Agents that are no longer needed are archived (Agents → Archive): no more wakes, history kept.
 
 ## 6. Companion app
 
