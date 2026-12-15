@@ -4,7 +4,7 @@
 //	GET /companion/update/latest.json.sig  base64 ed25519 signature of it
 //	GET /companion/update/files/{build}/{platform}  the binary
 //
-// Releases sit in a private bucket (europe-north1) under Prefix:
+// Releases sit in a private bucket in the deployment's region under Prefix:
 // <prefix>latest.json, written by companion/scripts/release.sh, names each
 // platform's object with its sha256 and size. This server signs the
 // manifest it serves with the update key from the secrets file (Secret
