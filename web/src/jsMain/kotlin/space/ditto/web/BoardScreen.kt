@@ -361,7 +361,7 @@ private fun settleSnap(): () -> Unit {
         }
     }
     val onScroll: (org.w3c.dom.events.Event) -> Unit = {
-        if (!settling) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
+        if (!settling && !space.ditto.web.ui.AutoScroll.active) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
     }
     val onEnd: (org.w3c.dom.events.Event) -> Unit = { if (settling) settling = false else { window.clearTimeout(timer); settle() } }
     val attach = window.setTimeout({

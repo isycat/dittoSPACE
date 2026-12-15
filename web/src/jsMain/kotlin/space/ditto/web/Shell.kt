@@ -39,6 +39,7 @@ val LocalData = compositionLocalOf<DataSource> { FirestoreData }
 fun Workspace(s: SessionState.Member) {
     LaunchedEffect(Unit) { Projects.start() }
     LaunchedEffect(Unit) { space.ditto.web.ui.PersonPop.install() }
+    LaunchedEffect(Unit) { space.ditto.web.ui.AutoScroll.install() }
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
