@@ -78,10 +78,10 @@ fun DeliveriesScreen() {
     var sel by remember { mutableStateOf<String?>(null) }
     val load = useApi("/api/deliveries?limit=200") { (it.deliveries as Array<dynamic>).map { w -> parseWake(w).toDelivery() } }
     val live = load is Load.Ready
-    val DELIVERIES = if (load is Load.Ready) load.value else if (load is Load.Loading) emptyList() else SAMPLE
-    PageHead("Deliveries", sample = !live)
+    val DELIVERIES = if (load is Load.Ready) load.value else if (Config.demo && !Config.demoApi) SAMPLE else emptyList()
+    PageHead("Deliveries", sample = Config.demo && !live)
     if (load is Load.Loading) { E("p", "mut") { T("Loading deliveries…") }; return }
-    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load deliveries (${load.message}). Showing sample data.") } }
+    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load deliveries (${load.message}).") } }
     E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px") {
         if (live) {
             val picks = DELIVERIES.mapNotNull { it.pickupSecs }.sorted()

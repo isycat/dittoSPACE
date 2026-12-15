@@ -41,15 +41,15 @@ fun Workspace(s: SessionState.Member) {
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
-    // Demo config uses the sample backlog outright. Otherwise Firestore, falling back to the sample when the
-    // project has no board doc yet (the backend that writes it is not live), so the screens are never empty.
+    // Demo config (local preview) uses the sample backlog. The live site never shows sample data (owner 15:08):
+    // a project with no board doc yet is simply empty.
     var data: DataSource by remember(project) { mutableStateOf(if (Config.demo) SampleData else FirestoreData) }
 
     // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
     DisposableEffect(data, Config.project) {
         val unsubscribe = data.watchBoard(
             Config.project,
-            { b -> if (b == null) data = SampleData else board = BoardState.Ready(b) },
+            { b -> board = BoardState.Ready(b ?: Board(Config.project, emptyList(), 0)) },
             { code, msg -> board = BoardState.Error(code, msg) },
         )
         onDispose { unsubscribe() }

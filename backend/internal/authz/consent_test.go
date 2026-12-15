@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -145,5 +146,68 @@ func TestPerRuntimeResourceTokenExchange(t *testing.T) {
 	// An unknown runtime is still refused.
 	if _, ok := s.resourceRuntime(s.Resource() + "/nope"); ok {
 		t.Fatal("unknown runtime accepted")
+	}
+}
+
+// rewriteRT sends every request to a local test server, so the default CIMD
+// allow-list can be exercised with Antigravity's real client id.
+type rewriteRT struct {
+	to *url.URL
+	rt http.RoundTripper
+}
+
+func (r rewriteRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Scheme, req.URL.Host = r.to.Scheme, r.to.Host
+	return r.rt.RoundTrip(req)
+}
+
+func TestAntigravityCIMDToToken(t *testing.T) {
+	const agID = "https://antigravity.google/oauth/client-metadata.json"
+	const agCB = "https://antigravity.google/oauth-callback"
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/client-metadata.json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"client_id":%q,"client_name":"Antigravity","redirect_uris":[%q]}`, agID, agCB)
+	}))
+	defer ts.Close()
+	to, _ := url.Parse(ts.URL)
+	s, _ := consentServer(t, func(*http.Request) (string, string, error) { return "ella", "owner", nil })
+	s.CIMDHosts = nil // use DefaultCIMDHosts
+	s.HTTP = &http.Client{Transport: rewriteRT{to: to, rt: ts.Client().Transport}}
+	s.Config.Runtimes = append(s.Config.Runtimes, config.Runtime{ID: "antigravity", Label: "Antigravity", Auth: "oauth"})
+
+	// DCR with the hosted callback is accepted too.
+	rec := httptest.NewRecorder()
+	s.register(rec, httptest.NewRequest("POST", "/oauth/register", strings.NewReader(`{"client_name":"Antigravity","redirect_uris":["`+agCB+`"]}`)))
+	if rec.Code != 201 {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+
+	res := s.ResourceFor("antigravity")
+	form := url.Values{"client_id": {agID}, "redirect_uri": {agCB}, "code_challenge": {chal}, "state": {"st"}, "resource": {res}}
+	r := httptest.NewRequest("POST", "/oauth/authorize", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	s.authorizePost(w, r)
+	if w.Code != 302 {
+		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
+	}
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	if !strings.HasPrefix(loc.String(), agCB+"?") {
+		t.Fatalf("redirected to %s", loc)
+	}
+	tok := url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "client_id": {agID},
+		"redirect_uri": {agCB}, "code_verifier": {strings.Repeat("v", 50)}, "resource": {res}}
+	r = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(tok.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	s.token(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "access_token") {
+		t.Fatalf("token: %d %s", w.Code, w.Body.String())
 	}
 }

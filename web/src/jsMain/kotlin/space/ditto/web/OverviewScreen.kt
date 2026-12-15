@@ -23,9 +23,10 @@ fun OverviewScreen() {
     val load = useApi("/api/overview") { parseOverview(it) }
     val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()); return }
-    PageHead("Overview", sample = load !is Load.Loading)
+    PageHead("Overview", sample = Config.demo)
     if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
-    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}). Showing sample data.") } }
+    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
+    if (load is Load.Failed && load.message != "demo") return
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
             NeedsYou()
@@ -39,9 +40,9 @@ fun OverviewScreen() {
     }
 }
 
-/** Page title plus the sample-data badge every not-yet-live screen carries. */
+/** Page title; the "Sample data" badge only ever shows in the local demo preview (owner 15:08: no sample data on the live site). */
 @Composable
-fun PageHead(title: String, sample: Boolean = true, extra: @Composable () -> Unit = {}) {
+fun PageHead(title: String, sample: Boolean = false, extra: @Composable () -> Unit = {}) {
     E("div", "pagehead") {
         E("h1") { T(title) }
         extra()

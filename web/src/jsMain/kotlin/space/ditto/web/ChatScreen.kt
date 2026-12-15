@@ -39,9 +39,9 @@ object ChatUi {
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
 @Composable
 fun ChatScreen(s: SessionState.Member) {
-    // Real chat API unless this is a demo or the API is not there; then the sample (with its badge).
+    // Real chat API; the sample only in the local demo preview (never on the live site).
     if (!Config.demo) ApiChat.start()
-    val src: ChatSource = if (Config.demo || ApiChat.available == false) SampleChat else ApiChat
+    val src: ChatSource = if (Config.demo) SampleChat else ApiChat
     @Suppress("UNUSED_VARIABLE") val v = src.version // recompose on change
     val me = me(s) ?: s.user.uid
     val chans = src.channels()
@@ -100,7 +100,8 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
         E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { notYet("New message") }) { Icon("add") } }
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
-            val others = c.members.filter { it != "ella" }
+            val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
+            val others = c.members.filter { it != myId }
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: others[0].endsWith("-coord"))
@@ -362,9 +363,7 @@ private fun Details(ch: ChatChannel) {
             }
             if (ch.pins.isNotEmpty()) {
                 E("div", "lab", "margin-bottom:6px") { T("Pinned") }
-                E("div", "col small", "gap:8px;margin-bottom:16px") {
-                    E("span") { ItemKey("CAD-142"); T(" "); E("span", "mut") { T("Fillet fails on coplanar faces") } }
-                }
+                E("p", "small mut", "margin-bottom:16px") { T("${ch.pins.size} pinned message${if (ch.pins.size == 1) "" else "s"}") }
             }
             E("div", "lab", "margin-bottom:4px") { T("Members") }
             E("div", "rows") {

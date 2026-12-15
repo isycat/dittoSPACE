@@ -21,7 +21,11 @@ suspend fun api(method: String, path: String, body: Any? = null): dynamic {
     val res = window.fetch(path, init).await()
     val text = res.text().await()
     val data: dynamic = if (text.isEmpty()) null else try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
-    if (!res.ok) throw ApiError(res.status.toInt(), (data?.message as String?) ?: (data?.error as String?) ?: "HTTP ${res.status}")
+    if (!res.ok) {
+        val err: dynamic = data?.error
+        val msg = (data?.message as? String) ?: (err as? String) ?: (err?.code as? String) ?: (err?.message as? String) ?: "HTTP ${res.status}"
+        throw ApiError(res.status.toInt(), msg)
+    }
     return data
 }
 
@@ -57,7 +61,7 @@ object ApiChat : ChatSource {
     fun start() {
         if (available != null) return
         scope.launch {
-            try { loadChannels(); available = true } catch (e: Throwable) { available = false }
+            try { loadChannels(); available = true } catch (e: Throwable) { available = false; problem = "Couldn't load chat (${e.message}). Reload to try again." }
         }
     }
 

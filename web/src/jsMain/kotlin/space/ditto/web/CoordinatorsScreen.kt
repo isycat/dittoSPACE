@@ -75,7 +75,7 @@ fun CoordinatorsScreen() {
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     val runtimes = useApi("/api/runtimes", reload) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     val live = coords is Load.Ready
-    val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (coords is Load.Loading) emptyList() else AGENTS
+    val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
     var selId by remember { mutableStateOf<String?>(null) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
@@ -90,7 +90,7 @@ fun CoordinatorsScreen() {
     val pause = { r: AgentRow -> write("Pause ${r.id}", "/api/coordinators/${r.id}/pause", json("reason" to "Paused from the web")) }
     val resume = { r: AgentRow -> write("Resume ${r.id}", "/api/coordinators/${r.id}/resume") }
 
-    PageHead("Coordinators", sample = !live) {
+    PageHead("Coordinators", sample = Config.demo && !live) {
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
             if (!live) notYet("Pause all coordinators") else todo.forEach(pause)
@@ -98,7 +98,7 @@ fun CoordinatorsScreen() {
     }
     if (coords is Load.Loading) { E("p", "mut") { T("Loading coordinators…") }; return }
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
-        Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}). Showing sample data.") }
+        Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
     }
     rowsAll.filter { it.paused }.forEach { p ->
         E("div", "banner err", "margin-bottom:16px") {
@@ -130,7 +130,7 @@ fun CoordinatorsScreen() {
                 Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
                     mine.sumOf { it.wakesH.coerceAtLeast(0) }, rt.wakesH.takeIf { it > 0 } ?: 60, rt.connected, rt.lastSeen, rt.state,
                     active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
-            }, pick) else if (!live) Runtimes(SAMPLE_RTS, pick)
+            }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
         AgentAside(a, { if (a.paused) resume(a) else pause(a) })
     }
@@ -207,9 +207,9 @@ private val SAMPLE_RTS = listOf(
     Rt("Antigravity", "antigravity", false, "DESKTOP-ELLA", listOf("d3d-coord", "mesh-coord"), 5, connected = false),
 )
 
-/** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes pair through the companion. */
+/** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes: the companion connects the app (connect_apps). */
 private fun signIn(r: Rt) {
-    if (!r.cloud) { connectThisPc(); return }
+    if (!r.cloud) { connectApps(label = r.name); return }
     val url = Config.backendOrigin + "/mcp/" + r.id
     window.navigator.asDynamic().clipboard?.writeText(url)
     Ui.toast("Copied $url. Add it as an MCP server in ${r.name}, and it will ask you to sign in here.")
@@ -230,7 +230,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                             space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
                                 if (!r.connected) space.ditto.web.ui.MenuItem("login", "Sign in") { signIn(r) } else null,
                                 if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
-                                if (!r.cloud) space.ditto.web.ui.MenuItem("key", "Rotate token…") { if (window.confirm("Rotate the token for ${r.name}? The old token stops working.")) notYet("Rotate token") } else null,
+                                if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
                                 space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
                                 space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { if (window.confirm("Remove ${r.name}? Its coordinators stop getting wakes.")) notYet("Remove runtime") },
                             ))
@@ -302,18 +302,6 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit) {
                 MeterN("Wakes / day", a.wakesD, a.maxWakesD)
                 MeterN("Writes / hour", a.writesH, a.maxWritesH)
                 MeterN("Writes / day", a.writesD, a.maxWritesD)
-            }
-        }
-        if (a.id == "cad-coord") E("div") {
-            E("div", "lab", "margin-bottom:4px") { T("Assigned") }
-            E("div", "rows", "margin:0 -12px") {
-                listOf(Triple("CAD-142", "bug", "Fillet fails on coplanar faces") to "in_progress", Triple("CAD-139", "feature", "Variable-radius fillets") to "review").forEach { (t, st) ->
-                    E("a", href = Route.Item(t.first).path) {
-                        KindBadge(t.second)
-                        E("div", "grow") { E("div", "t ell") { T(t.third) }; E("div", "sub key") { T(t.first) } }
-                        StateIcon(st)
-                    }
-                }
             }
         }
     }

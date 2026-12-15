@@ -44,15 +44,17 @@ const (
 )
 
 // Fixed redirect URIs (spec §3.2). Loopback callbacks (any port, any path,
-// RFC 8252 §7.3) cover Claude Code and Antigravity; Antigravity's exact
-// callback path is unverified [I], hence any path.
+// RFC 8252 §7.3) cover Claude Code and Codex. Antigravity signs in with its
+// CIMD client id https://antigravity.google/oauth/client-metadata.json, whose
+// only redirect is its hosted callback (https://antigravity.google/docs/mcp).
 var fixedRedirects = []string{
 	"https://claude.ai/api/mcp/auth_callback",
 	"https://chatgpt.com/connector_platform_oauth_redirect",
+	"https://antigravity.google/oauth-callback",
 }
 
 // CIMD documents are fetched only from these hosts (SSRF guard).
-var DefaultCIMDHosts = []string{"claude.ai", "chatgpt.com"}
+var DefaultCIMDHosts = []string{"claude.ai", "chatgpt.com", "antigravity.google"}
 
 type Server struct {
 	Base      string // public origin, no trailing slash, e.g. https://ds.example

@@ -7,6 +7,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
 import kotlinx.browser.window
+import kotlinx.coroutines.launch
+import kotlin.js.json
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.Input
 import space.ditto.web.ui.Avatar
@@ -28,7 +30,7 @@ fun connectThisPc() {
 }
 
 private val SECTIONS = listOf(
-    "s-people" to ("group" to "People"), "s-projects" to ("folder" to "Projects"), "s-devices" to ("computer" to "Devices"),
+    "s-people" to ("group" to "People"), "s-projects" to ("folder" to "Projects"), "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
     "s-github" to ("hub" to "GitHub"), "s-limits" to ("shield" to "Limits"), "s-billing" to ("bolt" to "Spend guard"),
     "s-import" to ("download" to "Import"),
 )
@@ -50,7 +52,7 @@ fun SettingsScreen() {
             }
         }
         E("div", "col", "gap:16px;min-width:0") {
-            People(); Projects(); Devices(); GitHub(); Limits(); Billing(); Import()
+            People(); Projects(); Devices(); Apps(); GitHub(); Limits(); Billing(); Import()
         }
     }
 }
@@ -87,121 +89,183 @@ private fun People() {
     }
 }
 
+/** Shown wherever the backend can't answer: says so plainly, never fills in sample values (owner 15:08). */
+@Composable
+private fun <T> Loaded(l: Load<T>, what: String, body: @Composable (T) -> Unit) {
+    when (l) {
+        is Load.Ready -> body(l.value)
+        is Load.Loading -> E("p", "mut small") { T("Loading $what…") }
+        is Load.Failed -> E("p", "mut small") { T(if (l.message == "demo") "Not available in the local preview." else "Couldn't load $what (${l.message}).") }
+    }
+}
+
 @Composable
 private fun Projects() {
+    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     Sec("s-projects", "Projects") {
+        val list = Projects.list.filter { !it.hidden }
+        if (list.isEmpty()) { E("p", "mut small") { T("No projects yet. Add them in projects.yaml in the data repo.") }; return@Sec }
         E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px") {
-            E("div", "card flat r20 col", "gap:12px") {
-                E("div", "row") {
-                    E("span", "mark logo") { RawHtml(LOGO_SVG) }
-                    E("div", "grow") { ProjectWordmark("dittoSPACE", "17px"); E("div", "small mut mono") { T("example/dittoSPACE") } }
+            list.forEach { p ->
+                E("div", "card flat r20 col", "gap:10px") {
+                    E("div", "row") { E("div", "grow") { ProjectWordmark(p.name, "17px"); E("div", "small mut mono") { T(p.id) } } }
+                    E("div", "lab") { T("Coordinators") }
+                    Loaded(coords, "coordinators") { cs ->
+                        val mine = cs.filter { it.project.equals(p.name, true) || it.project.equals(p.id, true) }
+                        if (mine.isEmpty()) E("span", "mut small") { T("None yet") }
+                        else E("div", "row wrap", "gap:6px") { mine.forEach { c -> E("span", "chip in") { Avatar(c.id, "xs"); E("span", "who bot") { T(c.id) } } } }
+                    }
                 }
-                E("div", "lab") { T("Coordinator") }
-                E("div") { E("span", "who bot") { Avatar("dsp-coord", "s"); T("dsp-coord") } }
-                E("div", "lab") { T("Participants") }
-                E("div", "row wrap", "gap:6px") {
-                    listOf("code-coord", "cad-coord").forEach { E("span", "chip in") { Avatar(it, "xs"); E("span", "who bot") { T(it) } } }
-                    E("button", "chip", onClick = { notYet("Add a participant") }) { Icon("add"); T("Add") }
-                }
-            }
-            E("div", "card flat r20 col", "gap:12px") {
-                E("div", style = "font-weight:600") { T("New project") }
-                E("div", "grid", "grid-template-columns:2fr 1fr;gap:10px") {
-                    E("div", "tf") { E("label") { T("Name") }; Input(InputType.Text) { classes("inp"); attr("placeholder", "LSP + CAD demo") } }
-                    E("div", "tf") { E("label") { T("Key") }; Input(InputType.Text) { classes("inp", "mono"); attr("placeholder", "DEMO") } }
-                }
-                E("div", "row") { E("button", "btn sm end", onClick = { notYet("Create project") }) { T("Create") } }
             }
         }
+        E("p", "small mut", "margin-top:12px") { T("Projects are added in projects.yaml in the data repo.") }
     }
 }
 
 @Composable
 private fun Devices() {
+    var reload by remember { mutableStateOf(0) }
+    val devs = useApi("/api/devices", reload) { (it.devices as Array<dynamic>).map { d -> (d.id as String) to ((d.name as String?) ?: (d.id as String)) } }
     Sec("s-devices", "Devices", {
         E("button", "btn sm tonal", title = "Pair the dittoSPACE companion on this computer", onClick = { connectThisPc() }) { Icon("computer"); T("Connect this PC") }
     }) {
-        E("div", "set") {
-            E("span", "av sys l") { Icon("computer"); E("i", "st ok") }
-            E("div", "l") { E("b") { T("DESKTOP-ELLA") }; E("div") { T("Paired 4 Dec · Codex, Antigravity · companion 0.1.0") } }
-            E("span", "pill ter") { Icon("bedtime", fill = true); T("Quiet") }
-            E("button", "btn sm dng", onClick = { notYet("Unpair") }) { T("Unpair") }
+        Loaded(devs, "devices") { list ->
+            if (list.isEmpty()) E("p", "mut small") { T("No PC is paired yet. Use Connect this PC on the computer that runs your apps.") }
+            list.forEach { (id, name) ->
+                E("div", "set") {
+                    E("span", "av sys") { Icon("computer") }
+                    E("div", "l") { E("b") { T(name) }; E("div", "mono") { T(id) } }
+                    E("button", "btn sm txt", title = "Coordinators keep working but skip heavy local builds", onClick = { control(id, "quiet_on", "Quiet mode on for $name") }) { Icon("bedtime"); T("Quiet") }
+                    E("button", "btn sm txt", onClick = { control(id, "quiet_off", "Quiet mode off for $name") }) { T("Not quiet") }
+                    E("button", "btn sm txt", title = "Cloud coordinators are not affected", onClick = { control(id, "pause", "Local wakes paused on $name") }) { Icon("pause"); T("Pause") }
+                    E("button", "btn sm txt", onClick = { control(id, "resume", "Local wakes resumed on $name") }) { Icon("play_arrow"); T("Resume") }
+                }
+            }
         }
-        Toggle("Quiet mode", "Coordinators keep working but skip heavy local builds", true)
-        Toggle("Pause local wakes", "Cloud agents are not affected", false)
     }
 }
 
-@Composable
-private fun Toggle(title: String, sub: String, on: Boolean) {
-    E("div", "set") {
-        E("div", "l") { E("b") { T(title) }; E("div") { T(sub) } }
-        Input(InputType.Checkbox) { classes("tg"); checked(on); onChange { notYet(title) } }
+/** Sends one control command to one PC (POST /api/devices/control). */
+private fun control(device: String, cmd: String, done: String) {
+    kotlinx.coroutines.MainScope().launch {
+        try { api("POST", "/api/devices/control", json("cmd" to cmd, "device" to device)); Ui.toast("$done. It applies when the PC picks it up.") }
+        catch (e: Throwable) { Ui.toast(controlError(e, cmd)) }
     }
+}
+
+private fun controlError(e: Throwable, what: String) = when ((e as? ApiError)?.message) {
+    "no_paired_pc" -> "Pair this PC first: Settings › Devices › Connect this PC."
+    "owner_only" -> "Only the owner can do that."
+    "unknown_device" -> "That PC isn't paired any more. Pair it again in Settings › Devices."
+    "unavailable" -> "dittoSPACE couldn't queue the request. Try again in a moment."
+    else -> "Could not send $what: ${e.message}"
 }
 
 @Composable
 private fun GitHub() {
     Sec("s-github", "GitHub") {
-        E("div", "set") {
-            Icon("hub", "l")
-            E("div", "l") { E("b", "mono") { T("dittospace-data") }; E("div") { T("Data repo · in sync at "); E("span", "mono") { T("a91f3e2") }; T(" · 10:58") } }
-            E("span", "pill ok") { Icon("check_circle", fill = true); T("Installed") }
-        }
-        E("div", "set") {
-            Icon("hub", "l")
-            E("div", "l") { E("b", "mono") { T("dittospace-events") }; E("div") { T("6 repos · last event 10:55 · triage 7 of 50 today") } }
-            E("button", "btn sm txt", onClick = { notYet("Resync") }) { T("Resync") }
-            E("span", "pill ok") { Icon("check_circle", fill = true); T("Installed") }
-        }
+        E("p", "mut small") { T("GitHub app status isn't reported by the backend yet.") }
     }
 }
 
+/** Real per-coordinator limits from /api/coordinators; they are set in coordinators.yaml. */
 @Composable
 private fun Limits() {
+    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     Sec("s-limits", "Limits") {
-        E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px") {
-            listOf(
-                "Wakes per hour, per agent" to "12", "Wakes per day, per agent" to "80", "Writes per hour, per agent" to "120",
-                "Writes per day, per agent" to "400", "Pickup timeout" to "10 min", "Stale after" to "15 min",
-                "Agent-to-agent depth" to "3", "Same pair per hour" to "3", "Daily write breaker" to "15,000", "Daily read breaker" to "40,000",
-            ).forEach { (l, v) -> E("div", "tf") { E("label") { T(l) }; E("div", "inp num") { T(v) } } }
+        Loaded(coords, "limits") { cs ->
+            if (cs.isEmpty()) { E("p", "mut small") { T("No coordinators yet.") }; return@Loaded }
+            E("div", "dg", "grid-template-columns:minmax(140px,1.4fr) repeat(4,minmax(max-content,1fr))") {
+                E("div", "h") { listOf("Coordinator", "Wakes / h", "Wakes / day", "Writes / h", "Writes / day").forEach { E("span") { T(it) } } }
+                cs.forEach { c ->
+                    E("div") {
+                        E("span", "who bot") { T(c.id) }
+                        listOf(c.budget.wakesH, c.budget.wakesD, c.budget.writesH, c.budget.writesD).forEach { v -> E("span", "num") { T(if (v > 0) v.toString() else "—") } }
+                    }
+                }
+            }
         }
-        E("div", "row", "margin-top:16px") {
-            E("span", "small mut") { T("Limits live in config/limits.yaml in the data repo.") }
-            E("button", "btn end", onClick = { notYet("Save limits") }) { T("Save") }
-        }
+        E("p", "small mut", "margin-top:12px") { T("Limits are set in coordinators.yaml and config/limits.yaml in the data repo.") }
     }
 }
 
+/** Spend guard from /api/overview guard; spent stays "unknown" until the backend reports it. */
 @Composable
 private fun Billing() {
+    val ov = useApi("/api/overview") { parseOverview(it) }
     Sec("s-billing", "Spend guard") {
-        E("div", "set") {
-            E("div", "l") { E("b") { T("Monthly budget") }; E("div") { T("Email at 10, 50, 90 and 100%") } }
-            E("div", "inp num", "width:120px") { T("500 SEK") }
-        }
-        E("div", style = "padding:8px 0 16px") {
-            E("div", "row sp small", "margin-bottom:8px") { E("span") { T("0 SEK spent") }; E("span", "mut") { T("Traffic stops at 250 SEK · dittoSPACE shuts down at 500 SEK") } }
-            E("div", style = "position:relative") {
-                E("div", "bar") { E("i", style = "width:2%"); E("i", "rest") }
-                E("i", style = "position:absolute;left:50%;top:-4px;height:16px;width:3px;border-radius:2px;background:var(--warn)")
-                E("i", style = "position:absolute;right:0;top:-4px;height:16px;width:3px;border-radius:2px;background:var(--err)")
+        Loaded(ov, "the spend guard") { o ->
+            val cur = o.currency ?: ""
+            if (o.budget == null) { E("p", "mut small") { T("No spend guard is configured.") }; return@Loaded }
+            val budget = o.budget
+            E("div", "set") {
+                E("div", "l") { E("b") { T("Monthly budget") } }
+                E("div", "num") { T("${budget.toInt()} $cur") }
+            }
+            E("div", style = "padding:8px 0 16px") {
+                E("div", "row sp small", "margin-bottom:8px") {
+                    E("span") { T(o.spent?.let { "${it.toInt()} $cur spent" } ?: "Spend not reported yet") }
+                    E("span", "mut") { T(listOfNotNull(o.softStop?.let { "Traffic stops at ${it.toInt()} $cur" }, "dittoSPACE shuts down at ${budget.toInt()} $cur").joinToString(" · ")) }
+                }
+                if (o.spent != null) E("div", "bar") { E("i", style = "width:${(o.spent * 100 / budget).toInt().coerceIn(0, 100)}%"); E("i", "rest") }
             }
         }
-        Toggle("Stop traffic at 50%", "Blocks all traffic to dittoSPACE. Nothing is deleted.", true)
-        Toggle("Shut down dittoSPACE at 100%", "Stops only dittoSPACE. Billing stays on for the rest of the project.", true)
     }
 }
 
 @Composable
 private fun Import() {
     Sec("s-import", "Import") {
-        E("div", "set") {
-            E("span", "mark") { E("b", style = "font:700 22px/1 var(--md-sys-typescale-font)") { T("C") } }
-            E("div", "l") { E("b") { T("docs/backlog.md") }; E("div") { T("Dry run by cad-coord · 154 items · 3 ids renumbered") } }
-            E("span", "pill ok") { Icon("check_circle", fill = true); T("Lossless") }
-            E("button", "btn sm", onClick = { notYet("Commit the import") }) { T("Commit") }
+        E("p", "mut small") { T("Imports run from the command line for now; nothing to show here yet.") }
+    }
+}
+
+/**
+ * Asks the companion to (re)connect its desktop apps to dittoSPACE: POST /api/devices/control {cmd: connect_apps, device?}
+ * (backend 3b39b9d, companion 147ca00). The companion connects every app on that PC, so [label] is only for messages.
+ * With no device and several PCs, it sends to each one in GET /api/devices.
+ */
+fun connectApps(device: String? = null, label: String = "your apps") {
+    if (Config.demo && !Config.demoApi) { notYet("Connect $label"); return }
+    kotlinx.coroutines.MainScope().launch {
+        suspend fun send(d: String?) = api("POST", "/api/devices/control", if (d == null) json("cmd" to "connect_apps") else json("cmd" to "connect_apps", "device" to d))
+        try {
+            try { send(device) } catch (e: ApiError) {
+                if (e.message != "pick_a_device") throw e
+                val devs = (api("GET", "/api/devices").devices as Array<dynamic>).map { it.id as String }
+                devs.forEach { send(it) }
+            }
+            Ui.toast("Asked your PC to connect $label. It shows as Connected once the app calls dittoSPACE.")
+        } catch (e: Throwable) {
+            Ui.toast(controlError(e, "the connect request"))
+        }
+    }
+}
+
+/** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect (owner 15:04). */
+@Composable
+private fun Apps() {
+    val rts = useApi("/api/runtimes", 0) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    Sec("s-apps", "Apps", {
+        E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
+    }) {
+        val list = (rts as? Load.Ready)?.value
+        if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return@Sec }
+        if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return@Sec }
+        list.forEach { r ->
+            val (tone, label) = when (r.state) {
+                "connected" -> "ok" to "Connected" + (r.lastSeen?.let { " · seen ${ago(it)}" } ?: "")
+                "idle" -> "" to "Idle" + (r.lastSeen?.let { " · seen ${ago(it)}" } ?: "")
+                "never_used" -> "warn" to "Signed in, never used"
+                else -> if (r.connected) "warn" to "Signed in" else "err" to "Not signed in"
+            }
+            val cloud = r.kind == "claude"
+            E("div", "set") {
+                E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
+                E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
+                E("span", "pill $tone") { T(label) }
+                if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T("Connect") }
+            }
         }
     }
 }
