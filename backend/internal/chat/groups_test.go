@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
 func woken(res *PostResult) []string {
@@ -34,6 +35,9 @@ func TestGroupMentions(t *testing.T) {
 	var spawned []SpawnRequest
 	r.s.Spawn = func(_ context.Context, q SpawnRequest) (string, error) {
 		spawned = append(spawned, q)
+		if q.Runtime == "claude-2" {
+			return "", wake.ErrNoRuntimeTask
+		}
 		return "w_st_x", nil
 	}
 	ella := Member("ella")
@@ -54,7 +58,7 @@ func TestGroupMentions(t *testing.T) {
 			t.Fatalf("spawn %+v", q)
 		}
 	}
-	if strings.Join(rts, ",") != "antigravity,codex-local" {
+	if strings.Join(rts, ",") != "antigravity,codex-local,claude-2" {
 		t.Fatalf("spawned on %v", rts)
 	}
 	page, err := r.s.Read(r.ctx, ella, ReadIn{Channel: "dittocad"})
@@ -62,15 +66,16 @@ func TestGroupMentions(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := page.Messages[len(page.Messages)-1]
-	if last.Kind != KindSystem || !strings.Contains(last.Text, "claude-1: woke @cad-coord") || !strings.Contains(last.Text, "claude-2: no coordinator") ||
+	if last.Kind != KindSystem || !strings.Contains(last.Text, "claude-1: woke @cad-coord") || !strings.Contains(last.Text, "claude-2: no coordinator for dittocad, and no wake routine") ||
 		!strings.Contains(last.Text, "antigravity: asked to start") {
 		t.Fatalf("notice %q", last.Text)
 	}
 
-	// Asked again within the hour: no second thread per runtime and project.
+	// Asked again within the hour: no second thread per runtime and project;
+	// only the runtime that started nothing (no routine) is tried again.
 	spawned = nil
 	r.post(t, ella, "dittocad", "@all-runtimes anyone?", 0)
-	if len(spawned) != 0 {
+	if len(spawned) != 1 || spawned[0].Runtime != "claude-2" {
 		t.Fatalf("spawned again %v", spawned)
 	}
 

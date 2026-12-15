@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
 // Group mentions (owner, 2026-12-15 17:03). Members only: a coordinator's
@@ -18,9 +20,9 @@ import (
 //	@all-runtimes reaches every runtime: in a project channel, the project's
 //	coordinator on that runtime is woken, and a runtime with none for the
 //	project is asked to start a new thread that registers as one (companion
-//	route "spawn"). Claude projects have one coordinator, so on a Claude
-//	runtime it goes straight to that one; a new Claude session can't be
-//	started from here, so a Claude runtime without one is only reported.
+//	route "start-thread"). Claude projects have one coordinator, so on a
+//	Claude runtime it goes straight to that one; a Claude runtime without
+//	one gets a new cloud session through its relay routine, when one is set.
 const (
 	GroupAllCoordinators = "all-coordinators"
 	GroupAllRuntimes     = "all-runtimes"
@@ -72,8 +74,6 @@ func (s *Service) runtimeFanOut(c *Channel, author string) (wake []string, spawn
 			notes = append(notes, fmt.Sprintf("%s: woke %s", rt.ID, "@"+strings.Join(coords, ", @")))
 		case c.Project == "":
 			notes = append(notes, fmt.Sprintf("%s: no coordinator (post in a project channel to start one)", rt.ID))
-		case rt.Kind == "claude":
-			notes = append(notes, fmt.Sprintf("%s: no coordinator for %s, and a Claude session can't be started from dittoSPACE; register one with \"own %s\"", rt.ID, c.Project, c.Project))
 		case rt.Kind == "manual" || rt.Kind == "":
 			notes = append(notes, fmt.Sprintf("%s: no coordinator for %s (manual runtime)", rt.ID, c.Project))
 		default:
@@ -118,12 +118,24 @@ func (s *Service) spawn(ctx context.Context, a Actor, c *Channel, m *Message, rt
 		}
 		id, err := s.Spawn(ctx, SpawnRequest{Runtime: rt.ID, Project: c.Project, Channel: c.ID, From: a.ID,
 			Link: Link(c.ID, m.Seq), Text: m.Text, Seq: m.Seq})
+		if err != nil { // nothing started: a later @all-runtimes may try again
+			s.spawnMu.Lock()
+			delete(s.spawnLast, key)
+			if h := s.spawnHour[rt.ID]; len(h) > 0 {
+				s.spawnHour[rt.ID] = h[:len(h)-1]
+			}
+			s.spawnMu.Unlock()
+		}
+		if errors.Is(err, wake.ErrNoRuntimeTask) {
+			notes = append(notes, fmt.Sprintf("%s: no coordinator for %s, and no wake routine for %s to start one", rt.ID, c.Project, rt.ID))
+			continue
+		}
 		if err != nil {
 			s.log().Warn("chat spawn", "runtime", rt.ID, "project", c.Project, "err", err)
 			notes = append(notes, fmt.Sprintf("%s: couldn't ask for a new thread (%v)", rt.ID, err))
 			continue
 		}
-		notes = append(notes, fmt.Sprintf("%s: asked to start a new %s coordinator thread (%s)", rt.ID, c.Project, id))
+		notes = append(notes, fmt.Sprintf("%s: asked to start a new %s coordinator (%s)", rt.ID, c.Project, id))
 	}
 	return notes
 }

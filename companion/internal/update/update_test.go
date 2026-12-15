@@ -22,7 +22,7 @@ func TestCheckDownloadSwap(t *testing.T) {
 	var srv *httptest.Server
 	manifest := func(build int64, hash string) []byte {
 		b, _ := json.Marshal(Manifest{Version: "0.2.0", Build: build, Files: map[string]File{
-			Platform(): {URL: srv.URL + "/bin", SHA256: hash, Size: int64(len(bin))}}})
+			Platform(): {URL: "/bin", SHA256: hash, Size: int64(len(bin))}}})
 		return b
 	}
 	var raw []byte
@@ -73,12 +73,32 @@ func TestCheckDownloadSwap(t *testing.T) {
 	if b, _ := os.ReadFile(exe); string(b) != string(bin) {
 		t.Fatal(string(b))
 	}
-	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old" {
-		t.Fatal("old kept")
+	if b, _ := os.ReadFile(exe + ".prev"); string(b) != "old" {
+		t.Fatal("rollback copy kept")
 	}
 	Cleanup(exe)
-	if _, err := os.Stat(exe + ".old"); !os.IsNotExist(err) {
-		t.Fatal("cleanup")
+	if _, err := os.Stat(exe + ".prev"); err != nil {
+		t.Fatal("cleanup must keep the rollback copy")
+	}
+	// Install over an existing exe keeps one rollback copy.
+	src := filepath.Join(dir, "other.exe")
+	os.WriteFile(src, []byte("v3"), 0o755)
+	if err := Install(src, exe); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "v3" {
+		t.Fatal("install")
+	}
+	if b, _ := os.ReadFile(exe + ".prev"); string(b) != string(bin) {
+		t.Fatal("install rollback")
+	}
+	// A file URL on another server is refused.
+	raw = manifest(250, hex.EncodeToString(sum[:]))
+	raw, _ = json.Marshal(Manifest{Version: "x", Build: 260, Files: map[string]File{Platform(): {URL: "https://evil.example/bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(bin))}}})
+	if m2, err := c.Check(ctx, 100); err != nil {
+		t.Fatal(err)
+	} else if _, err := c.Download(ctx, m2, exe); err == nil {
+		t.Fatal("foreign file URL accepted")
 	}
 
 	// A signed manifest whose hash doesn't match the file is refused.

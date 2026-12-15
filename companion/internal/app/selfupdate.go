@@ -6,19 +6,16 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/isycat/dittoSPACE/companion/internal/config"
 	"github.com/isycat/dittoSPACE/companion/internal/connect"
+	"github.com/isycat/dittoSPACE/companion/internal/pairing"
 	"github.com/isycat/dittoSPACE/companion/internal/update"
 )
 
-// selfUpdateLoop checks for a newer signed release at start and every six
-// hours, and installs it with nothing to click.
+// selfUpdateLoop checks for a newer signed release two minutes after start
+// and every six hours, and installs it with nothing to click.
 func (a *App) selfUpdateLoop(ctx context.Context) {
 	update.Cleanup(a.Exe)
-	c, err := update.New()
-	if err != nil {
-		a.Log.Info("self-update off", "err", err)
-		return
-	}
 	t := time.NewTimer(2 * time.Minute) // let start-up settle first
 	defer t.Stop()
 	for {
@@ -27,34 +24,90 @@ func (a *App) selfUpdateLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if err := a.selfUpdate(ctx, c); err != nil && !errors.Is(err, update.ErrNoUpdate) {
+		if _, err := a.checkUpdate(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
 			a.Log.Warn("self-update", "err", err)
 		}
 		t.Reset(6 * time.Hour)
 	}
 }
 
-func (a *App) selfUpdate(ctx context.Context, c *update.Client) error {
+// updateClient pins the server's release key the first time it sees one.
+func (a *App) updateClient(ctx context.Context) (*update.Client, error) {
+	a.mu.Lock()
+	backend, key := a.cfg.Backend, a.cfg.UpdateKey
+	a.mu.Unlock()
+	if backend == "" {
+		return nil, errors.New("not paired")
+	}
+	if key == "" {
+		c, err := pairing.Discover(ctx, nil, backend)
+		if err != nil {
+			return nil, err
+		}
+		if c.UpdateKey == "" {
+			return nil, errors.New("this dittoSPACE server has no updates set up")
+		}
+		a.mu.Lock()
+		a.cfg.UpdateKey, key = c.UpdateKey, c.UpdateKey
+		err = config.Save(a.CfgPath, a.cfg)
+		a.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		a.Log.Info("self-update: pinned the server's release key")
+	}
+	return update.New(backend, key)
+}
+
+// checkUpdate installs a newer release if there is one and restarts into
+// it. It returns update.ErrNoUpdate when this is the latest.
+func (a *App) checkUpdate(ctx context.Context) (string, error) {
+	c, err := a.updateClient(ctx)
+	if err != nil {
+		return "", err
+	}
 	m, err := c.Check(ctx, update.CurrentBuild())
 	if err != nil {
-		return err
+		return "", err
 	}
 	a.Log.Info("self-update: downloading", "version", m.Version, "build", m.Build)
 	tmp, err := c.Download(ctx, m, a.Exe)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := update.Swap(a.Exe, tmp); err != nil {
-		return err
+		return "", err
 	}
-	cmd := exec.Command(a.Exe, "--after-update")
+	a.Log.Info("self-update: restarting", "version", m.Version, "build", m.Build)
+	return m.Version, a.restart("--after-update")
+}
+
+// restart starts this exe again and quits; the new process waits for this
+// one to let go of the single-instance lock.
+func (a *App) restart(flag string) error {
+	cmd := exec.Command(a.Exe, flag)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	_ = cmd.Process.Release()
-	a.Log.Info("self-update: restarting", "version", m.Version)
 	a.quit()
 	return nil
+}
+
+// checkUpdateNow is the tray's "Check for updates".
+func (a *App) checkUpdateNow() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	v, err := a.checkUpdate(ctx)
+	switch {
+	case errors.Is(err, update.ErrNoUpdate):
+		a.toast("dittoSPACE", "You have the latest version ("+a.Version+").")
+	case err != nil:
+		a.Log.Warn("self-update", "err", err)
+		a.toast("dittoSPACE", "Couldn't check for updates: "+err.Error())
+	default:
+		a.Log.Info("self-update: installed", "version", v)
+	}
 }
 
 // reapplyApps refreshes the app integration files quietly when this build

@@ -88,6 +88,9 @@ type Config struct {
 	CLI map[string]string `yaml:"cli,omitempty"`
 	// AppliedAssets is the connect.AssetsHash last set up in the apps.
 	AppliedAssets string `yaml:"applied_assets,omitempty"`
+	// UpdateKey is the release signing key, pinned the first time the
+	// server offers one; a different key later is refused.
+	UpdateKey string `yaml:"update_key,omitempty"`
 }
 
 // Default returns the settings used when no file exists yet.

@@ -2,10 +2,14 @@
 // signed release manifest, downloads the build for this OS, checks its
 // hash, swaps the running executable and hands over to the new one.
 //
-// Where releases live and which key signs them are build settings
-// (-X …/update.Feed, -X …/update.PublicKey), never code: anyone running
-// their own dittoSPACE points them at their own releases. A build without
-// them never updates.
+// Releases come from the dittoSPACE server the companion is paired with
+// (<backend>/companion/update/latest.json), signed with the server's update
+// key, whose public half the companion pins from /companion/config the
+// first time it sees it. Nothing about a deployment is built in.
+//
+// Windows locks a running exe against writes, not renames: Swap renames
+// the running exe aside (exe.prev, kept as the one rollback copy) and puts
+// the new one in its place, so an update never fails on the lock.
 package update
 
 import (
@@ -19,23 +23,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Build settings, set with -ldflags "-X".
-var (
-	// Feed is the URL of the release manifest (latest.json). Its signature
-	// is at Feed + ".sig".
-	Feed string
-	// PublicKey is the base64 ed25519 public key that signs the manifest.
-	PublicKey string
-	// Build is this binary's build number (unix seconds of the release).
-	Build string
-)
+// Build is this binary's build number (unix seconds of the release), set
+// with -ldflags "-X …/update.Build=…"; empty for a dev build.
+var Build string
+
+// FeedPath is the manifest's path on the backend; its signature is at
+// FeedPath + ".sig".
+const FeedPath = "/companion/update/latest.json"
 
 // Manifest describes one release. It is signed as raw bytes, so the JSON
 // layout doesn't matter to verification.
@@ -58,9 +61,6 @@ type File struct {
 // Platform is this binary's key in Manifest.Files.
 func Platform() string { return runtime.GOOS + "-" + runtime.GOARCH }
 
-// Enabled reports whether this build was given a feed and a key.
-func Enabled() bool { return Feed != "" && PublicKey != "" }
-
 // CurrentBuild is Build as a number (0 for a dev build).
 func CurrentBuild() int64 {
 	n, _ := strconv.ParseInt(Build, 10, 64)
@@ -77,16 +77,16 @@ type Client struct {
 	Key  ed25519.PublicKey
 }
 
-// New returns a Client for the build settings.
-func New() (*Client, error) {
-	if !Enabled() {
-		return nil, errors.New("this build has no update feed")
+// New returns a Client for the backend's feed and the pinned key.
+func New(backend, publicKey string) (*Client, error) {
+	if backend == "" || publicKey == "" {
+		return nil, errors.New("no update key from the server yet")
 	}
-	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(PublicKey))
+	k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKey))
 	if err != nil || len(k) != ed25519.PublicKeySize {
 		return nil, errors.New("bad update public key")
 	}
-	return &Client{HTTP: &http.Client{Timeout: 2 * time.Minute}, Feed: Feed, Key: k}, nil
+	return &Client{HTTP: &http.Client{Timeout: 5 * time.Minute}, Feed: strings.TrimRight(backend, "/") + FeedPath, Key: k}, nil
 }
 
 func (c *Client) get(ctx context.Context, url string, max int64) ([]byte, error) {
@@ -155,7 +155,15 @@ func (c *Client) Download(ctx context.Context, m Manifest, exe string) (string, 
 	if f.Size <= 0 || f.Size > 200<<20 || len(f.SHA256) != 64 {
 		return "", errors.New("release file entry is incomplete")
 	}
-	b, err := c.get(ctx, f.URL, f.Size)
+	u, err := url.Parse(c.Feed)
+	if err != nil {
+		return "", err
+	}
+	fu, err := u.Parse(f.URL) // file URLs are paths on the same server
+	if err != nil || fu.Host != u.Host || fu.Scheme != u.Scheme {
+		return "", errors.New("release file is not on the update server")
+	}
+	b, err := c.get(ctx, fu.String(), f.Size)
 	if err != nil {
 		return "", err
 	}
@@ -170,12 +178,19 @@ func (c *Client) Download(ctx context.Context, m Manifest, exe string) (string, 
 	return tmp, nil
 }
 
-// Swap puts newFile in place of exe. The running exe is renamed to
-// exe + ".old" first (Windows allows renaming a running exe, not
-// replacing it); Cleanup removes it on the next start.
+// Swap puts newFile in place of exe. The exe (running or not) is renamed
+// to exe + ".prev" first, replacing the previous rollback copy: Windows
+// allows renaming a running exe, not writing it.
 func Swap(exe, newFile string) error {
-	old := exe + ".old"
-	_ = os.Remove(old)
+	old := exe + ".prev"
+	if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
+		// The previous copy is still running (two updates in a row before
+		// a restart): move it out of the way under another name.
+		_ = os.Rename(old, fmt.Sprintf("%s.%d.old", exe, time.Now().UnixNano()))
+	}
+	if _, err := os.Stat(exe); os.IsNotExist(err) {
+		return os.Rename(newFile, exe)
+	}
 	if err := os.Rename(exe, old); err != nil {
 		return err
 	}
@@ -186,9 +201,31 @@ func Swap(exe, newFile string) error {
 	return nil
 }
 
-// Cleanup removes what an earlier update left beside exe.
+// Cleanup removes what an earlier update left beside exe, keeping the one
+// rollback copy (exe.prev).
 func Cleanup(exe string) {
-	for _, p := range []string{exe + ".old", exe + ".new"} {
-		_ = os.Remove(p)
+	_ = os.Remove(exe + ".new")
+	_ = os.Remove(exe + ".old") // older versions' name
+	if m, _ := filepath.Glob(exe + ".*.old"); m != nil {
+		for _, p := range m {
+			_ = os.Remove(p)
+		}
 	}
+}
+
+// Install copies src to dst through dst.new and Swap, so it works while
+// dst is running.
+func Install(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".new"
+	if err := os.WriteFile(tmp, b, 0o755); err != nil {
+		return err
+	}
+	return Swap(dst, tmp)
 }

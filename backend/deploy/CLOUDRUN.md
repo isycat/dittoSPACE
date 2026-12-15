@@ -196,3 +196,19 @@ gcloud storage rm -r gs://$B
 gcloud iam service-accounts delete $SA
 gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # only if it held nothing else
 ```
+
+## Companion self-update
+
+The backend serves companion builds from a folder in the state bucket and signs
+the manifest with `update_key` (base64 32-byte ed25519 seed) from `dittospace-secrets`.
+The key never leaves Secret Manager. One-time setup (no temp files):
+```bash
+CUR=$(gcloud secrets versions access latest --secret dittospace-secrets)
+grep -q '^update_key:' <<<"$CUR" || printf '%s\nupdate_key: %s\n' "$CUR" "$(head -c32 /dev/urandom | base64 -w0)" \
+  | gcloud secrets versions add dittospace-secrets --data-file=-
+unset CUR
+gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/
+```
+Publish a build made with `companion/scripts/release.sh build`:
+`DSP_UPDATE_GCS=$B/companion-releases/ companion/scripts/release.sh publish`.
+Check: `curl -s $URL/companion/update/latest.json`.

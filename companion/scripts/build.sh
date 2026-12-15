@@ -9,13 +9,11 @@ VERSION="${VERSION:-0.1.0}"
 SHA="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
 NUM="${VERSION%%-*}"        # 0.1.0
 OUT="${OUT:-dist}"
-# Self-update settings (empty = this build never updates itself):
-#   DSP_UPDATE_FEED    URL of the signed latest.json
-#   DSP_UPDATE_PUBKEY  base64 ed25519 key that signs it (dsp-release pubkey)
-#   BUILD              build number, unix seconds (default: now)
+# BUILD is the build number self-update compares (unix seconds, default
+# now). Where updates come from is the paired server, not a build setting.
 BUILD="${BUILD:-$(date +%s)}"
 U=github.com/isycat/dittoSPACE/companion/internal/update
-UPD="-X $U.Build=$BUILD -X $U.Feed=${DSP_UPDATE_FEED:-} -X $U.PublicKey=${DSP_UPDATE_PUBKEY:-}"
+UPD="-X $U.Build=$BUILD"
 mkdir -p "$OUT"
 # The integration files (plugin, skills, rules) ship inside the exe, so
 # "Connect apps" works without a checkout.

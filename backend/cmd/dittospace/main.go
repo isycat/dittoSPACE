@@ -24,6 +24,9 @@
 //	                (default google; add github once Firebase Auth has the GitHub provider)
 //	DS_FIRESTORE_PROJECT GCP project for Firestore (chat); DS_FIRESTORE_DB database (default dittospace)
 //	DS_CHAT_INDEX_GCS bucket/object of the chat search index (unset: chat search off)
+//	DS_UPDATE_GCS   bucket/prefix/ of companion releases (latest.json there);
+//	                with update_key in the secrets file it turns on
+//	                /companion/update (unset: no self-update)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
@@ -62,6 +65,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/profile"
 	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
+	"github.com/isycat/dittoSPACE/backend/internal/updates"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
@@ -99,6 +103,7 @@ func run(log *slog.Logger) error {
 	var dataAppID int64
 	var dataAppKey string
 	var dataHookSecret string
+	var updateKey string
 	var keys *authz.Keys
 	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
 		var sec struct {
@@ -107,6 +112,7 @@ func run(log *slog.Logger) error {
 			DataAppID      int64  `yaml:"data_app_id"`
 			DataAppKeyPEM  string `yaml:"data_app_key_pem"`
 			DataHookSecret string `yaml:"data_webhook_secret"`
+			UpdateKey      string `yaml:"update_key"` // base64 ed25519 seed signing companion releases
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -121,6 +127,7 @@ func run(log *slog.Logger) error {
 		owner = sec.OwnerKey
 		dataAppID, dataAppKey = sec.DataAppID, sec.DataAppKeyPEM
 		dataHookSecret = sec.DataHookSecret
+		updateKey = sec.UpdateKey
 	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
@@ -224,8 +231,20 @@ func run(log *slog.Logger) error {
 		}
 		signer = &pairing.IAMSigner{Email: os.Getenv("DS_SIGNER_EMAIL"), HTTP: hc}
 	}
+	var upd *updates.Server
+	if g := os.Getenv("DS_UPDATE_GCS"); g != "" && updateKey != "" {
+		b, err := store.ParseGCS(g)
+		if err != nil {
+			return err
+		}
+		k, err := updates.ParseKey(updateKey)
+		if err != nil {
+			return err
+		}
+		upd = &updates.Server{Bucket: b, Prefix: b.Object, Key: k, Log: log}
+	}
 	var chatSvc *chat.Service
-	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
+	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
 		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
@@ -286,6 +305,7 @@ type Options struct {
 	Signer         pairing.Signer      // Firebase custom tokens for companion pairing; nil: no pairing routes
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
+	Updates        *updates.Server     // companion releases; nil: no /companion/update
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -378,6 +398,14 @@ func NewHandler(o Options) http.Handler {
 				rt, ok := o.Config.Runtime(r.Runtime)
 				if !ok {
 					return "", fmt.Errorf("unknown runtime %q", r.Runtime)
+				}
+				if rt.Kind == "claude" {
+					// A new cloud session through the runtime's own relay routine (2402f3c).
+					res, err := wd.FireRuntime(ctx, r.Runtime, wake.NewSessionText(chat.SpawnPrompt(r)))
+					if err != nil {
+						return "", err
+					}
+					return res.SessionID, nil
 				}
 				kind := map[string]string{"codex-local": "codex", "codex": "codex", "antigravity": "antigravity"}[rt.Kind]
 				name := r.Project
@@ -517,8 +545,15 @@ func NewHandler(o Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		_ = json.NewEncoder(w).Encode(map[string]string{"project_id": pid, "api_key": key, "database": getenv("DS_FIRESTORE_DB", "dittospace")})
+		cfg := map[string]string{"project_id": pid, "api_key": key, "database": getenv("DS_FIRESTORE_DB", "dittospace")}
+		if o.Updates != nil {
+			cfg["update_key"] = o.Updates.PublicKey() // the companion pins it on first sight
+		}
+		_ = json.NewEncoder(w).Encode(cfg)
 	})))
+	if o.Updates != nil {
+		o.Updates.Register(mux, (&admin.Limiter{PerMinute: 30}).Wrap)
+	}
 	// Not /healthz: Google's front end intercepts that path on Cloud Run.
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
