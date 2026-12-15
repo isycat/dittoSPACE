@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
@@ -31,6 +32,8 @@ type Deps struct {
 	Items   items.Store
 	Wake    *wake.Dispatcher
 	Auth    *authz.Server
+	// Chat enables the chat tools (nil: Firestore not configured).
+	Chat *chat.Service
 	// PublicServer disables the SDK's localhost DNS-rebinding guard. Needed
 	// behind a local tunnel (the tunnel connects over loopback with the
 	// public Host header). Every /mcp call is bearer-authenticated anyway.
@@ -60,6 +63,9 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "inbox_read", Description: "Read and acknowledge this agent's inbox. Repeat until idle is true."}, t.inboxRead)
 	mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
 	mcp.AddTool(s, &mcp.Tool{Name: "task_comment", Description: "Append a comment to an item's log."}, t.taskComment)
+	if d.Chat != nil {
+		addChatTools(s, t)
+	}
 	return s
 }
 

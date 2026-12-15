@@ -157,8 +157,8 @@ func (s *Service) userState(ctx context.Context, user string) (map[string]UserCh
 type ChannelInfo struct {
 	Channel
 	UserChan
-	Unread int64 `json:"unread"`
-	CanPost bool `json:"can_post"`
+	Unread  int64 `json:"unread"`
+	CanPost bool  `json:"can_post"`
 }
 
 // Channels lists the channels and DMs a user sees, with unread counts.

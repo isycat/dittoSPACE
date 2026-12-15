@@ -666,9 +666,12 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - Personal local use only; app-server auth is not for hosted services [V review E6].
 - The static token goes only into the `codex app-server` child's environment, read from the credential store at launch. No user env var (that is stored in plaintext in the registry) (Q9, R34).
 
-**Antigravity: primary route TBD, remote access into the existing conversation** (owner 2026-12-15 12:59: "it needs to do it remotely, like I do it remotely on my phone, in browser"). The wake must reach the agent's own conversation the way she messages it from her phone's browser. The companion thread is finding out what that remote path is; this section is rewritten once it reports. Until then the route below is the fallback.
+**Antigravity: into her existing conversation** (owner 2026-12-15 12:58-12:59: always her real conversation; "it needs to do it remotely, like I do it remotely on my phone, in browser").
+- What her phone uses is Antigravity **Remote Control**: enabled in desktop Settings → Application → "Enable Remote Control" (or `agy remote-control start|status|stop` headless). The browser at antigravity.google.com, signed in with the same Google account, streams prompts into the desktop conversation over a reverse tunnel the desktop keeps to Google [per companion thread: https://antigravity.google/docs/remote-control/, https://codelabs.developers.google.com/working-remotely-with-google-antigravity; not re-read here].
+- It has no API, webhook or programmatic send; the only interface is the browser UI. A server could use it only by driving her signed-in browser session, which is ruled out. And it needs the PC on and online, like the local route [same sources].
+- So the route is the tray's `agentapi send-message` below: it reaches the same conversation in the same situations (PC on). Recheck Remote Control for an API before each phase. Owner to confirm (Q35).
 
-**Fallback: Antigravity local (`antigravity-sidecar`, name kept), PC on.** Antigravity does not start the companion (owner 2026-12-15 12:19); there is no sidecar mode.
+**Antigravity local (`antigravity-sidecar`, name kept), PC on.** Antigravity does not start the companion (owner 2026-12-15 12:19); there is no sidecar mode.
 - The tray's own listener picks up deliveries with `route: antigravity-sidecar`. If Antigravity is closed, the supervisor starts it first (§6.3).
 - The tray then runs:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"` (owner-authored line, plan).
@@ -1074,7 +1077,7 @@ Each has a recommended default that this spec already assumes.
 | Q32 | Does isycat already have a Firestore database? | Resolved (2026-12-15): no, so `dittospace` gets the free quota. Any other Firestore database added to isycat later pays for every read and write. |
 | Q33 | Should the 100% step detach billing from all of isycat? | Decided (owner 2026-12-15 12:11): no. At 500 SEK stop only dittoSPACE (§10 Hard stop) and keep billing on for isycat. |
 | Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now (owner 2026-12-15 12:19): Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
-| Q35 | Antigravity wake route? | Owner 2026-12-15 12:58-12:59: always her real conversation, never a separate Gemini API run. Primary: remote access into that conversation, as she does from her phone's browser (path TBD by the companion thread). Fallback: the companion's local `agentapi send-message`. |
+| Q35 | Antigravity wake route? | Always her real conversation, never a separate run (owner 12:58). Remote Control (what she uses from her phone) has no API and needs the PC on anyway, so the wake goes through the tray's local `agentapi send-message` into the same conversation; recheck Remote Control later. Owner to confirm. `agentapi` on Windows is being tested now (proof 5). |
 | Q15 | Custom domain? | Decided by the deploy: web UI on `dittospace.web.app` (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
 | Q16 | `@all` or `@here` in chat? | Not supported for agents (no mass wakes from chat); members only get a badge. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |

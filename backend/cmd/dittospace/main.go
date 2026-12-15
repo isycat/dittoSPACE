@@ -18,6 +18,7 @@
 //	                and, with DS_WEB_DIR, to the web app
 //	DS_WEB_DIR      built web bundle; unset serves no web app
 //	DS_OWNER_GOOGLE Google account of the owner, kept out of git (members.yaml)
+//	DS_FIRESTORE_PROJECT GCP project for Firestore (chat); DS_FIRESTORE_DB database (default dittospace)
 //	PORT            listen port (default 8080; Cloud Run sets it)
 package main
 
@@ -35,10 +36,12 @@ import (
 	"syscall"
 	"time"
 
+	"cloud.google.com/go/firestore"
 	"gopkg.in/yaml.v3"
 
 	"github.com/isycat/dittoSPACE/backend/internal/admin"
 	"github.com/isycat/dittoSPACE/backend/internal/authz"
+	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
@@ -127,7 +130,16 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st,
+	// Chat needs Firestore: DS_FIRESTORE_PROJECT (database DS_FIRESTORE_DB,
+	// default "dittospace"). Unset: chat tools are off.
+	var fs *firestore.Client
+	if p := os.Getenv("DS_FIRESTORE_PROJECT"); p != "" {
+		if fs, err = openChat(p, getenv("DS_FIRESTORE_DB", "dittospace"), cfg, log); err != nil {
+			return err
+		}
+		defer fs.Close()
+	}
+	var h http.Handler = NewHandler(Options{Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
 		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, Log: log})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -161,6 +173,7 @@ type Options struct {
 	Store          *store.Store
 	Items          items.Store
 	Firer          wake.Firer
+	Firestore      *firestore.Client // nil: chat off
 	Log            *slog.Logger
 	Now            func() time.Time
 }
@@ -170,12 +183,17 @@ func NewHandler(o Options) http.Handler {
 	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
 	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Firer: o.Firer, Log: o.Log, Now: o.Now}
 
+	var cs *chat.Service
+	if o.Firestore != nil {
+		cs = &chat.Service{FS: o.Firestore, Dir: chat.DirectoryFrom(o.Config), Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
+	}
+
 	public := http.NewServeMux()
 	az.Register(public)
 	(&admin.Admin{OwnerKey: o.OwnerKey, Auth: az, Wake: wd, Store: o.Store}).Register(public)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az,
+	mux.Handle("/mcp", mcpserver.Handler(&mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs,
 		PublicServer: !isLocal(o.Base)}))
 	// Non-secret Firebase web config for the companion (same values the web
 	// bundle ships). 503 until set.
@@ -237,4 +255,29 @@ func runKillswitch(log *slog.Logger) error {
 	srv := &http.Server{Addr: ":" + getenv("PORT", "8080"), Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	log.Info("killswitch listening", "project", cfg.Project, "service", cfg.Service, "simulate", cfg.Simulate)
 	return srv.ListenAndServe()
+}
+
+// openChat connects to Firestore and makes sure #general and one channel
+// per agent project exist (spec §2.11).
+func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firestore.Client, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	fs, err := firestore.NewClientWithDatabase(context.Background(), project, db)
+	if err != nil {
+		return nil, err
+	}
+	cs := &chat.Service{FS: fs, Dir: chat.DirectoryFrom(cfg), Log: log}
+	seen := map[string]bool{"general": true}
+	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
+		log.Warn("chat: ensure #general", "err", err)
+	}
+	for _, a := range cfg.Agents {
+		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
+			seen[a.Project] = true
+			if err := cs.EnsureChannel(ctx, a.Project, a.Project, ""); err != nil {
+				log.Warn("chat: ensure channel", "channel", a.Project, "err", err)
+			}
+		}
+	}
+	return fs, nil
 }

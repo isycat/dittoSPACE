@@ -219,7 +219,9 @@ type Message struct {
 	At          time.Time           `firestore:"at" json:"at"`
 }
 
-func (s *Service) chanRef(id string) *firestore.DocumentRef { return s.FS.Collection("channels").Doc(id) }
+func (s *Service) chanRef(id string) *firestore.DocumentRef {
+	return s.FS.Collection("channels").Doc(id)
+}
 
 func (s *Service) msgRef(c string, seq int64) *firestore.DocumentRef {
 	return s.chanRef(c).Collection("msgs").Doc(fmt.Sprintf("%012d", seq))
