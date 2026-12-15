@@ -1,10 +1,4 @@
-      "$claude" plugin install dittospace@dittospace >/dev/null 2>&1; "$claude" plugin update dittospace@dittospace >/dev/null 2>&1 || true
-      # The plugin carries no MCP server (a bundled one breaks in cloud sessions,
-      # which use the account's claude.ai connector). On a PC the server is a
-      # user-scope entry with this account's own URL.
-      "$claude" mcp remove --scope user dittospace >/dev/null 2>&1 || true
-      "$claude" mcp add --scope user --transport http dittospace "$url/$rt" >/dev/null
-      echo "  MCP: $url/$rt (sign in: claude mcp login dittospace, or /mcp)"#!/usr/bin/env bash
+#!/usr/bin/env bash
 # Installs the dittoSPACE coordinator integrations on this machine.
 #
 #   integrations/install.sh [claude] [codex] [antigravity]     (default: all three)
