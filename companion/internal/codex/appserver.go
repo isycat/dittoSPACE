@@ -259,6 +259,18 @@ func (c *Client) Release(threadID string) {
 	c.Log.Info("codex: released thread", "thread", threadID)
 }
 
+// BusyWithOurs reports a turn running in a thread this process loaded.
+func (c *Client) BusyWithOurs() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.ours {
+		if c.active[id] != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) markOurs(threadID string) {
 	c.mu.Lock()
 	c.ours[threadID] = true

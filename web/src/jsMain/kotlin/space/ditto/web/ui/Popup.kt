@@ -40,7 +40,14 @@ fun RxPicker() {
 }
 
 /** One entry of a [PopMenu]. */
-class MenuItem(val icon: String, val label: String, val danger: Boolean = false, val action: () -> Unit)
+class MenuItem(
+    val icon: String, val label: String, val danger: Boolean = false,
+    /** Drawn instead of [icon] when set (e.g. a project's own icon). */
+    val lead: (@Composable () -> Unit)? = null,
+    /** A trailing check mark: the current choice. */
+    val checked: Boolean = false,
+    val action: () -> Unit,
+)
 
 /** A small action menu drawn in the overlay layer, anchored at a button. */
 class PopMenu(val left: Double, val top: Double, val bottom: Double, val right: Double, val items: List<MenuItem>)
@@ -64,7 +71,12 @@ fun MenuLayer() {
     E("div", "pickscrim", onClick = { Ui.popMenu = null })
     E("div", "pop popmenu", "left:${left}px;top:${top}px;width:${MENU_W}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu")) {
         p.items.forEach { it ->
-            E("div", "mi" + if (it.danger) " danger" else "", attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) { Icon(it.icon); T(it.label) }
+            E("div", "mi" + if (it.danger) " danger" else "", attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
+                val lead = it.lead
+                if (lead != null) lead() else Icon(it.icon)
+                T(it.label)
+                if (it.checked) E("span", "", "margin-left:auto;display:inline-grid") { Icon("check") }
+            }
         }
     }
 }

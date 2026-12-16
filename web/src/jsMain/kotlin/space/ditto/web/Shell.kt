@@ -215,7 +215,7 @@ private fun TopLeft(route: Route) {
             onClick { e ->
                 val board = route == Route.Board
                 space.ditto.web.ui.openMenu(e.nativeEvent, Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
-                    space.ditto.web.ui.MenuItem(if (p.id == Config.project) "check" else "folder", p.name) { Ui.navigate("/p/${p.id}/" + if (board) "board" else "items") }
+                    space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == Config.project) { Ui.navigate("/p/${p.id}/" + if (board) "board" else "items") }
                 })
             }
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
