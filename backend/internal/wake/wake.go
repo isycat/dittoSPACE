@@ -109,7 +109,7 @@ type Outcome struct {
 	Error  string `json:"error,omitempty"`
 
 	justPaused bool          // this event paused the coordinator (OnPaused)
-	trailing   time.Duration // joined a wake sent this long before the debounce window closes
+	holdFor    time.Duration // a new wake waits this long, then is sent once
 }
 
 // DefaultDebounce batches events that arrive right after a wake was sent
@@ -123,37 +123,35 @@ func (d *Dispatcher) debounce() time.Duration {
 	return DefaultDebounce
 }
 
-// trail fires the wake again when its debounce window closes, unless it was
-// read or re-sent meanwhile. One timer per wake.
-func (d *Dispatcher) trail(wakeID string, after time.Duration) {
-	d.trailMu.Lock()
-	if d.trails == nil {
-		d.trails = map[string]bool{}
-	}
-	if d.trails[wakeID] {
-		d.trailMu.Unlock()
-		return
-	}
-	d.trails[wakeID] = true
-	d.trailMu.Unlock()
+// holdSend sends a held wake when its debounce window closes: one send, with
+// every event that arrived meanwhile. A wake id that was already sent is never
+// sent again (owner 2026-12-16: either one wake with both events, or one each).
+func (d *Dispatcher) holdSend(wakeID string, after time.Duration) {
 	time.AfterFunc(after, func() {
-		d.trailMu.Lock()
-		delete(d.trails, wakeID)
-		d.trailMu.Unlock()
-		still := false
-		d.Store.View(func(st *store.State) {
+		var (
+			job    *sendJob
+			mirror *store.Delivery
+		)
+		_ = d.Store.Update(func(st *store.State) error {
 			dl := st.Deliveries[wakeID]
-			if dl == nil {
-				return
+			if dl == nil || dl.State != "pending" || dl.HoldUntil.IsZero() {
+				return nil
 			}
-			a := st.Agents[dl.Agent]
-			still = (dl.State == "sent" || dl.State == "relayed") && a != nil && a.PendingWake == wakeID && a.Status != "working"
+			dl.HoldUntil = time.Time{}
+			job = d.job(st, dl)
+			if dl.Route != RouteClaude && dl.Route != RouteManual {
+				c := *dl
+				mirror = &c
+			}
+			return nil
 		})
-		if !still {
-			return
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if mirror != nil && d.Mirror != nil {
+			d.Mirror(ctx, *mirror)
 		}
-		if _, err := d.Retry(context.Background(), wakeID); err != nil {
-			d.log().Warn("debounce re-fire", "wake_id", wakeID, "err", err)
+		if job != nil {
+			d.send(ctx, *job)
 		}
 	})
 }
@@ -252,8 +250,8 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 		if o.justPaused && d.OnPaused != nil {
 			d.OnPaused(ctx, o.Agent, o.Reason)
 		}
-		if o.trailing > 0 {
-			d.trail(o.WakeID, o.trailing)
+		if o.holdFor > 0 {
+			d.holdSend(o.WakeID, o.holdFor)
 		}
 		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "coordinator", o.Agent,
 			"result", o.Result, "wake_id", o.WakeID, "reason", o.Reason, "state", o.State, "err", o.Error)
@@ -325,7 +323,6 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 	if a.PendingWake != "" {
 		dl = st.Deliveries[a.PendingWake]
 	}
-	ackTO := time.Duration(lim.AckTimeoutMin) * time.Minute
 	workTO := time.Duration(lim.WorkingTimeoutMin) * time.Minute
 	switch {
 	case dl == nil:
@@ -348,22 +345,45 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 		// wake through the debounce below.
 		dl = nil
 	case (dl.State == "sent" || dl.State == "relayed") && a.Status != "working":
-		// Sent but not read yet. No waiting on acks (owner 2026-12-16): past
-		// the debounce window fire again now; inside it, join this wake and
-		// fire once more when the window closes. The wake budget caps loops.
-		_ = ackTO
-		if since := now.Sub(dl.SentAt); since < d.debounce() {
-			dl.Events = append(dl.Events, ev.ID)
-			o.Result, o.WakeID, o.trailing = "coalesced", dl.WakeID, d.debounce()-since
+		// The wake just sent is never sent again. A new event starts a new wake
+		// with only the new events: at once past the debounce window, or held
+		// until the window closes (events in between join it, one send).
+		hold := d.debounce() - now.Sub(dl.SentAt)
+		if !d.takeWakeBudget(a, cfg, now) {
+			a.Status, a.PauseReason = "paused", "wake budget exceeded"
+			o.Result, o.Reason, o.justPaused = "paused", a.PauseReason, true
 			return o, nil
 		}
-		return d.resend(st, a, dl, ev, cfg, now, o)
+		nd := &store.Delivery{WakeID: newID("w_"), Agent: target, Runtime: cfg.Runtime, Route: cfg.Route,
+			State: "pending", Events: []string{ev.ID}, Depth: ev.Depth, Created: now, Attempts: 1}
+		st.Deliveries[nd.WakeID] = nd
+		a.PendingWake, a.Status, a.LastWake = nd.WakeID, "woken", now
+		for _, e := range inbox {
+			if e.State == "pending" && e.EventID == ev.ID {
+				e.WakeID = nd.WakeID
+			}
+		}
+		o.WakeID = nd.WakeID
+		if hold > 0 {
+			nd.HoldUntil = now.Add(hold)
+			o.Result, o.holdFor = "held", hold
+			return o, nil
+		}
+		o.Result = "new_wake"
+		return o, d.job(st, nd)
 	default:
 		dl.Events = append(dl.Events, ev.ID)
 		if ev.Depth > dl.Depth {
 			dl.Depth = ev.Depth
 		}
 		o.Result, o.WakeID = "coalesced", dl.WakeID
+		if dl.State == "pending" && !dl.HoldUntil.IsZero() && !now.Before(dl.HoldUntil) {
+			// A held wake whose window has closed (its timer has not run
+			// yet): send it now, once, with this event.
+			dl.HoldUntil = time.Time{}
+			o.Result = "new_wake"
+			return o, d.job(st, dl)
+		}
 		return o, nil
 	}
 	// Budget (spec §5.6): wakes per hour for the target agent.
@@ -508,6 +528,12 @@ func (d *Dispatcher) watchAck(agent, wakeID string) {
 		_ = d.Store.Update(func(st *store.State) error {
 			dl := st.Deliveries[wakeID]
 			if dl == nil || (dl.State != "sent" && dl.State != "relayed") {
+				return nil
+			}
+			// A later wake for the same coordinator was read after this one
+			// was sent: the coordinator is reading, so this one is covered.
+			if a := st.Agents[agent]; a != nil && a.LastAck.After(dl.SentAt) {
+				dl.State, dl.AckedAt = "acked", a.LastAck
 				return nil
 			}
 			dl.State, dl.LastError = "unread", "fired, but not read within "+after.String()
@@ -740,6 +766,11 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 	err := d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
 		dl := st.Deliveries[a.PendingWake]
+		// An older wake of this coordinator can still be confirmed by its id
+		// (a newer one may have been started after it).
+		if old := st.Deliveries[wakeID]; wakeID != "" && old != nil && old.Agent == agent && (dl == nil || dl.WakeID != wakeID) && old.State != "acked" && old.State != "pending" {
+			dl = old
+		}
 		// A Claude coordinator's fresh wake is read only with its id: every
 		// session on the same account can call inbox_read for any of its
 		// coordinators, so the id (sent only into that project) proves the
@@ -782,9 +813,17 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 				e.State = "read"
 			}
 		}
+		elsewhere := map[string]bool{} // carried inline by another wake still in flight
+		for _, o := range st.Deliveries {
+			if o.Agent == agent && (dl == nil || o.WakeID != dl.WakeID) && (o.State == "sent" || o.State == "relayed" || o.State == "pending") && now.Sub(o.Created) < 10*time.Minute {
+				for _, id := range o.Events {
+					elsewhere[id] = true
+				}
+			}
+		}
 		var pend []*store.InboxEntry
 		for _, e := range inbox {
-			if e.State == "pending" {
+			if e.State == "pending" && !elsewhere[e.EventID] {
 				pend = append(pend, e)
 			}
 		}

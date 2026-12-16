@@ -368,17 +368,17 @@ func TestClaudeWakeFlow(t *testing.T) {
 	if e.firer.calls != 1 {
 		t.Fatalf("fires: %d", e.firer.calls)
 	}
-	// A third event within the debounce window joins the wake just sent.
+	// A third event within the debounce window never re-sends the wake just
+	// sent: it waits in a new wake of its own.
 	out = e.admin("/admin/events", map[string]any{"type": "item.commented", "project": "proof", "title": "c", "targets": []string{"proof-coord"}})
-	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "coalesced" || e.firer.calls != 1 {
-		t.Fatalf("coalesce: %v calls=%d", o, e.firer.calls)
+	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "held" || o["wake_id"] == wakeID || e.firer.calls != 1 {
+		t.Fatalf("held: %v calls=%d", o, e.firer.calls)
 	}
 
-	// Coordinator reads its inbox.
+	// Coordinator reads its inbox: the first two events were inline in the wake
+	// text, the third belongs to the held wake, so nothing comes back.
 	txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	// The first two events were inline in the wake text; only the one that
-	// joined afterwards comes back, fenced as untrusted.
-	if !strings.HasPrefix(txt, wakeID+"\n") || !strings.Contains(txt, "item.commented") || strings.Contains(txt, "chat.mention") || !strings.Contains(txt, "BEGIN "+wakeID) || !strings.HasSuffix(txt, "END "+wakeID) {
+	if txt != wakeID {
 		t.Fatalf("inbox: %q", txt)
 	}
 	// Write unprompted, then the final empty read.
@@ -387,11 +387,6 @@ func TestClaudeWakeFlow(t *testing.T) {
 	}
 	if txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID}); txt != wakeID {
 		t.Fatalf("not idle: %q", txt)
-	}
-	// Next event makes a new wake with a new id.
-	out = e.admin("/admin/events", map[string]any{"type": "item.assigned", "project": "proof", "title": "again", "targets": []string{"proof-coord"}})
-	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "new_wake" || o["wake_id"] == wakeID || e.firer.calls != 2 {
-		t.Fatalf("second wake: %v", o)
 	}
 }
 

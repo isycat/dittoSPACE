@@ -78,13 +78,16 @@ type InboxEntry struct {
 }
 
 type Delivery struct {
-	WakeID      string    `yaml:"wake_id"`
-	Agent       string    `yaml:"coordinator"`
-	Runtime     string    `yaml:"runtime"`
-	Route       string    `yaml:"route"`
-	State       string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
-	Attempts    int       `yaml:"attempts"`
-	NotBefore   time.Time `yaml:"not_before,omitempty"`
+	WakeID    string    `yaml:"wake_id"`
+	Agent     string    `yaml:"coordinator"`
+	Runtime   string    `yaml:"runtime"`
+	Route     string    `yaml:"route"`
+	State     string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
+	Attempts  int       `yaml:"attempts"`
+	NotBefore time.Time `yaml:"not_before,omitempty"`
+	// HoldUntil: a new wake waits for the debounce window of the wake sent just
+	// before it, collects events that arrive meanwhile, and is sent once.
+	HoldUntil   time.Time `yaml:"hold_until,omitempty"`
 	LastError   string    `yaml:"last_error,omitempty"`
 	SkipReason  string    `yaml:"skip_reason,omitempty"`
 	Events      []string  `yaml:"events,omitempty"`

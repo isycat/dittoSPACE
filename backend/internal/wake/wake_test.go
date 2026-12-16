@@ -138,9 +138,11 @@ func TestBudgetPausesAndResume(t *testing.T) {
 
 func TestWorkingTimeoutReturnsUnconfirmed(t *testing.T) {
 	now := time.Now()
-	d, _ := newD(t, &now, agent("a", 100))
+	d, _ := newD(t, &now)
+	d.Config.Agents = []config.Agent{{ID: "a", Project: "p", Runtime: "codex-local", Route: "codex-app-server", Enabled: true, Budget: config.Budget{WakesPerHour: 100}}}
+	d.Config.Runtimes = []config.Runtime{{ID: "codex-local"}}
 	o := emit(t, d, EventIn{Type: "h", Origin: "human", Targets: []string{"a"}})
-	emit(t, d, EventIn{Type: "h1", Origin: "human", Targets: []string{"a"}}) // joins the wake, after the text went out
+	emit(t, d, EventIn{Type: "h1", Origin: "human", Targets: []string{"a"}}) // joins the wake before the companion takes it
 	r, _ := d.InboxRead("a", o.WakeID, 10)                                   // returned, never confirmed, run dies
 	if len(r.Events) != 1 || r.Events[0].Type != "h1" {
 		t.Fatal(r)
@@ -266,25 +268,42 @@ func TestWakeTokenOnlyInSecrets(t *testing.T) {
 	}
 }
 
-// No waiting on acks (owner 2026-12-16): an event right after a sent wake
-// joins it and fires once more when the debounce window closes; one after
-// the window fires again at once.
-func TestDebounceRefires(t *testing.T) {
+// Never re-send a wake id (owner 2026-12-16: "either one with both, or one
+// each"): an event right after a sent wake starts a new wake with only the
+// new events, held until the debounce window closes (events in between join
+// it, one send); one after the window is sent at once.
+func TestDebounceHoldsNewWake(t *testing.T) {
 	now := time.Now()
 	d, f := newD(t, &now, agent("a", 50))
 	d.Debounce = 50 * time.Millisecond
-	emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
-	if o := emit(t, d, EventIn{Type: "y", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "coalesced" || f.n != 1 {
+	first := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	o := emit(t, d, EventIn{Type: "y", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	if o.Result != "held" || o.WakeID == first.WakeID || f.n != 1 {
 		t.Fatalf("inside window: %+v fires=%d", o, f.n)
 	}
-	time.Sleep(200 * time.Millisecond)
+	if o2 := emit(t, d, EventIn{Type: "y2", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o2.Result != "coalesced" || o2.WakeID != o.WakeID {
+		t.Fatalf("burst joins the held wake: %+v", o2)
+	}
+	time.Sleep(250 * time.Millisecond)
 	if f.n != 2 {
-		t.Fatalf("trailing fire: fires=%d", f.n)
+		t.Fatalf("held wake sent once: fires=%d", f.n)
+	}
+	if !strings.Contains(f.text, o.WakeID) || !strings.Contains(f.text, " y @ella") || !strings.Contains(f.text, " y2 @ella") || strings.Contains(f.text, " x @ella") {
+		t.Fatalf("held wake text repeats the first wake or lacks its own events:\n%s", f.text)
 	}
 	now = now.Add(time.Second)
-	if o := emit(t, d, EventIn{Type: "z", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "resent" || f.n != 3 {
+	if o := emit(t, d, EventIn{Type: "z", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "new_wake" || f.n != 3 {
 		t.Fatalf("after window: %+v fires=%d", o, f.n)
 	}
+	// The first wake can still be confirmed by its id after newer ones exist.
+	if _, err := d.InboxRead("a", first.WakeID, 10); err != nil {
+		t.Fatalf("older wake: %v", err)
+	}
+	d.Store.View(func(st *store.State) {
+		if st.Deliveries[first.WakeID].State != "acked" {
+			t.Fatalf("older wake not acked: %s", st.Deliveries[first.WakeID].State)
+		}
+	})
 }
 
 // Wakes never fail quietly (owner 2026-12-16): a fired wake nobody reads
@@ -402,7 +421,13 @@ func TestNextMessageWakesAgainOnEveryRuntime(t *testing.T) {
 				t.Fatalf("first: %+v", o)
 			}
 			emit(t, d, EventIn{Type: "m1b", Origin: "human", Actor: "ella", Targets: []string{"c"}})
-			if r, err := d.InboxRead("c", o.WakeID, 10); err != nil || len(r.Events) == 0 {
+			// Claude: m1b waits in a wake of its own. Companion routes: it joined
+			// the wake before the companion took it and comes back as an extra.
+			wantExtra := 1
+			if rt.route == RouteClaude {
+				wantExtra = 0
+			}
+			if r, err := d.InboxRead("c", o.WakeID, 10); err != nil || len(r.Events) != wantExtra {
 				t.Fatalf("read: %+v %v", r, err)
 			}
 			now = now.Add(10 * time.Second)
@@ -411,8 +436,8 @@ func TestNextMessageWakesAgainOnEveryRuntime(t *testing.T) {
 				t.Fatalf("message 10 s after the read was held back: %+v", o2)
 			}
 			now = now.Add(2 * time.Second)
-			if o3 := emit(t, d, EventIn{Type: "m3", Origin: "human", Actor: "ella", Targets: []string{"c"}}); o3.Result != "coalesced" || o3.WakeID != o2.WakeID {
-				t.Fatalf("inside the debounce it batches into the new wake: %+v", o3)
+			if o3 := emit(t, d, EventIn{Type: "m3", Origin: "human", Actor: "ella", Targets: []string{"c"}}); (rt.route == RouteClaude && (o3.Result != "held" || o3.WakeID == o2.WakeID)) || (rt.route != RouteClaude && (o3.Result != "coalesced" || o3.WakeID != o2.WakeID)) {
+				t.Fatalf("inside the debounce (claude: a wake of its own; companion: joins the unsent wake): %+v", o3)
 			}
 		})
 	}
@@ -496,5 +521,27 @@ func TestFireTextLeadsWithRelayHeader(t *testing.T) {
 	}
 	if strings.Contains(RelayHeader, "w_") {
 		t.Fatal("the header must not carry a wake id")
+	}
+}
+
+// A wake superseded by a later one that was read is not flagged unread.
+func TestSupersededWakeNotFlagged(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 12))
+	d.AckWatch = 30 * time.Millisecond
+	flagged := false
+	d.OnProblem = func(context.Context, string, string, string) { flagged = true }
+	o1 := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	now = now.Add(time.Minute) // past the debounce window: a new wake
+	o2 := emit(t, d, EventIn{Type: "y", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	if o2.WakeID == o1.WakeID {
+		t.Skip("same wake: nothing superseded")
+	}
+	if _, err := d.InboxRead("a", o2.WakeID, 10); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if flagged {
+		t.Fatal("superseded wake flagged")
 	}
 }
