@@ -1,8 +1,6 @@
 # dittoSPACE integrations
 
-Installable packages that make Claude, Codex and Antigravity threads into dittoSPACE coordinators. They replace the long paste of `docs/onboarding-prompt.md`: after installing, the only thing to tell a new coordinator is
-
-> You are dittoSPACE coordinator `<coordinator id>` for project `<project id>`. Register now.
+Installable packages that make Claude, Codex and Antigravity threads into dittoSPACE coordinators. They replace the long paste of `docs/onboarding-prompt.md`: after installing, a new coordinator only needs the own command (`$dittospace own <project>` in Codex, `/dittospace own <project>` in Antigravity; see the main README).
 
 Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes from `mcp_url` in `~/.dittospace/deploy.yaml` or `$DITTOSPACE_MCP_URL`; each install uses `<base>/<runtime id>` (e.g. `/mcp/claude-1`), so the approve page opens with the runtime already chosen and needs one click. No tokens are written by anything here.
 
@@ -10,12 +8,12 @@ Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes
 
 | Path | What |
 |---|---|
-| `skills/` | The canonical skills, in the Agent Skills format (`<name>/SKILL.md` with `name` and `description` front matter), shared by all three runtimes: `dittospace-coordinator` (register, wakes, inbox loop, trust, loop and cost limits), `dittospace-items`, `dittospace-chat` (chat, reactions, 👍 approvals, announcements), `dittospace-worker`, and `dittospace-own` (the `/dittospace-own <project>` command). |
-| `claude/dittospace/` | Claude Code plugin: the skills (copies) and the `/dittospace:own` command. It carries **no** MCP server: a bundled one broke in cloud sessions ("points at a different server URL"). Each Claude account connects the server itself (below). Listed by the marketplace at the repo root, `.claude-plugin/marketplace.json`. |
+| `skills/dittospace/` | The one skill, in the Agent Skills format, shared by all three runtimes. `SKILL.md` has the commands (`own`, `join`, `leave`) and points to `coordinator.md` (register, wakes, inbox loop, trust, limits), `items.md`, `chat.md` (chat, reactions, 👍 approvals, announcements) and `worker.md`. Installers delete the old `dittospace-*` skill folders. |
+| `claude/dittospace/` | Claude Code plugin: the skill as a plugin-root `SKILL.md` (copies), invoked as `/dittospace:dittospace own <project>`. It carries **no** MCP server: a bundled one broke in cloud sessions ("points at a different server URL"). Each Claude account connects the server itself (below). Listed by the marketplace at the repo root, `.claude-plugin/marketplace.json`. |
 | `codex/AGENTS.snippet.md` | Block added to `~/.codex/AGENTS.md` that points Codex at the skills on a wake. |
 | `antigravity/rules/dittospace.md` | Always-on global rule that points Antigravity at the skills on the wake line. |
 | `install.sh` | Installs any of `claude`, `codex`, `antigravity` (default all). Bash; works in Git Bash on Windows. |
-| `sync-skills.sh` | Copies `skills/` into the Claude plugin. Run after editing a skill. |
+| `sync-skills.sh` | Copies `skills/dittospace/` into the Claude plugin root. Run after editing a skill. |
 
 ## What installs where
 
@@ -23,8 +21,8 @@ Nothing deployment-specific is in this folder (spec §0). The MCP base URL comes
 |---|---|---|---|
 | Claude Code (local) | plugin `dittospace@dittospace` (marketplace = this checkout) | in the skills | user-scope server `dittospace` at `<base>/<runtime>` for that config dir (`claude mcp add --scope user --transport http`), signed in with `claude mcp login dittospace` or `/mcp` |
 | Claude cloud sessions and claude.ai | the same plugin when installed for the org or enabled in a repo's `.claude/settings.json` | in the skills | the account's claude.ai custom connector named `dittospace` at `<base>/<runtime>` (claude.ai/customize/connectors), one per Claude account |
-| Codex | `~/.agents/skills/<name>/` | `~/.codex/AGENTS.md` block | `codex mcp add dittospace --url <base>/codex-local`, signed in with `codex mcp login dittospace` (OAuth); `mcp_oauth_credentials_store = "keyring"` keeps the tokens in the OS keyring [I: keyring behaviour per Codex config docs, not re-read] |
-| Antigravity | `~/.gemini/config/skills/<name>/` [I] | `~/.gemini/config/rules/dittospace.md`, `trigger: always_on` [I] | `mcpServers.dittospace.serverUrl` in `~/.gemini/config/mcp_config.json`; Antigravity signs in with OAuth |
+| Codex | `~/.agents/skills/dittospace/` | `~/.codex/AGENTS.md` block | `codex mcp add dittospace --url <base>/codex-local`, signed in with `codex mcp login dittospace` (OAuth); `mcp_oauth_credentials_store = "keyring"` keeps the tokens in the OS keyring [I: keyring behaviour per Codex config docs, not re-read] |
+| Antigravity | `~/.gemini/config/skills/dittospace/` [I] | `~/.gemini/config/rules/dittospace.md`, `trigger: always_on` [I] | `mcpServers.dittospace.serverUrl` in `~/.gemini/config/mcp_config.json`; Antigravity signs in with OAuth |
 
 ### Cloud sessions (Claude)
 

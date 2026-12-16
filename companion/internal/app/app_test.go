@@ -13,11 +13,14 @@ import (
 	"github.com/isycat/dittoSPACE/companion/internal/platform"
 )
 
-func TestWakeSentenceMatchesSpec(t *testing.T) {
-	// spec §5.3
-	want := "dittoSPACE wake w_8f2c. Quiet mode: off. Call inbox_read with this wake id and repeat until it returns idle."
-	if got := WakeSentence("w_8f2c", false); got != want {
+func TestWakeMessage(t *testing.T) {
+	d := deliveries.Delivery{WakeID: "w_8f2c", Coordinator: "c1"}
+	if got, want := WakeMessage(d), "dittoSPACE wake w_8f2c for c1. Call inbox_read with this wake id to confirm it."; got != want {
 		t.Fatalf("got %q", got)
+	}
+	d.Digest = "dittoSPACE wake w_8f2c for c1. text"
+	if WakeMessage(d) != d.Digest {
+		t.Fatal("the backend's text is sent as is")
 	}
 }
 

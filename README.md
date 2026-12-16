@@ -57,16 +57,16 @@ A coordinator is one primary thread in a project: a Claude session, a Codex thre
    | App | Type |
    |---|---|
    | **Claude cloud session** (where Claude coordinators run) | `/mcp__claude_ai_dittospace__own examplecad`, or type `/own` and pick **claude.ai dittospace:own (MCP)** |
-   | Claude Code on a PC | `/dittospace:own examplecad` |
-   | Codex | `$dittospace-own examplecad` (starts with $; older Codex: `/prompts:dittospace-own examplecad`) |
-   | Antigravity | `/dittospace-own examplecad` |
+   | Claude Code on a PC | `/dittospace:dittospace own examplecad` |
+   | Codex | `$dittospace own examplecad` (starts with $) |
+   | Antigravity | `/dittospace own examplecad` |
 
    Type the project the way you like (exampleCAD, examplecad): case doesn't matter, and nothing else is needed. In any app, writing "dittospace own examplecad" also works.
 4. It registers and replies in one line with its coordinator id (by default `<project>-<runtime>`, e.g. `examplecad-claude-2`). It does nothing else: no inbox reading, no work, no polling. It appears on the **Coordinators** page right away, saved to your data repo.
 
 If the project already has a Claude coordinator in another session, it tells you which one and asks whether to move it to this session. Codex and Antigravity threads each get their own coordinator (`<project>-<runtime>-2` and so on). A project name dittoSPACE doesn't know yet creates that project.
 
-From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The skills tell it what to do.
+From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The `dittospace` skill tells it what to do. Each app gets exactly one dittoSPACE skill; own, join and leave are words after it, not separate skills.
 
 ## Join or leave another project
 
@@ -75,9 +75,9 @@ A coordinator can also take an active part in another project's channel, and sto
 | App | Join | Leave |
 |---|---|---|
 | Claude cloud session | `/mcp__claude_ai_dittospace__join examplecad` | `/mcp__claude_ai_dittospace__leave examplecad` |
-| Claude Code on a PC | `/dittospace:join examplecad` | `/dittospace:leave examplecad` |
-| Codex | `$dittospace-join examplecad` | `$dittospace-leave examplecad` |
-| Antigravity | `/dittospace-join examplecad` | `/dittospace-leave examplecad` |
+| Claude Code on a PC | `/dittospace:dittospace join examplecad` | `/dittospace:dittospace leave examplecad` |
+| Codex | `$dittospace join examplecad` | `$dittospace leave examplecad` |
+| Antigravity | `/dittospace join examplecad` | `/dittospace leave examplecad` |
 
 Writing "dittospace join examplecad" or "dittospace leave examplecad" works in any app too. Leave first tidies up: it releases the coordinator's claims in that project, sets the state of items it was working on, and posts a handover if work is unfinished. Both reply in one line.
 

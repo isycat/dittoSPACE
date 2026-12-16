@@ -37,26 +37,31 @@ type WakeTask struct {
 }
 
 type AgentState struct {
-	Status        string      `yaml:"status"` // idle | woken | working | paused
-	PendingWake   string      `yaml:"pending_wake,omitempty"`
-	LastWake      time.Time   `yaml:"last_wake,omitempty"`
-	LastAck       time.Time   `yaml:"last_ack,omitempty"`
-	LastRead      time.Time   `yaml:"last_read,omitempty"`
-	Session       string      `yaml:"session,omitempty"`        // route address (Claude session id, ...)
-	ClaudeProject string      `yaml:"claude_project,omitempty"` // claude.ai project (chan_...) a Claude coordinator lives in: stable across session swaps
-	Where         string      `yaml:"where,omitempty"`
-	PauseReason   string      `yaml:"pause_reason,omitempty"`
-	WakesHour     []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
+	Status          string      `yaml:"status"` // idle | woken | working | paused
+	PendingWake     string      `yaml:"pending_wake,omitempty"`
+	LastWake        time.Time   `yaml:"last_wake,omitempty"`
+	LastAck         time.Time   `yaml:"last_ack,omitempty"`
+	LastRead        time.Time   `yaml:"last_read,omitempty"`
+	Session         string      `yaml:"session,omitempty"`           // route address (Claude session id, ...)
+	ClaudeProject   string      `yaml:"claude_project,omitempty"`    // claude.ai project NAME a Claude coordinator lives in
+	ClaudeProjectID string      `yaml:"claude_project_id,omitempty"` // claude.ai project id (chan_...): both are stable across session swaps
+	ClaudeTrigger   string      `yaml:"claude_trigger,omitempty"`    // trig_...: the coordinator's own poke-only scheduled task; firing it resumes the coordinator
+	Where           string      `yaml:"where,omitempty"`
+	PauseReason     string      `yaml:"pause_reason,omitempty"`
+	WakesHour       []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
 }
 
 type Event struct {
-	ID      string    `yaml:"id"`
-	Type    string    `yaml:"type"`
-	Project string    `yaml:"project"`
-	Item    string    `yaml:"item,omitempty"`
-	Origin  string    `yaml:"origin"` // human | github | agent
-	Depth   int       `yaml:"depth"`
-	Actor   string    `yaml:"actor"`
+	ID      string `yaml:"id"`
+	Type    string `yaml:"type"`
+	Project string `yaml:"project"`
+	Item    string `yaml:"item,omitempty"`
+	Origin  string `yaml:"origin"` // human | github | agent
+	Depth   int    `yaml:"depth"`
+	Actor   string `yaml:"actor"`
+	// Owner is set by the server alone: a human event whose actor is a member
+	// with the owner role. Never derived from message text.
+	Owner   bool      `yaml:"owner,omitempty"`
 	Title   string    `yaml:"title"`
 	Link    string    `yaml:"link,omitempty"`
 	Body    string    `yaml:"body,omitempty"` // untrusted, ≤4 KB
@@ -73,16 +78,20 @@ type InboxEntry struct {
 }
 
 type Delivery struct {
-	WakeID      string    `yaml:"wake_id"`
-	Agent       string    `yaml:"coordinator"`
-	Runtime     string    `yaml:"runtime"`
-	Route       string    `yaml:"route"`
-	State       string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
-	Attempts    int       `yaml:"attempts"`
-	NotBefore   time.Time `yaml:"not_before,omitempty"`
+	WakeID    string    `yaml:"wake_id"`
+	Agent     string    `yaml:"coordinator"`
+	Runtime   string    `yaml:"runtime"`
+	Route     string    `yaml:"route"`
+	State     string    `yaml:"state"` // pending | sent | relayed | acked | failed | skipped
+	Attempts  int       `yaml:"attempts"`
+	NotBefore time.Time `yaml:"not_before,omitempty"`
+	// HoldUntil: a new wake waits for the debounce window of the wake sent just
+	// before it, collects events that arrive meanwhile, and is sent once.
+	HoldUntil   time.Time `yaml:"hold_until,omitempty"`
 	LastError   string    `yaml:"last_error,omitempty"`
 	SkipReason  string    `yaml:"skip_reason,omitempty"`
 	Events      []string  `yaml:"events,omitempty"`
+	Inline      []string  `yaml:"inline,omitempty"` // events carried in the wake text: inbox_read with the wake id does not repeat them
 	Depth       int       `yaml:"depth"`
 	Created     time.Time `yaml:"created"`
 	SentAt      time.Time `yaml:"sent_at,omitempty"`

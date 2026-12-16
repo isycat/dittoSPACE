@@ -53,6 +53,7 @@ json_set() {
 
 copy_skills() { # copy_skills DEST_DIR
   mkdir -p "$1"
+  rm -rf "$1"/dittospace-* # old one-skill-per-command layout
   for s in "$INT"/skills/*/; do
     n=$(basename "$s"); rm -rf "${1:?}/$n"; cp -R "$s" "$1/$n"
   done
@@ -89,7 +90,7 @@ install_codex() {
   sed '/<!-- dittospace:begin/,/<!-- dittospace:end -->/d' "$f" > "$t"
   { cat "$t"; [ -s "$t" ] && echo; cat "$INT/codex/AGENTS.snippet.md"; } > "$f"; rm -f "$t"
   echo "  AGENTS.md block -> $f"
-  mkdir -p "$HOME/.codex/prompts"; cp "$INT/codex/prompts/dittospace-own.md" "$HOME/.codex/prompts/"; echo "  /prompts:dittospace-own -> $HOME/.codex/prompts/"
+  rm -f "$HOME/.codex/prompts/dittospace-own.md" # old custom prompt, now the dittospace skill
   # OAuth tokens go to the OS keyring, never a file (owner rule; spec §6.6).
   if ! grep -q '^mcp_oauth_credentials_store' "$c"; then
     t=$(mktemp); { echo 'mcp_oauth_credentials_store = "keyring"'; cat "$c"; } > "$t" && mv "$t" "$c"

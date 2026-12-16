@@ -35,14 +35,14 @@ func main() {
 	flag.StringVar(&o.Repo, "repo", "", "owner/name of the source repo, for links")
 	flag.StringVar(&o.Ref, "ref", "", "commit the backlog was read at")
 	flag.StringVar(&o.Path, "path", "docs/backlog.md", "path of the backlog in the repo")
-	flag.StringVar(&o.Actor, "actor", "erin", "member recorded as importer")
+	flag.StringVar(&o.Actor, "actor", "", "member id recorded as importer (required)")
 	flag.BoolVar(&o.Renumber, "renumber", false, "give non-numeric ids new <PREFIX>-<n> numbers (spec §9 R23)")
 	flag.StringVar(&in, "in", "", "backlog file")
 	flag.StringVar(&treeFile, "tree", "", "file list of the repo at -ref, one path per line")
 	flag.StringVar(&out, "out", "", "output folder (items/<project>/ and imports/<project>/ go under it)")
 	flag.StringVar(&now, "now", "", "import time, RFC 3339 (default: now)")
 	flag.Parse()
-	if o.Project == "" || in == "" || out == "" {
+	if o.Project == "" || in == "" || out == "" || o.Actor == "" {
 		flag.Usage()
 		os.Exit(2)
 	}

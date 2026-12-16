@@ -81,7 +81,9 @@ func (r *LocalRepo) Commit(ctx context.Context, c CommitRequest) (CommitResult, 
 	res := CommitResult{Parent: c.Parent, Blobs: map[string]string{}}
 	for _, f := range c.Files {
 		if f.Content == nil {
-			if _, err := r.git(ctx, env, nil, "update-index", "--force-remove", "--", f.Path); err != nil {
+			// Mode 0 drops the entry; --force-remove needs a work tree,
+			// which a bare repo has none of.
+			if _, err := r.git(ctx, env, []byte("0 "+strings.Repeat("0", 40)+"\t"+f.Path+"\n"), "update-index", "--index-info"); err != nil {
 				return CommitResult{}, err
 			}
 			res.Blobs[f.Path] = ""

@@ -66,11 +66,54 @@ object ApiChat : ChatSource {
     }
 
     /** POST /api/chat/dms {users} returns the DM channel (existing or new); reload the list so it shows. */
-    suspend fun openDm(id: String): String {
-        val d = api("POST", "/api/chat/dms", kotlin.js.json("users" to arrayOf(id)))
+    suspend fun openDm(id: String): String = openDm(listOf(id))
+
+    override suspend fun openDm(users: List<String>): String {
+        val d = api("POST", "/api/chat/dms", kotlin.js.json("users" to users.toTypedArray()))
         val cid = (d?.id ?: d?.channel?.id) as String
         loadChannels()
         return cid
+    }
+
+    override suspend fun createChannel(name: String, topic: String): String {
+        val d = api("POST", "/api/chat/channels", json("name" to name, "topic" to topic))
+        val cid = (d?.id ?: d?.channel?.id) as String
+        loadChannels()
+        return cid
+    }
+
+    /** Replace a message in every copy this tab holds (the chunk listener confirms it a moment later). */
+    private fun patchLocal(channel: String, seq: Long, f: (ChatMessage) -> ChatMessage) {
+        fun fix(l: List<ChatMessage>?) = l?.map { if (it.seq == seq) f(it) else it }
+        top[channel]?.let { top[channel] = fix(it)!! }
+        current[channel]?.let { current[channel] = fix(it)!! }
+        older[channel]?.let { older[channel] = fix(it)!! }
+        sent[channel]?.let { sent[channel] = fix(it)!! }
+        threads.keys.filter { it.first == channel }.forEach { k -> threads[k] = fix(threads[k])!! }
+        version++
+    }
+
+    override suspend fun edit(channel: String, seq: Long, text: String) {
+        val d = api("PATCH", "/api/chat/channels/$channel/messages/$seq", json("text" to text))
+        val saved = msg(d.message ?: d)
+        patchLocal(channel, seq) { it.copy(text = saved.text, edited = true) }
+    }
+
+    override suspend fun delete(channel: String, seq: Long) {
+        api("DELETE", "/api/chat/channels/$channel/messages/$seq")
+        patchLocal(channel, seq) { it.copy(text = "", deleted = true, reactions = emptyMap()) }
+    }
+
+    /** Channel left marked unread on purpose: it is not marked read again until I leave it (Slack). */
+    private var holdUnread: String? = null
+
+    override suspend fun markUnread(channel: String, seq: Long) {
+        holdUnread = channel
+        readJobs[channel]?.cancel()
+        api("POST", "/api/chat/channels/$channel/read", json("seq" to seq.toDouble(), "unread" to true))
+        lastRead[channel] = seq - 1
+        localRead[channel] = seq - 1
+        refresh()
     }
 
     private suspend fun loadChannels() {
@@ -124,12 +167,13 @@ object ApiChat : ChatSource {
     override fun viewing(channel: String?) {
         if (viewed == channel) return
         viewed = channel
+        if (holdUnread != channel) holdUnread = null
         if (channel != null) markRead(channel)
     }
 
     private fun refresh() {
         // New messages in the channel on screen are read as they land, before the badge could ever render.
-        viewed?.let { v -> val s = live[v]?.seq ?: 0; if (s > maxOf(lastRead[v] ?: 0, localRead[v] ?: 0)) { markRead(v); return } }
+        viewed?.takeIf { it != holdUnread }?.let { v -> val s = live[v]?.seq ?: 0; if (s > maxOf(lastRead[v] ?: 0, localRead[v] ?: 0)) { markRead(v); return } }
         val byId = LinkedHashMap<String, ChatChannel>()
         chans.forEach { byId[it.id] = it }
         live.forEach { (id, c) -> byId[id] = c }
@@ -270,11 +314,16 @@ object ApiChat : ChatSource {
         }
     }
 
-    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+    /** Local ids of pending messages sent without notifying. */
+    private val quiet = mutableSetOf<Int>()
+
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean, notify: Boolean) {
+        // Writing in a channel I marked unread reads it (Slack).
+        if (holdUnread == channel) { holdUnread = null; markRead(channel) }
         if (threadOf != 0L) {
             scope.launch {
                 try {
-                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel)
+                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel, "notify" to notify)
                     api("POST", "/api/chat/channels/$channel/messages", body)
                     loadThread(channel, threadOf)
                 } catch (e: Throwable) { Ui.toast("Reply not sent: ${e.message ?: "unknown error"}") }
@@ -285,6 +334,7 @@ object ApiChat : ChatSource {
         val head = (top[channel].orEmpty() + sent[channel].orEmpty()).maxOfOrNull { it.seq } ?: 0L
         val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), threadOf = head, status = "sending", local = nextLocal++)
         pending[channel] = pending[channel].orEmpty() + local
+        if (!notify) quiet += local.local
         version++
         send(channel, local)
     }
@@ -292,7 +342,7 @@ object ApiChat : ChatSource {
     private fun send(channel: String, m: ChatMessage) {
         scope.launch {
             try {
-                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text))
+                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text, "notify" to (m.local !in quiet)))
                 val saved = msg(d.message ?: d).copy(local = m.local)
                 sent[channel] = sent[channel].orEmpty().filter { it.seq != saved.seq } + saved
                 pending[channel] = pending[channel].orEmpty().filter { it.local != m.local }
@@ -348,6 +398,7 @@ object ApiChat : ChatSource {
      * a burst of new messages while the channel is open costs one write, not one each.
      */
     override fun markRead(channel: String) {
+        if (channel == holdUnread) return
         val c = live[channel] ?: chans.firstOrNull { it.id == channel } ?: return
         val head = maxOf(c.seq, top[channel]?.maxOfOrNull { it.seq } ?: 0)
         val read = maxOf(lastRead[channel] ?: 0, localRead[channel] ?: 0)

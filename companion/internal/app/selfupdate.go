@@ -27,7 +27,10 @@ func (a *App) selfUpdateLoop(ctx context.Context) {
 
 // updateNow checks for and installs a newer release with nothing to click.
 func (a *App) updateNow(ctx context.Context) {
-	if _, err := a.checkUpdate(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
+	switch _, err := a.checkUpdate(ctx); {
+	case errors.Is(err, update.ErrNoUpdate):
+		a.Log.Info("self-update: up to date")
+	case err != nil:
 		a.Log.Warn("self-update", "err", err)
 	}
 }
@@ -79,6 +82,7 @@ func (a *App) checkUpdate(ctx context.Context) (string, error) {
 	if err := update.Swap(a.Exe, tmp); err != nil {
 		return "", err
 	}
+	a.waitCodexTurns(ctx)
 	a.Log.Info("self-update: restarting", "version", m.Version, "build", m.Build)
 	return m.Version, a.restart("--after-update")
 }
@@ -121,4 +125,28 @@ func (a *App) reapplyApps() {
 		return // the first setup is the user's "Connect" press, not ours
 	}
 	go a.connectApps(true)
+}
+
+// waitCodexTurns holds a restart while a turn runs in the tray's own Codex
+// (a thread it started): restarting would cut it off. At most 15 minutes.
+func (a *App) waitCodexTurns(ctx context.Context) {
+	deadline := time.Now().Add(15 * time.Minute)
+	logged := false
+	for time.Now().Before(deadline) {
+		a.mu.Lock()
+		p := a.codexProc
+		a.mu.Unlock()
+		if p == nil || !p.BusyWithOurs() {
+			return
+		}
+		if !logged {
+			a.Log.Info("self-update: waiting for a running Codex turn to finish")
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }

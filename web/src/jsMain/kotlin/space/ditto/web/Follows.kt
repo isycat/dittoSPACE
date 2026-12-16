@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Button
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
@@ -107,8 +108,8 @@ fun ProjectFollowers(project: String) {
         }
         val add = Follows.coords.filter { c -> c !in owners && c !in fans }
         if (add.isNotEmpty()) Button({
-            classes("chip", "add"); attr("aria-haspopup", "menu"); attr("title", "Have another coordinator join this project")
+            classes("chip", "add"); attr("aria-haspopup", "menu"); attr("title", "Add coordinator"); attr("aria-label", "Add coordinator")
             onClick { e -> openMenu(e.nativeEvent, add.map { c -> MenuItem("smart_toy", "${c.id} · ${Follows.projectName(c.project)}") { change(c.id, true) } }) }
-        }) { Icon("add", "s"); T("Add coordinator") }
+        }) { Span({ classes("addbot"); attr("aria-hidden", "true") }) { T("🤖"); Span({ classes("plus") }) { T("+") } } }
     }
 }

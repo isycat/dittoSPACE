@@ -30,6 +30,7 @@ func (a *Admin) Register(mux *http.ServeMux) {
 	mux.Handle("POST /admin/events", a.guard(a.event))
 	mux.Handle("POST /admin/grants/revoke", a.guard(a.revoke))
 	mux.Handle("POST /admin/agents/resume", a.guard(a.resume))
+	mux.Handle("POST /admin/agents/register", a.guard(a.register))
 	mux.Handle("GET /admin/state", a.guard(a.state))
 }
 
@@ -96,7 +97,9 @@ func (a *Admin) wakeTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // event injects a human event, as the web app would (e.g. assigning the
-// agent or mentioning it).
+// agent or mentioning it). The owner key authors as "admin", never as a
+// person: the event has no actor field, so nobody can post as a member here.
+// Only a verified web session produces a person's (human) event.
 func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Type    string   `json:"type"`
@@ -104,7 +107,6 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 		Item    string   `json:"item"`
 		Title   string   `json:"title"`
 		Body    string   `json:"body"`
-		Actor   string   `json:"actor"`
 		Targets []string `json:"targets"`
 	}
 	if !decode(w, r, &in) {
@@ -113,9 +115,6 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	if in.Type == "" {
 		in.Type = "item.assigned"
 	}
-	if in.Actor == "" {
-		in.Actor = "erin"
-	}
 	if len(in.Targets) == 0 {
 		reply(w, 400, map[string]string{"error": "targets required"})
 		return
@@ -123,7 +122,7 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second) // under GitHub's 10 s, same budget as webhooks
 	defer cancel()
 	id, outs, err := a.Wake.Emit(ctx, wake.EventIn{
-		Type: in.Type, Project: in.Project, Item: in.Item, Origin: "human", Actor: in.Actor,
+		Type: in.Type, Project: in.Project, Item: in.Item, Origin: "admin", Actor: "admin",
 		Title: in.Title, Body: in.Body, Targets: in.Targets,
 	})
 	if err != nil {
@@ -187,4 +186,25 @@ func (a *Admin) state(w http.ResponseWriter, r *http.Request) {
 		out["wake_tasks_configured"] = wt
 	})
 	reply(w, 200, out)
+}
+
+// register records a coordinator's address on its behalf (owner key), e.g.
+// a Claude coordinator's claude.ai project id, name and wake task when its
+// connector still has the old register schema.
+func (a *Admin) register(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Agent, Where, Kind, ID, Name, Trigger string
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if _, ok := a.Wake.Config.Agent(in.Agent); !ok {
+		reply(w, 404, map[string]string{"error": "unknown coordinator"})
+		return
+	}
+	if err := a.Wake.Register(in.Agent, in.Where, in.Kind, in.ID, in.Name, in.Trigger); err != nil {
+		reply(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	reply(w, 200, map[string]string{"coordinator": in.Agent, "registered": "ok"})
 }

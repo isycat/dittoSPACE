@@ -45,6 +45,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,10 +57,12 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/configapi"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 	"github.com/isycat/dittoSPACE/backend/internal/indexsync"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
+	"github.com/isycat/dittoSPACE/backend/internal/lawbook"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/pairing"
 	"github.com/isycat/dittoSPACE/backend/internal/profile"
@@ -69,6 +72,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
+	"github.com/isycat/dittoSPACE/backend/internal/wiki"
 	"golang.org/x/oauth2/google"
 )
 
@@ -257,7 +261,7 @@ func run(log *slog.Logger) error {
 		wakeSecrets = &wake.MemSecrets{} // local runs
 	}
 	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
+		Items: items.NewMemory(), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -303,6 +307,7 @@ func run(log *slog.Logger) error {
 }
 
 type Options struct {
+	RawJSON        bool // MCP results as JSON (tests)
 	Base, OwnerKey string
 	Config         *config.Config
 	Keys           *authz.Keys
@@ -326,6 +331,13 @@ type Options struct {
 // NewHandler wires every route. Exported shape kept small so tests can use it.
 func NewHandler(o Options) http.Handler {
 	sn := &seen.Tracker{Store: o.Store, Now: o.Now}
+	var laws *lawbook.Book
+	if o.DataRepo != nil && o.DataRepo.Remote != nil {
+		laws = &lawbook.Book{Remote: o.DataRepo.Remote, Now: o.Now}
+		if o.Keys != nil {
+			laws.Key = o.Keys.Sign // versions saved on the website are signed; nothing else is served
+		}
+	}
 	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
 	az.Seen = sn
 	if v := o.Verifier; v != nil {
@@ -335,6 +347,11 @@ func NewHandler(o Options) http.Handler {
 		}
 	}
 	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Secrets: o.WakeSecrets, Firer: o.Firer, Log: o.Log, Now: o.Now}
+	if ids, err := wd.PurgeRuntimeWakeTasks(context.Background()); err != nil {
+		slog.Error("purge retired relay tasks", "err", err)
+	} else if len(ids) > 0 {
+		slog.Info("purged retired relay tasks", "runtimes", ids)
+	}
 
 	var cs *chat.Service
 	if o.Firestore != nil {
@@ -362,6 +379,14 @@ func NewHandler(o Options) http.Handler {
 	var bl *backlog.Service
 	if o.DataRepo != nil {
 		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config, Active: wd.IsJoined}, mcpserver.WakeEmitter{Wake: wd})
+		wd.ClaudeProjectName = func(project string) string {
+			if ps, err := bl.Projects(context.Background()); err == nil {
+				if p, ok := backlog.ResolveProject(ps, project); ok && p.Name != "" {
+					return p.Name
+				}
+			}
+			return project
+		}
 		if o.Store != nil {
 			bl.Claims = storeClaims{o.Store}
 		}
@@ -370,7 +395,17 @@ func NewHandler(o Options) http.Handler {
 			go ensureProjectChannels(cs, bl, o.Log)
 		}
 	}
+	var wk *wiki.Service
+	if o.DataRepo != nil {
+		wk = newWiki(o.DataRepo.Remote, bl, o.Config, wd, o.Base, o.Log)
+	}
 	webAPI := func(mux *http.ServeMux) {
+		if wk != nil && o.Verifier != nil {
+			(&wiki.API{S: wk, Who: func(r *http.Request) (gitstore.Actor, bool) {
+				m, ok := webapp.MemberFrom(r.Context())
+				return gitstore.Actor{ID: m.ID}, ok
+			}}).Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
 		if bl != nil && o.Verifier != nil {
 			api := &backlog.API{S: bl, Who: func(r *http.Request) (gitstore.Actor, bool) {
 				m, ok := webapp.MemberFrom(r.Context())
@@ -391,6 +426,16 @@ func NewHandler(o Options) http.Handler {
 				wa.Items = bl
 			}
 			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil && laws != nil {
+			// The lawbook: every member reads it, only the owner's own web session writes it.
+			laws.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil && o.DataRepo != nil {
+			// Members and runtimes from the web (owner). The config is copied into sign-in, chat and
+			// wake routing at startup, so a change restarts the server to load it everywhere.
+			(&configapi.API{Remote: o.DataRepo.Remote, Config: o.Config, Restart: selfRestart(o.Log)}).
+				Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 30}).Wrap(o.Verifier.Require(h)) })
 		}
 	}
 
@@ -452,7 +497,16 @@ func NewHandler(o Options) http.Handler {
 				Coordinator: n.Coordinator, Detail: n.Detail})
 		}
 		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
+		wd.OnProblem = func(ctx context.Context, agent, wakeID, problem string) {
+			toPC(ctx, chat.PCNotice{Kind: "wake_problem", Title: agent + " wake failed", Coordinator: agent, Ref: wakeID,
+				Link: "/coordinators", Body: strings.ToUpper(problem[:1]) + problem[1:] + "."})
+		}
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if laws != nil {
+			laws.OnTamper = func(ctx context.Context, msg string) {
+				toPC(ctx, chat.PCNotice{Kind: "lawbook_rejected", Title: "Lawbook changed outside the website", Link: "/lawbook", Body: msg})
+			}
+		}
 		if o.Updates != nil {
 			// After release.sh publish: tell every paired PC to update now
 			// (pushed, so the companion never polls).
@@ -497,10 +551,16 @@ func NewHandler(o Options) http.Handler {
 				if h, _ := bl.Head(ctx); h != after {
 					bl.Reload()
 				}
+				if wk != nil {
+					wk.Reload()
+				}
 			}})
 	}
-	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
-		PublicServer: !isLocal(o.Base), Seen: sn}
+	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl, Wiki: wk,
+		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base, RawJSON: o.RawJSON}
+	if laws != nil {
+		mcpDeps.Laws = laws.Text
+	}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
 	}
@@ -559,7 +619,7 @@ func NewHandler(o Options) http.Handler {
 	// install is connecting.
 	for _, rt := range o.Config.Runtimes {
 		if rt.OAuth() {
-			mux.Handle("/mcp/"+rt.ID, mcpserver.HandlerAt(mcpDeps, az.ResourceMetadataURL()+"/mcp/"+rt.ID))
+			mux.Handle("/mcp/"+rt.ID, mcpserver.HandlerForRuntime(mcpDeps, az.ResourceMetadataURL()+"/mcp/"+rt.ID, rt.ID))
 		}
 	}
 	if cs != nil && o.Verifier != nil {
@@ -592,7 +652,15 @@ func NewHandler(o Options) http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
-	return noStore404(mux)
+	// Timers for held and unread wakes can be lost to a restart or to Cloud
+	// Run's CPU throttling between requests: catch up at start and while a
+	// request runs (Sweep runs at most every few seconds).
+	go wd.Sweep()
+	h := noStore404(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		go wd.Sweep()
+		h.ServeHTTP(w, r)
+	})
 }
 
 // noStore404 marks 404s no-store. Firebase Hosting caches a 404 without it for
@@ -675,6 +743,9 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	seen := map[string]bool{"general": true}
 	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
 		log.Warn("chat: ensure #general", "err", err)
+	}
+	if err := cs.EnsureRuntimeChannels(ctx); err != nil {
+		log.Warn("chat: ensure runtime channels", "err", err)
 	}
 	for _, a := range cfg.AgentList() {
 		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
@@ -825,6 +896,22 @@ func authProviders(s string) []string {
 		out = []string{"google"}
 	}
 	return out
+}
+
+// selfRestart stops the server gracefully (SIGTERM: in-flight requests finish,
+// chat is archived) a moment after the answer went out. Cloud Run starts a new
+// instance on the next request, which reads the config from the data repo.
+func selfRestart(log *slog.Logger) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			go func() {
+				time.Sleep(time.Second)
+				log.Info("restarting to load the changed config")
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			}()
+		})
+	}
 }
 
 // saveCoordinator appends a self-registered coordinator to the data repo's
@@ -1072,34 +1159,34 @@ func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logg
 	}
 }
 
-// adminAnnounce sends an announcement as the owner, authorised by the owner
-// key (headless use, e.g. from a script): {text, kind?, ack_required?,
-// recipients?, groups?}. Same as the web's POST /api/announcements.
+// adminAnnounce sends an announcement as a named coordinator, authorised by
+// the owner key (headless use, e.g. from a script): {from, text, kind?,
+// ack_required?, recipients?, groups?}. "from" must be a coordinator and is
+// the sender everyone sees. The owner key can never author as a person: only
+// the owner's own signed-in web session (POST /api/announcements) does that.
 func adminAnnounce(ownerKey string, cfg *config.Config, cs *chat.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !authz.CheckOwnerKey(ownerKey, r.Header.Get("X-DS-Owner-Key")) {
 			http.Error(w, "owner key required", http.StatusUnauthorized)
 			return
 		}
-		owner := ""
-		for _, m := range cfg.Members {
-			if m.Role == "owner" {
-				owner = m.ID
-				break
-			}
-		}
 		var in struct {
+			From        string   `json:"from"`
 			Kind        string   `json:"kind"`
 			Text        string   `json:"text"`
 			AckRequired bool     `json:"ack_required"`
 			Recipients  []string `json:"recipients"`
 			Groups      []string `json:"groups"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || owner == "" {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		ann, rc, err := cs.Announce(r.Context(), chat.Member(owner), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
+		if _, ok := cfg.Agent(in.From); !ok {
+			http.Error(w, "from must be a coordinator id: announcements are sent by their real sender", http.StatusBadRequest)
+			return
+		}
+		ann, rc, err := cs.Announce(r.Context(), chat.Agent(in.From, ""), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
 			AckRequired: in.AckRequired, Recipients: in.Recipients, Groups: in.Groups})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

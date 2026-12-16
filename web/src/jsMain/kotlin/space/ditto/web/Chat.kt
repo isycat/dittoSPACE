@@ -61,13 +61,24 @@ interface ChatSource {
     fun channels(): List<ChatChannel>
     /** Top-level messages of a channel, or the replies of one thread (oldest first). */
     fun messages(channel: String, threadOf: Long = 0): List<ChatMessage>
-    fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false)
+    /** [notify] false posts quietly: no wakes for channel members or followers. */
+    fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false, notify: Boolean = true)
     fun react(channel: String, seq: Long, code: String, me: String)
     fun markRead(channel: String)
     /** The channel open on a visible tab (null when none): it is kept read as messages arrive, with no badge in between. */
     fun viewing(channel: String?) {}
     /** Project channels: who gets woken by a plain message ("all" or "mentions"). */
     fun setWakeOn(channel: String, mode: String) {}
+    /** Change the text of my own message. Throws with the server's reason. */
+    suspend fun edit(channel: String, seq: Long, text: String)
+    /** Delete my own message (it stays as "This message was deleted."). Throws with the server's reason. */
+    suspend fun delete(channel: String, seq: Long)
+    /** Slack's "Mark unread": [seq] and everything after it count as new again until I leave the channel. */
+    suspend fun markUnread(channel: String, seq: Long)
+    /** New public channel; returns its id. */
+    suspend fun createChannel(name: String, topic: String): String
+    /** Opens (or finds) the DM with [users] (one person or coordinator, or several for a group); returns its id. */
+    suspend fun openDm(users: List<String>): String
     /** Bumped on every change, so screens recompose. */
     val version: Int
 }
@@ -124,7 +135,7 @@ object SampleChat : ChatSource {
     override fun messages(channel: String, threadOf: Long): List<ChatMessage> =
         msgs[channel].orEmpty().filter { if (threadOf == 0L) it.threadOf == 0L else it.threadOf == threadOf || it.seq == threadOf }.sortedBy { it.seq }
 
-    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean, notify: Boolean) {
         val list = msgs.getOrPut(channel) { mutableListOf() }
         val seq = (list.maxOfOrNull { it.seq } ?: 0) + 1
         val at = Date().toISOString()
@@ -144,6 +155,28 @@ object SampleChat : ChatSource {
         val who = m.reactions[code].orEmpty()
         list[i] = m.copy(reactions = (m.reactions + (code to if (me in who) who - me else who + me)).filterValues { it.isNotEmpty() })
         version++
+    }
+
+    private fun change(channel: String, seq: Long, f: (ChatMessage) -> ChatMessage) {
+        val list = msgs[channel] ?: return
+        val i = list.indexOfFirst { it.seq == seq }.takeIf { it >= 0 } ?: return
+        list[i] = f(list[i]); version++
+    }
+    override suspend fun edit(channel: String, seq: Long, text: String) = change(channel, seq) { it.copy(text = text, edited = true) }
+    override suspend fun delete(channel: String, seq: Long) = change(channel, seq) { it.copy(text = "", deleted = true, reactions = emptyMap()) }
+    override suspend fun markUnread(channel: String, seq: Long) {
+        val n = msgs[channel].orEmpty().count { it.seq >= seq && it.threadOf == 0L }
+        chans = chans.map { if (it.id == channel) it.copy(unread = n) else it }; version++
+    }
+    override suspend fun createChannel(name: String, topic: String): String {
+        val id = name.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
+        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, "channel", id, topic)
+        version++; return id
+    }
+    override suspend fun openDm(users: List<String>): String {
+        val id = "dm~" + users.sorted().joinToString("~")
+        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, if (users.size > 1) "group_dm" else "dm", users.joinToString(), members = users + "erin")
+        version++; return id
     }
 
     override fun markRead(channel: String) {

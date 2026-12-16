@@ -42,8 +42,8 @@ publish)
   # owner key goes from Secret Manager to curl over a pipe, never a file or argv.
   if [ -n "${DSP_URL:-}" ]; then
     gcloud secrets versions access latest --secret "${DSP_SECRET:-dittospace-secrets}" \
-      | sed -n 's/^owner_key:[[:space:]]*/X-DS-Owner-Key: /p' \
-      | curl -fsS -X POST -H @- "$DSP_URL/admin/companion-release" && echo "told paired PCs to update"
+      | tr -d '\r' | sed -n -E "s/^owner_key:[[:space:]]*[\"']?([^\"']*)[\"']?[[:space:]]*$/X-DS-Owner-Key: \1/p" \
+      | curl -fsS -X POST -d "" -H @- "$DSP_URL/admin/companion-release"  # prints {"devices":N}: how many PCs were told
   else
     echo "set DSP_URL=<backend url> to tell paired PCs to update now"
   fi

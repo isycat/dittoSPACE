@@ -123,8 +123,9 @@ type Service struct {
 	head      string
 	schema    *Schema
 	projects  []Project
-	items     map[string]*Entry // by Key()
-	issued    map[string]int    // "project/PREFIX" → highest number handed out
+	items     map[string]*Entry        // by Key()
+	roadmap   map[string]*RoadmapEntry // "project/slug"
+	issued    map[string]int           // "project/PREFIX" → highest number handed out
 }
 
 // New makes a service on a started writer.
@@ -171,7 +172,20 @@ func (s *Service) loadLocked(ctx context.Context) error {
 	} else if !errors.Is(err, gitstore.ErrNotFound) {
 		return err
 	}
-	files, err := gitstore.ReadAll(ctx, r, head, "items/")
+	for i, p := range projects {
+		if !IconIsImage(p.Icon) {
+			continue
+		}
+		b, _, err := r.ReadFile(ctx, head, "config/"+p.Icon)
+		if err != nil {
+			s.Log.Warn("backlog: project icon not readable", "project", p.ID, "icon", p.Icon, "err", err)
+			continue
+		}
+		if u, ok := iconDataURL(b); ok {
+			projects[i].IconImage = u
+		}
+	}
+	files, err := gitstore.ReadAll(ctx, r, head, "items/", "roadmap/")
 	if err != nil {
 		return err
 	}
@@ -184,7 +198,13 @@ func (s *Service) loadLocked(ctx context.Context) error {
 		e := makeEntry(project, id, f.BlobSHA, f.Content)
 		items[e.Key()] = e
 	}
-	s.head, s.schema, s.projects, s.items, s.loaded = head, schema, projects, items, true
+	roadmap := map[string]*RoadmapEntry{}
+	for path, f := range files {
+		if project, slug, ok := roadmapPath(path); ok {
+			roadmap[project+"/"+slug] = ParseRoadmap(project, slug, f.BlobSHA, f.Content)
+		}
+	}
+	s.head, s.schema, s.projects, s.items, s.roadmap, s.loaded = head, schema, projects, items, roadmap, true
 	if s.issued == nil {
 		s.issued = map[string]int{}
 	}
@@ -364,7 +384,9 @@ type ListIn struct {
 
 // List filters and sorts items. Without a project it lists items assigned
 // to Assignee (or the caller) across all projects, as spec §4 says.
-func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error) {
+// ListAll returns every item matching in, sorted, with no limit (in.Limit is
+// ignored): callers that need a true count use its length.
+func (s *Service) ListAll(ctx context.Context, in ListIn) ([]*Entry, string, error) {
 	if err := s.ensure(ctx); err != nil {
 		return nil, "", err
 	}
@@ -450,6 +472,12 @@ func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error)
 		}
 	}
 	s.sortLocked(out, q.Sort, project)
+	return out, s.head, nil
+}
+
+// List is ListAll cut to in.Limit (at most MaxList).
+func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error) {
+	out, head, err := s.ListAll(ctx, in)
 	limit := in.Limit
 	if limit <= 0 || limit > MaxList {
 		limit = MaxList
@@ -457,7 +485,7 @@ func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error)
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, s.head, nil
+	return out, head, err
 }
 
 func hasTerm(q Query, key string) bool {
@@ -738,6 +766,15 @@ func (s *Service) Create(ctx context.Context, by gitstore.Actor, in CreateIn) (*
 	if err := s.checkPeople(in.Assignees); err != nil {
 		return nil, err
 	}
+	if in.ID == "" {
+		s.mu.Lock()
+		err := s.checkRoadmapLocked(proj.ID, in.Roadmap)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		in.Roadmap = strings.TrimSpace(in.Roadmap)
+	}
 	links := slices.Clone(in.Links)
 	for _, d := range in.DependsOn {
 		if _, err := s.Get(ctx, d); err != nil {
@@ -871,6 +908,16 @@ func (s *Service) Update(ctx context.Context, by gitstore.Actor, ref, base strin
 			return nil, err
 		}
 		in.rank = &r
+	}
+	if in.Roadmap != nil {
+		v := strings.TrimSpace(*in.Roadmap)
+		s.mu.Lock()
+		err := s.checkRoadmapLocked(e.Project, v)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		in.Roadmap = &v
 	}
 	f := gitstore.SetFields{Title: in.Title, Area: in.Area, Goal: in.Goal, Roadmap: in.Roadmap,
 		DoneWhen: in.DoneWhen, Thread: in.Thread, Needs: in.Needs, Rank: in.rank}

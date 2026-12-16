@@ -34,10 +34,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
-// WakeLine is the owner's fixed line (plan.md). No event text is ever added.
+// WakeLine is the owner's fixed line (plan.md). Since 2026-12-16 (owner: "the
+// fewer steps the better") the backend's digest of the events follows it,
+// fenced and marked as untrusted data.
 const WakeLine = "new notifications, check dittoSPACE inbox immediately"
 
 var convID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
@@ -57,7 +60,7 @@ type Sender struct {
 // Send delivers the wake line to one conversation. The id comes from the
 // delivery (the agent registered it), so it is validated; exec passes it as
 // one argument with no shell.
-func (s Sender) Send(ctx context.Context, conversationID string) error {
+func (s Sender) Send(ctx context.Context, conversationID, message string) error {
 	if !convID.MatchString(conversationID) {
 		return fmt.Errorf("antigravity: bad conversation id %q", conversationID)
 	}
@@ -75,7 +78,11 @@ func (s Sender) Send(ctx context.Context, conversationID string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "send-message", conversationID, WakeLine)
+	exe, pre := Resolve(exe)
+	if isBatch(exe) {
+		return fmt.Errorf("antigravity: %s is a batch file I couldn't read through; refusing to pass message text through cmd.exe", exe)
+	}
+	cmd := exec.CommandContext(ctx, exe, append(pre, "send-message", conversationID, withDefault(message))...)
 	cmd.Env = append(os.Environ(), hub.Env()...) // this process only
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -106,7 +113,11 @@ func (s Sender) NewConversation(ctx context.Context, project, title, prompt stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	args := []string{"new-conversation"}
+	exe, pre := Resolve(exe)
+	if isBatch(exe) {
+		return "", fmt.Errorf("antigravity: %s is a batch file I couldn't read through; refusing to pass text through cmd.exe", exe)
+	}
+	args := append(pre, "new-conversation")
 	if title != "" {
 		args = append(args, "--title", title)
 	}
@@ -187,4 +198,51 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// withDefault is the message to send: the backend's wake text, or the fixed
+// line when there is none.
+func withDefault(message string) string {
+	if message == "" {
+		return WakeLine
+	}
+	return message
+}
+
+// batLine matches Antigravity's agentapi.bat launcher line:
+//
+//	"C:\...\language_server.exe" agentapi %*
+var batLine = regexp.MustCompile(`(?i)^\s*"?([^"]+?\.exe)"?\s+(.*?)\s*%\*\s*$`)
+
+// Resolve turns a Windows .bat/.cmd launcher into the program it runs and
+// the arguments it puts first, so the message is passed to that program
+// directly. Through a batch file, cmd.exe cuts an argument at its first line
+// break and interprets characters such as & | < > in it: other people's text
+// must never go through it. Anything else is returned unchanged.
+func Resolve(exe string) (string, []string) {
+	if !isBatch(exe) {
+		return exe, nil
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		return exe, nil
+	}
+	return parseBat(string(b), filepath.Dir(exe), exe)
+}
+
+func parseBat(src, dir, orig string) (string, []string) {
+	for _, line := range strings.Split(strings.ReplaceAll(src, "\r", ""), "\n") {
+		m := batLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		prog := strings.NewReplacer("%~dp0", dir+string(filepath.Separator), "%~dp0\\", dir+string(filepath.Separator)).Replace(m[1])
+		return prog, strings.Fields(m[2])
+	}
+	return orig, nil
+}
+
+func isBatch(exe string) bool {
+	ext := strings.ToLower(filepath.Ext(exe))
+	return ext == ".bat" || ext == ".cmd"
 }

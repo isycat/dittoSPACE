@@ -12,17 +12,24 @@ sealed interface Route {
     val path: String
     data object Backlog : Route { override val path get() = "/p/${Config.project}/items" }
     data object Board : Route { override val path get() = "/p/${Config.project}/board" }
+    data object Roadmap : Route { override val path get() = "/p/${Config.project}/roadmap" }
+    /** The roadmap of the ditto project as a whole. */
+    data object DittoRoadmap : Route { override val path get() = "/roadmap" }
     data class Item(val id: String) : Route { override val path get() = "/p/${Config.project}/items/$id" }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
     data class Later(val name: String) : Route { override val path get() = "/$name" }
+    /** The global wiki: /wiki, /wiki/{space}, /wiki/{space}/{a}/{b} (page a/b). Space "shared" is the cross-project one. */
+    data class Wiki(val space: String? = null, val page: String = "") : Route {
+        override val path get() = if (space == null) "/wiki" else "/wiki/$space" + (if (page.isEmpty()) "" else "/$page")
+    }
 }
 
-val LATER = listOf("overview", "chat", "coordinators", "deliveries", "settings")
+val LATER = listOf("overview", "chat", "coordinators", "lawbook", "deliveries", "settings")
 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
     val first = p.trim('/').substringBefore('/')
-    return first.isEmpty() || first == "p" || first in LATER || first == "agents"
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "roadmap" || first == "wiki"
 }
 
 fun parseRoute(path: String): Route {
@@ -31,12 +38,15 @@ fun parseRoute(path: String): Route {
     return when (parts.firstOrNull()) {
         "p" -> when (parts.getOrNull(2)) {
             "board" -> Route.Board
+            "roadmap" -> Route.Roadmap
             "items" -> parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
             else -> Route.Backlog
         }
         "backlog" -> Route.Backlog
         "board" -> Route.Board
+        "roadmap" -> Route.DittoRoadmap
         "agents" -> Route.Later("coordinators")
+        "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Backlog
@@ -165,6 +175,7 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
+        if (Dlg.close()) return true
         if (space.ditto.web.ui.PersonPop.at != null) { space.ditto.web.ui.PersonPop.at = null; return true }
         if (space.ditto.web.ui.AssignPick.req != null) { space.ditto.web.ui.AssignPick.req = null; return true }
         if (WakeSetup.path != null) { WakeSetup.path = null; return true }

@@ -144,7 +144,9 @@ type apiError struct {
 	body   string
 }
 
-func (e *apiError) Error() string { return fmt.Sprintf("identity toolkit HTTP %d: %s", e.status, e.body) }
+func (e *apiError) Error() string {
+	return fmt.Sprintf("identity toolkit HTTP %d: %s", e.status, e.body)
+}
 
 func (s *Session) call(ctx context.Context, path, bearer string, in, out any) error {
 	b, err := json.Marshal(in)

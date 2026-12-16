@@ -108,10 +108,12 @@ func TestRunWithoutCLIs(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(home, ".gemini", "antigravity"), 0o755)
 	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
 	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+	_ = os.MkdirAll(filepath.Join(home, ".codex", "prompts"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".codex", "prompts", "dittospace-own.md"), []byte("old"), 0o644)
+	_ = os.MkdirAll(filepath.Join(home, ".agents", "skills", "dittospace-own"), 0o755)
 	assets := fstest.MapFS{
 		"integrations/skills/dittospace/SKILL.md":      {Data: []byte("skill")},
 		"integrations/codex/AGENTS.snippet.md":         {Data: []byte("<!-- dittospace:begin -->\nx\n<!-- dittospace:end -->\n")},
-		"integrations/codex/prompts/dittospace-own.md": {Data: []byte("own")},
 		"integrations/antigravity/rules/dittospace.md": {Data: []byte("rule")},
 		"integrations/claude/dittospace/.mcp.json":     {Data: []byte("{}")},
 		".claude-plugin/marketplace.json":              {Data: []byte("{}")},
@@ -136,8 +138,11 @@ func TestRunWithoutCLIs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "dittospace", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(home, ".codex", "prompts", "dittospace-own.md")); err != nil || string(b) != "own" {
-		t.Fatal("codex prompt not installed", err)
+	if _, err := os.Stat(filepath.Join(home, ".codex", "prompts", "dittospace-own.md")); !os.IsNotExist(err) {
+		t.Fatal("old codex prompt not removed", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".agents", "skills", "dittospace-own")); !os.IsNotExist(err) {
+		t.Fatal("old skill dir not removed", err)
 	}
 	if Run(context.Background(), Env{MCPBase: ""})[0].OK {
 		t.Fatal("unpaired must fail")
@@ -190,8 +195,11 @@ func TestAllRepoSkillsInstalled(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"dittospace-own", "dittospace-join", "dittospace-leave"} {
-		if _, err := fs.Stat(repo, "integrations/skills/"+want+"/SKILL.md"); err != nil {
+	if len(ents) != 1 || ents[0].Name() != "dittospace" {
+		t.Fatalf("want exactly one skill, dittospace; got %d", len(ents))
+	}
+	for _, want := range []string{"SKILL.md", "coordinator.md", "items.md", "chat.md", "worker.md"} {
+		if _, err := fs.Stat(repo, "integrations/skills/dittospace/"+want); err != nil {
 			t.Fatalf("skill %s missing from the repo", want)
 		}
 	}

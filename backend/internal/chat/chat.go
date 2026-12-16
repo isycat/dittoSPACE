@@ -268,10 +268,13 @@ func notFound(err error) bool { return status.Code(err) == codes.NotFound }
 
 // Channel is channels/{c}.
 type Channel struct {
-	ID                 string     `firestore:"-" json:"id"`
-	Kind               string     `firestore:"kind" json:"kind"`
-	Name               string     `firestore:"name" json:"name"`
-	Project            string     `firestore:"project,omitempty" json:"project,omitempty"`
+	ID      string `firestore:"-" json:"id"`
+	Kind    string `firestore:"kind" json:"kind"`
+	Name    string `firestore:"name" json:"name"`
+	Project string `firestore:"project,omitempty" json:"project,omitempty"`
+	// Runtime: claude | codex | antigravity for the runtime channels
+	// (runtimes.go): every coordinator of that runtime kind is a member.
+	Runtime            string     `firestore:"runtime,omitempty" json:"runtime,omitempty"`
 	Members            []string   `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
 	Agents             []string   `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
 	Seq                int64      `firestore:"seq" json:"seq"`
@@ -368,6 +371,9 @@ func (s *Service) agentInChannel(agent string, c *Channel) bool {
 		return contains(c.Members, agent)
 	}
 	if c.ID == "general" || contains(c.Agents, agent) {
+		return true
+	}
+	if c.Runtime != "" && s.Dir.RuntimeChannelOf(agent) == c.Runtime {
 		return true
 	}
 	if c.Project != "" {
@@ -550,6 +556,15 @@ func (s *Service) Join(ctx context.Context, a Actor, channel, agent string, join
 	c, err := s.getChannel(ctx, nil, channel)
 	if err != nil {
 		return err
+	}
+	if c.Kind == ChanChannel && c.Runtime != "" {
+		if s.Dir.RuntimeChannelOf(agent) != c.Runtime {
+			return errf(ErrInvalid, "#%s is only for %s coordinators", c.Name, c.Runtime)
+		}
+		if join {
+			return nil
+		}
+		return errf(ErrForbidden, "%s is a %s coordinator and always a member of #%s", agent, c.Runtime, c.Name)
 	}
 	if c.Kind != ChanChannel || c.Project == "" {
 		return errf(ErrInvalid, "only project channels can be joined; #%s has no project", c.Name)

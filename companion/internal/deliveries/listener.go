@@ -65,6 +65,9 @@ type Delivery struct {
 	Detail string `firestore:"detail"` // announcement: "ack" when it asks to be acknowledged
 
 	RuntimeProject string `firestore:"runtime_project"` // RouteStartThread
+
+	// Wakes: what happened, inline and fenced as untrusted (backend store.Digest).
+	Digest string `firestore:"digest"`
 }
 
 // Key identifies one attempt: Resend reuses the wake id with attempts+1.

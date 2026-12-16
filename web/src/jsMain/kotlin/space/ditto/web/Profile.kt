@@ -152,7 +152,7 @@ fun ProfileDialog(s: SessionState.Member) {
                     }
                     if (photos["github.com"] == null) E("span", "small mut", title = "Link GitHub (sign in with GitHub once) to use its photo") { T("No GitHub account linked") }
                     if (p?.hasUpload == true) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "upload").toString()), onClick = { avatar = "upload" }) { T("My picture") }
-                    if (p == null || p.uploads) E("button", "btn sm out", onClick = { if (p == null) notYet("Upload a picture") else pickFile() }) { Icon("upload"); T("Upload…") }
+                    if (p?.uploads == true) E("button", "btn sm out", onClick = { pickFile() }) { Icon("upload"); T("Upload…") }
                 }
             }
             E("label", "col", "gap:6px") {

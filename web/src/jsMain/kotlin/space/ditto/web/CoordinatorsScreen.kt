@@ -26,6 +26,7 @@ private class AgentRow(
     val paused: Boolean = status == "Paused", val subscriptions: List<String> = emptyList(), val live: Boolean = false,
     /** A Claude coordinator with no wake task: it can't be woken. */
     val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
+    val wakeTrigger: String? = null,
 )
 
 private val AGENTS = listOf(
@@ -62,7 +63,7 @@ private fun Coord.toRow(): AgentRow {
         wakesLastHour, -1, -1, -1,
         action = if (status == "paused") "Resume" else null, actionIcon = if (status == "paused") "play_arrow" else null,
         maxWakesH = budget.wakesH, maxWritesH = budget.writesH, maxWakesD = budget.wakesD, maxWritesD = budget.writesD,
-        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime,
+        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
     )
 }
 
@@ -82,6 +83,18 @@ fun CoordinatorsScreen() {
     var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
+    // Direct link from a coordinator's setup message: /coordinators?c=<id>&wake=<trig_...> opens its paste box.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val q = js("new URLSearchParams(window.location.search)")
+        val wake = q.get("wake") as String?
+        val c = q.get("c") as String?
+        if (wake != null && c != null) {
+            WakeSetup.forCoordinator(c, c, wake)
+            q.delete("wake")
+            val rest = q.toString() as String
+            kotlinx.browser.window.history.replaceState(null, "", kotlinx.browser.window.location.pathname + if (rest.isEmpty()) "" else "?$rest")
+        }
+    }
 
     fun write(what: String, path: String, body: Any? = null) {
         if (!live) { notYet(what); return }
@@ -169,7 +182,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAc
             if (r.live) org.jetbrains.compose.web.dom.Button({
                 classes("ib", "s"); attr("title", "More actions"); attr("aria-label", "More actions for ${r.id}"); attr("aria-haspopup", "menu")
                 onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
-                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake routine: paste URL + token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project)) } else null,
+                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
                     space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
                 )) }
             }) { Icon("more_vert") }
@@ -227,9 +240,37 @@ private fun signIn(r: Rt) {
     connectClaudeCloud(r.id)
 }
 
+/** PATCH /api/runtimes/{id} (owner): its name, and for apps on a PC, which paired PC runs it. */
+private fun editRuntime(r: Rt) {
+    kotlinx.coroutines.MainScope().launch {
+        val devs = if (r.cloud) emptyList() else try {
+            (api("GET", "/api/devices").devices as Array<dynamic>).map { d -> (d.id as String) to ((d.name as String?) ?: (d.id as String)) }
+        } catch (_: Throwable) { emptyList() }
+        val devOpts = listOf("" to "No PC") + devs + (r.device?.takeIf { d -> devs.none { it.first == d } }?.let { listOf(it to "$it (not paired now)") } ?: emptyList())
+        Dlg.form("Edit ${r.name}", listOfNotNull(
+            Dlg.Field("label", "Name", value = r.name),
+            if (r.cloud) null else Dlg.Field("device", "PC that runs it", value = r.device ?: "", options = devOpts, required = false,
+                hint = "Wakes for its coordinators go to this PC's companion."),
+        ), "Save and restart", body = RESTART_NOTE) { v ->
+            val body = if (r.cloud) json("label" to v["label"]) else json("label" to v["label"], "device" to v["device"].orEmpty())
+            api("PATCH", "/api/runtimes/${r.id}", body)
+            afterConfigRestart(v["label"] ?: r.name)
+        }
+    }
+}
+
+/** DELETE /api/runtimes/{id} (owner). The server refuses while coordinators still use it, and the dialog shows why. */
+private fun removeRuntime(r: Rt) = Dlg.confirm("Remove ${r.name}?",
+    (if (r.coords.isNotEmpty()) "Coordinators on it: ${r.coords.joinToString()}. Remove them first; dittoSPACE refuses otherwise. " else "Nothing uses it. ") +
+        "Its MCP address stops working. " + RESTART_NOTE, "Remove and restart") {
+    api("DELETE", "/api/runtimes/${r.id}")
+    afterConfigRestart("Removal of ${r.name}")
+}
+
 /** Runtime cards say everything in words): status, how it signs in, which coordinators, wakes this hour. */
 @Composable
 private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Runtimes") } }
         E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px") {
@@ -243,8 +284,8 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                                 if (!r.connected) space.ditto.web.ui.MenuItem("login", if (r.cloud) "Connect Claude (cloud)" else "Connect") { signIn(r) } else null,
                                 if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
                                 if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
-                                space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
-                                space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { if (window.confirm("Remove ${r.name}? Its coordinators stop getting wakes.")) notYet("Remove runtime") },
+                                if (owner) space.ditto.web.ui.MenuItem("edit", "Edit…") { editRuntime(r) } else null,
+                                if (owner) space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
                             ))
                         } }) { Icon("more_vert") }
                     }
@@ -299,13 +340,19 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit =
             }
         }
         E("div", "row") {
-            E("a", "btn sm tonal grow", href = Route.Later("chat").path) { Icon("forum"); T("Message") }
+            // Opens (or creates) the DM with this coordinator, like the person card does.
+            E("button", "btn sm tonal grow", title = "Direct message ${a.id}", onClick = {
+                if (Config.demo && !Config.demoApi) notYet("Message ${a.id}")
+                else kotlinx.coroutines.MainScope().launch {
+                    try { Ui.navigate("/chat/" + ApiChat.openDm(a.id)) } catch (e: Throwable) { Ui.toast("Could not open a message to ${a.id}: ${e.message}") }
+                }
+            }) { Icon("forum"); T("Message") }
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {
             Icon("warning", fill = true)
             E("span", "grow") { T("Can't be woken yet: no wake routine. Claude coordinators are woken through their project's claude.ai routine.") }
-            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project)) }) { Icon("alarm"); T("Paste wake routine") }
+            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project), a.wakeTrigger) }) { Icon("alarm"); T("Paste wake token") }
         }
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
@@ -349,8 +396,8 @@ private fun NewCoordinator(onClose: () -> Unit) {
                     E("div", "nc-grid") {
                         E("span", "mut small", title = "Claude cloud session; or type /own and pick claude.ai dittospace:own (MCP)") { T("Claude (cloud)") }; CopyLine("/mcp__claude_ai_dittospace__own ${p.id}")
                         E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:own ${p.id}")
-                        E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
-                        E("span", "mut small") { T("Antigravity") }; CopyLine("/dittospace-own ${p.id}")
+                        E("span", "mut small") { T("Codex") }; CopyLine("\$dittospace own ${p.id}")
+                        E("span", "mut small") { T("Antigravity") }; CopyLine("/dittospace own ${p.id}")
                         E("span", "mut small") { T("Anywhere") }; CopyLine("dittospace own ${p.id}")
                     }
                 }

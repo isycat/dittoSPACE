@@ -38,6 +38,8 @@ data class Coord(
     val useState: String? = null,
     /** Former ids (config aliases): old messages and mentions show this coordinator. */
     val aliases: List<String> = emptyList(),
+    /** Claude: the trig_ id of its "dittoSPACE wake" task, when registered. */
+    val wakeTrigger: String? = null,
     /** Own project, then the project channels it joined (dev 4a90af8). */
     val follows: List<String> = emptyList(),
 )
@@ -74,7 +76,7 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
     )
 }
 

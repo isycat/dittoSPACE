@@ -66,8 +66,11 @@ func (f HTTPFirer) Fire(ctx context.Context, fireURL, token, text string) (FireR
 	defer cancel()
 	var reqBody io.Reader
 	if text != "" {
-		b, _ := json.Marshal(map[string]string{"text": text})
-		reqBody = bytes.NewReader(b)
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false) // keep > and & as they are
+		_ = enc.Encode(map[string]string{"text": text})
+		reqBody = bytes.NewReader(bytes.TrimRight(buf.Bytes(), "\n"))
 	}
 	req, _ := http.NewRequestWithContext(ctx, "POST", fireURL, reqBody)
 	if reqBody != nil {
@@ -133,3 +136,10 @@ func (d *Dispatcher) FireRuntime(ctx context.Context, runtime, text string) (Fir
 
 // ErrNoRuntimeTask: the Claude runtime has no relay routine yet.
 var ErrNoRuntimeTask = errors.New("no wake routine set for this Claude runtime")
+
+// ClaudeCoordinatorTitle is the title claude.ai gives a project's coordinator
+// session, e.g. Project coordinator ("exampleCAD"). Sessions swap; the title
+// stays, so a relay addresses the newest session with it.
+func ClaudeCoordinatorTitle(project string) string {
+	return `Project coordinator ("` + project + `")`
+}

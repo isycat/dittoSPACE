@@ -23,7 +23,7 @@ type ThreadHit struct {
 
 func mentionsUser(d *Doc, user string) bool {
 	if len(d.Mentions) > 0 {
-		return contains(d.Mentions, user)
+		return contains(d.Mentions, user) || contains(d.Mentions, GroupAll)
 	}
 	// Docs indexed before mentions were stored: an @id in the text.
 	t := strings.ToLower(d.Text)

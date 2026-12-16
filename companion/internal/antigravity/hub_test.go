@@ -33,3 +33,14 @@ func TestFindHub(t *testing.T) {
 		t.Fatalf("want ErrNotRunning, got %v", err)
 	}
 }
+
+func TestResolveBatLauncher(t *testing.T) {
+	src := "@echo off\r\n\"C:\\Users\\x\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server.exe\" agentapi %*\r\n"
+	exe, pre := parseBat(src, `C:\b`, `C:\b\agentapi.bat`)
+	if exe != `C:\Users\x\AppData\Local\Programs\antigravity\resources\bin\language_server.exe` || len(pre) != 1 || pre[0] != "agentapi" {
+		t.Fatalf("%q %q", exe, pre)
+	}
+	if exe, pre := parseBat("@echo off\r\nrem nothing\r\n", `C:\b`, `C:\b\agentapi.bat`); exe != `C:\b\agentapi.bat` || pre != nil {
+		t.Fatalf("unparsable bat must fall back: %q %q", exe, pre)
+	}
+}

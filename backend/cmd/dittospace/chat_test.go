@@ -43,7 +43,7 @@ func TestChatTools(t *testing.T) {
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)
-	h = NewHandler(Options{Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items,
+	h = NewHandler(Options{RawJSON: true, Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items,
 		Firer: e.firer, WakeSecrets: &wake.MemSecrets{}, Now: e.clk.Now, Firestore: fs})
 	// proof-coord needs a wake task to be woken.
 	e.admin("/admin/wake-task", map[string]any{"coordinator": "proof-coord", "fire_url": "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "token": "sk-ant-oat01-test"})
@@ -55,20 +55,24 @@ func TestChatTools(t *testing.T) {
 	}
 	// A post in the project channel wakes the mentioned coordinator and every
 	// other follower of the project, never the sender.
-	m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "proof", "text": "@proof-coord build is green"})
+	m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "proof", "text": "@proof-coord build is green", "notify": true})
 	if isErr || fmt.Sprint(m["woke"]) != "[proof-coord ag-proof]" {
 		t.Fatalf("post: %v", m)
 	}
 	if firerCalls(e.firer) != 1 {
 		t.Fatalf("fires = %d", firerCalls(e.firer))
 	}
+	// notify is required: a post without it is refused.
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "proof", "text": "no notify"}); !isErr {
+		t.Fatalf("post without notify accepted: %v", m)
+	}
 	// DM a person by id.
-	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "@erin", "text": "hello"}); isErr || m["channel"] != "dm~codex-proof~erin" {
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "@erin", "text": "hello", "notify": true}); isErr || m["channel"] != "dm~codex-proof~erin" {
 		t.Fatalf("dm: %v", m)
 	}
 	// Any project's channel is open to it (raise a bug there).
 	fs.Collection("channels").Doc("other").Set(context.Background(), map[string]any{"kind": "channel", "name": "other", "project": "elsewhere", "seq": 0})
-	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "other", "text": "x"}); isErr {
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "other", "text": "x", "notify": true}); isErr {
 		t.Fatalf("foreign channel: %v", m)
 	}
 	m, _ = e.call(tok, "reaction_add", map[string]any{"coordinator": "codex-proof", "target": map[string]any{"channel": "proof", "seq": 1}, "emoji": "🚀"})

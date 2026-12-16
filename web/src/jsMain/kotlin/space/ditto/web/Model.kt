@@ -90,7 +90,13 @@ private fun intOrNull(v: dynamic): Int? = (v as? Number)?.toInt()
 private fun keys(o: dynamic): List<String> = if (o == null || o == undefined) emptyList() else js("Object").keys(o).unsafeCast<Array<String>>().toList()
 
 fun parseBoard(project: String, d: dynamic): Board {
-    val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r ->
+    val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r -> parseBoardRow(r) }
+    // counts.done on the board doc only counts rows on the board, which are open items, so it is always 0: never shown.
+    return Board(project, rows, 0)
+}
+
+/** One row of the board doc, or of GET /api/items (same field names). */
+fun parseBoardRow(r: dynamic): BoardRow =
         BoardRow(
             id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
@@ -98,10 +104,6 @@ fun parseBoard(project: String, d: dynamic): Board {
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
         )
-    }
-    val done = (d?.counts?.done as? Number)?.toInt() ?: 0
-    return Board(project, rows, done)
-}
 
 fun parsePeople(d: dynamic): Map<String, Person> {
     if (d?.people == null) return emptyMap()
@@ -198,28 +200,47 @@ fun parseClaimUntil(v: dynamic): String? = if (v == null || v == undefined || js
 /** "Claimed by X until 14:30" (or without the time when the lease end is unknown). */
 fun claimText(by: String, until: String?): String = "Claimed by $by" + (until?.let { " until ${clock(it)}" } ?: "")
 
+/** Runs one part of a parse; a part that fails is logged and left at its default, so one bad field never hides the item. */
+private inline fun <T> part(name: String, default: T, block: () -> T): T =
+    try { block() } catch (e: Throwable) { console.error("item field '$name' could not be read", e); default }
+
+/** Markdown to safe HTML; falls back to escaped plain text if the renderer fails. */
+private fun mdHtml(text: String): String =
+    try { Markdown.toHtml(text) } catch (e: Throwable) {
+        console.error("markdown render failed", e)
+        "<p>" + space.ditto.web.ui.escapeHtml(text).replace("\n", "<br>") + "</p>"
+    }
+
 /** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
 fun parseApiItem(d: dynamic): Item {
     val f = d.front
-    val links = if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
-    val log = if (d.log == null) emptyList() else (d.log as Array<dynamic>).map {
-        val body = it.untrusted?.text as String?
-        val agent = if (it.coordinator == true) it.actor_id else it.agent
-        LogEntry(str(it.id), str(it.at), str(it.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(it.what), body?.let { b -> Markdown.toHtml(b) })
+    val links = part("links", emptyList()) {
+        if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it?.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
+    }
+    val log = part("log", emptyList()) {
+        if (d.log == null) emptyList() else (d.log as Array<dynamic>).mapNotNull { e ->
+            part<LogEntry?>("log entry", null) {
+                val body = e.untrusted?.text as String?
+                val agent = if (e.coordinator == true) e.actor_id else e.agent
+                LogEntry(str(e.id), str(e.at), str(e.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(e.what), body?.let { b -> mdHtml(b) })
+            }
+        }
     }
     val rx = mutableMapOf<String, Map<String, List<String>>>()
-    val r = d.reactions
-    keys(r).forEach { target -> rx[target] = keys(r[target]).associateWith { e -> strList(r[target][e]) } }
-    (d.log as Array<dynamic>?)?.forEach { e ->
-        val per = e.reactions
-        if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
+    part("reactions", Unit) {
+        val r = d.reactions
+        keys(r).forEach { target -> rx[target] = keys(r[target]).associateWith { e -> strList(r[target][e]) } }
+        (d.log as Array<dynamic>?)?.forEach { e ->
+            val per = e?.reactions
+            if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
+        }
     }
     return Item(
         id = str(f.id), kind = str(f.kind, "task"), project = str(f.project), title = str(f.title), state = str(f.state, "inbox"),
-        priority = parsePriority(f.priority), area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
-        assignees = strList(f.assignees), reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
-        bodyHtml = Markdown.toHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
-        enumTags = parseEnumTags(f.enum_tags), tags = strList(f.tags), roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
-        thread = strOrNull(f.thread)?.ifEmpty { null }, claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
+        priority = part("priority", 2) { parsePriority(f.priority) }, area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
+        assignees = part("assignees", emptyList()) { strList(f.assignees) }, reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
+        bodyHtml = mdHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
+        enumTags = part("enum_tags", emptyMap()) { parseEnumTags(f.enum_tags) }, tags = part("tags", emptyList()) { strList(f.tags) }, roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
+        thread = strOrNull(f.thread)?.ifEmpty { null }, claim = part("claim", null) { parseClaim(d.claim) }, claimUntil = part("claim", null) { parseClaimUntil(d.claim) },
     )
 }

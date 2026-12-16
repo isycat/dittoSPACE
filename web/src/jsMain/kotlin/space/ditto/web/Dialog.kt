@@ -1,0 +1,134 @@
+package space.ditto.web
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.dom.Input
+import org.jetbrains.compose.web.dom.Option
+import org.jetbrains.compose.web.dom.Select
+import org.jetbrains.compose.web.dom.TextArea
+import space.ditto.web.ui.E
+import space.ditto.web.ui.Icon
+import space.ditto.web.ui.T
+
+/**
+ * One small M3 dialog for confirms and short forms (delete, new channel, edit runtime…), drawn in the top overlay
+ * layer. The action runs inside the dialog: it stays open with a busy button while the server works, and a failure is
+ * shown in the dialog in plain words, never swallowed. Esc or the scrim cancels.
+ */
+object Dlg {
+    /** [options] set: a dropdown ([multi]: toggle chips, value is the picked keys joined by commas). */
+    class Field(
+        val key: String, val label: String, val value: String = "", val placeholder: String = "", val hint: String? = null,
+        val options: List<Pair<String, String>>? = null, val multi: Boolean = false, val multiline: Boolean = false,
+        val required: Boolean = true, val mono: Boolean = false,
+    )
+    class Spec(
+        val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
+        val run: suspend (Map<String, String>) -> Unit,
+    )
+
+    var cur: Spec? by mutableStateOf(null)
+
+    fun confirm(title: String, body: String, ok: String, danger: Boolean = true, run: suspend () -> Unit) {
+        cur = Spec(title, body, emptyList(), ok, if (danger) "delete" else null, danger) { run() }
+    }
+
+    fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = "check", run: suspend (Map<String, String>) -> Unit) {
+        cur = Spec(title, body, fields, ok, okIcon, false, run)
+    }
+
+    fun close(): Boolean { if (cur == null) return false; cur = null; return true }
+}
+
+@Composable
+fun DialogLayer() {
+    val s = Dlg.cur ?: return
+    val scope = rememberCoroutineScope()
+    var vals by remember(s) { mutableStateOf(s.fields.associate { it.key to it.value }) }
+    var busy by remember(s) { mutableStateOf(false) }
+    var err by remember(s) { mutableStateOf<String?>(null) }
+    val ready = !busy && s.fields.all { !it.required || vals[it.key].orEmpty().isNotBlank() }
+    fun go() {
+        if (!ready) return
+        busy = true; err = null
+        scope.launch {
+            try { s.run(vals.mapValues { it.value.trim() }); if (Dlg.cur === s) Dlg.cur = null }
+            catch (e: Throwable) { err = e.message ?: "The server refused" }
+            finally { busy = false }
+        }
+    }
+    E("div", "itemscrim", onClick = { if (!busy) Dlg.cur = null })
+    E("div", "itemmodal dsdlg", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
+        E("div", "imbar") { E("h3") { T(s.title) } }
+        E("div", "imbody col", "gap:16px") {
+            s.body?.let { E("p", "mut", "margin:0") { T(it) } }
+            s.fields.forEachIndexed { i, f ->
+                E("label", "col", "gap:6px") {
+                    E("span", "lab") { T(f.label) }
+                    val v = vals[f.key].orEmpty()
+                    when {
+                        f.options != null && f.multi -> E("div", "row wrap", "gap:6px") {
+                            val picked = v.split(',').filter { it.isNotBlank() }.toSet()
+                            if (f.options.isEmpty()) E("span", "small mut") { T("Nobody to pick yet.") }
+                            f.options.forEach { (k, label) ->
+                                E("button", "chip", attrs = mapOf("type" to "button", "aria-pressed" to (k in picked).toString()), onClick = {
+                                    val next = if (k in picked) picked - k else picked + k
+                                    vals = vals + (f.key to next.joinToString(","))
+                                }) { if (k in picked) Icon("check", "s"); T(label) }
+                            }
+                        }
+                        f.options != null -> Select({ classes("inp"); onChange { e -> vals = vals + (f.key to (e.value ?: "")) } }) {
+                            f.options.forEach { (k, label) -> Option(k, { if (k == v) attr("selected", "") }) { T(label) } }
+                        }
+                        f.multiline -> TextArea(v) {
+                            classes("inp"); attr("rows", "4"); if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
+                            onInput { vals = vals + (f.key to it.value); err = null }
+                            if (i == 0) ref { it.focus(); onDispose { } }
+                        }
+                        else -> Input(InputType.Text) {
+                            classes("inp"); if (f.mono) classes("mono"); value(v); attr("autocomplete", "off")
+                            if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
+                            onInput { vals = vals + (f.key to it.value); err = null }
+                            onKeyDown { e -> if (e.key == "Enter") { e.preventDefault(); go() } }
+                            if (i == 0) ref { it.focus(); onDispose { } }
+                        }
+                    }
+                    f.hint?.let { E("span", "small mut") { T(it) } }
+                }
+            }
+            err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(it) } } }
+            E("div", "row", "justify-content:flex-end;gap:8px") {
+                E("button", "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
+                E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
+                    attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
+                    s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * After a member or runtime change the server restarts to load the config (backend configapi). Wait until it answers
+ * again, then reload the page so every screen shows the new config. Says what is happening the whole time.
+ */
+fun afterConfigRestart(what: String) {
+    Ui.toast("$what saved. dittoSPACE is restarting to load it; this page reloads when it's back.")
+    kotlinx.coroutines.MainScope().launch {
+        kotlinx.coroutines.delay(2500)
+        repeat(40) {
+            try { api("GET", "/api/members"); kotlinx.browser.window.location.reload(); return@launch } catch (_: Throwable) { }
+            kotlinx.coroutines.delay(1500)
+        }
+        Ui.toast("dittoSPACE hasn't come back after a minute. Reload the page to check.")
+    }
+}
+
+/** Text the confirm of a config change shows: the restart takes the site away for a few seconds (owner: warn first). */
+const val RESTART_NOTE = "Saving commits it to the data repo and restarts dittoSPACE so it takes effect: the site is offline for a few seconds."

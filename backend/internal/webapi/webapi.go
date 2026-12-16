@@ -146,9 +146,6 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		}
 	}
 	_, hasTask := st.WakeTasks[ag.ID]
-	if !hasTask {
-		_, hasTask = st.RuntimeWakeTasks[ag.Runtime]
-	}
 	return map[string]any{
 		"id": ag.ID, "kind": "coordinator", "icon": "🤖", "project": ag.Project,
 		"runtime": ag.Runtime, "runtime_kind": rt.Kind, "runtime_label": rt.Label,
@@ -156,7 +153,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"status": status, "pause_reason": s.PauseReason, "pending_wake": s.PendingWake,
 		"last_wake": ts(s.LastWake), "last_ack": ts(s.LastAck), "last_read": ts(s.LastRead),
 		"address":       map[string]any{"kind": addressKind(rt.Kind), "id": s.Session},
-		"wake_task_set": hasTask, "inbox_pending": pending,
+		"wake_task_set": hasTask, "inbox_pending": pending, "wake_trigger": s.ClaudeTrigger,
 		"subscriptions":   nonNil(ag.Subscriptions),
 		"aliases":         nonNil(ag.Aliases),
 		"follows":         follows(st, ag),
@@ -170,7 +167,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 func addressKind(runtimeKind string) string {
 	switch runtimeKind {
 	case "claude":
-		return "claude_session"
+		return "claude_project"
 	case "codex-local":
 		return "codex_thread"
 	case "antigravity":
@@ -217,6 +214,7 @@ func (a *API) binding(w http.ResponseWriter, r *http.Request) {
 		Where       string `json:"where"`
 		AddressKind string `json:"address_kind"`
 		AddressID   string `json:"address_id"`
+		AddressName string `json:"address_name"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -225,7 +223,7 @@ func (a *API) binding(w http.ResponseWriter, r *http.Request) {
 		rt, _ := a.Config.Runtime(ag.Runtime)
 		in.AddressKind = addressKind(rt.Kind)
 	}
-	if err := a.Wake.Register(ag.ID, in.Where, in.AddressKind, strings.TrimSpace(in.AddressID)); err != nil {
+	if err := a.Wake.Register(ag.ID, in.Where, in.AddressKind, strings.TrimSpace(in.AddressID), strings.TrimSpace(in.AddressName)); err != nil {
 		fail(w, 400, "invalid", err.Error())
 		return
 	}
@@ -549,9 +547,7 @@ func (a *API) runtimeWakeTask(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := a.Wake.SetRuntimeWakeTask(r.PathValue("id"), strings.TrimSpace(in.FireURL), strings.TrimSpace(in.Token)); err != nil {
-		fail(w, 400, "invalid", err.Error())
-		return
-	}
-	send(w, 200, map[string]any{"runtime": r.PathValue("id"), "wake_task_set": true})
+	// The per-account relay is retired (a relay run cannot wake a project
+	// coordinator): each coordinator has its own wake task instead.
+	fail(w, 410, "gone", "the account relay is retired: set each coordinator's own wake task")
 }

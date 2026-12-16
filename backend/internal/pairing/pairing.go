@@ -95,6 +95,9 @@ type MirroredDelivery struct {
 	Kind, Title, Body, Ref, Link, Detail string
 	// Route "start-thread" only (also Kind, Title): the project as the app knows it.
 	RuntimeProject string
+	// Wakes: the whole wake text (store.State.WakeText): one instruction line,
+	// then the events fenced as untrusted. The companion sends it as is.
+	Digest string
 }
 
 // Signer signs a Firebase custom token.
@@ -444,6 +447,18 @@ func clip(s string, n int) string {
 }
 
 func (s *Service) savePresence(ctx context.Context, device string, p presenceIn) error {
+	if s.State != nil {
+		known := false
+		s.State.View(func(st *store.State) { _, known = st.DeviceNames[device] })
+		if !known { // paired before DeviceNames existed: a live PC is a paired PC
+			_ = s.State.Update(func(st *store.State) error {
+				if _, ok := st.DeviceNames[device]; !ok {
+					st.DeviceNames[device] = "PC"
+				}
+				return nil
+			})
+		}
+	}
 	switch p.State {
 	case "online", "offline", "asleep", "paused":
 	default:
@@ -620,9 +635,14 @@ var errForbidden = errors.New("forbidden")
 // Mirror copies a companion-route delivery into the store the companion
 // listens to. Wire it as wake.Dispatcher.Mirror.
 func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
-	var dev, session string
+	var dev, session, digest string
 	s.State.View(func(st *store.State) {
 		dev = st.RuntimeDevices[d.Runtime]
+		project := ""
+		if cfg, ok := s.Config.Agent(d.Agent); ok {
+			project = cfg.Project
+		}
+		digest, _ = st.WakeText(&d, project)
 		if a := st.Agents[d.Agent]; a != nil {
 			session = a.Session
 		}
@@ -635,8 +655,8 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 		return
 	}
 	err := s.Store.MirrorDelivery(ctx, MirroredDelivery{WakeID: d.WakeID, Coordinator: d.Agent, Runtime: d.Runtime, Route: d.Route,
-		Device: dev, State: d.State, Cmd: fmt.Sprintf("dittoSPACE wake %s. Call inbox_read with this wake id and repeat until it returns idle.", d.WakeID),
-		Attempts: d.Attempts, Session: session, Created: d.Created})
+		Device: dev, State: d.State,
+		Attempts: d.Attempts, Session: session, Created: d.Created, Digest: digest})
 	if err != nil {
 		s.log().Error("mirror delivery", "wake_id", d.WakeID, "err", err)
 	}
@@ -672,6 +692,12 @@ func (s *Service) pairedDevices() []map[string]string {
 	s.State.View(func(st *store.State) {
 		for id, name := range st.DeviceNames {
 			out = append(out, map[string]string{"id": id, "name": name})
+		}
+		// PCs paired before DeviceNames existed are only in RuntimeDevices.
+		for _, id := range st.RuntimeDevices {
+			if _, ok := st.DeviceNames[id]; !ok && !slices.ContainsFunc(out, func(m map[string]string) bool { return m["id"] == id }) {
+				out = append(out, map[string]string{"id": id, "name": "PC"})
+			}
 		}
 	})
 	slices.SortFunc(out, func(a, b map[string]string) int { return strings.Compare(a["id"], b["id"]) })

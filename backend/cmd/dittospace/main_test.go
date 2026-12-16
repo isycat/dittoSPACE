@@ -57,6 +57,8 @@ type tenv struct {
 	clk   *clock
 	firer *fakeFirer
 	items *items.Memory
+	st    *store.Store
+	keys  *authz.Keys
 }
 
 func newEnv(t *testing.T) *tenv {
@@ -71,11 +73,11 @@ func newEnv(t *testing.T) *tenv {
 	}
 	st, _ := store.New("")
 	e := &tenv{t: t, clk: &clock{t: testStart()}, firer: &fakeFirer{res: wake.FireResult{Status: 200, SessionID: "session_relay"}},
-		items: items.NewMemory(items.ProofItem())}
+		items: items.NewMemory(items.ProofItem()), st: st}
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)
-	h = NewHandler(Options{Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items, Firer: e.firer, WakeSecrets: &wake.MemSecrets{}, Now: e.clk.Now})
+	h = NewHandler(Options{RawJSON: true, Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items, Firer: e.firer, WakeSecrets: &wake.MemSecrets{}, Now: e.clk.Now})
 	return e
 }
 
@@ -187,6 +189,27 @@ func (e *tenv) call(tok, tool string, args map[string]any) (map[string]any, bool
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	return m, res.IsError
+}
+
+// callText is call for tools that answer in plain text.
+func (e *tenv) callText(tok, tool string, args map[string]any) string {
+	e.t.Helper()
+	s, err := e.session(tok)
+	if err != nil {
+		e.t.Fatalf("connect: %v", err)
+	}
+	defer s.Close()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		e.t.Fatalf("%s: %v", tool, err)
+	}
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
 }
 
 func TestDiscoveryAndUnauthenticated(t *testing.T) {
@@ -325,7 +348,7 @@ func TestClaudeWakeFlow(t *testing.T) {
 	e := newEnv(t)
 	at, _, _ := e.oauthLogin("claude-1")
 	if _, isErr := e.call(at, "register", map[string]any{"coordinator": "proof-coord", "where": "cloud",
-		"address": map[string]any{"kind": "claude_session", "id": "session_coord"}}); isErr {
+		"address": map[string]any{"kind": "claude_project", "id": "chan_proof", "name": "proof"}}); isErr {
 		t.Fatal("register failed")
 	}
 	// No wake task yet: delivery fails but the entry is kept.
@@ -346,49 +369,25 @@ func TestClaudeWakeFlow(t *testing.T) {
 	if e.firer.calls != 1 {
 		t.Fatalf("fires: %d", e.firer.calls)
 	}
-	// A third event while sent and unacked coalesces: no new fire.
+	// A third event within the debounce window never re-sends the wake just
+	// sent: it waits in a new wake of its own.
 	out = e.admin("/admin/events", map[string]any{"type": "item.commented", "project": "proof", "title": "c", "targets": []string{"proof-coord"}})
-	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "coalesced" || e.firer.calls != 1 {
-		t.Fatalf("coalesce: %v calls=%d", o, e.firer.calls)
+	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "held" || o["wake_id"] == wakeID || e.firer.calls != 1 {
+		t.Fatalf("held: %v calls=%d", o, e.firer.calls)
 	}
 
-	// The relay run (another session) gets the sentence and the target.
-	m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "session_relay"})
-	want := wake.Sentence(wakeID, false)
-	if m["sentence"] != want || m["target_session_id"] != "session_coord" || m["self"] != false {
-		t.Fatalf("relay: %v", m)
-	}
-	// If the fire landed in the coordinator's own session, self is true.
-	if m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "session_coord"}); m["self"] != true {
-		t.Fatalf("self: %v", m)
-	}
-
-	// Coordinator reads its inbox.
-	m, _ = e.call(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	evs := m["events"].([]any)
-	if len(evs) != 3 || m["idle"] != false {
-		t.Fatalf("inbox: %v", m)
-	}
-	body := evs[1].(map[string]any)["untrusted"].(map[string]any)
-	if body["note"] == nil {
-		t.Fatalf("untrusted wrapper missing: %v", body)
+	// Coordinator reads its inbox: the first two events were inline in the wake
+	// text, the third belongs to the held wake, so nothing comes back.
+	txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
+	if txt != wakeID {
+		t.Fatalf("inbox: %q", txt)
 	}
 	// Write unprompted, then the final empty read.
 	if m, isErr := e.call(at, "task_comment", map[string]any{"coordinator": "proof-coord", "id": "PROOF-1", "text_md": "Woken by " + wakeID, "wake_id": wakeID}); isErr || m["entry_id"] != "c1" {
 		t.Fatalf("comment: %v", m)
 	}
-	m, _ = e.call(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	if m["idle"] != true {
-		t.Fatalf("not idle: %v", m)
-	}
-	// No pending wake now.
-	if m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "x"}); m["wake_id"] != nil {
-		t.Fatalf("stale relay: %v", m)
-	}
-	// Next event makes a new wake with a new id.
-	out = e.admin("/admin/events", map[string]any{"type": "item.assigned", "project": "proof", "title": "again", "targets": []string{"proof-coord"}})
-	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "new_wake" || o["wake_id"] == wakeID || e.firer.calls != 2 {
-		t.Fatalf("second wake: %v", o)
+	if txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID}); txt != wakeID {
+		t.Fatalf("not idle: %q", txt)
 	}
 }
 

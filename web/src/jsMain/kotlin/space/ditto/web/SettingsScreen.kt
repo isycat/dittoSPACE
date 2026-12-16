@@ -68,7 +68,8 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 @Composable
 private fun People() {
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
-    Sec("s-people", "People", { E("button", "btn sm tonal", onClick = { notYet("Add a member") }) { Icon("add"); T("Add member") } }) {
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    Sec("s-people", "People", { if (owner) E("button", "btn sm tonal", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
         E("div", "rows", "margin:0 -12px -8px") {
             people.forEach { p ->
                 E("div", "hov") {
@@ -87,6 +88,18 @@ private fun People() {
             if (people.isEmpty()) E("div") { E("span", "mut small") { T("The people directory is empty.") } }
         }
     }
+}
+
+/** POST /api/members (owner): a person who can sign in with that Google account or GitHub user. */
+private fun addMember() = Dlg.form("Add member", listOf(
+    Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
+    Dlg.Field("name", "Name", placeholder = "Corin"),
+    Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = "The Google account they sign in with.", required = false),
+    Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 1234567", hint = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows.", required = false, mono = true),
+), "Add and restart", body = RESTART_NOTE, okIcon = "person_add") { v ->
+    if (v["google"].isNullOrBlank() && v["github_id"].isNullOrBlank()) throw Exception("Give the Google email or the GitHub user id they sign in with.")
+    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
+    afterConfigRestart("@${v["id"]!!.removePrefix("@").lowercase()}")
 }
 
 /** Shown wherever the backend can't answer: says so plainly, never fills in sample values). */
@@ -267,18 +280,6 @@ private fun Apps() {
                 E("span", "pill $tone") { T(label) }
                 if (cloud && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
                 if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
-            }
-            if (cloud) E("div", "set wakeset") {
-                E("span", "av sys") { Icon("alarm") }
-                E("div", "l") { E("b") { T("Claude wake (fallback)") }; E("div") { T("Optional: one relay routine for ${r.label}'s coordinators that have no wake routine of their own") } }
-                when (r.wakeReady) {
-                    true -> E("span", "pill ok") { Icon("check_circle", fill = true); T("Wake-ready") }
-                    false -> E("span", "pill warn") { T("Not set up: can't wake") }
-                    null -> E("span", "pill") { T("Unknown") }
-                }
-                E("button", "btn sm" + if (r.wakeReady == true) " tonal" else "", title = "Paste the routine's fire URL and token", onClick = { WakeSetup.forRuntime(r.id, r.label) }) {
-                    Icon("alarm"); T(if (r.wakeReady == true) "Replace" else "Paste fire URL + token")
-                }
             }
             SignInHow(r)
         }

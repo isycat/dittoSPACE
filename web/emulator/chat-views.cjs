@@ -57,6 +57,21 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   await p.goto("http://127.0.0.1:8787/chat/general");
   await p.getByText("general msg 1").waitFor({ timeout: 15000 }).catch(() => {});
   check((await p.getByText("general msg 1").count()) > 0, "a plain channel URL still opens the channel");
+  // notify is always sent; the bell turns it off for one message.
+  const posts = [];
+  await p.route((u) => u.port === "8787" && /\/api\/chat\/channels\/general\/messages$/.test(u.pathname), async (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    const body = JSON.parse(r.request().postData()); posts.push(body);
+    return r.fulfill({ status: 201, json: { message: { seq: 100 + posts.length, author: "erin", kind: "member", text: body.text, at: new Date().toISOString(), thread_of: 0 } } });
+  });
+  const box = p.locator(".send.main textarea");
+  await box.fill("loud one"); await box.press("Enter"); await p.waitForTimeout(500);
+  await p.locator(".send.main button[aria-label='Send quietly']").click();
+  const bell = await p.locator(".send.main button[aria-label='Send quietly']").evaluate((e) => [e.className, e.getAttribute('aria-pressed'), e.title]); console.log(bell); check(bell[0].includes('quiet') && bell[1] === 'true', "bell shows quiet when off");
+  await box.fill("quiet one"); await box.press("Enter"); await p.waitForTimeout(500);
+  await box.fill("loud again"); await box.press("Enter"); await p.waitForTimeout(500);
+  check(JSON.stringify(posts.map((x) => [x.text, x.notify])) === '[["loud one",true],["quiet one",false],["loud again",true]]', `notify sent on every post, off once (${JSON.stringify(posts)})`);
+  await p.screenshot({ path: require("os").tmpdir() + "/chat-quiet.png", clip: { x: 560, y: 640, width: 720, height: 160 } });
   await b.close();
   console.log(fails.length ? `${fails.length} FAILED` : "ALL PASS"); process.exit(fails.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

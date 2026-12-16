@@ -18,6 +18,7 @@ import (
 type Secrets interface {
 	Put(ctx context.Context, key, value string) error
 	Get(ctx context.Context, key string) (string, error)
+	Delete(ctx context.Context, key string) error
 }
 
 const secretRef = "sm:"
@@ -91,6 +92,26 @@ func (s *SecretManager) Put(ctx context.Context, key, value string) error {
 		return err
 	}
 	m[key] = value
+	return s.addVersion(ctx, m)
+}
+
+// Delete removes one token: a new version without it. Older versions still
+// hold it until they are destroyed (gcloud secrets versions destroy).
+func (s *SecretManager) Delete(ctx context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := m[key]; !ok {
+		return nil
+	}
+	delete(m, key)
+	return s.addVersion(ctx, m)
+}
+
+func (s *SecretManager) addVersion(ctx context.Context, m map[string]string) error {
 	b, _ := json.Marshal(m)
 	body, _ := json.Marshal(map[string]any{"payload": map[string]string{"data": base64.StdEncoding.EncodeToString(b)}})
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://secretmanager.googleapis.com/v1/"+s.Secret+":addVersion", bytes.NewReader(body))
@@ -103,6 +124,13 @@ func (s *SecretManager) Put(ctx context.Context, key, value string) error {
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("secret manager addVersion: HTTP %d", resp.StatusCode)
 	}
+	return nil
+}
+
+func (s *MemSecrets) Delete(_ context.Context, k string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, k)
 	return nil
 }
 

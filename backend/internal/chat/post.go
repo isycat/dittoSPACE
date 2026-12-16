@@ -66,6 +66,10 @@ type PostIn struct {
 	Text        string
 	ThreadOf    int64 // reply to this top-level message
 	AlsoChannel bool  // a thread reply also shown in the channel (Slack)
+	// Notify (required at the web API and the chat_post tool, owner 2026-12-16):
+	// false wakes nobody by channel membership or subscription and skips
+	// @all-* group mentions; direct @mentions and DMs still reach who they name.
+	Notify bool
 }
 
 // PostResult is the stored message and what the wake pipeline did.
@@ -171,7 +175,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 			}
 		}
 		// Unread mention badges for people (agents get wakes instead).
-		for _, u := range notifyUsers(c, a.ID, mentions) {
+		for _, u := range s.reach(c, a.ID, mentions) {
 			if s.Dir.Kind(u) != KindMember {
 				continue
 			}
@@ -197,8 +201,8 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 	}
 	s.remember(ch, written...)
 	s.indexPut(ch.ID, &msg)
-	for _, u := range msg.Mentions {
-		if u == a.ID || s.Dir.Kind(u) != KindMember {
+	for _, u := range s.reach(ch, a.ID, msg.Mentions) {
+		if s.Dir.Kind(u) != KindMember {
 			continue
 		}
 		n := PCNotice{User: u, Kind: "mention", Title: s.Dir.Name(a.ID) + " mentioned you", Body: msg.Text,
@@ -214,7 +218,7 @@ func (s *Service) Post(ctx context.Context, a Actor, in PostIn) (*PostResult, er
 		}
 	}
 	res := &PostResult{Message: msg}
-	res.EventID, res.Wakes = s.wakeFor(ctx, a, ch, &msg)
+	res.EventID, res.Wakes = s.wakeFor(ctx, a, ch, &msg, in.Notify)
 	return res, nil
 }
 
@@ -242,12 +246,12 @@ func notifyUsers(c *Channel, author string, mentions []string) []string {
 //. Loops are held by the wake pipeline: wakes coalesce
 // into a pending wake, depth grows along a chain of wakes (limits max_depth),
 // the per-pair cap and the hourly wake budget.
-func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) (string, []wake.Outcome) {
+func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, notify bool) (string, []wake.Outcome) {
 	if s.Waker == nil {
 		return "", nil
 	}
 	var mentioned []string
-	for _, u := range notifyUsers(c, a.ID, m.Mentions) {
+	for _, u := range s.reach(c, a.ID, m.Mentions) {
 		if s.Dir.Kind(u) == KindAgent {
 			mentioned = append(mentioned, u)
 		}
@@ -256,7 +260,9 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 	group := ""
 	var spawnRTs []config.Runtime
 	var notes []string
-	if a.Kind == KindMember && c.Kind == ChanChannel {
+	// @all-coordinators: anyone (owner-approved guidance 14:03); @all-runtimes
+	// starts threads, so members only.
+	if notify && c.Kind == ChanChannel {
 		add := func(ids ...string) {
 			for _, id := range ids {
 				if id != a.ID && !contains(mentioned, id) {
@@ -264,7 +270,7 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 				}
 			}
 		}
-		if contains(m.Mentions, GroupAllRuntimes) {
+		if a.Kind == KindMember && contains(m.Mentions, GroupAllRuntimes) {
 			group = GroupAllRuntimes
 			var ids []string
 			ids, spawnRTs, notes = s.runtimeFanOut(c, a.ID)
@@ -281,8 +287,16 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 		}
 	}
 	var followers []string
-	if c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
+	if notify && c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
 		for _, id := range s.Dir.Followers(c.Project) {
+			if id != a.ID && !contains(mentioned, id) {
+				followers = append(followers, id)
+			}
+		}
+	}
+	// Runtime channels: every coordinator of that runtime kind (runtimes.go).
+	if notify && c.Kind == ChanChannel && c.Runtime != "" && c.WakeOn != WakeOnMentions {
+		for _, id := range s.Dir.RuntimeMembers(c.Runtime) {
 			if id != a.ID && !contains(mentioned, id) {
 				followers = append(followers, id)
 			}
@@ -323,6 +337,9 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message) 
 		at[i] = "@" + id
 	}
 	title := fmt.Sprintf("mentioned %s in #%s", strings.Join(at, ", "), c.Name)
+	if group == "" && contains(m.Mentions, GroupAll) {
+		group = GroupAll
+	}
 	if group != "" {
 		title = fmt.Sprintf("mentioned @%s in #%s", group, c.Name)
 	}

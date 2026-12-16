@@ -79,7 +79,7 @@ type Config struct {
 
 func DefaultLimits() Limits {
 	// Spec Q4/Q5 defaults.
-	return Limits{AckTimeoutMin: 10, WorkingTimeoutMin: 15, MaxDepth: 3, PairCapPerHour: 3}
+	return Limits{AckTimeoutMin: 2, WorkingTimeoutMin: 15, MaxDepth: 3, PairCapPerHour: 3}
 }
 
 // Load reads members.yaml, runtimes.yaml, coordinators.yaml and (optional)

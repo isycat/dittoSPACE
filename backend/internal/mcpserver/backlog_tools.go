@@ -62,6 +62,7 @@ func (w WakeEmitter) Emit(ctx context.Context, ev backlog.Event) error {
 func registerBacklog(s *mcp.Server, t *tools) {
 	add := func(name, desc string) *mcp.Tool { return &mcp.Tool{Name: name, Description: desc} }
 	mcp.AddTool(s, add("project_list", "List projects with their id prefixes and open item counts."), t.projectList)
+	mcp.AddTool(s, add("project_set_icon", "Set your project's icon, shown in the dittoSPACE web app. Only the project's own coordinators may (on a shared project: coordinators active on it). Give exactly one of: emoji (one emoji, e.g. 🚀), image_base64 (PNG, JPEG, WebP, GIF or SVG, at most 32 KB; prefer the project's own logo, square, SVG or 64-128 px PNG), or clear: true."), t.projectSetIcon)
 	mcp.AddTool(s, add("people_list", "List users (members and 🤖 agents) for assigning and mentions."), t.peopleList)
 	mcp.AddTool(s, add("tag_schema", "Enum tag keys and allowed values (priority, model, difficulty, ...) and general tags in use."), t.tagSchema)
 	mcp.AddTool(s, add("task_list", "List and filter items. Open items only unless state or q says otherwise. q accepts `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy state:ready assignee:me area:kernel is:unassigned is:waiting sort:updated` and free words. Without project: items assigned to you across projects."), t.taskList)
@@ -128,7 +129,7 @@ func (t *tools) projectList(ctx context.Context, req *mcp.CallToolRequest, in ag
 		mine, _, _ := t.d.Backlog.List(ctx, backlog.ListIn{Project: p.ID, Assignee: "me", Limit: backlog.MaxList, Me: in.Agent})
 		out = append(out, map[string]any{"id": p.ID, "key": p.Key, "name": p.Name, "repos": nonNil(p.Repos),
 			"participants": nonNil(p.Participants), "id_prefixes": p.Prefixes(), "shared": p.Shared,
-			"counts": map[string]int{"open": len(open), "mine": len(mine)}})
+			"icon": iconView(p), "counts": map[string]int{"open": len(open), "mine": len(mine)}})
 	}
 	return nil, map[string]any{"projects": out}, nil
 }

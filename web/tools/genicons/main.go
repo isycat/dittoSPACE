@@ -20,7 +20,8 @@ cancel keyboard_double_arrow_up keyboard_arrow_up drag_handle keyboard_arrow_dow
 content_copy open_in_new person bolt more_horiz history warning thumb_up add_reaction light_mode commit filter_list
 schedule expand_more edit image alternate_email code check done_all campaign notifications sync
 pause play_arrow bedtime computer shield hub chevron_right cloud more_vert sports_esports do_not_disturb_on tag group
-info key folder refresh download attach_file account_tree`)
+info key folder refresh download attach_file account_tree
+menu_book article architecture gavel sticky_note_2 note_add drive_file_move undo`)
 
 var filled = map[string]bool{"bug_report": true, "star": true, "check_circle": true, "pending": true, "lock": true,
 	"error": true, "home": true, "list": true, "view_kanban": true, "forum": true, "smart_toy": true, "send": true,

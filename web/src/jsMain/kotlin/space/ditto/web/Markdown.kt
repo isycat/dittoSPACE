@@ -5,7 +5,7 @@ import space.ditto.web.ui.escapeHtml
 /**
  * Small, safe markdown renderer for item bodies and comments from the API (which sends markdown, marked as
  * untrusted data). Everything is HTML-escaped first; only these constructs become markup: paragraphs, line
- * breaks, `- ` lists, fenced code, inline code, **bold**, *italic*, [text](https://…) links and item ids.
+ * breaks, `- ` and `1. ` lists, fenced code, inline code, **bold**, *italic*, [text](https://…) links and item ids.
  * No raw HTML passes through, and only http(s) links are made.
  */
 object Markdown {
@@ -13,9 +13,20 @@ object Markdown {
     private val CODE = Regex("`([^`\\n]+)`")
     private val BOLD = Regex("\\*\\*([^*\\n]+)\\*\\*")
     private val EM = Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])")
-    private val LINK = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+    // Every literal ] is escaped: Kotlin/JS compiles Regex with the "u" flag, where a lone ] is a syntax error
+    // (that broke the whole Markdown object, so every item failed to open with "reading 'yb'").
+    private val OL = Regex("^\\s*(\\d{1,3})[.)] ")
+    private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
 
-    fun toHtml(md: String): String {
+    /** Never throws: if rendering fails for any reason, the text is shown escaped as plain paragraphs. */
+    fun toHtml(md: String): String =
+        try { render(md) } catch (e: Throwable) {
+            console.error("markdown render failed", e)
+            md.replace("\r\n", "\n").split("\n\n").filter { it.isNotBlank() }
+                .joinToString("") { "<p>" + escapeHtml(it).replace("\n", "<br>") + "</p>" }
+        }
+
+    private fun render(md: String): String {
         val out = StringBuilder()
         val lines = md.replace("\r\n", "\n").split('\n')
         var i = 0
@@ -40,6 +51,16 @@ object Markdown {
                         out.append("<li>").append(inline(lines[i].trimStart().drop(2))).append("</li>"); i++
                     }
                     out.append("</ul>")
+                    continue
+                }
+                OL.containsMatchIn(l) -> {
+                    flush()
+                    val start = OL.find(l)!!.groupValues[1].toIntOrNull() ?: 1
+                    out.append(if (start == 1) "<ol>" else "<ol start=\"$start\">")
+                    while (i < lines.size && OL.containsMatchIn(lines[i])) {
+                        out.append("<li>").append(inline(lines[i].replace(OL, ""))).append("</li>"); i++
+                    }
+                    out.append("</ol>")
                     continue
                 }
                 Regex("^#{1,4} ").containsMatchIn(l) -> { flush(); out.append("<p><b>").append(inline(l.trimStart('#').trim())).append("</b></p>") }

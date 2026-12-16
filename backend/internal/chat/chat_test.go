@@ -1,9 +1,13 @@
 package chat
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -158,7 +162,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) post(t *testing.T, a Actor, ch, text string, thread int64) *PostResult {
 	t.Helper()
-	res, err := r.s.Post(r.ctx, a, PostIn{Channel: ch, Text: text, ThreadOf: thread})
+	res, err := r.s.Post(r.ctx, a, PostIn{Channel: ch, Text: text, ThreadOf: thread, Notify: true})
 	if err != nil {
 		t.Fatalf("post %q: %v", text, err)
 	}
@@ -230,10 +234,7 @@ func TestPlainChatNeverWakesMentionDoes(t *testing.T) {
 		t.Fatalf("fires %d", r.fire.n.Load())
 	}
 	// The agent reads its inbox and sees the message as untrusted data.
-	ib, err := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
-	if err != nil || len(ib.Events) != 1 || ib.Events[0].Type != "chat.mention" {
-		t.Fatalf("inbox: %+v %v", ib, err)
-	}
+	r.wantInline(t, "cad-coord", res.Wakes[0].WakeID, "chat.mention")
 	// sam has a mention badge until they read the channel.
 	chans, _ := r.s.Channels(r.ctx, Member("sam"))
 	var cad ChannelInfo
@@ -372,10 +373,7 @@ func TestReactionsAndApproval(t *testing.T) {
 	if got := res.Reactions["+1"]; strings.Join(got, ",") != "code-coord,erin" {
 		t.Fatalf("+1 = %v", got)
 	}
-	ib, _ := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
-	if len(ib.Events) != 1 || ib.Events[0].Type != "chat.approved" {
-		t.Fatalf("inbox: %+v", ib.Events)
-	}
+	r.wantInline(t, "cad-coord", res.Wakes[0].WakeID, "chat.approved")
 	// Reacting again with add=true is a no-op; removing works.
 	res, _ = r.s.React(r.ctx, Member("erin"), "examplecad", m.Seq, "+1", true)
 	if res.Added || res.EventID != "" {
@@ -456,10 +454,7 @@ func TestAnnouncementDeliveryLog(t *testing.T) {
 		t.Fatalf("paused receipt %+v", x)
 	}
 	// The agent sees it in its inbox and acknowledges.
-	ib, _ := r.d.InboxRead("cad-coord", byUser["cad-coord"].WakeID, 10)
-	if len(ib.Events) != 1 || ib.Events[0].Type != "announcement.alert" {
-		t.Fatalf("inbox %+v", ib.Events)
-	}
+	r.wantInline(t, "cad-coord", byUser["cad-coord"].WakeID, "announcement.alert")
 	if x, err := r.s.MarkAnnouncement(r.ctx, Agent("cad-coord", ""), ann.ID, RcptAcked); err != nil || x.State != RcptAcked || x.ReadAt == nil {
 		t.Fatal(x, err)
 	}
@@ -537,12 +532,40 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 			t.Fatal("a sender must not wake itself")
 		}
 	}
+	// notify=false: a quiet post wakes no follower, but a
+	// direct @mention in it still reaches who it names.
+	quiet, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "examplecad", Text: "progress: 3 of 5 done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(quiet); len(got) != 0 {
+		t.Fatalf("quiet post woke %v", got)
+	}
+	quiet, err = r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "examplecad", Text: "@cad-coord quick note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(quiet); strings.Join(got, ",") != "cad-coord" {
+		t.Fatalf("quiet post with a mention woke %v", got)
+	}
 	// wake_on: mentions turns plain-post wakes off; mentions still wake.
 	if err := r.s.SetWakeOn(r.ctx, Member("erin"), "examplecad", WakeOnMentions); err != nil {
 		t.Fatal(err)
 	}
 	if res := r.post(t, Member("erin"), "examplecad", "just chatting", 0); len(res.Wakes) != 0 {
 		t.Fatalf("mentions-only channel woke %v", res.Wakes)
+	}
+	// @all reaches every follower even in a quiet post in a
+	// mentions-only channel, from a coordinator too, and flags it for people.
+	all, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "examplecad", Text: "@all heads up: main is frozen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(all); strings.Join(got, ",") != "ag-coord,cad-coord" {
+		t.Fatalf("@all woke %v", got)
+	}
+	if !mentionsUser(&Doc{Mentions: all.Message.Mentions}, "erin") {
+		t.Fatalf("@all not a mention for erin: %v", all.Message.Mentions)
 	}
 	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "examplecad", WakeOnAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("coordinator changed wake_on: %v", err)
@@ -594,5 +617,129 @@ func TestResolveRenamed(t *testing.T) {
 	}
 	if got := ParseMentions("hi @old-coord", d.Resolve); len(got) != 1 || got[0] != cur {
 		t.Fatalf("mention: %v", got)
+	}
+}
+
+func TestMarkUnread(t *testing.T) {
+	r := newRig(t)
+	erin := Member("erin")
+	r.post(t, erin, "examplecad", "one", 0)
+	res := r.post(t, erin, "examplecad", "two", 0)
+	if err := r.s.MarkRead(r.ctx, Member("sam"), "examplecad", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Mark unread from the newest message: one unread again; a seq past the end is refused.
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "examplecad", res.Message.Seq); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ := r.s.Channels(r.ctx, Member("sam"))
+	for _, c := range chans {
+		if c.ID == "examplecad" && c.Unread != 1 {
+			t.Fatalf("after mark unread: %+v", c)
+		}
+	}
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "examplecad", res.Message.Seq+5); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("mark unread past the end: %v", err)
+	}
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "examplecad", res.Message.Seq-1); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ = r.s.Channels(r.ctx, Member("sam"))
+	for _, c := range chans {
+		if c.ID == "examplecad" && c.Unread != 2 {
+			t.Fatalf("after mark unread from the first: %+v", c)
+		}
+	}
+}
+
+// wantInline checks that the wake carried exactly one event of this type
+// inline (in its text), so inbox_read with the wake id acks and repeats nothing.
+func (r *rig) wantInline(t *testing.T, agent, wakeID, typ string) {
+	t.Helper()
+	var got []string
+	r.d.Store.View(func(st *store.State) {
+		if dl := st.Deliveries[wakeID]; dl != nil {
+			for _, id := range dl.Inline {
+				got = append(got, st.Events[id].Type)
+			}
+		}
+	})
+	if len(got) != 1 || got[0] != typ {
+		t.Fatalf("inline events of %s: %v, want [%s]", wakeID, got, typ)
+	}
+	ib, err := r.d.InboxRead(agent, wakeID, 10)
+	if err != nil || ib.Wake != wakeID || len(ib.Events) != 0 {
+		t.Fatalf("inbox_read after an inline wake: %+v %v", ib, err)
+	}
+}
+
+func TestImages(t *testing.T) {
+	r := newRig(t)
+	erin, sam := Member("erin"), Member("sam")
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+	id, err := r.s.PutImage(r.ctx, erin, "examplecad", png)
+	if err != nil || len(id) != 32 {
+		t.Fatal(id, err)
+	}
+	again, _ := r.s.PutImage(r.ctx, erin, "examplecad", png)
+	if again != id {
+		t.Fatal("same image in the same channel got a new id")
+	}
+	ct, data, err := r.s.GetImage(r.ctx, sam, id)
+	if err != nil || ct != "image/png" || len(data) != len(png) {
+		t.Fatal(ct, len(data), err)
+	}
+	// A DM image is only for the DM's members.
+	dm, _ := r.s.OpenDM(r.ctx, erin, []string{"cad-coord"})
+	did, err := r.s.PutImage(r.ctx, erin, dm.ID, png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, sam, did); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("outsider read a DM image: %v", err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, Agent("cad-coord", ""), did); err != nil {
+		t.Fatalf("DM member: %v", err)
+	}
+	if _, err := r.s.PutImage(r.ctx, erin, "examplecad", []byte("<svg onload=alert(1)>")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("svg/html accepted: %v", err)
+	}
+	if _, err := r.s.PutImage(r.ctx, erin, "examplecad", append(png, make([]byte, MaxImage)...)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("too large: %v", err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, erin, "../x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
+	}
+}
+
+func TestImageHTTP(t *testing.T) {
+	r := newRig(t)
+	mux := http.NewServeMux()
+	(&HTTP{Chat: r.s, Auth: func(*http.Request) (string, error) { return "erin", nil }}).Register(mux)
+	do := func(method, path, ctype string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
+	if rec := do("POST", "/api/chat/channels/examplecad/images", "text/plain", png); rec.Code != 415 {
+		t.Fatalf("text/plain upload: %d", rec.Code)
+	}
+	rec := do("POST", "/api/chat/channels/examplecad/images", "image/png", png)
+	var out struct{ ID, URL string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != 201 || out.URL != "/api/chat/images/"+out.ID {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	got := do("GET", out.URL, "", nil)
+	if got.Code != 200 || got.Header().Get("Content-Type") != "image/png" || !strings.Contains(got.Header().Get("Cache-Control"), "immutable") || !bytes.Equal(got.Body.Bytes(), png) {
+		t.Fatalf("get: %d %v", got.Code, got.Header())
+	}
+	if rec := do("POST", "/api/chat/channels/examplecad/images", "image/png", make([]byte, MaxImage+10)); rec.Code != 413 {
+		t.Fatalf("too large: %d", rec.Code)
 	}
 }

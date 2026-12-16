@@ -79,9 +79,15 @@ func TestGroupMentions(t *testing.T) {
 		t.Fatalf("spawned again %v", spawned)
 	}
 
-	// A coordinator's group mention fans out to nobody.
+	// A coordinator may use @all-coordinators (never itself); its
+	// @all-runtimes starts nothing.
 	res = r.post(t, Agent("cad-coord", ""), "general", "@all-coordinators hello", 0)
-	if got := woken(res); slices.Contains(got, "code-coord") || slices.Contains(got, "ag-coord") {
-		t.Fatalf("coordinator group mention woke %v", got)
+	if got := woken(res); !slices.Contains(got, "code-coord") || !slices.Contains(got, "ag-coord") || slices.Contains(got, "cad-coord") {
+		t.Fatalf("coordinator @all-coordinators woke %v", got)
+	}
+	n := len(spawned)
+	r.post(t, Agent("cad-coord", ""), "examplecad", "@all-runtimes hello", 0)
+	if len(spawned) != n {
+		t.Fatalf("coordinator @all-runtimes spawned %v", spawned)
 	}
 }

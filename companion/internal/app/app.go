@@ -689,13 +689,15 @@ func (a *App) currentCreds() Creds {
 
 // ---------------------------------------------------------------- deliveries
 
-// WakeSentence is the fixed wake text (spec §5.3). Only ids and enums go in.
-func WakeSentence(wakeID string, quietOn bool) string {
-	q := "off"
-	if quietOn {
-		q = "on"
+// WakeMessage is what a wake sends to the agent: the backend's wake text
+// (Delivery.Digest: one line of instruction, then the events, fenced as
+// untrusted), built once on the backend for every runtime. A wake without
+// stored events gets only the instruction.
+func WakeMessage(d deliveries.Delivery) string {
+	if d.Digest != "" {
+		return d.Digest
 	}
-	return "dittoSPACE wake " + wakeID + ". Quiet mode: " + q + ". Call inbox_read with this wake id and repeat until it returns idle."
+	return "dittoSPACE wake " + d.WakeID + " for " + d.Coordinator + ". Call inbox_read with this wake id to confirm it."
 }
 
 func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
@@ -756,15 +758,32 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	a.mu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	thread, err := p.Wake(wctx, d.Session, WakeSentence(d.WakeID, a.quiet.State().On), d.WakeID,
+	thread, err := p.Wake(wctx, d.Session, WakeMessage(d), d.WakeID,
 		codex.ThreadOptions{Cwd: a.cfg.Codex.Cwd, ApprovalPolicy: a.cfg.Codex.ApprovalPolicy})
 	if err == nil {
 		a.mu.Lock()
 		a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
 		a.mu.Unlock()
 		go a.fetchCoordinators(a.ctx)
+		if d.Session != "" {
+			go a.watchCodexQueue(p, d)
+		}
 	}
 	return thread, err
+}
+
+// watchCodexQueue tells the owner when a queued wake hasn't run after 20 s:
+// the chat is busy (it runs after that turn) or not open in the Codex app.
+func (a *App) watchCodexQueue(p *codex.Process, d deliveries.Delivery) {
+	time.Sleep(20 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	still, err := p.StillQueued(ctx, d.Session, d.WakeID)
+	if err != nil || !still {
+		return
+	}
+	a.Log.Info("codex: wake waits for the thread to be opened in the Codex app", "coordinator", d.Coordinator, "thread", d.Session, "wake", d.WakeID)
+	a.toast("dittoSPACE: "+d.Coordinator+" has a message queued", "It runs when its current turn ends. If its Codex chat isn't open, open it.")
 }
 
 // wakeAntigravity sends the owner's fixed line to the coordinator's own thread.
@@ -779,7 +798,7 @@ func (a *App) wakeAntigravity(ctx context.Context, d deliveries.Delivery) error 
 	if err := a.sup.EnsureRunning(ctx, RuntimeAntigravity); err != nil && !strings.Contains(err.Error(), "unknown runtime") {
 		return fmt.Errorf("runtime_not_ready: %w", err)
 	}
-	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI, Home: userHome(), Alive: a.os.Launcher.Alive}).Send(ctx, d.Session); err != nil {
+	if err := (antigravity.Sender{AgentAPI: a.cfg.Antigravity.AgentAPI, Home: userHome(), Alive: a.os.Launcher.Alive}).Send(ctx, d.Session, WakeMessage(d)); err != nil {
 		return err
 	}
 	a.mu.Lock()

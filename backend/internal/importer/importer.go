@@ -26,7 +26,7 @@ type Options struct {
 	Path     string    // path of the backlog in Repo, default docs/backlog.md
 	Tree     []string  // every file path in Repo at Ref, to resolve code links
 	Now      time.Time // created/updated and log time
-	Actor    string    // who imports, default "erin"
+	Actor    string    // member id of whoever imports (required)
 	Renumber bool      // spec §9 R23: give non-numeric ids new <PREFIX>-<n> numbers
 	Key      string    // project key (KILN), for the new ids of a "prose" backlog
 }
@@ -91,7 +91,7 @@ func Import(src []byte, o Options) (*Result, error) {
 		o.Path = "docs/backlog.md"
 	}
 	if o.Actor == "" {
-		o.Actor = "erin"
+		return nil, fmt.Errorf("importer: Actor is required")
 	}
 	if o.Format == "" {
 		o.Format = Detect(src)

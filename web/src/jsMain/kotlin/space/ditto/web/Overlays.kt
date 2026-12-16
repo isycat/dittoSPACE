@@ -1,6 +1,7 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ fun Palette(board: BoardState) {
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
         add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
         add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
+        add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
     }
     val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()
     val items = rows.map { r -> Cmd("Items", null, r.title, sub = Config.projectName, itemState = r.state, itemId = r.id) { Ui.openItem(r.id) } }
@@ -54,9 +56,23 @@ fun Palette(board: BoardState) {
         val hay = "${c.itemId ?: ""} ${c.label} ${c.group}".lowercase()
         return needle.lowercase().split(' ').filter { it.isNotEmpty() }.all { it in hay }
     }
+    // Wiki pages: searched on the server (in-memory index, no Firestore reads) once the query has 2+ letters.
+    var wikiHits by remember { mutableStateOf<List<Cmd>>(emptyList()) }
+    LaunchedEffect(needle, scope) {
+        wikiHits = emptyList()
+        if (scope != "all" || needle.length < 2 || (Config.demo && !Config.demoApi)) return@LaunchedEffect
+        kotlinx.coroutines.delay(200)
+        wikiHits = try {
+            (api("GET", "/api/wiki/search?q=" + js("encodeURIComponent")(needle)).hits as Array<dynamic>).take(6).map { h ->
+                val sp = h.space as String
+                Cmd("Wiki", "menu_book", h.title as String, sub = WikiUi.spaces.firstOrNull { it.id == sp }?.name ?: sp) { Ui.navigate(wikiUrl(sp, h.path as String)) }
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
     val shown = buildList {
         if (scope != "items") addAll(actions.filter(::hit))
         if (scope != "actions") addAll(items.filter(::hit).let { if (needle.isEmpty() && scope == "all") it.take(6) else it.take(30) })
+        if (scope == "all") addAll(wikiHits)
     }
     if (sel > shown.lastIndex) sel = shown.lastIndex.coerceAtLeast(0)
 

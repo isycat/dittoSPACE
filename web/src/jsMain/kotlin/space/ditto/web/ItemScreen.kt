@@ -161,7 +161,7 @@ private fun Comment(
             }
             Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
-        Div({ classes("body") }) { RawHtml(html) }
+        Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
     }
 }
@@ -256,7 +256,7 @@ private fun Sidebar(item: Item) {
                 item.thread?.let { DTerm { Text("Thread") }; DDescription { Text(it) } }
             }
         }
-        item.roadmap?.let { Section { H4 { Text("Roadmap") }; Div({ style { property("font-weight", "500") } }) { Text(it) } } }
+        Section { H4 { Text("Roadmap") }; ItemRoadmapField(item) }
         item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13.5px") } }) { Text(it) } } }
         if (item.links.isNotEmpty()) Section {
             H4 { Text("Development") }

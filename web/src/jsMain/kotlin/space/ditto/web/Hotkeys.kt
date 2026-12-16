@@ -23,7 +23,7 @@ object Hotkeys {
     val CHEAT: List<Pair<String, List<Entry>>> = listOf(
         "Everywhere" to listOf(
             Entry(listOf("Ctrl", "Space"), "Search and commands"), Entry(listOf("/"), "Search and commands"),
-            Entry(listOf("?"), "This list"), Entry(listOf("G", "B"), "Go to Backlog"), Entry(listOf("G", "K"), "Go to Board"),
+            Entry(listOf("?"), "This list"), Entry(listOf("G", "B"), "Go to Backlog"), Entry(listOf("G", "K"), "Go to Board"), Entry(listOf("G", "R"), "Go to Roadmap"), Entry(listOf("G", "W"), "Go to Wiki"),
             Entry(listOf("["), "Toggle the sidebar"), Entry(listOf("C"), "New item"), Entry(listOf("Esc"), "Close dialog or menu"),
         ),
         "Backlog and board" to listOf(Entry(listOf("J"), "Next item"), Entry(listOf("K"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")),
@@ -53,6 +53,8 @@ object Hotkeys {
             when (e.key.lowercase()) {
                 "b" -> { Ui.go(Route.Backlog); e.preventDefault() }
                 "k" -> { Ui.go(Route.Board); e.preventDefault() }
+                "r" -> { Ui.go(Route.Roadmap); e.preventDefault() }
+                "w" -> { Ui.go(Route.Wiki()); e.preventDefault() }
             }
             return
         }
