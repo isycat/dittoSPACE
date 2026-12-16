@@ -495,3 +495,15 @@ a.at { text-decoration: none; }
 /* Editing a chat message in place. */
 .stream .msg .editbox, .tstream .msg .editbox { margin-top: 4px; }
 .msg .editbox textarea { width: 100%; resize: vertical; min-height: 56px; }
+
+/* Pictures in chat: attached ones sit above the composer, posted ones show in the message (click = full size). */
+.send .picstrip { position: absolute; left: 12px; bottom: calc(100% + 6px); display: flex; gap: 8px; padding: 8px; background: var(--sc-h, var(--sc)); border-radius: 16px; box-shadow: var(--md-sys-elevation-2); z-index: 5; animation: pop .3s var(--spring); }
+.send .picstrip .pic { position: relative; width: 64px; height: 64px; border-radius: 12px; overflow: hidden; background: var(--sc-hh); }
+.send .picstrip .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.send .picstrip .pic.up img { opacity: .45; }
+.send .picstrip .pic.up::after { content: ""; position: absolute; inset: 0; margin: auto; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--pri); border-right-color: transparent; animation: spin .8s linear infinite; }
+.send .picstrip .pic .ib { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; min-width: 0; background: color-mix(in srgb, #000 55%, transparent); color: #fff; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.msg .tx a.chatimg { display: block; width: fit-content; margin: 6px 0 2px; border-radius: 12px; overflow: hidden; line-height: 0; }
+.msg .tx a.chatimg img { max-width: min(360px, 100%); max-height: 280px; object-fit: contain; display: block; background: var(--sc-hh); transition: transform .3s var(--spring); }
+.msg .tx a.chatimg:hover img { transform: scale(1.015); }

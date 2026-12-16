@@ -180,7 +180,9 @@ func (s *Service) reach(c *Channel, author string, mentions []string) []string {
 		set = append(set, id)
 	}
 	set = append(set, c.Agents...)
-	if c.Project != "" {
+	if c.Runtime != "" {
+		set = append(set, s.Dir.RuntimeMembers(c.Runtime)...)
+	} else if c.Project != "" {
 		if s.Dir.Followers != nil {
 			set = append(set, s.Dir.Followers(c.Project)...)
 		}

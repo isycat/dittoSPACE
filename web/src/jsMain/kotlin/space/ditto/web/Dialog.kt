@@ -113,3 +113,22 @@ fun DialogLayer() {
         }
     }
 }
+
+/**
+ * After a member or runtime change the server restarts to load the config (backend configapi). Wait until it answers
+ * again, then reload the page so every screen shows the new config. Says what is happening the whole time.
+ */
+fun afterConfigRestart(what: String) {
+    Ui.toast("$what saved. dittoSPACE is restarting to load it; this page reloads when it's back.")
+    kotlinx.coroutines.MainScope().launch {
+        kotlinx.coroutines.delay(2500)
+        repeat(40) {
+            try { api("GET", "/api/members"); kotlinx.browser.window.location.reload(); return@launch } catch (_: Throwable) { }
+            kotlinx.coroutines.delay(1500)
+        }
+        Ui.toast("dittoSPACE hasn't come back after a minute. Reload the page to check.")
+    }
+}
+
+/** Text the confirm of a config change shows: the restart takes the site away for a few seconds (owner: warn first). */
+const val RESTART_NOTE = "Saving commits it to the data repo and restarts dittoSPACE so it takes effect: the site is offline for a few seconds."

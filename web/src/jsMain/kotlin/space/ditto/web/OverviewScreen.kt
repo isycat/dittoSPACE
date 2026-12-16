@@ -50,8 +50,8 @@ fun PageHead(title: String, sample: Boolean = false, extra: @Composable () -> Un
     }
 }
 
-/** For buttons whose action needs a backend endpoint that is not built yet. */
-fun notYet(what: String) = Ui.toast("$what: not wired up yet. It needs the backend endpoint.")
+/** Only the local demo preview (sample data, no backend) reaches this: every action on the live site is wired up. */
+fun notYet(what: String) = Ui.toast(if (Config.demo) "Local preview: $what needs the live backend." else "$what: the server didn't answer. Reload and try again.")
 
 @Composable
 private fun NeedsYou() {

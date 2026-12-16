@@ -294,6 +294,14 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, 
 			}
 		}
 	}
+	// Runtime channels: every coordinator of that runtime kind (runtimes.go).
+	if notify && c.Kind == ChanChannel && c.Runtime != "" && c.WakeOn != WakeOnMentions {
+		for _, id := range s.Dir.RuntimeMembers(c.Runtime) {
+			if id != a.ID && !contains(mentioned, id) {
+				followers = append(followers, id)
+			}
+		}
+	}
 	origin := "human"
 	if a.Kind == KindAgent {
 		origin = "coordinator"

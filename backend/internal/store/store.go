@@ -52,13 +52,16 @@ type AgentState struct {
 }
 
 type Event struct {
-	ID      string    `yaml:"id"`
-	Type    string    `yaml:"type"`
-	Project string    `yaml:"project"`
-	Item    string    `yaml:"item,omitempty"`
-	Origin  string    `yaml:"origin"` // human | github | agent
-	Depth   int       `yaml:"depth"`
-	Actor   string    `yaml:"actor"`
+	ID      string `yaml:"id"`
+	Type    string `yaml:"type"`
+	Project string `yaml:"project"`
+	Item    string `yaml:"item,omitempty"`
+	Origin  string `yaml:"origin"` // human | github | agent
+	Depth   int    `yaml:"depth"`
+	Actor   string `yaml:"actor"`
+	// Owner is set by the server alone: a human event whose actor is a member
+	// with the owner role. Never derived from message text.
+	Owner   bool      `yaml:"owner,omitempty"`
 	Title   string    `yaml:"title"`
 	Link    string    `yaml:"link,omitempty"`
 	Body    string    `yaml:"body,omitempty"` // untrusted, ≤4 KB

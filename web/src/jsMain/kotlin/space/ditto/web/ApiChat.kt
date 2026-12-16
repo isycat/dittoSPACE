@@ -318,6 +318,8 @@ object ApiChat : ChatSource {
     private val quiet = mutableSetOf<Int>()
 
     override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean, notify: Boolean) {
+        // Writing in a channel I marked unread reads it (Slack).
+        if (holdUnread == channel) { holdUnread = null; markRead(channel) }
         if (threadOf != 0L) {
             scope.launch {
                 try {

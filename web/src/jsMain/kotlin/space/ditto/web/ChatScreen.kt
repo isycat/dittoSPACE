@@ -120,7 +120,7 @@ fun ChatScreen(s: SessionState.Member) {
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
-            SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            SendBox(ch.id, if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
@@ -229,6 +229,8 @@ private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 /** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
 private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
+    // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
+    h = ChatImages.LINE.replace(h) { m -> val u = m.groupValues[1]; "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
     h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
@@ -368,8 +370,30 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 }
 
 @Composable
-private fun SendBox(ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
+private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
     var text by remember { mutableStateOf("") }
+    // Pictures attached to the next message: uploaded at once, sent as image lines with the text.
+    var pics by remember(channel) { mutableStateOf(listOf<Pair<Int, String?>>()) } // local id -> URL (null while uploading)
+    var picPreviews by remember(channel) { mutableStateOf(mapOf<Int, String>()) }
+    var nextPic by remember { mutableStateOf(1) }
+    val picScope = androidx.compose.runtime.rememberCoroutineScope()
+    fun attach(files: List<dynamic>) {
+        files.forEach { f ->
+            val k = nextPic++
+            pics = pics + (k to null)
+            picPreviews = picPreviews + (k to (js("URL").createObjectURL(f) as String))
+            picScope.launch {
+                try { val url = ChatImages.upload(channel, f); pics = pics.map { if (it.first == k) k to url else it } }
+                catch (e: Throwable) { pics = pics.filter { it.first != k }; Ui.toast("Picture not attached: ${e.message ?: "upload failed"}") }
+            }
+        }
+    }
+    fun pickFiles() {
+        val inp = kotlinx.browser.document.createElement("input").asDynamic()
+        inp.type = "file"; inp.accept = "image/png,image/jpeg,image/webp,image/gif"; inp.multiple = true
+        inp.onchange = { attach((js("Array").from(inp.files) as Array<dynamic>).toList()) }
+        inp.click()
+    }
     // Off = send quietly: wakes nobody by channel membership or subscription; @mentions still arrive. Back on after each send.
     var notify by remember { mutableStateOf(true) }
     var caret by remember { mutableStateOf(0) }
@@ -397,12 +421,29 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
         ChatUi.insert = null
         window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLElement)?.focus() }, 0)
     }
-    fun send() { if (text.isNotBlank()) { onSend(text.trim(), notify); text = ""; notify = true } }
+    fun send() {
+        if (pics.any { it.second == null }) { Ui.toast("Wait for the picture to finish uploading"); return }
+        val lines = pics.mapNotNull { it.second }.map { ChatImages.markdown(it) }
+        val body = (listOf(text.trim()).filter { it.isNotEmpty() } + lines).joinToString("\n")
+        if (body.isNotBlank()) { onSend(body, notify); text = ""; notify = true; pics = emptyList(); picPreviews = emptyMap() }
+    }
     E("div", "send anchor ${extra.ifEmpty { "main" }}") {
-        E("button", "ib", title = "Attach image", onClick = { notYet("Images in chat") }) { Icon("attach_file") }
+        E("button", "ib", title = "Attach a picture (or paste one)", onClick = { pickFiles() }) { Icon("attach_file") }
+        if (pics.isNotEmpty()) E("div", "picstrip") {
+            pics.forEach { (k, url) ->
+                E("span", "pic" + if (url == null) " up" else "", title = if (url == null) "Uploading…" else "Attached") {
+                    picPreviews[k]?.let { E("img", attrs = mapOf("src" to it, "alt" to "")) }
+                    E("button", "ib s", title = "Remove", onClick = { pics = pics.filter { it.first != k } }) { Icon("close") }
+                }
+            }
+        }
         TextArea(text) {
             classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
             onInput { text = it.value; caret = (it.target.selectionStart ?: it.value.length); pickOff = false; pickIdx = 0 }
+            onPaste { e ->
+                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { (it.type as String).startsWith("image/") }
+                if (files.isNotEmpty()) { e.preventDefault(); attach(files) }
+            }
             onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
             onClick { e -> caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
             onKeyDown { e ->
@@ -452,7 +493,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox("Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also, notify = notify) }
+        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also, notify = notify) }
         E("label", "also small mut") {
             Input(InputType.Checkbox) { classes("cb"); checked(also); onChange { also = it.value } }
             T("Also send to #${ch.name}")

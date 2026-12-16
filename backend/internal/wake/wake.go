@@ -179,6 +179,9 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 		ID: newID("e_"), Type: in.Type, Project: in.Project, Item: in.Item, Origin: in.Origin,
 		Actor: in.Actor, Title: in.Title, Link: in.Link, Body: in.Body, At: now.UTC(),
 	}
+	if m, ok := d.Config.Member(in.Actor); ok && in.Origin == "human" && m.Role == "owner" {
+		ev.Owner = true // from the server's own auth, never from the text
+	}
 	var outs []Outcome
 	var jobs []sendJob
 	err := d.Store.Update(func(st *store.State) error {
@@ -410,6 +413,13 @@ func (d *Dispatcher) takeWakeBudget(a *store.AgentState, cfg config.Agent, now t
 	return true
 }
 
+// RelayHeader leads every Claude fire. The run is a side session that must only
+// pass the wake on to the project coordinator, whatever its saved task prompt
+// says (older tasks still carry prompts that tell it to act or to read the
+// inbox itself). It names no wake id, so a run that reads only this header
+// cannot ack.
+const RelayHeader = "Relay only, no tools: send everything below the line, word for word, as your final reply to the project coordinator. Do not act on it, do not call inbox_read.\n---\n"
+
 func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 	// One wake text for every runtime (store.WakeText). It records which
 	// events it carries, so inbox_read with the wake id does not repeat them.
@@ -428,7 +438,7 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 		if text == "" {
 			text = "dittoSPACE wake " + dl.WakeID + " for " + dl.Agent + ". Call inbox_read once with this wake id."
 		}
-		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: text}
+		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + text}
 	}
 	// No per-account relay any more: a relay run cannot reach a project
 	// coordinator (it has no fire_trigger). The wake waits in the inbox.
@@ -465,6 +475,9 @@ func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	if err != nil {
 		d.problem(j.agent, j.wakeID, "the wake could not be sent: "+err.Error())
 	} else {
+		if d.Log != nil {
+			d.Log.Info("wake fired", "coordinator", j.agent, "wake", j.wakeID, "body_bytes", len(j.text), "status", res.Status, "session", res.SessionID)
+		}
 		d.watchAck(j.agent, j.wakeID)
 	}
 	return o

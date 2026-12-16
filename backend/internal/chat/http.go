@@ -2,6 +2,8 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -24,6 +26,8 @@ import (
 //	PATCH  /api/chat/channels/{c}/messages/{seq}       {text}
 //	DELETE /api/chat/channels/{c}/messages/{seq}
 //	POST   /api/chat/channels/{c}/messages/{seq}/reactions {emoji, add}
+//	POST   /api/chat/channels/{c}/images               raw image bytes (Content-Type image/*) -> {id, url}
+//	GET    /api/chat/images/{id}                        the image, for people who can read its channel
 //	GET    /api/chat/search                            ?q= (Slack filters, see Search)
 //	GET    /api/chat/mentions                          messages that @mention me, newest first
 //	GET    /api/chat/threads                           threads I started or replied in
@@ -59,6 +63,8 @@ func (h *HTTP) Register(mux *http.ServeMux) {
 	r("PATCH /api/chat/channels/{c}/messages/{seq}", h.edit)
 	r("DELETE /api/chat/channels/{c}/messages/{seq}", h.del)
 	r("POST /api/chat/channels/{c}/messages/{seq}/reactions", h.react)
+	r("POST /api/chat/channels/{c}/images", h.putImage)
+	r("GET /api/chat/images/{id}", h.getImage)
 	r("GET /api/chat/search", h.search)
 	r("GET /api/chat/mentions", h.mentions)
 	r("GET /api/chat/threads", h.threads)
@@ -77,7 +83,9 @@ func (h *HTTP) wrap(f func(http.ResponseWriter, *http.Request, Actor)) http.Hand
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not_signed_in"})
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodDelete &&
+		// Image uploads are raw image/* bodies: a cross-site form can't send those without a preflight either.
+		upload := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/images") && strings.HasPrefix(r.Header.Get("Content-Type"), "image/")
+		if r.Method != http.MethodGet && r.Method != http.MethodDelete && !upload &&
 			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			// JSON only: a cross-site form cannot send it without a preflight.
 			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "json_only"})
@@ -472,4 +480,34 @@ func (h *HTTP) removeAgent(w http.ResponseWriter, r *http.Request, a Actor) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// --- images ---
+
+func (h *HTTP) putImage(w http.ResponseWriter, r *http.Request, a Actor) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxImage+1))
+	if err != nil || len(data) > MaxImage {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_large", "message": fmt.Sprintf("image over %d KB", MaxImage>>10)})
+		return
+	}
+	id, err := h.Chat.PutImage(r.Context(), a, r.PathValue("c"), data)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id, "url": "/api/chat/images/" + id})
+}
+
+func (h *HTTP) getImage(w http.ResponseWriter, r *http.Request, a Actor) {
+	ct, data, err := h.Chat.GetImage(r.Context(), a, r.PathValue("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	// Ids are content hashes: the bytes never change, so the browser keeps them (private: behind sign-in).
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	_, _ = w.Write(data)
 }

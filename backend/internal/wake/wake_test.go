@@ -17,10 +17,14 @@ type nopKeys struct{}
 func (nopKeys) Encrypt(s string) (string, error) { return s, nil }
 func (nopKeys) Decrypt(s string) (string, error) { return s, nil }
 
-type countFirer struct{ n int }
+type countFirer struct {
+	n    int
+	text string
+}
 
-func (c *countFirer) Fire(context.Context, string, string, string) (FireResult, error) {
+func (c *countFirer) Fire(_ context.Context, _, _, text string) (FireResult, error) {
 	c.n++
+	c.text = text
 	return FireResult{Status: 200}, nil
 }
 
@@ -452,4 +456,45 @@ func TestEmitMarksCutBody(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The owner mark comes from the server: only a human-origin event whose actor
+// is a member with the owner role carries it; a coordinator, GitHub or admin
+// event named after the owner never does.
+func TestOwnerMarkOnlyFromVerifiedHuman(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 100))
+	d.Config.Members = []config.Member{{ID: "ella", Role: "owner"}, {ID: "sam", Role: "member"}}
+	for _, c := range []struct {
+		origin, actor string
+		want          bool
+	}{
+		{"human", "ella", true}, {"human", "sam", false}, {"coordinator", "ella", false},
+		{"github", "ella", false}, {"admin", "ella", false}, {"agent", "ella", false},
+	} {
+		emit(t, d, EventIn{Type: "chat.message", Origin: c.origin, Actor: c.actor, Body: "x", Targets: []string{"a"}})
+		var got *store.Event
+		d.Store.View(func(st *store.State) {
+			for _, e := range st.Events {
+				if e.Origin == c.origin && e.Actor == c.actor {
+					got = e
+				}
+			}
+		})
+		if got == nil || got.Owner != c.want {
+			t.Fatalf("%s/%s: owner mark = %v, want %v", c.origin, c.actor, got != nil && got.Owner, c.want)
+		}
+	}
+}
+
+func TestFireTextLeadsWithRelayHeader(t *testing.T) {
+	now := time.Now()
+	d, f := newD(t, &now, agent("a", 100))
+	emit(t, d, EventIn{Type: "chat.message", Origin: "human", Actor: "sam", Body: "hello", Targets: []string{"a"}})
+	if f.n != 1 || !strings.HasPrefix(f.text, RelayHeader+"dittoSPACE wake w_") || !strings.Contains(f.text, "@sam: hello") {
+		t.Fatalf("fire text: %q", f.text)
+	}
+	if strings.Contains(RelayHeader, "w_") {
+		t.Fatal("the header must not carry a wake id")
+	}
 }

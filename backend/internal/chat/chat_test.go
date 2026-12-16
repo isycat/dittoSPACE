@@ -1,9 +1,13 @@
 package chat
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -666,5 +670,76 @@ func (r *rig) wantInline(t *testing.T, agent, wakeID, typ string) {
 	ib, err := r.d.InboxRead(agent, wakeID, 10)
 	if err != nil || ib.Wake != wakeID || len(ib.Events) != 0 {
 		t.Fatalf("inbox_read after an inline wake: %+v %v", ib, err)
+	}
+}
+
+func TestImages(t *testing.T) {
+	r := newRig(t)
+	ella, sam := Member("ella"), Member("sam")
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+	id, err := r.s.PutImage(r.ctx, ella, "dittocad", png)
+	if err != nil || len(id) != 32 {
+		t.Fatal(id, err)
+	}
+	again, _ := r.s.PutImage(r.ctx, ella, "dittocad", png)
+	if again != id {
+		t.Fatal("same image in the same channel got a new id")
+	}
+	ct, data, err := r.s.GetImage(r.ctx, sam, id)
+	if err != nil || ct != "image/png" || len(data) != len(png) {
+		t.Fatal(ct, len(data), err)
+	}
+	// A DM image is only for the DM's members.
+	dm, _ := r.s.OpenDM(r.ctx, ella, []string{"cad-coord"})
+	did, err := r.s.PutImage(r.ctx, ella, dm.ID, png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, sam, did); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("outsider read a DM image: %v", err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, Agent("cad-coord", ""), did); err != nil {
+		t.Fatalf("DM member: %v", err)
+	}
+	if _, err := r.s.PutImage(r.ctx, ella, "dittocad", []byte("<svg onload=alert(1)>")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("svg/html accepted: %v", err)
+	}
+	if _, err := r.s.PutImage(r.ctx, ella, "dittocad", append(png, make([]byte, MaxImage)...)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("too large: %v", err)
+	}
+	if _, _, err := r.s.GetImage(r.ctx, ella, "../x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("bad id: %v", err)
+	}
+}
+
+func TestImageHTTP(t *testing.T) {
+	r := newRig(t)
+	mux := http.NewServeMux()
+	(&HTTP{Chat: r.s, Auth: func(*http.Request) (string, error) { return "ella", nil }}).Register(mux)
+	do := func(method, path, ctype string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
+	if rec := do("POST", "/api/chat/channels/dittocad/images", "text/plain", png); rec.Code != 415 {
+		t.Fatalf("text/plain upload: %d", rec.Code)
+	}
+	rec := do("POST", "/api/chat/channels/dittocad/images", "image/png", png)
+	var out struct{ ID, URL string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != 201 || out.URL != "/api/chat/images/"+out.ID {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	got := do("GET", out.URL, "", nil)
+	if got.Code != 200 || got.Header().Get("Content-Type") != "image/png" || !strings.Contains(got.Header().Get("Cache-Control"), "immutable") || !bytes.Equal(got.Body.Bytes(), png) {
+		t.Fatalf("get: %d %v", got.Code, got.Header())
+	}
+	if rec := do("POST", "/api/chat/channels/dittocad/images", "image/png", make([]byte, MaxImage+10)); rec.Code != 413 {
+		t.Fatalf("too large: %d", rec.Code)
 	}
 }

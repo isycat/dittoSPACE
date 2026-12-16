@@ -240,9 +240,37 @@ private fun signIn(r: Rt) {
     connectClaudeCloud(r.id)
 }
 
+/** PATCH /api/runtimes/{id} (owner): its name, and for apps on a PC, which paired PC runs it. */
+private fun editRuntime(r: Rt) {
+    kotlinx.coroutines.MainScope().launch {
+        val devs = if (r.cloud) emptyList() else try {
+            (api("GET", "/api/devices").devices as Array<dynamic>).map { d -> (d.id as String) to ((d.name as String?) ?: (d.id as String)) }
+        } catch (_: Throwable) { emptyList() }
+        val devOpts = listOf("" to "No PC") + devs + (r.device?.takeIf { d -> devs.none { it.first == d } }?.let { listOf(it to "$it (not paired now)") } ?: emptyList())
+        Dlg.form("Edit ${r.name}", listOfNotNull(
+            Dlg.Field("label", "Name", value = r.name),
+            if (r.cloud) null else Dlg.Field("device", "PC that runs it", value = r.device ?: "", options = devOpts, required = false,
+                hint = "Wakes for its coordinators go to this PC's companion."),
+        ), "Save and restart", body = RESTART_NOTE) { v ->
+            val body = if (r.cloud) json("label" to v["label"]) else json("label" to v["label"], "device" to v["device"].orEmpty())
+            api("PATCH", "/api/runtimes/${r.id}", body)
+            afterConfigRestart(v["label"] ?: r.name)
+        }
+    }
+}
+
+/** DELETE /api/runtimes/{id} (owner). The server refuses while coordinators still use it, and the dialog shows why. */
+private fun removeRuntime(r: Rt) = Dlg.confirm("Remove ${r.name}?",
+    (if (r.coords.isNotEmpty()) "Coordinators on it: ${r.coords.joinToString()}. Remove them first; dittoSPACE refuses otherwise. " else "Nothing uses it. ") +
+        "Its MCP address stops working. " + RESTART_NOTE, "Remove and restart") {
+    api("DELETE", "/api/runtimes/${r.id}")
+    afterConfigRestart("Removal of ${r.name}")
+}
+
 /** Runtime cards say everything in words (owner 14:52): status, how it signs in, which coordinators, wakes this hour. */
 @Composable
 private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Runtimes") } }
         E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px") {
@@ -256,8 +284,8 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                                 if (!r.connected) space.ditto.web.ui.MenuItem("login", if (r.cloud) "Connect Claude (cloud)" else "Connect") { signIn(r) } else null,
                                 if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
                                 if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
-                                space.ditto.web.ui.MenuItem("edit", "Edit") { notYet("Edit ${r.name}") },
-                                space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { if (window.confirm("Remove ${r.name}? Its coordinators stop getting wakes.")) notYet("Remove runtime") },
+                                if (owner) space.ditto.web.ui.MenuItem("edit", "Edit…") { editRuntime(r) } else null,
+                                if (owner) space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
                             ))
                         } }) { Icon("more_vert") }
                     }
@@ -312,7 +340,13 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit =
             }
         }
         E("div", "row") {
-            E("a", "btn sm tonal grow", href = Route.Later("chat").path) { Icon("forum"); T("Message") }
+            // Opens (or creates) the DM with this coordinator, like the person card does.
+            E("button", "btn sm tonal grow", title = "Direct message ${a.id}", onClick = {
+                if (Config.demo && !Config.demoApi) notYet("Message ${a.id}")
+                else kotlinx.coroutines.MainScope().launch {
+                    try { Ui.navigate("/chat/" + ApiChat.openDm(a.id)) } catch (e: Throwable) { Ui.toast("Could not open a message to ${a.id}: ${e.message}") }
+                }
+            }) { Icon("forum"); T("Message") }
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {

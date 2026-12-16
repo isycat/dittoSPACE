@@ -45,6 +45,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,6 +57,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
+	"github.com/isycat/dittoSPACE/backend/internal/configapi"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 	"github.com/isycat/dittoSPACE/backend/internal/indexsync"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
@@ -406,6 +408,12 @@ func NewHandler(o Options) http.Handler {
 			}
 			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
+		if o.Verifier != nil && o.DataRepo != nil {
+			// Members and runtimes from the web (owner). The config is copied into sign-in, chat and
+			// wake routing at startup, so a change restarts the server to load it everywhere.
+			(&configapi.API{Remote: o.DataRepo.Remote, Config: o.Config, Restart: selfRestart(o.Log)}).
+				Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 30}).Wrap(o.Verifier.Require(h)) })
+		}
 	}
 
 	public := http.NewServeMux()
@@ -694,6 +702,9 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
 		log.Warn("chat: ensure #general", "err", err)
 	}
+	if err := cs.EnsureRuntimeChannels(ctx); err != nil {
+		log.Warn("chat: ensure runtime channels", "err", err)
+	}
 	for _, a := range cfg.AgentList() {
 		if a.Project != "" && !seen[a.Project] && chat.ValidChannelName(a.Project) {
 			seen[a.Project] = true
@@ -843,6 +854,22 @@ func authProviders(s string) []string {
 		out = []string{"google"}
 	}
 	return out
+}
+
+// selfRestart stops the server gracefully (SIGTERM: in-flight requests finish,
+// chat is archived) a moment after the answer went out. Cloud Run starts a new
+// instance on the next request, which reads the config from the data repo.
+func selfRestart(log *slog.Logger) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			go func() {
+				time.Sleep(time.Second)
+				log.Info("restarting to load the changed config")
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			}()
+		})
+	}
 }
 
 // saveCoordinator appends a self-registered coordinator to the data repo's
@@ -1090,34 +1117,34 @@ func ensureProjectChannels(cs *chat.Service, bl *backlog.Service, log *slog.Logg
 	}
 }
 
-// adminAnnounce sends an announcement as the owner, authorised by the owner
-// key (headless use, e.g. from a script): {text, kind?, ack_required?,
-// recipients?, groups?}. Same as the web's POST /api/announcements.
+// adminAnnounce sends an announcement as a named coordinator, authorised by
+// the owner key (headless use, e.g. from a script): {from, text, kind?,
+// ack_required?, recipients?, groups?}. "from" must be a coordinator and is
+// the sender everyone sees. The owner key can never author as a person: only
+// the owner's own signed-in web session (POST /api/announcements) does that.
 func adminAnnounce(ownerKey string, cfg *config.Config, cs *chat.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !authz.CheckOwnerKey(ownerKey, r.Header.Get("X-DS-Owner-Key")) {
 			http.Error(w, "owner key required", http.StatusUnauthorized)
 			return
 		}
-		owner := ""
-		for _, m := range cfg.Members {
-			if m.Role == "owner" {
-				owner = m.ID
-				break
-			}
-		}
 		var in struct {
+			From        string   `json:"from"`
 			Kind        string   `json:"kind"`
 			Text        string   `json:"text"`
 			AckRequired bool     `json:"ack_required"`
 			Recipients  []string `json:"recipients"`
 			Groups      []string `json:"groups"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || owner == "" {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		ann, rc, err := cs.Announce(r.Context(), chat.Member(owner), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
+		if _, ok := cfg.Agent(in.From); !ok {
+			http.Error(w, "from must be a coordinator id: announcements are sent by their real sender", http.StatusBadRequest)
+			return
+		}
+		ann, rc, err := cs.Announce(r.Context(), chat.Agent(in.From, ""), chat.AnnounceIn{Kind: in.Kind, Text: in.Text,
 			AckRequired: in.AckRequired, Recipients: in.Recipients, Groups: in.Groups})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

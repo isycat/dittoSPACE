@@ -29,14 +29,16 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   for (const d of (await db.collection("channels").get()).docs) await db.recursiveDelete(d.ref);
   await chan("general", "channel", "general", [["corin", "morning"], ["ella", "my first message"], ["ella", "a message to delete"], ["corin", "last one"]]);
   await db.doc("chat_state/ella").set({ channels: { general: { last_read_seq: 4, mentions: 0 } } });
-  const calls = [];
+  const calls = []; const uploads = [];
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const p = await ctx.newPage();
   const errors = []; p.on("pageerror", (e) => errors.push(String(e)));
   await p.route((u) => u.port === "8787" && u.pathname.startsWith("/api/") && u.pathname !== "/api/session", async (route) => {
     const r = route.request(); const u = new URL(r.url()); const method = r.method();
-    const body = r.postData() ? JSON.parse(r.postData()) : null;
+    const isJson = (r.headers()["content-type"] || "").startsWith("application/json");
+    const body = isJson && r.postData() ? JSON.parse(r.postData()) : null;
     calls.push({ method, path: u.pathname + u.search, body });
     let m;
     if (u.pathname === "/api/chat/channels" && method === "GET") {
@@ -59,10 +61,32 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
       if (method === "PATCH") { const saved = await changeMsg(id, seq, (x) => ({ ...x, text: body.text, edited_at: new Date() })); return route.fulfill({ json: { ...saved, at: now.toISOString(), edited_at: new Date().toISOString() } }); }
       if (method === "DELETE") { await changeMsg(id, seq, (x) => ({ ...x, text: "", deleted: true, reactions: {} })); return route.fulfill({ json: { ok: true } }); }
     }
+    if ((m = u.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/images$/)) && method === "POST") {
+      uploads.push({ type: r.headers()["content-type"], size: (r.postDataBuffer() || []).length });
+      return route.fulfill({ status: 201, json: { id: "0123456789abcdef0123456789abcdef", url: "/api/chat/images/0123456789abcdef0123456789abcdef" } });
+    }
+    if (u.pathname === "/api/chat/images/0123456789abcdef0123456789abcdef") return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
+    if ((m = u.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/messages$/)) && method === "POST") {
+      const id = decodeURIComponent(m[1]); const ch = (await db.doc(`channels/${id}`).get()).data(); const seq = ch.seq + 1;
+      const ref = db.doc(`channels/${id}/chunks/000000`); const msgs = (await ref.get()).data().msgs;
+      const nm = { ...msg(seq, body.text, "ella") };
+      await ref.set({ msgs: [...msgs, nm] }); await db.doc(`channels/${id}`).update({ seq });
+      return route.fulfill({ status: 201, json: { message: { ...nm, at: now.toISOString() } } });
+    }
     if ((m = u.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/read$/))) {
       const id = decodeURIComponent(m[1]);
       await db.doc("chat_state/ella").set({ channels: { [id]: { last_read_seq: body.unread ? body.seq - 1 : body.seq, mentions: 0 } } }, { merge: true });
       return route.fulfill({ json: { ok: true } });
+    }
+    if (u.pathname === "/api/members" && method === "POST") return route.fulfill({ status: 201, json: { member: body, restarting: true } });
+    if (u.pathname === "/api/runtimes" && method === "GET") return route.fulfill({ json: { runtimes: [
+      { id: "claude-1", kind: "claude", label: "Claude 1", signed_in: true, coordinators: ["cad-coord"] },
+      { id: "codex-local", kind: "codex-local", label: "Codex", device: "OLD-PC", signed_in: true, coordinators: [] }] } });
+    if (u.pathname === "/api/coordinators" && method === "GET") return route.fulfill({ json: { coordinators: [{ id: "cad-coord", project: "dittocad", runtime: "claude-1", runtime_kind: "claude", runtime_label: "Claude 1", status: "idle", enabled: true }] } });
+    if (u.pathname === "/api/devices") return route.fulfill({ json: { devices: [{ id: "DESK-PC", name: "DESK-PC" }] } });
+    if ((m = u.pathname.match(/^\/api\/runtimes\/([^/]+)$/))) {
+      if (method === "DELETE" && m[1] === "claude-1") return route.fulfill({ status: 409, json: { error: "in_use", message: "coordinators still use it: cad-coord. Remove them first." } });
+      return route.fulfill({ json: { ok: true, restarting: true } });
     }
     if (u.pathname === "/api/items" && u.searchParams.get("state") === "done") {
       return route.fulfill({ json: { total: 7, head_sha: "x", rows: [{ id: "CAD-90", kind: "bug", title: "Done thing one", state: "done", priority: "P2", tags: [], assignees: [], enum_tags: {}, updated: "2026-12-16T10:00:00Z" }] } });
@@ -135,6 +159,25 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   check(st === 0, `server read mark moved back to 0 (${st})`);
   const bdg = await p.locator("nav.rooms a", { hasText: "general" }).locator(".bdg").innerText().catch(() => "");
   check(bdg === "4", `general shows 4 unread and stays that way while open (${bdg})`);
+  // Attach a picture: uploaded at once, sent as an image line, shown as the picture.
+  await p.evaluate(() => { history.pushState(null, "", "/chat/general"); dispatchEvent(new PopStateEvent("popstate")); });
+  const fc = p.waitForEvent("filechooser");
+  await p.locator('.send.main button[title^="Attach a picture"]').click();
+  (await fc).setFiles({ name: "shot.png", mimeType: "image/png", buffer: PNG });
+  await p.locator(".send .picstrip .pic:not(.up)").waitFor({ timeout: 5000 }).catch(() => {});
+  check(uploads.length === 1 && uploads[0].type === "image/png", `picture uploaded as image/png (${JSON.stringify(uploads)})`);
+  await p.locator(".send.main textarea").fill("look at this");
+  await shot(p, "attach");
+  await p.locator(".send.main textarea").press("Enter");
+  await p.locator(".msg a.chatimg img").first().waitFor({ timeout: 5000 }).catch(() => {});
+  const sentText = calls.filter((c) => c.method === "POST" && /\/messages$/.test(c.path)).pop()?.body?.text;
+  check(sentText === "look at this\n![image](/api/chat/images/0123456789abcdef0123456789abcdef)", `message carries the picture line (${JSON.stringify(sentText)})`);
+  check(await p.locator(".msg a.chatimg img").first().evaluate((i) => i.complete && i.naturalWidth > 0).catch(() => false), "the picture shows in the message");
+  await shot(p, "picture");
+  await p.waitForTimeout(1500);
+  const after = await p.locator("nav.rooms a", { hasText: "general" }).locator(".bdg").innerText().catch(() => "");
+  check(after === "", `sending in a channel marked unread reads it (badge "${after}")`);
+  // An outside image address in text stays text.
   // New channel.
   await p.locator('nav.rooms button[title="New channel"]').click();
   await p.locator(".dsdlg input").first().fill("releases");
@@ -166,6 +209,55 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   await p.keyboard.press("Escape");
   await p.waitForTimeout(300);
   check(!(await p.locator(".dsdlg").isVisible()), "Esc closes the dialog");
+  // --- Settings: Add member (owner), with the restart warning, then the page reloads when the server answers.
+  await p.evaluate(() => { history.pushState(null, "", "/settings"); dispatchEvent(new PopStateEvent("popstate")); });
+  await p.locator("#s-people button", { hasText: "Add member" }).click();
+  await p.locator(".dsdlg").waitFor();
+  check((await p.locator(".dsdlg").innerText()).includes("offline for a few seconds"), "Add member warns about the restart first");
+  const inputs = p.locator(".dsdlg input");
+  await inputs.nth(0).fill("corin"); await inputs.nth(1).fill("Corin"); await inputs.nth(2).fill("corin@example.com");
+  await shot(p, "add-member");
+  const nav = p.waitForEvent("load", { timeout: 15000 }).then(() => true).catch(() => false);
+  await p.locator(".dsdlg button", { hasText: "Add and restart" }).click();
+  check(await nav, "page reloads once the restarted server answers");
+  check(calls.some((c) => c.method === "POST" && c.path === "/api/members" && c.body?.id === "corin" && c.body?.google === "corin@example.com"), "Add member posts to /api/members");
+  // --- Coordinators: Edit and Remove a runtime.
+  const back = async () => {
+    // The local dev server has no SPA fallback for deep paths (Hosting does): start again from /.
+    if ((await p.evaluate(() => document.body.innerText.trim())) === "not found") await p.goto("http://127.0.0.1:8787/");
+    await Promise.race([p.getByText("Continue with Google").waitFor({ timeout: 20000 }), p.locator("nav.rail, .rail").first().waitFor({ timeout: 20000 })]).catch(() => {});
+    if (await p.getByText("Continue with Google").isVisible().catch(() => false)) await p.evaluate(() => window.dsEmulatorSignIn("ella@example.com"));
+    await p.getByText("Deliveries").first().waitFor({ timeout: 20000 });
+  };
+  await back();
+  await p.evaluate(() => { history.pushState(null, "", "/coordinators"); dispatchEvent(new PopStateEvent("popstate")); });
+  const card = (name) => p.locator(".rtcard", { hasText: name });
+  await card("Codex").waitFor({ timeout: 10000 });
+  await card("Codex").locator('button[title="More actions"]').click();
+  await p.locator(".popmenu .mi", { hasText: "Edit" }).click();
+  await p.locator(".dsdlg").waitFor();
+  await p.locator(".dsdlg input").first().fill("Codex (desk)");
+  await p.locator(".dsdlg select").selectOption("DESK-PC");
+  await p.waitForTimeout(1200); await shot(p, "edit-runtime");
+  const nav2 = p.waitForEvent("load", { timeout: 15000 }).then(() => true).catch(() => false);
+  await p.locator(".dsdlg button", { hasText: "Save and restart" }).click();
+  await nav2;
+  await back();
+  check(calls.some((c) => c.method === "PATCH" && c.path === "/api/runtimes/codex-local" && c.body?.label === "Codex (desk)" && c.body?.device === "DESK-PC"), "Edit runtime sends PATCH with name and PC");
+  await p.evaluate(() => { history.pushState(null, "", "/coordinators"); dispatchEvent(new PopStateEvent("popstate")); });
+  // Message on a coordinator opens the DM with it (was a plain link to /chat).
+  await p.locator("aside button", { hasText: "Message" }).click();
+  await p.waitForFunction(() => location.pathname.startsWith("/chat/dm~"), null, { timeout: 5000 }).catch(() => {});
+  check(calls.some((c) => c.path === "/api/chat/dms" && c.body?.users?.[0] === "cad-coord") && (await p.evaluate(() => location.pathname)) === "/chat/dm~cad-coord~ella", "Message on a coordinator opens its DM");
+  await p.evaluate(() => { history.pushState(null, "", "/coordinators"); dispatchEvent(new PopStateEvent("popstate")); });
+  await card("Claude 1").waitFor({ timeout: 10000 });
+  await card("Claude 1").locator('button[title="More actions"]').click();
+  await p.locator(".popmenu .mi", { hasText: "Remove" }).click();
+  await p.locator(".dsdlg button", { hasText: "Remove and restart" }).click();
+  await p.locator(".dsdlg .banner.err").waitFor({ timeout: 3000 }).catch(() => {});
+  check((await p.locator(".dsdlg .banner.err").innerText().catch(() => "")).includes("cad-coord"), "Removing a runtime in use shows the server's refusal");
+  await shot(p, "remove-runtime-refused");
+  await p.keyboard.press("Escape");
   const leftovers = await p.evaluate(() => document.body.innerText.includes("not wired up"));
   check(!leftovers, "no 'not wired up' text on screen");
   check(errors.length === 0, `no page errors (${errors.join(" | ")})`);

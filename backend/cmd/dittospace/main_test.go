@@ -57,6 +57,7 @@ type tenv struct {
 	clk   *clock
 	firer *fakeFirer
 	items *items.Memory
+	st    *store.Store
 }
 
 func newEnv(t *testing.T) *tenv {
@@ -71,7 +72,7 @@ func newEnv(t *testing.T) *tenv {
 	}
 	st, _ := store.New("")
 	e := &tenv{t: t, clk: &clock{t: testStart()}, firer: &fakeFirer{res: wake.FireResult{Status: 200, SessionID: "session_relay"}},
-		items: items.NewMemory(items.ProofItem())}
+		items: items.NewMemory(items.ProofItem()), st: st}
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)

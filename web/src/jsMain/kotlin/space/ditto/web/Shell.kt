@@ -97,7 +97,7 @@ private val RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Later("chat"), "forum", "Chat"),
-    Dest(Route.Later("coordinators"), "smart_toy", "Coordinators"),
+    Dest(Route.Later("coordinators"), "smart_toy", "Robots"),
     Dest(Route.Later("deliveries"), "send", "Deliveries"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")

@@ -156,9 +156,6 @@ func (s *Service) annRef(id string) *firestore.DocumentRef {
 // under the normal budgets: an agent that is paused or over budget gets a
 // skipped receipt and finds the entry in its inbox later.
 func (s *Service) Announce(ctx context.Context, a Actor, in AnnounceIn) (*Announcement, []Receipt, error) {
-	if a.Kind != KindMember {
-		return nil, nil, errf(ErrForbidden, "only members send announcements")
-	}
 	if err := s.checkActor(a); err != nil {
 		return nil, nil, err
 	}
@@ -292,7 +289,7 @@ func (s *Service) emitAnnouncement(ctx context.Context, ann *Announcement, targe
 		title += " (please acknowledge with announcement_ack " + ann.ID + ")"
 	}
 	id, outs, err := s.Waker.Emit(ctx, wake.EventIn{
-		Type: "announcement." + ann.Kind, Origin: "human", Actor: ann.Author, Item: ann.Item,
+		Type: "announcement." + ann.Kind, Origin: s.originOf(ann.Author), Actor: ann.Author, Item: ann.Item,
 		Title: title, Link: "/announcements/" + ann.ID, Body: ann.Text, Targets: targets,
 	})
 	if err != nil {
@@ -558,4 +555,13 @@ func (s *Service) Preview(users []string) Preview {
 		}
 	}
 	return p
+}
+
+// originOf is "human" only for a member and "coordinator" for a coordinator:
+// the sender shown is always the real author.
+func (s *Service) originOf(author string) string {
+	if s.Dir.Kind(author) == KindAgent {
+		return "coordinator"
+	}
+	return "human"
 }

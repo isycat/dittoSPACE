@@ -97,7 +97,9 @@ func (a *Admin) wakeTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // event injects a human event, as the web app would (e.g. assigning the
-// agent or mentioning it).
+// agent or mentioning it). The owner key authors as "admin", never as a
+// person: the event has no actor field, so nobody can post as a member here.
+// Only a verified web session produces a person's (human) event.
 func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Type    string   `json:"type"`
@@ -105,7 +107,6 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 		Item    string   `json:"item"`
 		Title   string   `json:"title"`
 		Body    string   `json:"body"`
-		Actor   string   `json:"actor"`
 		Targets []string `json:"targets"`
 	}
 	if !decode(w, r, &in) {
@@ -114,9 +115,6 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	if in.Type == "" {
 		in.Type = "item.assigned"
 	}
-	if in.Actor == "" {
-		in.Actor = "ella"
-	}
 	if len(in.Targets) == 0 {
 		reply(w, 400, map[string]string{"error": "targets required"})
 		return
@@ -124,7 +122,7 @@ func (a *Admin) event(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 9*time.Second) // under GitHub's 10 s, same budget as webhooks
 	defer cancel()
 	id, outs, err := a.Wake.Emit(ctx, wake.EventIn{
-		Type: in.Type, Project: in.Project, Item: in.Item, Origin: "human", Actor: in.Actor,
+		Type: in.Type, Project: in.Project, Item: in.Item, Origin: "admin", Actor: "admin",
 		Title: in.Title, Body: in.Body, Targets: in.Targets,
 	})
 	if err != nil {

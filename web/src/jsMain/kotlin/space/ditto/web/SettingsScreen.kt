@@ -68,7 +68,8 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 @Composable
 private fun People() {
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
-    Sec("s-people", "People", { E("button", "btn sm tonal", onClick = { notYet("Add a member") }) { Icon("add"); T("Add member") } }) {
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    Sec("s-people", "People", { if (owner) E("button", "btn sm tonal", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
         E("div", "rows", "margin:0 -12px -8px") {
             people.forEach { p ->
                 E("div", "hov") {
@@ -87,6 +88,18 @@ private fun People() {
             if (people.isEmpty()) E("div") { E("span", "mut small") { T("The people directory is empty.") } }
         }
     }
+}
+
+/** POST /api/members (owner): a person who can sign in with that Google account or GitHub user. */
+private fun addMember() = Dlg.form("Add member", listOf(
+    Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
+    Dlg.Field("name", "Name", placeholder = "Corin"),
+    Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = "The Google account they sign in with.", required = false),
+    Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 44198750", hint = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows.", required = false, mono = true),
+), "Add and restart", body = RESTART_NOTE, okIcon = "person_add") { v ->
+    if (v["google"].isNullOrBlank() && v["github_id"].isNullOrBlank()) throw Exception("Give the Google email or the GitHub user id they sign in with.")
+    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
+    afterConfigRestart("@${v["id"]!!.removePrefix("@").lowercase()}")
 }
 
 /** Shown wherever the backend can't answer: says so plainly, never fills in sample values (owner 15:08). */
