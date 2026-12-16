@@ -260,17 +260,8 @@ func codex(_ context.Context, e Env) Result {
 		r.Detail = err.Error()
 		return r
 	}
-	if p, err := fs.ReadFile(e.Assets, "integrations/codex/prompts/dittospace-own.md"); err == nil {
-		// /prompts:dittospace-own <project> (Codex custom prompt)
-		if err := writeAtomic(filepath.Join(home, "prompts", "dittospace-own.md"), p); err != nil {
-			r.Detail = err.Error()
-			return r
-		}
-	}
-	if err := copyFiles(e.Assets, "integrations/codex/prompts", filepath.Join(home, "prompts")); err != nil {
-		r.Detail = err.Error()
-		return r
-	}
+	// The old /prompts:dittospace-own custom prompt is now the dittospace skill.
+	_ = os.Remove(filepath.Join(home, "prompts", "dittospace-own.md"))
 	url := e.MCPBase + "/" + e.CodexRuntime
 	if err := codexConfig(filepath.Join(home, "config.toml"), url); err != nil {
 		r.Detail = err.Error()
@@ -512,6 +503,14 @@ func unpackSkills(src fs.FS, dest string) error {
 	ents, err := fs.ReadDir(src, "integrations/skills")
 	if err != nil {
 		return err
+	}
+	// Drop the old one-skill-per-command layout (dittospace-own, -join, ...).
+	if old, err := filepath.Glob(filepath.Join(dest, "dittospace-*")); err == nil {
+		for _, d := range old {
+			if err := os.RemoveAll(d); err != nil {
+				return err
+			}
+		}
 	}
 	for _, s := range ents {
 		if s.IsDir() {

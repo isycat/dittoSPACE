@@ -133,3 +133,10 @@ func (d *Dispatcher) FireRuntime(ctx context.Context, runtime, text string) (Fir
 
 // ErrNoRuntimeTask: the Claude runtime has no relay routine yet.
 var ErrNoRuntimeTask = errors.New("no wake routine set for this Claude runtime")
+
+// ClaudeCoordinatorTitle is the title claude.ai gives a project's coordinator
+// session, e.g. Project coordinator ("dittoCAD"). Sessions swap; the title
+// stays, so a relay addresses the newest session with it.
+func ClaudeCoordinatorTitle(project string) string {
+	return `Project coordinator ("` + project + `")`
+}

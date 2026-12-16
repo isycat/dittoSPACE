@@ -560,6 +560,18 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 	if res := r.post(t, Member("ella"), "dittocad", "just chatting", 0); len(res.Wakes) != 0 {
 		t.Fatalf("mentions-only channel woke %v", res.Wakes)
 	}
+	// @all (owner 2026-12-16) reaches every follower even in a quiet post in a
+	// mentions-only channel, from a coordinator too, and flags it for people.
+	all, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "@all heads up: main is frozen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(all); strings.Join(got, ",") != "ag-coord,cad-coord" {
+		t.Fatalf("@all woke %v", got)
+	}
+	if !mentionsUser(&Doc{Mentions: all.Message.Mentions}, "ella") {
+		t.Fatalf("@all not a mention for ella: %v", all.Message.Mentions)
+	}
 	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "dittocad", WakeOnAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("coordinator changed wake_on: %v", err)
 	}

@@ -362,6 +362,14 @@ func NewHandler(o Options) http.Handler {
 	var bl *backlog.Service
 	if o.DataRepo != nil {
 		bl = backlog.New(o.DataRepo, mcpserver.ConfigDirectory{Config: o.Config, Active: wd.IsJoined}, mcpserver.WakeEmitter{Wake: wd})
+		wd.ClaudeProjectName = func(project string) string {
+			if ps, err := bl.Projects(context.Background()); err == nil {
+				if p, ok := backlog.ResolveProject(ps, project); ok && p.Name != "" {
+					return p.Name
+				}
+			}
+			return project
+		}
 		if o.Store != nil {
 			bl.Claims = storeClaims{o.Store}
 		}
@@ -559,7 +567,7 @@ func NewHandler(o Options) http.Handler {
 	// install is connecting.
 	for _, rt := range o.Config.Runtimes {
 		if rt.OAuth() {
-			mux.Handle("/mcp/"+rt.ID, mcpserver.HandlerAt(mcpDeps, az.ResourceMetadataURL()+"/mcp/"+rt.ID))
+			mux.Handle("/mcp/"+rt.ID, mcpserver.HandlerForRuntime(mcpDeps, az.ResourceMetadataURL()+"/mcp/"+rt.ID, rt.ID))
 		}
 	}
 	if cs != nil && o.Verifier != nil {

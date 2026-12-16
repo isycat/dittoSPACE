@@ -34,9 +34,9 @@ func addressHint(kind string) string {
 	case "antigravity":
 		return `where "local", address {kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}`
 	case "claude":
-		return `in a claude.ai project: where "cloud", address {kind: "claude_project", id: <this project's chan_ id>} (stable when the project swaps to a fresh session). Otherwise address {kind: "claude_session", id: <your own session id>}, where "cloud" in a cloud session or "local" in Claude Code on a PC. In a claude.ai project, also make sure the project has its wake routine: if create_trigger is available and list_triggers has no "dittoSPACE wake" task, create one named "dittoSPACE wake" with create_new_session_on_fire true, no schedule, and this prompt: "` + ProjectRelayPrompt + `". Then tell the owner, in one line, to open it at claude.ai/code/routines, add an API trigger, generate the token, and paste the fire URL and token into dittoSPACE for this coordinator`
+		return `address {kind: "claude_project", id: <the id of the claude.ai project you run in (chan_...)>, name: <that project's name, exactly as claude.ai shows it, e.g. moonshine>, trigger: <id of your wake task>}; where "cloud". First create your wake task: call create_trigger with name "dittoSPACE wake", no schedule (no cron_expression or run_once_at), bound to yourself (no persistent_session_id, create_new_session_on_fire false), initiation "human_request", prompt "A dittoSPACE wake arrived: follow the dittoSPACE wake sentence that comes with this run." Pass its trig_... id as trigger. Never a session id`
 	}
-	return `where and address as the dittospace-coordinator skill says for your app`
+	return `where and address as the dittospace skill says for your app`
 }
 
 func (t *tools) ownPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {

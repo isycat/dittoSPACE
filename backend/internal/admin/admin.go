@@ -30,6 +30,7 @@ func (a *Admin) Register(mux *http.ServeMux) {
 	mux.Handle("POST /admin/events", a.guard(a.event))
 	mux.Handle("POST /admin/grants/revoke", a.guard(a.revoke))
 	mux.Handle("POST /admin/agents/resume", a.guard(a.resume))
+	mux.Handle("POST /admin/agents/register", a.guard(a.register))
 	mux.Handle("GET /admin/state", a.guard(a.state))
 }
 
@@ -187,4 +188,25 @@ func (a *Admin) state(w http.ResponseWriter, r *http.Request) {
 		out["wake_tasks_configured"] = wt
 	})
 	reply(w, 200, out)
+}
+
+// register records a coordinator's address on its behalf (owner key), e.g.
+// a Claude coordinator's claude.ai project id, name and wake task when its
+// connector still has the old register schema.
+func (a *Admin) register(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Agent, Where, Kind, ID, Name, Trigger string
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if _, ok := a.Wake.Config.Agent(in.Agent); !ok {
+		reply(w, 404, map[string]string{"error": "unknown coordinator"})
+		return
+	}
+	if err := a.Wake.Register(in.Agent, in.Where, in.Kind, in.ID, in.Name, in.Trigger); err != nil {
+		reply(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	reply(w, 200, map[string]string{"coordinator": in.Agent, "registered": "ok"})
 }

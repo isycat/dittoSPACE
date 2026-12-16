@@ -448,3 +448,8 @@ a.at { text-decoration: none; }
 .chat .inbox .inboxrow .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Composer bell: off = send quietly (no wakes for members and followers). */
 .chat .send .ib.quiet { color: var(--mut); }
+
+/* Message and item text get a real box (owner 2026-12-16: middle-click autoscroll didn't start over text).
+   Chrome starts autoscroll from the element under the pointer; a display:contents element has no box, so
+   pressing on its text did nothing. Logos and icons keep display:contents. */
+.raw.rawtext { display: block; }

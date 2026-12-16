@@ -37,16 +37,18 @@ type WakeTask struct {
 }
 
 type AgentState struct {
-	Status        string      `yaml:"status"` // idle | woken | working | paused
-	PendingWake   string      `yaml:"pending_wake,omitempty"`
-	LastWake      time.Time   `yaml:"last_wake,omitempty"`
-	LastAck       time.Time   `yaml:"last_ack,omitempty"`
-	LastRead      time.Time   `yaml:"last_read,omitempty"`
-	Session       string      `yaml:"session,omitempty"`        // route address (Claude session id, ...)
-	ClaudeProject string      `yaml:"claude_project,omitempty"` // claude.ai project (chan_...) a Claude coordinator lives in: stable across session swaps
-	Where         string      `yaml:"where,omitempty"`
-	PauseReason   string      `yaml:"pause_reason,omitempty"`
-	WakesHour     []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
+	Status          string      `yaml:"status"` // idle | woken | working | paused
+	PendingWake     string      `yaml:"pending_wake,omitempty"`
+	LastWake        time.Time   `yaml:"last_wake,omitempty"`
+	LastAck         time.Time   `yaml:"last_ack,omitempty"`
+	LastRead        time.Time   `yaml:"last_read,omitempty"`
+	Session         string      `yaml:"session,omitempty"`           // route address (Claude session id, ...)
+	ClaudeProject   string      `yaml:"claude_project,omitempty"`    // claude.ai project NAME a Claude coordinator lives in
+	ClaudeProjectID string      `yaml:"claude_project_id,omitempty"` // claude.ai project id (chan_...): both are stable across session swaps
+	ClaudeTrigger   string      `yaml:"claude_trigger,omitempty"`    // trig_...: the coordinator's own poke-only scheduled task; firing it resumes the coordinator
+	Where           string      `yaml:"where,omitempty"`
+	PauseReason     string      `yaml:"pause_reason,omitempty"`
+	WakesHour       []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
 }
 
 type Event struct {

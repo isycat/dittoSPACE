@@ -95,6 +95,9 @@ type MirroredDelivery struct {
 	Kind, Title, Body, Ref, Link, Detail string
 	// Route "start-thread" only (also Kind, Title): the project as the app knows it.
 	RuntimeProject string
+	// Wakes: the events' content inline, fenced as untrusted (store.Digest);
+	// the companion sends it after the wake sentence.
+	Digest string
 }
 
 // Signer signs a Firebase custom token.
@@ -632,9 +635,10 @@ var errForbidden = errors.New("forbidden")
 // Mirror copies a companion-route delivery into the store the companion
 // listens to. Wire it as wake.Dispatcher.Mirror.
 func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
-	var dev, session string
+	var dev, session, digest string
 	s.State.View(func(st *store.State) {
 		dev = st.RuntimeDevices[d.Runtime]
+		digest = st.Digest(&d, store.DigestMaxTotal)
 		if a := st.Agents[d.Agent]; a != nil {
 			session = a.Session
 		}
@@ -648,7 +652,7 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 	}
 	err := s.Store.MirrorDelivery(ctx, MirroredDelivery{WakeID: d.WakeID, Coordinator: d.Agent, Runtime: d.Runtime, Route: d.Route,
 		Device: dev, State: d.State, Cmd: fmt.Sprintf("dittoSPACE wake %s. Call inbox_read with this wake id and repeat until it returns idle.", d.WakeID),
-		Attempts: d.Attempts, Session: session, Created: d.Created})
+		Attempts: d.Attempts, Session: session, Created: d.Created, Digest: digest})
 	if err != nil {
 		s.log().Error("mirror delivery", "wake_id", d.WakeID, "err", err)
 	}

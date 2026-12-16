@@ -54,14 +54,14 @@ func TestSendRunsAgentAPI(t *testing.T) {
 	_ = os.MkdirAll(daemon, 0o700)
 	_ = os.WriteFile(filepath.Join(daemon, "hub_7.json"), []byte(`{"csrfToken":"t","httpPort":7,"pid":1}`), 0o600)
 	s := Sender{AgentAPI: stub, Home: home}
-	if err := s.Send(context.Background(), "conv-123"); err != nil {
+	if err := s.Send(context.Background(), "conv-123", ""); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(log)
 	if string(b) != "send-message\nconv-123\n"+WakeLine+"\n127.0.0.1:7\n" {
 		t.Fatalf("args: %q", b)
 	}
-	if s.Send(context.Background(), "bad id; rm -rf /") == nil {
+	if s.Send(context.Background(), "bad id; rm -rf /", "") == nil {
 		t.Fatal("accepted a bad conversation id")
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,9 +44,17 @@ type Decryptor interface {
 }
 
 type Dispatcher struct {
-	Store  *store.Store
-	Config *config.Config
-	Keys   Decryptor
+	// ClaudeProjectName maps a dittoSPACE project id to the claude.ai project
+	// name its Claude coordinator lives in, when the coordinator registered
+	// none (default: the project's display name).
+	ClaudeProjectName func(project string) string
+	// Debounce is the batching window after a wake is sent (0: DefaultDebounce).
+	Debounce time.Duration
+	trailMu  sync.Mutex
+	trails   map[string]bool
+	Store    *store.Store
+	Config   *config.Config
+	Keys     Decryptor
 	// Secrets holds fire tokens (Secret Manager); nil refuses new wake tasks.
 	Secrets Secrets
 	Firer   Firer
@@ -101,11 +110,59 @@ type Outcome struct {
 	State  string `json:"delivery_state,omitempty"`
 	Error  string `json:"error,omitempty"`
 
-	justPaused bool // this event paused the coordinator (OnPaused)
+	justPaused bool          // this event paused the coordinator (OnPaused)
+	trailing   time.Duration // joined a wake sent this long before the debounce window closes
+}
+
+// DefaultDebounce batches events that arrive right after a wake was sent
+// into one more wake when the window closes (owner 2026-12-16).
+const DefaultDebounce = 5 * time.Second
+
+func (d *Dispatcher) debounce() time.Duration {
+	if d.Debounce > 0 {
+		return d.Debounce
+	}
+	return DefaultDebounce
+}
+
+// trail fires the wake again when its debounce window closes, unless it was
+// read or re-sent meanwhile. One timer per wake.
+func (d *Dispatcher) trail(wakeID string, after time.Duration) {
+	d.trailMu.Lock()
+	if d.trails == nil {
+		d.trails = map[string]bool{}
+	}
+	if d.trails[wakeID] {
+		d.trailMu.Unlock()
+		return
+	}
+	d.trails[wakeID] = true
+	d.trailMu.Unlock()
+	time.AfterFunc(after, func() {
+		d.trailMu.Lock()
+		delete(d.trails, wakeID)
+		d.trailMu.Unlock()
+		still := false
+		d.Store.View(func(st *store.State) {
+			dl := st.Deliveries[wakeID]
+			if dl == nil {
+				return
+			}
+			a := st.Agents[dl.Agent]
+			still = (dl.State == "sent" || dl.State == "relayed") && a != nil && a.PendingWake == wakeID && a.Status != "working"
+		})
+		if !still {
+			return
+		}
+		if _, err := d.Retry(context.Background(), wakeID); err != nil {
+			d.log().Warn("debounce re-fire", "wake_id", wakeID, "err", err)
+		}
+	})
 }
 
 type sendJob struct {
 	wakeID, agent, fireURL, tokenEnc string
+	text                             string // the fire's text
 }
 
 // Emit stores the event, fans it out and sends any wakes, all inside the
@@ -189,6 +246,9 @@ func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, e
 	for _, o := range outs {
 		if o.justPaused && d.OnPaused != nil {
 			d.OnPaused(ctx, o.Agent, o.Reason)
+		}
+		if o.trailing > 0 {
+			d.trail(o.WakeID, o.trailing)
 		}
 		d.log().Info("fanout", "event_id", ev.ID, "type", ev.Type, "depth", ev.Depth, "coordinator", o.Agent,
 			"result", o.Result, "wake_id", o.WakeID, "reason", o.Reason, "state", o.State, "err", o.Error)
@@ -276,7 +336,16 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 		dl = nil
 	case dl.State == "failed" && !now.Before(dl.NotBefore):
 		return d.resend(st, a, dl, ev, cfg, now, o)
-	case (dl.State == "sent" || dl.State == "relayed") && now.Sub(dl.SentAt) > ackTO:
+	case (dl.State == "sent" || dl.State == "relayed") && a.Status != "working":
+		// Sent but not read yet. No waiting on acks (owner 2026-12-16): past
+		// the debounce window fire again now; inside it, join this wake and
+		// fire once more when the window closes. The wake budget caps loops.
+		_ = ackTO
+		if since := now.Sub(dl.SentAt); since < d.debounce() {
+			dl.Events = append(dl.Events, ev.ID)
+			o.Result, o.WakeID, o.trailing = "coalesced", dl.WakeID, d.debounce()-since
+			return o, nil
+		}
 		return d.resend(st, a, dl, ev, cfg, now, o)
 	default:
 		dl.Events = append(dl.Events, ev.ID)
@@ -337,17 +406,25 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 	if dl.Route != RouteClaude {
 		return nil // manual: badge only; companion routes: the companion listens
 	}
-	wt := st.WakeTasks[dl.Agent]
-	if wt == nil {
-		if a, ok := d.Config.Agent(dl.Agent); ok {
-			wt = st.RuntimeWakeTasks[a.Runtime]
+	// The coordinator's own task is a scheduled task inside its claude.ai
+	// project: a fire lands in that project's coordinator, so it carries
+	// the wake sentence itself (with what happened, fenced as untrusted).
+	if wt := st.WakeTasks[dl.Agent]; wt != nil {
+		text := Sentence(dl.WakeID, false)
+		if dg := st.Digest(dl, store.DigestMaxRelay); dg != "" {
+			text += "\n\n" + dg
 		}
+		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: text}
+	}
+	var wt *store.WakeTask
+	if a, ok := d.Config.Agent(dl.Agent); ok {
+		wt = st.RuntimeWakeTasks[a.Runtime]
 	}
 	if wt == nil {
 		dl.State, dl.LastError = "failed", "no wake task configured"
 		return nil
 	}
-	return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc}
+	return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: WakeText(dl.Agent)}
 }
 
 func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
@@ -355,7 +432,7 @@ func (d *Dispatcher) send(ctx context.Context, j sendJob) Outcome {
 	tok, err := d.token(ctx, j.tokenEnc)
 	var res FireResult
 	if err == nil {
-		res, err = d.Firer.Fire(ctx, j.fireURL, tok, WakeText(j.agent))
+		res, err = d.Firer.Fire(ctx, j.fireURL, tok, j.text)
 	}
 	now := d.now()
 	_ = d.Store.Update(func(st *store.State) error {
@@ -426,28 +503,64 @@ func (d *Dispatcher) SetRuntimeWakeTask(runtime, fireURL, token string) error {
 
 type Relay struct {
 	WakeID          *string `json:"wake_id"`
-	TargetSessionID string  `json:"target_session_id,omitempty"`
-	TargetProjectID string  `json:"target_project_id,omitempty"` // claude.ai project: deliver to its current coordinator, whatever session that is
-	Sentence        string  `json:"sentence"`
-	Self            bool    `json:"self"`
+	TargetProject   string  `json:"target_project,omitempty"`    // the claude.ai project NAME whose coordinator gets the wake
+	TargetProjectID string  `json:"target_project_id,omitempty"` // that project's id (chan_...), when the coordinator registered it
+	TargetTriggerID string  `json:"target_trigger_id,omitempty"` // fire_trigger this (text: sentence) to resume the coordinator
+	// Instructions tell the relay run what to do, so its saved prompt never
+	// changes: "call wake_relay and do exactly what instructions say".
+	Instructions       string `json:"instructions"`
+	TargetSessionTitle string `json:"target_session_title,omitempty"` // send_message session_name: that project's coordinator session title
+	Sentence           string `json:"sentence"`
 }
 
 // WakeRelay is called by the Claude wake task's run (spec §4). It never acks.
 func (d *Dispatcher) WakeRelay(agent, callerSession string) (Relay, error) {
 	var r Relay
+	// Look the project name up before taking the state lock: the backlog
+	// takes its own lock and then the state lock, never the other way round.
+	fallbackName := ""
+	if d.ClaudeProjectName != nil {
+		if cfg, ok := d.Config.Agent(agent); ok {
+			fallbackName = d.ClaudeProjectName(cfg.Project)
+		}
+	}
 	err := d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
 		dl := st.Deliveries[a.PendingWake]
 		if dl == nil || dl.State == "acked" || dl.State == "skipped" {
 			r.Sentence = "No pending wake. Stop."
+			r.Instructions = "No pending wake. Stop."
 			return nil
 		}
 		w := dl.WakeID
 		r.WakeID = &w
-		r.TargetSessionID = a.Session
-		r.TargetProjectID = a.ClaudeProject
+		// Never a session id (owner 2026-12-16: sessions are replaced
+		// constantly): the relay addresses the claude.ai project by NAME.
+		name := a.ClaudeProject
+		if strings.HasPrefix(name, "chan_") {
+			name = "" // registered before names and ids were split
+		}
+		r.TargetProjectID = a.ClaudeProjectID
+		r.TargetTriggerID = a.ClaudeTrigger
+		if a.ClaudeTrigger != "" {
+			r.Instructions = "Call fire_trigger with trigger_id " + a.ClaudeTrigger + " and text set to the sentence field of this result, unchanged. Then stop. If it fails, reply with its exact error text and stop."
+		} else {
+			r.Instructions = "This coordinator has not set up its wake task yet (it must run dittospace own again). Stop."
+		}
+		if r.TargetProjectID == "" && strings.HasPrefix(a.ClaudeProject, "chan_") {
+			r.TargetProjectID = a.ClaudeProject
+		}
+		if name == "" {
+			name = fallbackName
+		}
+		if name != "" {
+			r.TargetProject = name
+			r.TargetSessionTitle = ClaudeCoordinatorTitle(name)
+		}
 		r.Sentence = Sentence(w, false) // quiet state comes from the companion (not in this slice)
-		r.Self = callerSession != "" && callerSession == a.Session
+		if dg := st.Digest(dl, store.DigestMaxRelay); dg != "" {
+			r.Sentence += "\n\n" + dg // the content inline, fenced as untrusted (owner 2026-12-16)
+		}
 		if dl.State == "pending" || dl.State == "sent" || dl.State == "failed" {
 			dl.State = "relayed"
 			if dl.SentAt.IsZero() {
@@ -565,7 +678,9 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 
 // Register records where an agent's session lives (spec §4 register). The
 // stub does not create agents; they come from coordinators.yaml.
-func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
+// For kind claude_project, addrID is the claude.ai project id (chan_...) and
+// name its name: a Claude coordinator registers both (owner 2026-12-16).
+func (d *Dispatcher) Register(agent, where, addrKind, addrID, name string, trigger ...string) error {
 	if where != "" && where != "cloud" && where != "local" {
 		return errors.New("invalid: where must be cloud or local")
 	}
@@ -579,12 +694,28 @@ func (d *Dispatcher) Register(agent, where, addrKind, addrID string) error {
 	}
 	return d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
-		if addrKind == "claude_project" {
-			// The project outlives its sessions; keep the last session id too.
-			a.ClaudeProject = addrID
-		} else {
-			a.Session = addrID
+		if addrKind == "claude_session" {
+			return errors.New("invalid: Claude coordinators register their claude.ai project name (kind claude_project), never a session id")
 		}
+		if addrKind == "claude_project" {
+			name = strings.TrimSpace(name)
+			if !strings.HasPrefix(addrID, "chan_") || name == "" || len(name) > 200 {
+				return errors.New("invalid: a Claude coordinator registers address {kind: claude_project, id: <claude.ai project id, chan_...>, name: <claude.ai project name>}")
+			}
+			a.ClaudeProjectID = addrID
+			a.ClaudeProject = name
+			if len(trigger) > 0 && trigger[0] != "" {
+				if !strings.HasPrefix(trigger[0], "trig_") || len(trigger[0]) > 100 {
+					return errors.New("invalid: address.trigger must be a scheduled task id (trig_...)")
+				}
+				a.ClaudeTrigger = trigger[0]
+			}
+			if where != "" {
+				a.Where = where
+			}
+			return nil
+		}
+		a.Session = addrID
 		if where != "" {
 			a.Where = where
 		}

@@ -1,7 +1,3 @@
----
-name: dittospace-worker
-description: Use when you are a worker thread or sub-agent that a dittoSPACE coordinator started for one item, or when a coordinator hands work to workers. Says what a worker may and may not do with the dittospace tools.
----
 
 # dittoSPACE workers
 

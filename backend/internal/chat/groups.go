@@ -13,8 +13,9 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 )
 
-// Group mentions (owner, 2026-12-15 17:03). Members only: a coordinator's
-// post never fans out to everyone.
+// Group mentions (owner, 2026-12-15 17:03), only in a notify=true post.
+// @all-coordinators: anyone (owner-approved guidance, 2026-12-16 14:03).
+// @all-runtimes starts threads, so the owner and members only.
 //
 //	@all-coordinators (alias @all-agents) wakes every enabled coordinator.
 //	@all-runtimes reaches every runtime: in a project channel, the project's
@@ -23,12 +24,20 @@ import (
 //	route "start-thread"). Claude projects have one coordinator, so on a
 //	Claude runtime it goes straight to that one; a Claude runtime without
 //	one gets a new cloud session through its relay routine, when one is set.
+//
+//	@all (owner 2026-12-16) notifies everyone in the channel, like a
+//	notify=true post, but also inside a quiet post and in a mentions-only
+//	channel; anyone may use it. People get a mention badge, coordinators a
+//	mention wake: the project's followers in a project channel, every
+//	coordinator in any other open channel, plus coordinators added to it.
 const (
+	GroupAll             = "all"
 	GroupAllCoordinators = "all-coordinators"
 	GroupAllRuntimes     = "all-runtimes"
 )
 
 var groupWords = map[string]string{
+	"all":              GroupAll,
 	"all-coordinators": GroupAllCoordinators,
 	"all-agents":       GroupAllCoordinators,
 	"all-runtimes":     GroupAllRuntimes,
@@ -156,6 +165,39 @@ func (d Directory) liveAgents() []config.Agent {
 	out := make([]config.Agent, 0, len(d.Agents))
 	for _, a := range d.Agents {
 		out = append(out, a)
+	}
+	return out
+}
+
+// reach is everyone a message notifies by name: its @mentions, in a DM every
+// other member, and for @all everyone in the channel. Excludes the author.
+func (s *Service) reach(c *Channel, author string, mentions []string) []string {
+	if c.Kind != ChanChannel || !contains(mentions, GroupAll) {
+		return withoutGroups(notifyUsers(c, author, mentions))
+	}
+	set := append([]string{}, mentions...)
+	for id := range s.Dir.Members {
+		set = append(set, id)
+	}
+	set = append(set, c.Agents...)
+	if c.Project != "" {
+		if s.Dir.Followers != nil {
+			set = append(set, s.Dir.Followers(c.Project)...)
+		}
+	} else {
+		for _, ag := range s.Dir.liveAgents() {
+			set = append(set, ag.ID)
+		}
+	}
+	return withoutGroups(notifyUsers(c, author, set))
+}
+
+func withoutGroups(ids []string) []string {
+	out := ids[:0]
+	for _, id := range ids {
+		if _, g := groupWords[id]; !g {
+			out = append(out, id)
+		}
 	}
 	return out
 }

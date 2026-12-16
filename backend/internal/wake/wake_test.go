@@ -226,20 +226,23 @@ func TestRuntimeWakeTask(t *testing.T) {
 	}
 }
 
-// A claude.ai project coordinator is addressed by its project, which outlives
-// session swaps; the last session id is kept alongside.
+// A Claude coordinator is addressed by its claude.ai project NAME, never a
+// session id (owner 2026-12-16: sessions are replaced constantly).
 func TestRegisterClaudeProject(t *testing.T) {
 	now := time.Now()
 	d, _ := newD(t, &now, agent("a", 12))
-	if err := d.Register("a", "cloud", "claude_session", "session_1"); err != nil {
-		t.Fatal(err)
+	if err := d.Register("a", "cloud", "claude_session", "session_1", ""); err == nil {
+		t.Fatal("a session id must be refused")
 	}
-	if err := d.Register("a", "cloud", "claude_project", "chan_X"); err != nil {
+	if err := d.Register("a", "cloud", "claude_project", "moonshine", ""); err == nil {
+		t.Fatal("a name without the project id must be refused")
+	}
+	if err := d.Register("a", "cloud", "claude_project", "chan_X", "moonshine", "trig_1"); err != nil {
 		t.Fatal(err)
 	}
 	emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
-	r, err := d.WakeRelay("a", "session_relay")
-	if err != nil || r.TargetProjectID != "chan_X" || r.TargetSessionID != "session_1" {
+	r, err := d.WakeRelay("a", "")
+	if err != nil || r.TargetProject != "moonshine" || r.TargetProjectID != "chan_X" || r.TargetTriggerID != "trig_1" || r.TargetSessionTitle != `Project coordinator ("moonshine")` {
 		t.Fatalf("relay: %+v %v", r, err)
 	}
 }
@@ -256,5 +259,26 @@ func TestWakeTokenOnlyInSecrets(t *testing.T) {
 	d.Secrets = nil
 	if err := d.SetWakeTask("a", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err == nil {
 		t.Fatal("token accepted without Secret Manager")
+	}
+}
+
+// No waiting on acks (owner 2026-12-16): an event right after a sent wake
+// joins it and fires once more when the debounce window closes; one after
+// the window fires again at once.
+func TestDebounceRefires(t *testing.T) {
+	now := time.Now()
+	d, f := newD(t, &now, agent("a", 50))
+	d.Debounce = 50 * time.Millisecond
+	emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	if o := emit(t, d, EventIn{Type: "y", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "coalesced" || f.n != 1 {
+		t.Fatalf("inside window: %+v fires=%d", o, f.n)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if f.n != 2 {
+		t.Fatalf("trailing fire: fires=%d", f.n)
+	}
+	now = now.Add(time.Second)
+	if o := emit(t, d, EventIn{Type: "z", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "resent" || f.n != 3 {
+		t.Fatalf("after window: %+v fires=%d", o, f.n)
 	}
 }

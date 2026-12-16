@@ -161,7 +161,7 @@ private fun Comment(
             }
             Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
-        Div({ classes("body") }) { RawHtml(html) }
+        Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
     }
 }

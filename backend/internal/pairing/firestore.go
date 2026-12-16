@@ -85,6 +85,9 @@ func (f FirestoreStore) MirrorDelivery(ctx context.Context, d MirroredDelivery) 
 			doc[k] = v
 		}
 	}
+	if d.Digest != "" {
+		doc["digest"] = d.Digest
+	}
 	if d.Route == RouteStartThread {
 		doc["kind"], doc["title"], doc["runtime_project"] = d.Kind, d.Title, d.RuntimeProject
 	}

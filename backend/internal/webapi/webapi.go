@@ -170,7 +170,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 func addressKind(runtimeKind string) string {
 	switch runtimeKind {
 	case "claude":
-		return "claude_session"
+		return "claude_project"
 	case "codex-local":
 		return "codex_thread"
 	case "antigravity":
@@ -217,6 +217,7 @@ func (a *API) binding(w http.ResponseWriter, r *http.Request) {
 		Where       string `json:"where"`
 		AddressKind string `json:"address_kind"`
 		AddressID   string `json:"address_id"`
+		AddressName string `json:"address_name"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -225,7 +226,7 @@ func (a *API) binding(w http.ResponseWriter, r *http.Request) {
 		rt, _ := a.Config.Runtime(ag.Runtime)
 		in.AddressKind = addressKind(rt.Kind)
 	}
-	if err := a.Wake.Register(ag.ID, in.Where, in.AddressKind, strings.TrimSpace(in.AddressID)); err != nil {
+	if err := a.Wake.Register(ag.ID, in.Where, in.AddressKind, strings.TrimSpace(in.AddressID), strings.TrimSpace(in.AddressName)); err != nil {
 		fail(w, 400, "invalid", err.Error())
 		return
 	}

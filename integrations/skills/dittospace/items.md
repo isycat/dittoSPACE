@@ -1,7 +1,3 @@
----
-name: dittospace-items
-description: Use when finding, claiming, creating, updating, tagging or closing dittoSPACE backlog items (tasks, bugs, features, specs) through the dittospace MCP tools (task_list, task_get, task_create, task_set_state, task_set_fields, task_assign, task_comment, claim_acquire, claim_renew, claim_release).
----
 
 # dittoSPACE items
 

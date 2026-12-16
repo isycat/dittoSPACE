@@ -28,7 +28,7 @@ func TestOwnPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	txt := res.Messages[0].Content.(*mcp.TextContent).Text
-	for _, want := range []string{`project "dittoCAD"`, "register", "claude_session", "no coordinator id"} {
+	for _, want := range []string{`project "dittoCAD"`, "register", "claude_project", "no coordinator id"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("missing %q in %s", want, txt)
 		}

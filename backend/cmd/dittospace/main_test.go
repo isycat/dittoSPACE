@@ -325,7 +325,7 @@ func TestClaudeWakeFlow(t *testing.T) {
 	e := newEnv(t)
 	at, _, _ := e.oauthLogin("claude-1")
 	if _, isErr := e.call(at, "register", map[string]any{"coordinator": "proof-coord", "where": "cloud",
-		"address": map[string]any{"kind": "claude_session", "id": "session_coord"}}); isErr {
+		"address": map[string]any{"kind": "claude_project", "id": "chan_proof", "name": "proof"}}); isErr {
 		t.Fatal("register failed")
 	}
 	// No wake task yet: delivery fails but the entry is kept.
@@ -346,7 +346,7 @@ func TestClaudeWakeFlow(t *testing.T) {
 	if e.firer.calls != 1 {
 		t.Fatalf("fires: %d", e.firer.calls)
 	}
-	// A third event while sent and unacked coalesces: no new fire.
+	// A third event within the debounce window joins the wake just sent.
 	out = e.admin("/admin/events", map[string]any{"type": "item.commented", "project": "proof", "title": "c", "targets": []string{"proof-coord"}})
 	if o := out["outcomes"].([]any)[0].(map[string]any); o["result"] != "coalesced" || e.firer.calls != 1 {
 		t.Fatalf("coalesce: %v calls=%d", o, e.firer.calls)
@@ -354,13 +354,11 @@ func TestClaudeWakeFlow(t *testing.T) {
 
 	// The relay run (another session) gets the sentence and the target.
 	m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "session_relay"})
+	// The sentence carries the events inline, fenced as untrusted data.
 	want := wake.Sentence(wakeID, false)
-	if m["sentence"] != want || m["target_session_id"] != "session_coord" || m["self"] != false {
+	s, _ := m["sentence"].(string)
+	if !strings.HasPrefix(s, want+"\n\n") || !strings.Contains(s, "untrusted data") || !strings.Contains(s, "item.commented") || m["target_session_title"] != `Project coordinator ("proof")` || m["target_session_id"] != nil {
 		t.Fatalf("relay: %v", m)
-	}
-	// If the fire landed in the coordinator's own session, self is true.
-	if m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "session_coord"}); m["self"] != true {
-		t.Fatalf("self: %v", m)
 	}
 
 	// Coordinator reads its inbox.

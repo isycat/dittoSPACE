@@ -349,8 +349,8 @@ private fun NewCoordinator(onClose: () -> Unit) {
                     E("div", "nc-grid") {
                         E("span", "mut small", title = "Claude cloud session; or type /own and pick claude.ai dittospace:own (MCP)") { T("Claude (cloud)") }; CopyLine("/mcp__claude_ai_dittospace__own ${p.id}")
                         E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:own ${p.id}")
-                        E("span", "mut small") { T("Codex") }; CopyLine("/prompts:dittospace-own ${p.id}")
-                        E("span", "mut small") { T("Antigravity") }; CopyLine("/dittospace-own ${p.id}")
+                        E("span", "mut small") { T("Codex") }; CopyLine("\$dittospace own ${p.id}")
+                        E("span", "mut small") { T("Antigravity") }; CopyLine("/dittospace own ${p.id}")
                         E("span", "mut small") { T("Anywhere") }; CopyLine("dittospace own ${p.id}")
                     }
                 }
