@@ -61,7 +61,8 @@ interface ChatSource {
     fun channels(): List<ChatChannel>
     /** Top-level messages of a channel, or the replies of one thread (oldest first). */
     fun messages(channel: String, threadOf: Long = 0): List<ChatMessage>
-    fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false)
+    /** [notify] false posts quietly: no wakes for channel members or followers (owner 2026-12-16). */
+    fun post(channel: String, me: String, text: String, threadOf: Long = 0, alsoChannel: Boolean = false, notify: Boolean = true)
     fun react(channel: String, seq: Long, code: String, me: String)
     fun markRead(channel: String)
     /** The channel open on a visible tab (null when none): it is kept read as messages arrive, with no badge in between. */
@@ -124,7 +125,7 @@ object SampleChat : ChatSource {
     override fun messages(channel: String, threadOf: Long): List<ChatMessage> =
         msgs[channel].orEmpty().filter { if (threadOf == 0L) it.threadOf == 0L else it.threadOf == threadOf || it.seq == threadOf }.sortedBy { it.seq }
 
-    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean, notify: Boolean) {
         val list = msgs.getOrPut(channel) { mutableListOf() }
         val seq = (list.maxOfOrNull { it.seq } ?: 0) + 1
         val at = Date().toISOString()

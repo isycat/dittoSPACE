@@ -27,7 +27,10 @@ func (a *App) selfUpdateLoop(ctx context.Context) {
 
 // updateNow checks for and installs a newer release with nothing to click.
 func (a *App) updateNow(ctx context.Context) {
-	if _, err := a.checkUpdate(ctx); err != nil && !errors.Is(err, update.ErrNoUpdate) {
+	switch _, err := a.checkUpdate(ctx); {
+	case errors.Is(err, update.ErrNoUpdate):
+		a.Log.Info("self-update: up to date")
+	case err != nil:
 		a.Log.Warn("self-update", "err", err)
 	}
 }

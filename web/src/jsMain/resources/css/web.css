@@ -446,3 +446,5 @@ a.at { text-decoration: none; }
 .chat .inbox div.inboxrow:not(.link) { cursor: default; }
 .chat .inbox .inboxrow:hover { background: var(--s2, rgba(255,255,255,.04)); }
 .chat .inbox .inboxrow .txt { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Composer bell: off = send quietly (no wakes for members and followers). */
+.chat .send .ib.quiet { color: var(--mut); }

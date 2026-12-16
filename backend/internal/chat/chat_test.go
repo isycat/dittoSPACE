@@ -158,7 +158,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) post(t *testing.T, a Actor, ch, text string, thread int64) *PostResult {
 	t.Helper()
-	res, err := r.s.Post(r.ctx, a, PostIn{Channel: ch, Text: text, ThreadOf: thread})
+	res, err := r.s.Post(r.ctx, a, PostIn{Channel: ch, Text: text, ThreadOf: thread, Notify: true})
 	if err != nil {
 		t.Fatalf("post %q: %v", text, err)
 	}
@@ -536,6 +536,22 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 		if o.Agent == "code-coord" {
 			t.Fatal("a sender must not wake itself")
 		}
+	}
+	// notify=false (owner 2026-12-16): a quiet post wakes no follower, but a
+	// direct @mention in it still reaches who it names.
+	quiet, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "progress: 3 of 5 done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(quiet); len(got) != 0 {
+		t.Fatalf("quiet post woke %v", got)
+	}
+	quiet, err = r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "@cad-coord quick note"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := woke(quiet); strings.Join(got, ",") != "cad-coord" {
+		t.Fatalf("quiet post with a mention woke %v", got)
 	}
 	// wake_on: mentions turns plain-post wakes off; mentions still wake.
 	if err := r.s.SetWakeOn(r.ctx, Member("ella"), "dittocad", WakeOnMentions); err != nil {

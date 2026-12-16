@@ -211,8 +211,11 @@ func TestHTTPAPI(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&m)
 		return resp.StatusCode, m
 	}
-	if code, m := call("POST", "/api/chat/channels/dittocad/messages", map[string]any{"text": "@cad-coord look at the fillet"}); code != 201 || len(m["wakes"].([]any)) != 1 {
+	if code, m := call("POST", "/api/chat/channels/dittocad/messages", map[string]any{"text": "@cad-coord look at the fillet", "notify": true}); code != 201 || len(m["wakes"].([]any)) != 1 {
 		t.Fatalf("post: %d %v", code, m)
+	}
+	if code, _ := call("POST", "/api/chat/channels/dittocad/messages", map[string]any{"text": "no notify field"}); code != 400 {
+		t.Fatalf("post without notify: %d, want 400", code)
 	}
 	if code, m := call("GET", "/api/chat/channels/dittocad/messages?limit=10", nil); code != 200 || len(m["messages"].([]any)) != 1 {
 		t.Fatalf("read: %d %v", code, m)

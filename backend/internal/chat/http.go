@@ -20,7 +20,7 @@ import (
 //	POST   /api/chat/channels/{c}/agents               {agent}
 //	POST   /api/chat/channels/{c}/pins                 {seq, pin}
 //	GET    /api/chat/channels/{c}/messages             ?before=&since=&thread=&limit=
-//	POST   /api/chat/channels/{c}/messages             {text, thread_of?, also_channel?}
+//	POST   /api/chat/channels/{c}/messages             {text, notify, thread_of?, also_channel?}
 //	PATCH  /api/chat/channels/{c}/messages/{seq}       {text}
 //	DELETE /api/chat/channels/{c}/messages/{seq}
 //	POST   /api/chat/channels/{c}/messages/{seq}/reactions {emoji, add}
@@ -271,11 +271,16 @@ func (h *HTTP) post(w http.ResponseWriter, r *http.Request, a Actor) {
 		Text        string `json:"text"`
 		ThreadOf    int64  `json:"thread_of"`
 		AlsoChannel bool   `json:"also_channel"`
+		Notify      *bool  `json:"notify"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	res, err := h.Chat.Post(r.Context(), a, PostIn{Channel: r.PathValue("c"), Text: in.Text, ThreadOf: in.ThreadOf, AlsoChannel: in.AlsoChannel})
+	if in.Notify == nil {
+		writeJSON(w, 400, map[string]string{"error": "notify is required (true: wake channel members and subscribers; false: only direct @mentions and DMs)"})
+		return
+	}
+	res, err := h.Chat.Post(r.Context(), a, PostIn{Channel: r.PathValue("c"), Text: in.Text, ThreadOf: in.ThreadOf, AlsoChannel: in.AlsoChannel, Notify: *in.Notify})
 	if err != nil {
 		h.fail(w, err)
 		return

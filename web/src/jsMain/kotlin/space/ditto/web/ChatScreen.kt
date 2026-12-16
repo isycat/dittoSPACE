@@ -94,7 +94,7 @@ fun ChatScreen(s: SessionState.Member) {
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
-            SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text -> src.post(ch.id, me, text) }
+            SendBox(if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
@@ -302,8 +302,10 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 }
 
 @Composable
-private fun SendBox(ph: String, extra: String = "", target: String = "main", onSend: (String) -> Unit) {
+private fun SendBox(ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
     var text by remember { mutableStateOf("") }
+    // Off = send quietly: wakes nobody by channel membership or subscription; @mentions still arrive. Back on after each send.
+    var notify by remember { mutableStateOf(true) }
     var caret by remember { mutableStateOf(0) }
     var pickIdx by remember { mutableStateOf(0) }
     var pickOff by remember { mutableStateOf(false) }
@@ -329,7 +331,7 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
         ChatUi.insert = null
         window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLElement)?.focus() }, 0)
     }
-    fun send() { if (text.isNotBlank()) { onSend(text.trim()); text = "" } }
+    fun send() { if (text.isNotBlank()) { onSend(text.trim(), notify); text = ""; notify = true } }
     E("div", "send anchor ${extra.ifEmpty { "main" }}") {
         E("button", "ib", title = "Attach image", onClick = { notYet("Images in chat") }) { Icon("attach_file") }
         TextArea(text) {
@@ -357,6 +359,8 @@ private fun SendBox(ph: String, extra: String = "", target: String = "main", onS
                 }
             }
         }
+        E("button", "ib" + if (notify) "" else " quiet", title = if (notify) "Notify: channel members and followers are woken. Click to send quietly." else "Quiet: only @mentions are notified. Click to notify everyone.",
+            attrs = mapOf("aria-pressed" to (!notify).toString(), "aria-label" to "Send quietly"), onClick = { notify = !notify }) { Icon(if (notify) "notifications" else "notifications_off") }
         E("button", "btn", title = "Send", onClick = { send() }) { Icon("send", fill = true) }
     }
 }
@@ -382,7 +386,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox("Reply…", "tsend", "thread") { text -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also) }
+        SendBox("Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also, notify = notify) }
         E("label", "also small mut") {
             Input(InputType.Checkbox) { classes("cb"); checked(also); onChange { also = it.value } }
             T("Also send to #${ch.name}")

@@ -444,6 +444,18 @@ func clip(s string, n int) string {
 }
 
 func (s *Service) savePresence(ctx context.Context, device string, p presenceIn) error {
+	if s.State != nil {
+		known := false
+		s.State.View(func(st *store.State) { _, known = st.DeviceNames[device] })
+		if !known { // paired before DeviceNames existed: a live PC is a paired PC
+			_ = s.State.Update(func(st *store.State) error {
+				if _, ok := st.DeviceNames[device]; !ok {
+					st.DeviceNames[device] = "PC"
+				}
+				return nil
+			})
+		}
+	}
 	switch p.State {
 	case "online", "offline", "asleep", "paused":
 	default:
@@ -672,6 +684,12 @@ func (s *Service) pairedDevices() []map[string]string {
 	s.State.View(func(st *store.State) {
 		for id, name := range st.DeviceNames {
 			out = append(out, map[string]string{"id": id, "name": name})
+		}
+		// PCs paired before DeviceNames existed are only in RuntimeDevices.
+		for _, id := range st.RuntimeDevices {
+			if _, ok := st.DeviceNames[id]; !ok && !slices.ContainsFunc(out, func(m map[string]string) bool { return m["id"] == id }) {
+				out = append(out, map[string]string{"id": id, "name": "PC"})
+			}
 		}
 	})
 	slices.SortFunc(out, func(a, b map[string]string) int { return strings.Compare(a["id"], b["id"]) })

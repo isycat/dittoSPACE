@@ -270,11 +270,14 @@ object ApiChat : ChatSource {
         }
     }
 
-    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean) {
+    /** Local ids of pending messages sent without notifying. */
+    private val quiet = mutableSetOf<Int>()
+
+    override fun post(channel: String, me: String, text: String, threadOf: Long, alsoChannel: Boolean, notify: Boolean) {
         if (threadOf != 0L) {
             scope.launch {
                 try {
-                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel)
+                    val body = json("text" to text, "thread_of" to threadOf.toDouble(), "also_channel" to alsoChannel, "notify" to notify)
                     api("POST", "/api/chat/channels/$channel/messages", body)
                     loadThread(channel, threadOf)
                 } catch (e: Throwable) { Ui.toast("Reply not sent: ${e.message ?: "unknown error"}") }
@@ -285,6 +288,7 @@ object ApiChat : ChatSource {
         val head = (top[channel].orEmpty() + sent[channel].orEmpty()).maxOfOrNull { it.seq } ?: 0L
         val local = ChatMessage(Long.MAX_VALUE - nextLocal, me, "member", text, kotlin.js.Date().toISOString(), threadOf = head, status = "sending", local = nextLocal++)
         pending[channel] = pending[channel].orEmpty() + local
+        if (!notify) quiet += local.local
         version++
         send(channel, local)
     }
@@ -292,7 +296,7 @@ object ApiChat : ChatSource {
     private fun send(channel: String, m: ChatMessage) {
         scope.launch {
             try {
-                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text))
+                val d = api("POST", "/api/chat/channels/$channel/messages", json("text" to m.text, "notify" to (m.local !in quiet)))
                 val saved = msg(d.message ?: d).copy(local = m.local)
                 sent[channel] = sent[channel].orEmpty().filter { it.seq != saved.seq } + saved
                 pending[channel] = pending[channel].orEmpty().filter { it.local != m.local }
