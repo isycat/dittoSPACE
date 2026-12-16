@@ -333,6 +333,12 @@ func (d *Dispatcher) fanOut(st *store.State, ev *store.Event, target string, now
 		dl = nil
 	case dl.State == "failed" && !now.Before(dl.NotBefore):
 		return d.resend(st, a, dl, ev, cfg, now, o)
+	case a.Status == "working":
+		// No "working" hold (owner 2026-12-16: "a seconds debounce"): a
+		// coordinator that already read its wake gets a new one for a new
+		// event, on every runtime. Events right after it batch into that new
+		// wake through the debounce below.
+		dl = nil
 	case (dl.State == "sent" || dl.State == "relayed") && a.Status != "working":
 		// Sent but not read yet. No waiting on acks (owner 2026-12-16): past
 		// the debounce window fire again now; inside it, join this wake and

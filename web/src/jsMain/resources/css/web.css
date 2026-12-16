@@ -470,3 +470,8 @@ a.at { text-decoration: none; }
 .igroup > header { border-bottom: 0; position: relative; }
 .igroup > header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: color-mix(in srgb, var(--line) 55%, transparent); pointer-events: none; }
 .igroup.shut > header::after { display: none; }
+
+/* Message toolbar follows the pointer only (owner 20:58: it stayed open with the mouse far away).
+   :focus-within kept it up after any click in a message; keyboard focus still shows it. */
+.msg:focus-within:not(:hover):not(:has(:focus-visible)) .msgtools { display: none; }
+.stream .msg.cont:focus-within:not(:hover):not(:has(:focus-visible)) > .gut { visibility: hidden; }

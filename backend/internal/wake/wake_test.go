@@ -348,6 +348,9 @@ func TestPurgeRuntimeWakeTasks(t *testing.T) {
 	})
 	if _, err := d.Secrets.Get(context.Background(), "runtime:claude-1"); err == nil {
 		t.Fatal("token kept")
+	}
+}
+
 // An inbox_read without the wake id never acks: the id exists only inside the
 // delivered text, so naming it is the proof the text reached the run.
 func TestAckNeedsWakeID(t *testing.T) {
@@ -367,5 +370,46 @@ func TestAckNeedsWakeID(t *testing.T) {
 	r, err := d.InboxRead("a", o.WakeID, 10)
 	if err != nil || r.Wake != o.WakeID || len(r.Events) != 0 {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// No hold after a read, on any runtime (owner 2026-12-16: "a seconds
+// debounce"): event, read (which also returns a message that came after the
+// wake, so the coordinator is "working"), then a message 10 s later fires a
+// new wake; one inside the debounce batches into it.
+func TestNextMessageWakesAgainOnEveryRuntime(t *testing.T) {
+	for _, rt := range []struct{ name, runtime, route string }{
+		{"claude", "claude-1", RouteClaude},
+		{"codex", "codex-local", "codex-app-server"},
+		{"antigravity", "antigravity", "antigravity-sidecar"},
+	} {
+		t.Run(rt.name, func(t *testing.T) {
+			now := time.Now()
+			d, _ := newD(t, &now)
+			d.Config.Agents = []config.Agent{{ID: "c", Project: "p", Runtime: rt.runtime, Route: rt.route, Enabled: true, Budget: config.Budget{WakesPerHour: 50}}}
+			d.Config.Runtimes = []config.Runtime{{ID: rt.runtime}}
+			if rt.route == RouteClaude {
+				if err := d.SetWakeTask("c", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := emit(t, d, EventIn{Type: "m1", Origin: "human", Actor: "ella", Targets: []string{"c"}})
+			if o.Result != "new_wake" {
+				t.Fatalf("first: %+v", o)
+			}
+			emit(t, d, EventIn{Type: "m1b", Origin: "human", Actor: "ella", Targets: []string{"c"}})
+			if r, err := d.InboxRead("c", o.WakeID, 10); err != nil || len(r.Events) == 0 {
+				t.Fatalf("read: %+v %v", r, err)
+			}
+			now = now.Add(10 * time.Second)
+			o2 := emit(t, d, EventIn{Type: "m2", Origin: "human", Actor: "ella", Targets: []string{"c"}})
+			if o2.Result != "new_wake" || o2.WakeID == o.WakeID {
+				t.Fatalf("message 10 s after the read was held back: %+v", o2)
+			}
+			now = now.Add(2 * time.Second)
+			if o3 := emit(t, d, EventIn{Type: "m3", Origin: "human", Actor: "ella", Targets: []string{"c"}}); o3.Result != "coalesced" || o3.WakeID != o2.WakeID {
+				t.Fatalf("inside the debounce it batches into the new wake: %+v", o3)
+			}
+		})
 	}
 }

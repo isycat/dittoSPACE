@@ -47,7 +47,7 @@ func newBacklogEnv(t *testing.T) (*tenv, *gitstore.LocalRepo) {
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)
-	h = NewHandler(Options{Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items, Firer: e.firer,
+	h = NewHandler(Options{RawJSON: true, Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items, Firer: e.firer,
 		WakeSecrets: &wake.MemSecrets{}, Now: e.clk.Now, DataRepo: w})
 	return e, repo
 }

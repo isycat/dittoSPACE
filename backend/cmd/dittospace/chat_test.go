@@ -43,7 +43,7 @@ func TestChatTools(t *testing.T) {
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)
-	h = NewHandler(Options{Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items,
+	h = NewHandler(Options{RawJSON: true, Base: e.srv.URL, OwnerKey: ownerKey, Config: cfg, Keys: keys, Store: st, Items: e.items,
 		Firer: e.firer, WakeSecrets: &wake.MemSecrets{}, Now: e.clk.Now, Firestore: fs})
 	// proof-coord needs a wake task to be woken.
 	e.admin("/admin/wake-task", map[string]any{"coordinator": "proof-coord", "fire_url": "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "token": "sk-ant-oat01-test"})

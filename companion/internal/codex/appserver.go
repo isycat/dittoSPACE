@@ -62,6 +62,10 @@ type Client struct {
 	nextID int64
 	calls  map[int64]chan rpcResult
 	active map[string]string // threadId -> running turn id
+	// ours: threads this process loaded (resume/start). Loading makes it
+	// the thread's only writer, so the Codex app shows "This is open in
+	// another app" and can't send; we unsubscribe when our turn ends.
+	ours   map[string]bool
 	closed chan struct{}
 	err    error
 }
@@ -93,7 +97,7 @@ func NewClient(r io.Reader, w io.Writer, log *slog.Logger) *Client {
 	if log == nil {
 		log = slog.Default()
 	}
-	c := &Client{Log: log, w: w, calls: map[int64]chan rpcResult{}, active: map[string]string{}, closed: make(chan struct{})}
+	c := &Client{Log: log, w: w, calls: map[int64]chan rpcResult{}, active: map[string]string{}, ours: map[string]bool{}, closed: make(chan struct{})}
 	go c.read(r)
 	return c
 }
@@ -217,7 +221,11 @@ func (c *Client) notification(method string, params json.RawMessage) {
 			if c.active[p.ThreadID] == p.Turn.ID {
 				delete(c.active, p.ThreadID)
 			}
+			release := c.ours[p.ThreadID] && c.active[p.ThreadID] == ""
 			c.mu.Unlock()
+			if release {
+				go c.Release(p.ThreadID)
+			}
 		}
 	}
 }
@@ -230,6 +238,31 @@ func (c *Client) serverRequest(id json.RawMessage, method string, _ json.RawMess
 	default:
 		_ = c.send(map[string]any{"id": id, "error": RPCError{Code: -32601, Message: "dittoSPACE companion does not handle " + method}})
 	}
+}
+
+// Release unloads a thread this process loaded, so the Codex app can write
+// to it again.
+func (c *Client) Release(threadID string) {
+	c.mu.Lock()
+	if !c.ours[threadID] || c.active[threadID] != "" {
+		c.mu.Unlock()
+		return
+	}
+	delete(c.ours, threadID)
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := c.Call(ctx, "thread/unsubscribe", map[string]any{"threadId": threadID}, nil); err != nil {
+		c.Log.Warn("codex: release thread", "thread", threadID, "err", err)
+		return
+	}
+	c.Log.Info("codex: released thread", "thread", threadID)
+}
+
+func (c *Client) markOurs(threadID string) {
+	c.mu.Lock()
+	c.ours[threadID] = true
+	c.mu.Unlock()
 }
 
 // ActiveTurn returns the running turn of a thread, if any.
@@ -263,55 +296,51 @@ func textInput(s string) []map[string]any {
 	return []map[string]any{{"type": "text", "text": s}}
 }
 
-// Wake delivers the wake sentence to the agent's thread. With threadID empty
-// it starts a new bridge-owned thread. It returns the thread id, which the
-// companion sends back in the ack as the agent's address (spec §5.4).
+// Wake delivers sentence to a coordinator's Codex thread so it shows in the
+// owner's Codex app. An existing thread is never loaded into this process:
+// that would run the turn hidden from her and lock the app out ("This is
+// open in another app"). The wake goes on the thread's durable queue (one
+// entry per wake id); the Codex app runs it at once when the thread is open
+// and idle, after the running turn otherwise, and when she opens the thread
+// if it isn't loaded. threadID "" starts a new thread here (start-thread), is
+// released when its first turn ends, and is then the app's like any other.
 func (c *Client) Wake(ctx context.Context, threadID, sentence, wakeID string, opts ThreadOptions) (string, error) {
+	if threadID != "" {
+		if err := c.Enqueue(ctx, threadID, sentence, wakeID); err != nil {
+			return threadID, err
+		}
+		return threadID, nil
+	}
 	var th struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
 	}
-	if threadID == "" {
-		if err := c.Call(ctx, "thread/start", opts, &th); err != nil {
-			return "", fmt.Errorf("thread/start: %w", err)
-		}
-		threadID = th.Thread.ID
-	} else if c.ActiveTurn(threadID) == "" {
-		// Load it into this app-server process (no-op cost if loaded).
-		if err := c.Call(ctx, "thread/resume", map[string]any{"threadId": threadID}, &th); err != nil {
-			if !IsActiveWriter(err) {
-				return threadID, fmt.Errorf("thread/resume: %w", err)
-			}
-			// Another Codex process (usually the Codex desktop app) owns
-			// the thread. Put the wake on the thread's durable queue, which
-			// the owner runs when its current turn ends. This is only a
-			// receipt: the backend keeps the wake open until the
-			// coordinator reads its inbox, and re-sends it (same wake id)
-			// if that doesn't happen, which Enqueue de-duplicates.
-			if qerr := c.Enqueue(ctx, threadID, sentence, wakeID); qerr != nil {
-				return threadID, fmt.Errorf("thread owned by another Codex app (%v); queueing failed: %w", err, qerr)
-			}
-			return threadID, nil
-		}
+	if err := c.Call(ctx, "thread/start", opts, &th); err != nil {
+		return "", fmt.Errorf("thread/start: %w", err)
 	}
-	if turn := c.ActiveTurn(threadID); turn != "" {
-		err := c.Call(ctx, "turn/steer", map[string]any{"threadId": threadID, "input": textInput(sentence), "expectedTurnId": turn}, nil)
-		if err == nil {
-			return threadID, nil
-		}
-		// The turn may have just ended; fall through to a new turn.
-		c.Log.Info("codex: steer failed, starting a turn", "err", err)
-	}
-	var ts struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	if err := c.Call(ctx, "turn/start", map[string]any{"threadId": threadID, "input": textInput(sentence)}, &ts); err != nil {
+	threadID = th.Thread.ID
+	c.markOurs(threadID)
+	if err := c.Call(ctx, "turn/start", map[string]any{"threadId": threadID, "input": textInput(sentence)}, nil); err != nil {
+		go c.Release(threadID)
 		return threadID, fmt.Errorf("turn/start: %w", err)
 	}
 	return threadID, nil
+}
+
+// StillQueued reports whether the wake is still waiting on the thread's
+// queue, i.e. no Codex app has the thread open to run it.
+func (c *Client) StillQueued(ctx context.Context, threadID, wakeID string) (bool, error) {
+	q, err := c.Queued(ctx, threadID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range q {
+		if e.ClientUserMessageID == wakeID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // IsActiveWriter reports the app-server error for a thread that another
@@ -377,6 +406,6 @@ func (c *Client) Enqueue(ctx context.Context, threadID, sentence, wakeID string)
 	}, &res); err != nil {
 		return fmt.Errorf("thread/queue/add: %w", err)
 	}
-	c.Log.Info("codex: thread owned by another Codex app; wake queued", "thread", threadID, "wake", wakeID, "submission", res.QueuedSubmission.ID)
+	c.Log.Info("codex: wake queued for the Codex app", "thread", threadID, "wake", wakeID, "submission", res.QueuedSubmission.ID)
 	return nil
 }

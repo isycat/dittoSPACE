@@ -55,6 +55,8 @@ func (f *fakeServer) run() {
 		case "turn/start":
 			f.send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "turn_1"}}})
 			f.send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": "thr_1", "turn": map[string]any{"id": "turn_1"}}})
+		case "thread/unsubscribe":
+			f.send(map[string]any{"id": id, "result": map[string]any{"status": "unsubscribed"}})
 		case "turn/steer":
 			f.send(map[string]any{"id": id, "result": map[string]any{"turnId": "turn_1"}})
 		case "thread/queue/list":
@@ -116,32 +118,25 @@ func TestWakeFlow(t *testing.T) {
 		t.Fatalf("turn/start: %v", m)
 	}
 
-	// turn/started arrives; a second wake must steer the running turn.
-	deadline := time.Now().Add(2 * time.Second)
-	for c.ActiveTurn("thr_1") == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if _, err := c.Wake(ctx, "thr_1", sentence, "w_1", ThreadOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	m = next(t, f.methods)
-	if m["method"] != "turn/steer" || m["params"].(map[string]any)["expectedTurnId"] != "turn_1" {
-		t.Fatalf("want steer with expectedTurnId, got %v", m)
+	// Our new thread's turn ends: we let go so the Codex app can write.
+	f.send(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thr_1", "turn": map[string]any{"id": "turn_1"}}})
+	if m := next(t, f.methods); m["method"] != "thread/unsubscribe" || m["params"].(map[string]any)["threadId"] != "thr_1" {
+		t.Fatalf("want thread/unsubscribe after our turn, got %v", m)
 	}
 
-	// Turn ends; next wake resumes and starts a new turn.
-	f.send(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thr_1", "turn": map[string]any{"id": "turn_1"}}})
-	for c.ActiveTurn("thr_1") != "" {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if _, err := c.Wake(ctx, "thr_1", sentence, "w_1", ThreadOptions{}); err != nil {
+	// A wake for an existing thread only goes on its queue: never
+	// thread/resume (hidden turn, app locked out).
+	if _, err := c.Wake(ctx, "thr_1", sentence, "w_2", ThreadOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if m := next(t, f.methods); m["method"] != "thread/resume" {
+	if m := next(t, f.methods); m["method"] != "thread/queue/list" {
 		t.Fatal(m)
 	}
-	if m := next(t, f.methods); m["method"] != "turn/start" {
+	if m := next(t, f.methods); m["method"] != "thread/queue/add" {
 		t.Fatal(m)
+	}
+	if q, err := c.StillQueued(ctx, "thr_1", "w_2"); err != nil || !q {
+		t.Fatalf("still queued: %v %v", q, err)
 	}
 }
 
@@ -192,8 +187,8 @@ func TestWakeQueuesWhenAnotherAppOwnsTheThread(t *testing.T) {
 		t.Fatalf("queue = %v, want exactly [w_9]", f.queue)
 	}
 	for len(f.methods) > 0 {
-		if m := <-f.methods; m["method"] == "turn/start" {
-			t.Fatal("must not start a turn on a thread another app owns")
+		if m := <-f.methods; m["method"] == "turn/start" || m["method"] == "thread/resume" {
+			t.Fatal("must not load or run an existing thread here")
 		}
 	}
 }

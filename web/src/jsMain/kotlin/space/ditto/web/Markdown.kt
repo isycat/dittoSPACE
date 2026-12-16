@@ -13,9 +13,19 @@ object Markdown {
     private val CODE = Regex("`([^`\\n]+)`")
     private val BOLD = Regex("\\*\\*([^*\\n]+)\\*\\*")
     private val EM = Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])")
-    private val LINK = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+    // Every literal ] is escaped: Kotlin/JS compiles Regex with the "u" flag, where a lone ] is a syntax error
+    // (that broke the whole Markdown object, so every item failed to open with "reading 'yb'").
+    private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
 
-    fun toHtml(md: String): String {
+    /** Never throws: if rendering fails for any reason, the text is shown escaped as plain paragraphs. */
+    fun toHtml(md: String): String =
+        try { render(md) } catch (e: Throwable) {
+            console.error("markdown render failed", e)
+            md.replace("\r\n", "\n").split("\n\n").filter { it.isNotBlank() }
+                .joinToString("") { "<p>" + escapeHtml(it).replace("\n", "<br>") + "</p>" }
+        }
+
+    private fun render(md: String): String {
         val out = StringBuilder()
         val lines = md.replace("\r\n", "\n").split('\n')
         var i = 0

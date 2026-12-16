@@ -303,6 +303,7 @@ func run(log *slog.Logger) error {
 }
 
 type Options struct {
+	RawJSON        bool // MCP results as JSON (tests)
 	Base, OwnerKey string
 	Config         *config.Config
 	Keys           *authz.Keys
@@ -517,7 +518,7 @@ func NewHandler(o Options) http.Handler {
 			}})
 	}
 	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
-		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base}
+		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base, RawJSON: o.RawJSON}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
 	}
