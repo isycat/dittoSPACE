@@ -116,17 +116,25 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	es, head, err := a.S.List(r.Context(), ListIn{Project: q.Get("project"), State: q.Get("state"), Kind: q.Get("kind"),
-		Assignee: q.Get("assignee"), Q: q.Get("q"), Limit: limit, Me: by.ID, All: q.Get("all") == "1"})
+	es, head, err := a.S.ListAll(r.Context(), ListIn{Project: q.Get("project"), State: q.Get("state"), Kind: q.Get("kind"),
+		Assignee: q.Get("assignee"), Q: q.Get("q"), Me: by.ID, All: q.Get("all") == "1"})
 	if err != nil {
 		sendErr(w, err)
 		return
+	}
+	// total counts every match (e.g. the backlog's Done count); rows stop at limit.
+	total := len(es)
+	if limit <= 0 || limit > MaxList {
+		limit = MaxList
+	}
+	if len(es) > limit {
+		es = es[:limit]
 	}
 	rows := make([]map[string]any, 0, len(es))
 	for _, e := range es {
 		rows = append(rows, a.S.RowView(e))
 	}
-	send(w, 200, map[string]any{"rows": rows, "head_sha": head})
+	send(w, 200, map[string]any{"rows": rows, "total": total, "head_sha": head})
 }
 
 func (a *API) get(w http.ResponseWriter, r *http.Request) {

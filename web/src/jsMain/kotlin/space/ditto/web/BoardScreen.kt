@@ -48,14 +48,39 @@ object BacklogPrefs {
     var collapsed: Set<String> by mutableStateOf(localStorage.getItem("$k-collapsed")?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: setOf("done", "dropped"))
         private set
     fun toggleGroup(st: String) { collapsed = if (st in collapsed) collapsed - st else collapsed + st; localStorage.setItem("$k-collapsed", collapsed.joinToString(",")) }
+    /** Show done items instead of open ones (the Open / Done toggle). */
+    var done: Boolean by mutableStateOf(false)
     private var loadedFor = Config.project
     /** Reload the saved view when the open project changed. */
     fun sync() {
         if (loadedFor == Config.project) return
         loadedFor = Config.project
+        done = false
         filter = localStorage.getItem("$k-filter") ?: ""
         sort = Sort.entries.firstOrNull { it.key == localStorage.getItem("$k-sort") } ?: Sort.Priority
         collapsed = localStorage.getItem("$k-collapsed")?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: setOf("done", "dropped")
+    }
+}
+
+/**
+ * Done items of the open project, from GET /api/items?state=done (the board doc holds open items only). Reloaded when
+ * the board changes, since that is when an item can have moved to done. [total] is the true count, rows stop at 200.
+ */
+object DoneItems {
+    var project: String? by mutableStateOf(null); private set
+    var rows: List<BoardRow> by mutableStateOf(emptyList()); private set
+    var total: Int? by mutableStateOf(null); private set
+    var error: String? by mutableStateOf(null); private set
+
+    suspend fun load(project: String) {
+        if (Config.demo && !Config.demoApi) { this.project = project; rows = emptyList(); total = 0; return }
+        try {
+            val d = api("GET", "/api/items?project=$project&state=done&q=sort:updated&limit=200")
+            rows = (d.rows as Array<dynamic>).map { parseBoardRow(it) }
+            total = (d.total as Number?)?.toInt() ?: rows.size
+            error = null
+        } catch (e: Throwable) { error = e.message ?: "unknown error"; if (this.project != project) { rows = emptyList(); total = null } }
+        this.project = project
     }
 }
 
@@ -68,7 +93,13 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val filter = Filter(BacklogPrefs.filter)
     val me = me(s)
     val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()
-    val shown = rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
+    // Any board change may be an item moving to done: refresh the done list (a backend call, no Firestore read).
+    androidx.compose.runtime.LaunchedEffect(Config.project, rows.map { it.id + it.state }.hashCode(), board is BoardState.Ready) {
+        if (board is BoardState.Ready) { kotlinx.coroutines.delay(400); DoneItems.load(Config.project) }
+    }
+    val doneMode = BacklogPrefs.done && board is BoardState.Ready
+    val doneRows = if (DoneItems.project == Config.project) DoneItems.rows else emptyList()
+    val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
 
     Div({ classes("pagehead"); style { property("gap", "10px") } }) {
         Div({ classes("seg") }) {
@@ -88,7 +119,21 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
             Icon("error", fill = true)
             Span({ classes("grow") }) { Text(if (board.code == "permission-denied") "This account can't read the board." else "Board unavailable: ${board.message}") }
         }
-        is BoardState.Ready -> if (listView) ListView(shown, filter) else LanesView(shown, board.board.doneCount)
+        is BoardState.Ready -> when {
+            doneMode && DoneItems.error != null && DoneItems.project != Config.project -> Div({ classes("banner", "err"); attr("role", "alert") }) {
+                Icon("error", fill = true); Span({ classes("grow") }) { Text("Could not load done items: ${DoneItems.error}") }
+            }
+            doneMode && DoneItems.project != Config.project -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading done items…") } }
+            doneMode && shown.isEmpty() -> Div({ classes("card", "empty") }) { P({ classes("mut") }) { Text(if (filter.isEmpty) "Nothing is done yet." else "No done item matches this filter.") } }
+            // Done items have no lane: both views list them.
+            doneMode -> {
+                val t = DoneItems.total ?: 0
+                if (t > DoneItems.rows.size) P({ classes("small", "mut"); style { property("margin", "0 8px 8px") } }) { Text("Showing the ${DoneItems.rows.size} most recently changed of $t done items.") }
+                ListView(shown, filter, done = true)
+            }
+            listView -> ListView(shown, filter)
+            else -> LanesView(shown, DoneItems.total.takeIf { DoneItems.project == Config.project })
+        }
     }
 }
 
@@ -140,9 +185,15 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 4px 14px"); property("gap", "6px") } }) {
         PriorityMenu(ok, filter)
-        Span({ classes("chip", "static"); attr("title", "Open items on the board · done items") }) {
-            Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
-            Span({ classes("mut") }) { Text(" · done ") }; B({ classes("num", "mut") }) { Text(board.doneCount.toString()) }
+        // A real toggle (owner 21:04: the old pill only looked like a filter): which items the list shows.
+        val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
+        Div({ classes("seg", "sm", "openseg"); attr("role", "group"); attr("aria-label", "Show open or done items") }) {
+            Button({ attr("aria-pressed", (!BacklogPrefs.done).toString()); attr("title", "Show open items"); onClick { BacklogPrefs.done = false } }) {
+                Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
+            }
+            Button({ attr("aria-pressed", BacklogPrefs.done.toString()); attr("title", if (DoneItems.error != null) "Done count unavailable: ${DoneItems.error}" else "Show done items"); onClick { BacklogPrefs.done = true } }) {
+                Text("Done "); B({ classes("num") }) { Text(doneN?.toString() ?: "…") }
+            }
         }
         ToggleChip("assignee:me", "Assigned to me", "person")
         ToggleChip("coordinator:yes", "🤖 Coordinators", null)
@@ -215,8 +266,9 @@ private fun FocusRows(ids: List<String>) {
 }
 
 @Composable
-private fun ListView(rows: List<BoardRow>, filter: Filter) {
-    val ordered = order(rows, LIST_ORDER)
+private fun ListView(rows: List<BoardRow>, filter: Filter, done: Boolean = false) {
+    // Done items: newest first, one open group.
+    val ordered = if (done) rows.filter { it.state == "done" }.sortedByDescending { it.updated } else order(rows, LIST_ORDER)
     FocusRows(ordered.map { it.id })
     if (ordered.isEmpty()) {
         Div({ classes("card", "empty") }) {
@@ -228,7 +280,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter) {
         (LIST_ORDER + listOf("done", "dropped")).forEach { st ->
             val group = ordered.filter { it.state == st }
             if (group.isEmpty()) return@forEach
-            val shut = st in BacklogPrefs.collapsed
+            val shut = !done && st in BacklogPrefs.collapsed
             Section({ classes("igroup"); if (shut) classes("shut") }) {
                 Header({
                     attr("role", "button"); attr("tabindex", "0"); attr("aria-expanded", (!shut).toString())
@@ -294,7 +346,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
 }
 
 @Composable
-private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
+private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
     val people = LocalPeople.current
     DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
@@ -332,10 +384,11 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int) {
                 }
             }
         }
-        Section({ classes("lane"); style { property("min-height", "0") }; attr("aria-label", "Done") }) {
+        Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
+            onClick { BacklogPrefs.done = true } }) {
             Header {
                 StatePill("done")
-                Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount.toString()) }
+                Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
             }
         }
     }

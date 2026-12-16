@@ -230,10 +230,7 @@ func TestPlainChatNeverWakesMentionDoes(t *testing.T) {
 		t.Fatalf("fires %d", r.fire.n.Load())
 	}
 	// The agent reads its inbox and sees the message as untrusted data.
-	ib, err := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
-	if err != nil || len(ib.Events) != 1 || ib.Events[0].Type != "chat.mention" {
-		t.Fatalf("inbox: %+v %v", ib, err)
-	}
+	r.wantInline(t, "cad-coord", res.Wakes[0].WakeID, "chat.mention")
 	// sam has a mention badge until they read the channel.
 	chans, _ := r.s.Channels(r.ctx, Member("sam"))
 	var cad ChannelInfo
@@ -372,10 +369,7 @@ func TestReactionsAndApproval(t *testing.T) {
 	if got := res.Reactions["+1"]; strings.Join(got, ",") != "code-coord,ella" {
 		t.Fatalf("+1 = %v", got)
 	}
-	ib, _ := r.d.InboxRead("cad-coord", res.Wakes[0].WakeID, 10)
-	if len(ib.Events) != 1 || ib.Events[0].Type != "chat.approved" {
-		t.Fatalf("inbox: %+v", ib.Events)
-	}
+	r.wantInline(t, "cad-coord", res.Wakes[0].WakeID, "chat.approved")
 	// Reacting again with add=true is a no-op; removing works.
 	res, _ = r.s.React(r.ctx, Member("ella"), "dittocad", m.Seq, "+1", true)
 	if res.Added || res.EventID != "" {
@@ -456,10 +450,7 @@ func TestAnnouncementDeliveryLog(t *testing.T) {
 		t.Fatalf("paused receipt %+v", x)
 	}
 	// The agent sees it in its inbox and acknowledges.
-	ib, _ := r.d.InboxRead("cad-coord", byUser["cad-coord"].WakeID, 10)
-	if len(ib.Events) != 1 || ib.Events[0].Type != "announcement.alert" {
-		t.Fatalf("inbox %+v", ib.Events)
-	}
+	r.wantInline(t, "cad-coord", byUser["cad-coord"].WakeID, "announcement.alert")
 	if x, err := r.s.MarkAnnouncement(r.ctx, Agent("cad-coord", ""), ann.ID, RcptAcked); err != nil || x.State != RcptAcked || x.ReadAt == nil {
 		t.Fatal(x, err)
 	}
@@ -622,5 +613,58 @@ func TestResolveRenamed(t *testing.T) {
 	}
 	if got := ParseMentions("hi @old-coord", d.Resolve); len(got) != 1 || got[0] != cur {
 		t.Fatalf("mention: %v", got)
+	}
+}
+
+func TestMarkUnread(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	r.post(t, ella, "dittocad", "one", 0)
+	res := r.post(t, ella, "dittocad", "two", 0)
+	if err := r.s.MarkRead(r.ctx, Member("sam"), "dittocad", 0); err != nil {
+		t.Fatal(err)
+	}
+	// Mark unread from the newest message: one unread again; a seq past the end is refused.
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "dittocad", res.Message.Seq); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ := r.s.Channels(r.ctx, Member("sam"))
+	for _, c := range chans {
+		if c.ID == "dittocad" && c.Unread != 1 {
+			t.Fatalf("after mark unread: %+v", c)
+		}
+	}
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "dittocad", res.Message.Seq+5); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("mark unread past the end: %v", err)
+	}
+	if err := r.s.MarkUnread(r.ctx, Member("sam"), "dittocad", res.Message.Seq-1); err != nil {
+		t.Fatal(err)
+	}
+	chans, _ = r.s.Channels(r.ctx, Member("sam"))
+	for _, c := range chans {
+		if c.ID == "dittocad" && c.Unread != 2 {
+			t.Fatalf("after mark unread from the first: %+v", c)
+		}
+	}
+}
+
+// wantInline checks that the wake carried exactly one event of this type
+// inline (in its text), so inbox_read with the wake id acks and repeats nothing.
+func (r *rig) wantInline(t *testing.T, agent, wakeID, typ string) {
+	t.Helper()
+	var got []string
+	r.d.Store.View(func(st *store.State) {
+		if dl := st.Deliveries[wakeID]; dl != nil {
+			for _, id := range dl.Inline {
+				got = append(got, st.Events[id].Type)
+			}
+		}
+	})
+	if len(got) != 1 || got[0] != typ {
+		t.Fatalf("inline events of %s: %v, want [%s]", wakeID, got, typ)
+	}
+	ib, err := r.d.InboxRead(agent, wakeID, 10)
+	if err != nil || ib.Wake != wakeID || len(ib.Events) != 0 {
+		t.Fatalf("inbox_read after an inline wake: %+v %v", ib, err)
 	}
 }

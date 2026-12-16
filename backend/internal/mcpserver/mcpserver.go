@@ -318,7 +318,7 @@ func (t *tools) register(ctx context.Context, req *mcp.CallToolRequest, in regis
 	}
 	if in.Address.Kind == "claude_project" && !strings.HasPrefix(in.Address.Trigger, "trig_") && !t.d.Wake.HasAnyWakeTask(in.Agent) {
 		out["wake_setup"] = map[string]any{
-			"instructions": "You registered without a wake task, so nothing can wake you. Now: " + claudeWakeSetup + ". Then call register again with the same address plus trigger: <its trig_ id>, and pass on the two links that call returns.",
+			"instructions": "You registered without a wake task, so nothing can wake you. Now: " + claudeWakeSetup(in.Agent) + ". Then call register again with the same address plus trigger: <its trig_ id>, and pass on the two links that call returns.",
 		}
 	} else if in.Address.Kind == "claude_project" && strings.HasPrefix(in.Address.Trigger, "trig_") && !t.d.Wake.HasWakeTask(in.Agent, in.Address.Trigger) {
 		taskURL := "https://claude.ai/code/routines/" + in.Address.Trigger
@@ -393,15 +393,12 @@ func text(s string) *mcp.CallToolResult {
 // --- wake_error ---
 
 type wakeErrorIn struct {
-	Agent  string `json:"coordinator"`
-	WakeID string `json:"wake_id,omitempty" jsonschema:"the wake id from your wake sentence; empty when none came"`
+	Agent  string `json:"coordinator,omitempty" jsonschema:"your coordinator id if you know it; never required"`
+	WakeID string `json:"wake_id,omitempty" jsonschema:"the wake id from the wake text; empty when none came"`
 	Reason string `json:"reason" jsonschema:"what was missing or went wrong, in one sentence"`
 }
 
 func (t *tools) wakeError(ctx context.Context, req *mcp.CallToolRequest, in wakeErrorIn) (*mcp.CallToolResult, any, error) {
-	if _, e := t.checkAgent(req, in.Agent); e != nil {
-		return e, nil, nil
-	}
 	if strings.TrimSpace(in.Reason) == "" {
 		return toolErr("invalid", "reason is required"), nil, nil
 	}
@@ -409,8 +406,17 @@ func (t *tools) wakeError(ctx context.Context, req *mcp.CallToolRequest, in wake
 	if len(r) > 500 {
 		r = r[:500]
 	}
-	t.d.Wake.ReportError(in.Agent, in.WakeID, string(r))
-	return nil, map[string]any{"reported": true}, nil
+	// Never refuse: a run without a payload cannot know its coordinator. A
+	// wrong or missing id falls back to the caller's runtime.
+	if in.Agent != "" {
+		if _, e := t.checkAgent(req, in.Agent); e == nil {
+			t.d.Wake.ReportError(in.Agent, in.WakeID, string(r))
+			return text("reported"), nil, nil
+		}
+	}
+	id, _ := identity(req)
+	t.d.Wake.ReportRuntimeError(id.Runtime, in.Agent, string(r))
+	return text("reported"), nil, nil
 }
 
 // --- task_get ---

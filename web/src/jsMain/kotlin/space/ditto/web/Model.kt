@@ -90,7 +90,13 @@ private fun intOrNull(v: dynamic): Int? = (v as? Number)?.toInt()
 private fun keys(o: dynamic): List<String> = if (o == null || o == undefined) emptyList() else js("Object").keys(o).unsafeCast<Array<String>>().toList()
 
 fun parseBoard(project: String, d: dynamic): Board {
-    val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r ->
+    val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r -> parseBoardRow(r) }
+    // counts.done on the board doc only counts rows on the board, which are open items, so it is always 0: never shown.
+    return Board(project, rows, 0)
+}
+
+/** One row of the board doc, or of GET /api/items (same field names). */
+fun parseBoardRow(r: dynamic): BoardRow =
         BoardRow(
             id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
@@ -98,10 +104,6 @@ fun parseBoard(project: String, d: dynamic): Board {
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
         )
-    }
-    val done = (d?.counts?.done as? Number)?.toInt() ?: 0
-    return Board(project, rows, done)
-}
 
 fun parsePeople(d: dynamic): Map<String, Person> {
     if (d?.people == null) return emptyMap()

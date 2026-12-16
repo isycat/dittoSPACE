@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -77,7 +78,11 @@ func (s Sender) Send(ctx context.Context, conversationID, message string) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "send-message", conversationID, withDefault(message))
+	exe, pre := Resolve(exe)
+	if isBatch(exe) {
+		return fmt.Errorf("antigravity: %s is a batch file I couldn't read through; refusing to pass message text through cmd.exe", exe)
+	}
+	cmd := exec.CommandContext(ctx, exe, append(pre, "send-message", conversationID, withDefault(message))...)
 	cmd.Env = append(os.Environ(), hub.Env()...) // this process only
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -108,7 +113,11 @@ func (s Sender) NewConversation(ctx context.Context, project, title, prompt stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	args := []string{"new-conversation"}
+	exe, pre := Resolve(exe)
+	if isBatch(exe) {
+		return "", fmt.Errorf("antigravity: %s is a batch file I couldn't read through; refusing to pass text through cmd.exe", exe)
+	}
+	args := append(pre, "new-conversation")
 	if title != "" {
 		args = append(args, "--title", title)
 	}
@@ -198,4 +207,42 @@ func withDefault(message string) string {
 		return WakeLine
 	}
 	return message
+}
+
+// batLine matches Antigravity's agentapi.bat launcher line:
+//
+//	"C:\...\language_server.exe" agentapi %*
+var batLine = regexp.MustCompile(`(?i)^\s*"?([^"]+?\.exe)"?\s+(.*?)\s*%\*\s*$`)
+
+// Resolve turns a Windows .bat/.cmd launcher into the program it runs and
+// the arguments it puts first, so the message is passed to that program
+// directly. Through a batch file, cmd.exe cuts an argument at its first line
+// break and interprets characters such as & | < > in it: other people's text
+// must never go through it. Anything else is returned unchanged.
+func Resolve(exe string) (string, []string) {
+	if !isBatch(exe) {
+		return exe, nil
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		return exe, nil
+	}
+	return parseBat(string(b), filepath.Dir(exe), exe)
+}
+
+func parseBat(src, dir, orig string) (string, []string) {
+	for _, line := range strings.Split(strings.ReplaceAll(src, "\r", ""), "\n") {
+		m := batLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		prog := strings.NewReplacer("%~dp0", dir+string(filepath.Separator), "%~dp0\\", dir+string(filepath.Separator)).Replace(m[1])
+		return prog, strings.Fields(m[2])
+	}
+	return orig, nil
+}
+
+func isBatch(exe string) bool {
+	ext := strings.ToLower(filepath.Ext(exe))
+	return ext == ".bat" || ext == ".cmd"
 }

@@ -85,6 +85,7 @@ fun Workspace(s: SessionState.Member) {
         ItemModal(s)
         ProfileDialog(s)
         NewItemDialog(s)
+        DialogLayer()
         Snack()
     }
 }

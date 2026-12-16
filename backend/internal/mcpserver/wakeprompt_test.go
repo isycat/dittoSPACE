@@ -14,11 +14,11 @@ func TestWakePromptCopiesMatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), WakeTaskPrompt) {
-			t.Errorf("%s lacks the current WakeTaskPrompt", f)
+		if !strings.Contains(string(b), WakeTaskPromptTemplate) {
+			t.Errorf("%s lacks the current WakeTaskPromptTemplate", f)
 		}
 	}
-	if strings.Contains(WakeTaskPrompt, "Call the dittoSPACE inbox_read") {
+	if strings.Contains(WakeTaskPromptTemplate, "Call the dittoSPACE inbox_read") {
 		t.Error("the run must only relay: the coordinator acks")
 	}
 }

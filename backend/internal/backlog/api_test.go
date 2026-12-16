@@ -39,6 +39,14 @@ func TestWebAPI(t *testing.T) {
 	if code, m = call("GET", "/api/items?project=dittocad&q=priority:P0..P1", ""); code != 200 || len(m["rows"].([]any)) != 1 {
 		t.Fatalf("list %d %v", code, m)
 	}
+	call("POST", "/api/items", `{"project":"dittocad","title":"Second"}`)
+	// total counts every match; rows stop at limit (the backlog's Done count relies on it).
+	if code, m = call("GET", "/api/items?project=dittocad&limit=1", ""); code != 200 || len(m["rows"].([]any)) != 1 || m["total"] != float64(2) {
+		t.Fatalf("list total %d %v", code, m)
+	}
+	if code, m = call("GET", "/api/items?project=dittocad&state=done", ""); code != 200 || len(m["rows"].([]any)) != 0 || m["total"] != float64(0) {
+		t.Fatalf("done total %d %v", code, m)
+	}
 	if code, m = call("PATCH", "/api/items/dittocad/CAD-1", `{"base_sha":"`+sha+`","state":"ready"}`); code != 200 || m["front"].(map[string]any)["state"] != "ready" {
 		t.Fatalf("patch %d %v", code, m)
 	}

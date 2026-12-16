@@ -16,7 +16,7 @@ import (
 //	POST   /api/chat/channels                          {name, project?, topic?}
 //	POST   /api/chat/dms                               {users: [ids]} -> channel
 //	PATCH  /api/chat/channels/{c}                      {topic?, muted?, starred?}
-//	POST   /api/chat/channels/{c}/read                 {seq?}
+//	POST   /api/chat/channels/{c}/read                 {seq?, unread?} (unread: seq and later count as new)
 //	POST   /api/chat/channels/{c}/agents               {agent}
 //	POST   /api/chat/channels/{c}/pins                 {seq, pin}
 //	GET    /api/chat/channels/{c}/messages             ?before=&since=&thread=&limit=
@@ -204,12 +204,17 @@ func (h *HTTP) patchChannel(w http.ResponseWriter, r *http.Request, a Actor) {
 
 func (h *HTTP) markRead(w http.ResponseWriter, r *http.Request, a Actor) {
 	var in struct {
-		Seq int64 `json:"seq"`
+		Seq    int64 `json:"seq"`
+		Unread bool  `json:"unread"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := h.Chat.MarkRead(r.Context(), a, r.PathValue("c"), in.Seq); err != nil {
+	mark := h.Chat.MarkRead
+	if in.Unread {
+		mark = h.Chat.MarkUnread
+	}
+	if err := mark(r.Context(), a, r.PathValue("c"), in.Seq); err != nil {
 		h.fail(w, err)
 		return
 	}

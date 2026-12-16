@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
@@ -166,7 +167,11 @@ type sendJob struct {
 // caller's request (spec §5.1: no background work after the response).
 func (d *Dispatcher) Emit(ctx context.Context, in EventIn) (string, []Outcome, error) {
 	if len(in.Body) > MaxBody {
-		in.Body = in.Body[:MaxBody]
+		cut := MaxBody
+		for cut > 0 && !utf8.RuneStart(in.Body[cut]) {
+			cut--
+		}
+		in.Body = in.Body[:cut] + "…[cut: the full text is at the link]"
 	}
 	now := d.now()
 	lim := d.Config.Limits
@@ -523,6 +528,34 @@ func (d *Dispatcher) ReportError(agent, wakeID, reason string) {
 	d.problem(agent, wakeID, "a wake run reported an error: "+reason)
 }
 
+// ReportRuntimeError is wake_error from a run that does not know (or got
+// wrong) its coordinator id: it never fails. Every coordinator on the run's
+// runtime with an unread wake is flagged; with none, the owner is still told.
+func (d *Dispatcher) ReportRuntimeError(runtime, claimed, reason string) {
+	var flagged []string
+	d.Store.View(func(st *store.State) {
+		for _, c := range d.Config.AgentsOn(runtime) {
+			a := st.Agents[c.ID]
+			if a == nil || a.PendingWake == "" {
+				continue
+			}
+			if dl := st.Deliveries[a.PendingWake]; dl != nil && dl.State != "acked" && dl.State != "skipped" {
+				flagged = append(flagged, c.ID)
+			}
+		}
+	})
+	for _, id := range flagged {
+		d.ReportError(id, "", reason)
+	}
+	if len(flagged) == 0 {
+		who := "runtime " + runtime
+		if claimed != "" {
+			who = claimed + " (" + runtime + ")"
+		}
+		d.problem(who, "", "a wake run reported an error and no coordinator on that runtime had an unread wake: "+reason)
+	}
+}
+
 // SetWakeTask stores a Claude wake task: its fire URL in the state, its token
 // in Secret Manager (Secrets).
 func (d *Dispatcher) SetWakeTask(agent, fireURL, token string) error {
@@ -667,7 +700,8 @@ func (r InboxResult) Text() string {
 	var b strings.Builder
 	b.WriteString(head + "\nBEGIN " + fence + "\n")
 	for _, ev := range r.Events {
-		b.WriteString(store.EventRow(ev, r.project, store.DigestMaxBody, end))
+		row, _ := store.EventRow(ev, r.project, store.FullBody, end)
+		b.WriteString(row)
 		b.WriteByte('\n')
 	}
 	b.WriteString(end)

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.browser.window
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Input
@@ -41,6 +42,31 @@ object ChatUi {
     var focus: Long by mutableStateOf(0)
     /** "threads", "mentions" or "announcements" (/chat/{view}) instead of a channel; null = the channel. */
     var view: String? by mutableStateOf(null)
+    /** The message being edited in place, as "channel:seq"; null = none. */
+    var editing: String? by mutableStateOf(null)
+}
+
+/** Runs a chat write from a menu: a failure is shown, never dropped. */
+private fun chatTry(what: String, block: suspend () -> Unit) {
+    kotlinx.coroutines.MainScope().launch { try { block() } catch (e: Throwable) { Ui.toast("$what failed: ${e.message ?: "the server refused"}") } }
+}
+
+private fun newChannel(src: ChatSource) = Dlg.form("New channel", listOf(
+    Dlg.Field("name", "Name", placeholder = "e.g. releases", hint = "Lowercase letters, digits and dashes. Everyone can see and join it."),
+    Dlg.Field("topic", "Topic", placeholder = "What it's for", required = false),
+), "Create", okIcon = "add") { v ->
+    val id = src.createChannel(v["name"]!!.removePrefix("#"), v["topic"].orEmpty())
+    Ui.navigate("/chat/$id")
+}
+
+private fun newMessage(src: ChatSource, people: Map<String, Person>, me: String) {
+    val opts = people.filter { (k, p) -> k == p.id && k != me }.values
+        .sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
+        .map { it.id to (if (it.agent) "🤖 ${it.name}" else it.name) }
+    Dlg.form("New message", listOf(Dlg.Field("to", "To", options = opts, multi = true, hint = "Pick one for a direct message, or several for a group.")), "Open", okIcon = "forum") { v ->
+        val id = src.openDm(v["to"]!!.split(',').filter { it.isNotBlank() })
+        Ui.navigate("/chat/$id")
+    }
 }
 
 /** Slack-style chat (spec §2.11, mockup "chat"): rooms, stream with threads and reactions, side pane. */
@@ -74,7 +100,7 @@ fun ChatScreen(s: SessionState.Member) {
     val coordIds = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } }
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
-        Rooms(chans, if (view == null) ch.id else "")
+        Rooms(src, chans, if (view == null) ch.id else "")
         if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
                 E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
@@ -103,14 +129,15 @@ fun ChatScreen(s: SessionState.Member) {
 }
 
 @Composable
-private fun Rooms(chans: List<ChatChannel>, current: String) {
+private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
+    val ppl = LocalPeople.current
     fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
     E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
-        E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { notYet("New channel") }) { Icon("add") } }
+        E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { newChannel(src) }) { Icon("add") } }
         // #general always sits at the top (owner 16:05); the rest keep their order.
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
@@ -129,7 +156,7 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
                 }
             }
         }
-        E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { notYet("New message") }) { Icon("add") } }
+        E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { newMessage(src, ppl, (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id ?: "") }) { Icon("add") } }
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
@@ -252,7 +279,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                     Icon("check_circle", fill = true); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
                 }
             }
-            E("div", "tx") {
+            if (ChatUi.editing == "${ch.id}:${m.seq}") EditBox(src, ch, m) else E("div", "tx") {
                 RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) || it in GROUP_MENTIONS }) { classes("rawtext") }
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
@@ -277,6 +304,43 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
     }
 }
 
+/** Edit my message in place (Slack): Enter saves, Shift+Enter is a new line, Esc cancels. */
+@Composable
+private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
+    var text by remember(m.seq) { mutableStateOf(m.text) }
+    var busy by remember(m.seq) { mutableStateOf(false) }
+    var err by remember(m.seq) { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun save() {
+        if (busy) return
+        if (text.isBlank()) { err = "A message can't be empty. Delete it instead."; return }
+        if (text.trim() == m.text) { ChatUi.editing = null; return }
+        busy = true; err = null
+        scope.launch {
+            try { src.edit(ch.id, m.seq, text.trim()); ChatUi.editing = null }
+            catch (e: Throwable) { err = "Not saved: ${e.message ?: "the server refused"}" }
+            finally { busy = false }
+        }
+    }
+    E("div", "editbox col", "gap:6px") {
+        TextArea(text) {
+            classes("inp"); attr("rows", "2"); attr("aria-label", "Edit message")
+            onInput { text = it.value; err = null }
+            onKeyDown { e ->
+                if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); save() }
+                if (e.key == "Escape") { e.preventDefault(); e.stopPropagation(); ChatUi.editing = null }
+            }
+            ref { it.focus(); it.setSelectionRange(it.value.length, it.value.length); onDispose { } }
+        }
+        err?.let { E("div", "small", "color:var(--err)", attrs = mapOf("role" to "alert")) { T(it) } }
+        E("div", "row small", "gap:8px") {
+            E("span", "mut") { T("Enter to save · Esc to cancel") }
+            E("button", "btn sm txt end", onClick = { ChatUi.editing = null }) { T("Cancel") }
+            E("button", "btn sm", onClick = { save() }) { T(if (busy) "Saving…" else "Save") }
+        }
+    }
+}
+
 /** Slack-style hover toolbar: small icon buttons at the message's top-right, inside its own box. */
 @Composable
 private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean) {
@@ -292,10 +356,12 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
         Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
             val own = m.author == me
             openMenu(ev.nativeEvent, listOfNotNull(
-                if (own) MenuItem("edit", "Edit message") { notYet("Edit message") } else null,
+                if (own) MenuItem("edit", "Edit message") { ChatUi.editing = "${ch.id}:${m.seq}" } else null,
                 MenuItem("link", "Copy link") { window.navigator.clipboard.writeText(link()); Ui.toast("Link copied") },
-                MenuItem("mark_chat_unread", "Mark unread") { notYet("Mark unread") },
-                if (own) MenuItem("delete", "Delete message", danger = true) { notYet("Delete message") } else null,
+                if (!inThread) MenuItem("mark_chat_unread", "Mark unread") { chatTry("Mark unread") { src.markUnread(ch.id, m.seq); Ui.toast("Marked unread from here") } } else null,
+                if (own) MenuItem("delete", "Delete message…", danger = true) {
+                    Dlg.confirm("Delete this message?", "It's replaced by \"This message was deleted.\" for everyone. This can't be undone.", "Delete") { src.delete(ch.id, m.seq) }
+                } else null,
             ))
         } }) { Icon("more_horiz") }
     }

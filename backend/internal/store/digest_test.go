@@ -42,3 +42,23 @@ func TestWakeText(t *testing.T) {
 		t.Fatalf("not capped (%d bytes, %d inline)", len(d), len(inline))
 	}
 }
+
+// A long body is never cut silently: the line ends "…[cut]", the event is not
+// counted as inline (so inbox_read returns it whole), and the wake says so.
+func TestWakeTextMarksCut(t *testing.T) {
+	st := &State{Events: map[string]*Event{
+		"e1": {ID: "e1", Type: "chat.message", Actor: "ella", Link: "/chat/general/1", Body: strings.Repeat("word ", 400)},
+		"e2": {ID: "e2", Type: "chat.message", Actor: "ella", Link: "/chat/general/2", Body: "short"},
+	}}
+	d, inline := st.WakeText(&Delivery{WakeID: "w_1", Agent: "c", Events: []string{"e1", "e2"}}, "")
+	if !strings.Contains(d, "…[cut]") || !strings.Contains(d, "full text of lines ending …[cut]") {
+		t.Fatalf("no cut marker:\n%s", d)
+	}
+	if len(inline) != 1 || inline[0] != "e2" {
+		t.Fatalf("inline = %v", inline)
+	}
+	row, cut := EventRow(st.Events["e1"], "", FullBody, "END x")
+	if cut || strings.Contains(row, "[cut]") || !strings.HasSuffix(row, "word") {
+		t.Fatalf("inbox_read must return the whole text, cut=%v", cut)
+	}
+}

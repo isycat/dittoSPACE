@@ -772,8 +772,8 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 	return thread, err
 }
 
-// watchCodexQueue tells the owner when no Codex app runs a queued wake: the
-// thread isn't open, so it waits until she opens it there.
+// watchCodexQueue tells the owner when a queued wake hasn't run after 20 s:
+// the chat is busy (it runs after that turn) or not open in the Codex app.
 func (a *App) watchCodexQueue(p *codex.Process, d deliveries.Delivery) {
 	time.Sleep(20 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -783,7 +783,7 @@ func (a *App) watchCodexQueue(p *codex.Process, d deliveries.Delivery) {
 		return
 	}
 	a.Log.Info("codex: wake waits for the thread to be opened in the Codex app", "coordinator", d.Coordinator, "thread", d.Session, "wake", d.WakeID)
-	a.toast("dittoSPACE: "+d.Coordinator+" has a message waiting", "Open its chat in the Codex app to run it.")
+	a.toast("dittoSPACE: "+d.Coordinator+" has a message queued", "It runs when its current turn ends. If its Codex chat isn't open, open it.")
 }
 
 // wakeAntigravity sends the owner's fixed line to the coordinator's own thread.

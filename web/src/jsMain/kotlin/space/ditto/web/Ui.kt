@@ -165,6 +165,7 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
+        if (Dlg.close()) return true
         if (space.ditto.web.ui.PersonPop.at != null) { space.ditto.web.ui.PersonPop.at = null; return true }
         if (space.ditto.web.ui.AssignPick.req != null) { space.ditto.web.ui.AssignPick.req = null; return true }
         if (WakeSetup.path != null) { WakeSetup.path = null; return true }

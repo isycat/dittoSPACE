@@ -159,6 +159,21 @@ func (s *Service) MarkRead(ctx context.Context, a Actor, channel string, seq int
 	return err
 }
 
+// MarkUnread makes message seq and everything after it unread again (Slack's
+// "Mark unread"): the read mark moves back to seq-1.
+func (s *Service) MarkUnread(ctx context.Context, a Actor, channel string, seq int64) error {
+	c, err := s.Channel(ctx, a, channel)
+	if err != nil {
+		return err
+	}
+	if seq <= 0 || seq > c.Seq {
+		return errf(ErrInvalid, "no message %d in %s", seq, channel)
+	}
+	_, err = s.stateRef(a.ID).Set(ctx, map[string]any{"channels": map[string]any{c.ID: map[string]any{
+		"last_read_seq": seq - 1}}}, firestore.MergeAll)
+	return err
+}
+
 // SetPrefs sets mute and star for one channel (nil leaves a value as is).
 func (s *Service) SetPrefs(ctx context.Context, a Actor, channel string, muted, starred *bool) error {
 	c, err := s.Channel(ctx, a, channel)

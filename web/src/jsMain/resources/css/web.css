@@ -475,3 +475,23 @@ a.at { text-decoration: none; }
    :focus-within kept it up after any click in a message; keyboard focus still shows it. */
 .msg:focus-within:not(:hover):not(:has(:focus-visible)) .msgtools { display: none; }
 .stream .msg.cont:focus-within:not(:hover):not(:has(:focus-visible)) > .gut { visibility: hidden; }
+
+/* Add coordinator = robot with a + badge on its bottom-right corner (owner 21:05). */
+.chip.add:has(.addbot) { padding: 0 8px; min-width: 36px; justify-content: center; }
+.addbot { position: relative; display: inline-block; font-size: 17px; line-height: 1; }
+.addbot .plus { position: absolute; right: -6px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; background: var(--pri); color: var(--on-pri, #1d1c28); font: 700 11px/13px var(--font, inherit); text-align: center; box-shadow: 0 0 0 2px var(--bg, #111118); }
+/* Confirm and short-form dialog (Dialog.kt): a small M3 dialog, springy like the item modal. */
+.itemmodal.dsdlg { width: min(480px, calc(100vw - 32px)); top: 18vh; }
+.itemmodal.dsdlg .imbar { padding: 20px 24px 8px; }
+.itemmodal.dsdlg .imbar h3 { margin: 0; font-size: 22px; font-weight: 500; }
+@media (max-width: 599px) { .itemmodal.dsdlg { inset: auto 0 0 0; height: auto; max-height: 90dvh; border-radius: 28px 28px 0 0; } }
+.btn.danger { background: var(--err); color: var(--md-sys-color-on-error); }
+.btn.dis { opacity: .5; cursor: default; }
+
+/* Open / Done toggle on the backlog (owner 21:04: a real control, not a pill pretending to be one). */
+.seg.openseg > button .num { margin-left: 2px; }
+.seg.openseg > [aria-pressed=false] .num { color: var(--mut); }
+
+/* Editing a chat message in place. */
+.stream .msg .editbox, .tstream .msg .editbox { margin-top: 4px; }
+.msg .editbox textarea { width: 100%; resize: vertical; min-height: 56px; }

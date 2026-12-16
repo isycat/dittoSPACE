@@ -377,7 +377,9 @@ type ListIn struct {
 
 // List filters and sorts items. Without a project it lists items assigned
 // to Assignee (or the caller) across all projects, as spec §4 says.
-func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error) {
+// ListAll returns every item matching in, sorted, with no limit (in.Limit is
+// ignored): callers that need a true count use its length.
+func (s *Service) ListAll(ctx context.Context, in ListIn) ([]*Entry, string, error) {
 	if err := s.ensure(ctx); err != nil {
 		return nil, "", err
 	}
@@ -463,6 +465,12 @@ func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error)
 		}
 	}
 	s.sortLocked(out, q.Sort, project)
+	return out, s.head, nil
+}
+
+// List is ListAll cut to in.Limit (at most MaxList).
+func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error) {
+	out, head, err := s.ListAll(ctx, in)
 	limit := in.Limit
 	if limit <= 0 || limit > MaxList {
 		limit = MaxList
@@ -470,7 +478,7 @@ func (s *Service) List(ctx context.Context, in ListIn) ([]*Entry, string, error)
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, s.head, nil
+	return out, head, err
 }
 
 func hasTerm(q Query, key string) bool {

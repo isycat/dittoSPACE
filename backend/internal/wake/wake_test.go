@@ -413,3 +413,43 @@ func TestNextMessageWakesAgainOnEveryRuntime(t *testing.T) {
 		})
 	}
 }
+
+// wake_error from a run that does not know its coordinator never fails: the
+// unread wakes on its runtime are flagged and the owner is told.
+func TestReportRuntimeError(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 100), agent("b", 100))
+	var got []string
+	d.OnProblem = func(_ context.Context, agent, wakeID, problem string) { got = append(got, agent+": "+problem) }
+	emit(t, d, EventIn{Type: "h", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	d.ReportRuntimeError("claude-1", "unknown", "no payload")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "a: ") {
+		t.Fatalf("flagged %v", got)
+	}
+	got = nil
+	d.ReportRuntimeError("claude-1", "", "no payload") // a is failed-but-unacked; b has no wake
+	if len(got) == 0 {
+		t.Fatal("the owner must always be told")
+	}
+	d2, _ := newD(t, &now, agent("c", 100))
+	d2.OnProblem = func(_ context.Context, agent, _, problem string) { got = append(got, agent+": "+problem) }
+	got = nil
+	d2.ReportRuntimeError("claude-1", "", "no payload")
+	if len(got) != 1 || !strings.Contains(got[0], "runtime claude-1") {
+		t.Fatalf("no unread wake: %v", got)
+	}
+}
+
+// A long event body is cut with a visible marker, never silently.
+func TestEmitMarksCutBody(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 100))
+	emit(t, d, EventIn{Type: "chat.message", Origin: "human", Actor: "ella", Body: strings.Repeat("é", MaxBody), Targets: []string{"a"}})
+	d.Store.View(func(st *store.State) {
+		for _, e := range st.Events {
+			if !strings.HasSuffix(e.Body, "…[cut: the full text is at the link]") {
+				t.Fatalf("body not marked: %q", e.Body[len(e.Body)-40:])
+			}
+		}
+	})
+}
