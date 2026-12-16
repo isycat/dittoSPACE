@@ -82,7 +82,7 @@ fun ChatScreen(s: SessionState.Member) {
                 E("div", "grow", "min-width:0") {
                     E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name) }
                     if (ch.project.isNotEmpty()) E("a", "projlink small", href = "/p/${ch.project}/items", title = "Open the project's backlog") {
-                        ProjectMark(projectName(ch.project), "xs"); E("span") { T(projectName(ch.project)) }; E("span", "mut hide-c") { T("· Backlog") }
+                        ProjectMark(projectName(ch.project), "xs", ch.project); E("span") { T(projectName(ch.project)) }; E("span", "mut hide-c") { T("· Backlog") }
                     }
                     if (ch.topic.isNotEmpty()) E("div", "topic small mut ell hide-c") { T(ch.topic) }
                 }
@@ -124,7 +124,7 @@ private fun Rooms(chans: List<ChatChannel>, current: String) {
             E("div", "h") { T("Projects") }
             projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
                 E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
-                    ProjectMark(pname, "xs"); E("span", if (c.unread > 0) "unr" else "") { T(pname) }
+                    ProjectMark(pname, "xs", c.project); E("span", if (c.unread > 0) "unr" else "") { T(pname) }
                     if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
                 }
             }

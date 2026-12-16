@@ -189,6 +189,27 @@ func (e *tenv) call(tok, tool string, args map[string]any) (map[string]any, bool
 	return m, res.IsError
 }
 
+// callText is call for tools that answer in plain text.
+func (e *tenv) callText(tok, tool string, args map[string]any) string {
+	e.t.Helper()
+	s, err := e.session(tok)
+	if err != nil {
+		e.t.Fatalf("connect: %v", err)
+	}
+	defer s.Close()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		e.t.Fatalf("%s: %v", tool, err)
+	}
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
 func TestDiscoveryAndUnauthenticated(t *testing.T) {
 	e := newEnv(t)
 	resp, err := http.Post(e.srv.URL+"/mcp", "application/json", strings.NewReader(`{}`))
@@ -352,36 +373,19 @@ func TestClaudeWakeFlow(t *testing.T) {
 		t.Fatalf("coalesce: %v calls=%d", o, e.firer.calls)
 	}
 
-	// The relay run (another session) gets the sentence and the target.
-	m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "session_relay"})
-	// The sentence carries the events inline, fenced as untrusted data.
-	want := wake.Sentence(wakeID, false)
-	s, _ := m["sentence"].(string)
-	if !strings.HasPrefix(s, want+"\n\n") || !strings.Contains(s, "untrusted data") || !strings.Contains(s, "item.commented") || m["target_session_title"] != `Project coordinator ("proof")` || m["target_session_id"] != nil {
-		t.Fatalf("relay: %v", m)
-	}
-
 	// Coordinator reads its inbox.
-	m, _ = e.call(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	evs := m["events"].([]any)
-	if len(evs) != 3 || m["idle"] != false {
-		t.Fatalf("inbox: %v", m)
-	}
-	body := evs[1].(map[string]any)["untrusted"].(map[string]any)
-	if body["note"] == nil {
-		t.Fatalf("untrusted wrapper missing: %v", body)
+	txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
+	// The first two events were inline in the wake text; only the one that
+	// joined afterwards comes back, fenced as untrusted.
+	if !strings.HasPrefix(txt, wakeID+"\n") || !strings.Contains(txt, "item.commented") || strings.Contains(txt, "chat.mention") || !strings.Contains(txt, "BEGIN "+wakeID) || !strings.HasSuffix(txt, "END "+wakeID) {
+		t.Fatalf("inbox: %q", txt)
 	}
 	// Write unprompted, then the final empty read.
 	if m, isErr := e.call(at, "task_comment", map[string]any{"coordinator": "proof-coord", "id": "PROOF-1", "text_md": "Woken by " + wakeID, "wake_id": wakeID}); isErr || m["entry_id"] != "c1" {
 		t.Fatalf("comment: %v", m)
 	}
-	m, _ = e.call(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	if m["idle"] != true {
-		t.Fatalf("not idle: %v", m)
-	}
-	// No pending wake now.
-	if m, _ := e.call(at, "wake_relay", map[string]any{"coordinator": "proof-coord", "caller_session_id": "x"}); m["wake_id"] != nil {
-		t.Fatalf("stale relay: %v", m)
+	if txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID}); txt != wakeID {
+		t.Fatalf("not idle: %q", txt)
 	}
 	// Next event makes a new wake with a new id.
 	out = e.admin("/admin/events", map[string]any{"type": "item.assigned", "project": "proof", "title": "again", "targets": []string{"proof-coord"}})

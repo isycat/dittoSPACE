@@ -26,6 +26,7 @@ private class AgentRow(
     val paused: Boolean = status == "Paused", val subscriptions: List<String> = emptyList(), val live: Boolean = false,
     /** A Claude coordinator with no wake task: it can't be woken. */
     val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
+    val wakeTrigger: String? = null,
 )
 
 private val AGENTS = listOf(
@@ -62,7 +63,7 @@ private fun Coord.toRow(): AgentRow {
         wakesLastHour, -1, -1, -1,
         action = if (status == "paused") "Resume" else null, actionIcon = if (status == "paused") "play_arrow" else null,
         maxWakesH = budget.wakesH, maxWritesH = budget.writesH, maxWakesD = budget.wakesD, maxWritesD = budget.writesD,
-        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime,
+        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
     )
 }
 
@@ -82,6 +83,18 @@ fun CoordinatorsScreen() {
     var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
+    // Direct link from a coordinator's setup message: /coordinators?c=<id>&wake=<trig_...> opens its paste box.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val q = js("new URLSearchParams(window.location.search)")
+        val wake = q.get("wake") as String?
+        val c = q.get("c") as String?
+        if (wake != null && c != null) {
+            WakeSetup.forCoordinator(c, c, wake)
+            q.delete("wake")
+            val rest = q.toString() as String
+            kotlinx.browser.window.history.replaceState(null, "", kotlinx.browser.window.location.pathname + if (rest.isEmpty()) "" else "?$rest")
+        }
+    }
 
     fun write(what: String, path: String, body: Any? = null) {
         if (!live) { notYet(what); return }
@@ -169,7 +182,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAc
             if (r.live) org.jetbrains.compose.web.dom.Button({
                 classes("ib", "s"); attr("title", "More actions"); attr("aria-label", "More actions for ${r.id}"); attr("aria-haspopup", "menu")
                 onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
-                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake routine: paste URL + token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project)) } else null,
+                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
                     space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
                 )) }
             }) { Icon("more_vert") }
@@ -305,7 +318,7 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit =
         if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {
             Icon("warning", fill = true)
             E("span", "grow") { T("Can't be woken yet: no wake routine. Claude coordinators are woken through their project's claude.ai routine.") }
-            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project)) }) { Icon("alarm"); T("Paste wake routine") }
+            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project), a.wakeTrigger) }) { Icon("alarm"); T("Paste wake token") }
         }
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }

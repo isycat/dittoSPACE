@@ -95,8 +95,8 @@ type MirroredDelivery struct {
 	Kind, Title, Body, Ref, Link, Detail string
 	// Route "start-thread" only (also Kind, Title): the project as the app knows it.
 	RuntimeProject string
-	// Wakes: the events' content inline, fenced as untrusted (store.Digest);
-	// the companion sends it after the wake sentence.
+	// Wakes: the whole wake text (store.State.WakeText): one instruction line,
+	// then the events fenced as untrusted. The companion sends it as is.
 	Digest string
 }
 
@@ -638,7 +638,11 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 	var dev, session, digest string
 	s.State.View(func(st *store.State) {
 		dev = st.RuntimeDevices[d.Runtime]
-		digest = st.Digest(&d, store.DigestMaxTotal)
+		project := ""
+		if cfg, ok := s.Config.Agent(d.Agent); ok {
+			project = cfg.Project
+		}
+		digest, _ = st.WakeText(&d, project)
 		if a := st.Agents[d.Agent]; a != nil {
 			session = a.Session
 		}
@@ -651,7 +655,7 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 		return
 	}
 	err := s.Store.MirrorDelivery(ctx, MirroredDelivery{WakeID: d.WakeID, Coordinator: d.Agent, Runtime: d.Runtime, Route: d.Route,
-		Device: dev, State: d.State, Cmd: fmt.Sprintf("dittoSPACE wake %s. Call inbox_read with this wake id and repeat until it returns idle.", d.WakeID),
+		Device: dev, State: d.State,
 		Attempts: d.Attempts, Session: session, Created: d.Created, Digest: digest})
 	if err != nil {
 		s.log().Error("mirror delivery", "wake_id", d.WakeID, "err", err)

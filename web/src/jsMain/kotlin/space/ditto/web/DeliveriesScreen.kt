@@ -38,10 +38,11 @@ private fun Wake.toDelivery(): Delivery {
         "acked" -> pick?.let { dur(it) } ?: "Picked up"
         "skipped" -> skipReason ?: "Skipped"
         "failed" -> lastError ?: "Failed"
+        "unread" -> lastError ?: "Fired, never read"
         "sent", "relayed" -> "Waiting for inbox read"
         else -> "Not sent yet"
     }
-    val cat = when (state) { "acked" -> "wake"; "failed" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
+    val cat = when (state) { "acked" -> "wake"; "failed", "unread" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
     return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick)
 }
 
@@ -68,6 +69,7 @@ private fun statePill(s: String): Triple<String, String, String> = when (s) { //
     "acked" -> Triple("ok", "check_circle", "Picked up")
     "skipped" -> Triple("", "block", "Skipped")
     "failed" -> Triple("err", "error", "Failed")
+    "unread" -> Triple("err", "error", "Never read")
     "relayed" -> Triple("pri", "send", "Relayed")
     else -> Triple("line", "schedule", "Pending")
 }
@@ -153,7 +155,11 @@ private fun DeliveryAside(d: Delivery) {
             Step("ok", "check_circle", "Created", d.time)
             when (d.state) {
                 "skipped" -> Step("mut", "block", "Skipped: ${d.sub.lowercase()}", "")
-                "failed" -> Step("err", "error", "Fire failed · ${d.sub}", "")
+                "failed" -> Step("err", "error", "Failed · ${d.sub}", "")
+                "unread" -> {
+                    Step("ok", "check_circle", "Wake task fired · 200", d.time)
+                    Step("err", "error", "Never read · ${d.sub}", "")
+                }
                 else -> {
                     Step("ok", "check_circle", if (d.route == "Wake task") "Wake task fired · 200" else "Sent", d.time)
                     if (d.state == "acked") Step("ok", "check_circle", "Picked up", d.sub)

@@ -59,7 +59,7 @@ type Sender struct {
 // Send delivers the wake line to one conversation. The id comes from the
 // delivery (the agent registered it), so it is validated; exec passes it as
 // one argument with no shell.
-func (s Sender) Send(ctx context.Context, conversationID, digest string) error {
+func (s Sender) Send(ctx context.Context, conversationID, message string) error {
 	if !convID.MatchString(conversationID) {
 		return fmt.Errorf("antigravity: bad conversation id %q", conversationID)
 	}
@@ -77,7 +77,7 @@ func (s Sender) Send(ctx context.Context, conversationID, digest string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "send-message", conversationID, WithDigest(WakeLine, digest))
+	cmd := exec.CommandContext(ctx, exe, "send-message", conversationID, withDefault(message))
 	cmd.Env = append(os.Environ(), hub.Env()...) // this process only
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -191,10 +191,11 @@ func writeJSON(path string, v any) error {
 	return os.Rename(tmp, path)
 }
 
-// WithDigest appends the backend's event digest to a wake line.
-func WithDigest(line, digest string) string {
-	if digest == "" {
-		return line
+// withDefault is the message to send: the backend's wake text, or the fixed
+// line when there is none.
+func withDefault(message string) string {
+	if message == "" {
+		return WakeLine
 	}
-	return line + "\n\n" + digest
+	return message
 }

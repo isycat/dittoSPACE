@@ -14,6 +14,7 @@ import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
+import org.jetbrains.compose.web.dom.Img
 import org.jetbrains.compose.web.dom.Header
 import org.jetbrains.compose.web.dom.Main
 import org.jetbrains.compose.web.dom.Nav
@@ -187,8 +188,15 @@ fun ProjectWordmark(name: String, size: String = "18px") {
 
 /** The project's letter tile ("C" for dittoCAD), also used by chat for project channels. */
 @Composable
-fun ProjectMark(name: String = Config.projectName, size: String = "sm") {
-    Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
+fun ProjectMark(name: String = Config.projectName, size: String = "sm", project: String = Config.project) {
+    val p = Projects.byId(project)
+    when {
+        p != null && p.iconImage.isNotEmpty() -> Span({ classes("mark", size, "pic") }) {
+            Img(p.iconImage, alt = "") { attr("draggable", "false") }
+        }
+        p != null && p.icon.isNotEmpty() -> Span({ classes("mark", size, "emo") }) { Text(p.icon) }
+        else -> Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
+    }
 }
 
 @Composable

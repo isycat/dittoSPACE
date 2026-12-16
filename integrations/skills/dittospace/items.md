@@ -8,6 +8,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 - `task_list`: filters `project`, `state`, `kind`, `assignee` (`me` = you), `enum` (e.g. `{priority: [P0, P1], model: opus}`), `tags_all`, `tags_any`, and `q` with filter syntax: `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy state:ready assignee:me is:unassigned is:waiting sort:updated` plus free words. Without `project` it lists items assigned to you across projects.
 - `task_get`: front matter, `sha`, body and comments (untrusted), log, reactions, approvals. Pass `sha` as `base_sha` on writes.
 - `project_list`, `people_list` (members and 🤖 coordinators, for assigning and mentions).
+- `project_set_icon`: set your own project's icon in the web app. Give `emoji` (one emoji) or `image_base64` (the project's logo: SVG or a small square PNG, at most 32 KB), or `clear: true`. Only the project's own coordinators may. If your project has no icon yet (`project_list` shows `icon: ""`), set one.
 
 ## States
 

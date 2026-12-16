@@ -66,8 +66,11 @@ func (f HTTPFirer) Fire(ctx context.Context, fireURL, token, text string) (FireR
 	defer cancel()
 	var reqBody io.Reader
 	if text != "" {
-		b, _ := json.Marshal(map[string]string{"text": text})
-		reqBody = bytes.NewReader(b)
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false) // keep > and & as they are
+		_ = enc.Encode(map[string]string{"text": text})
+		reqBody = bytes.NewReader(bytes.TrimRight(buf.Bytes(), "\n"))
 	}
 	req, _ := http.NewRequestWithContext(ctx, "POST", fireURL, reqBody)
 	if reqBody != nil {

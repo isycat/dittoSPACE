@@ -25,8 +25,17 @@ object WakeSetup {
     var label: String by mutableStateOf("")
     /** The routine to open: this project's "dittoSPACE wake" task, or the account's relay routine. */
     var routine: String by mutableStateOf("")
-    fun forCoordinator(id: String, projectName: String) { label = id; routine = "the \"dittoSPACE wake\" task for $projectName"; path = "/api/coordinators/$id/wake-task" }
-    fun forRuntime(id: String, runtimeLabel: String) { label = runtimeLabel; routine = "the dittoSPACE relay routine on $runtimeLabel"; path = "/api/runtimes/$id/wake-task" }
+    /** Direct link to the task on claude.ai when its trigger id is known. */
+    var taskUrl: String by mutableStateOf("https://claude.ai/code/routines")
+    /** The task's fire URL when its trigger id is known (it follows from the id), else null: then the URL is pasted too. */
+    var fireUrl: String? by mutableStateOf(null)
+    fun forCoordinator(id: String, projectName: String, trigger: String? = null) {
+        label = id; routine = "the \"dittoSPACE wake\" task for $projectName"; path = "/api/coordinators/$id/wake-task"
+        val ok = trigger != null && Regex("^trig_[A-Za-z0-9]+$").matches(trigger)
+        taskUrl = if (ok) "https://claude.ai/code/routines/$trigger" else "https://claude.ai/code/routines"
+        fireUrl = if (ok) "https://api.anthropic.com/v1/claude_code/routines/$trigger/fire" else null
+    }
+    fun forRuntime(id: String, runtimeLabel: String) { label = runtimeLabel; routine = "the dittoSPACE relay routine on $runtimeLabel"; path = "/api/runtimes/$id/wake-task"; taskUrl = "https://claude.ai/code/routines"; fireUrl = null }
 }
 
 private val FIRE_URL = Regex("""^https://api\.anthropic\.com/v1/claude_code/routines/[A-Za-z0-9_-]+/fire$""")
@@ -35,7 +44,8 @@ private val FIRE_URL = Regex("""^https://api\.anthropic\.com/v1/claude_code/rout
 fun WakeSetupDialog(onSaved: () -> Unit) {
     val id = WakeSetup.path ?: return
     val scope = rememberCoroutineScope()
-    var url by remember(id) { mutableStateOf("") }
+    val known = WakeSetup.fireUrl
+    var url by remember(id, known) { mutableStateOf(known ?: "") }
     var token by remember(id) { mutableStateOf("") }
     var busy by remember(id) { mutableStateOf(false) }
     var err by remember(id) { mutableStateOf<String?>(null) }
@@ -49,11 +59,11 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
         }
         E("div", "imbody col", "gap:16px") {
             E("ol", "howto small", "margin:0;padding-left:20px;line-height:1.6") {
-                E("li") { T("Open ${WakeSetup.routine} at "); E("a", href = "https://claude.ai/code/routines", attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T("claude.ai/code/routines") }; T(".") }
-                E("li") { T("Choose + → API → Generate token. Claude shows the token only once.") }
-                E("li") { T("Paste the URL and the token here. They go straight to dittoSPACE and are stored encrypted.") }
+                E("li") { T("Open ${WakeSetup.routine}: "); E("a", href = WakeSetup.taskUrl, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T(WakeSetup.taskUrl.removePrefix("https://")) }; T(".") }
+                E("li") { T("Choose Edit, then + → API → Generate token. Claude shows the token only once.") }
+                E("li") { T(if (known != null) "Paste the token here. It goes straight to dittoSPACE and is stored encrypted." else "Paste the URL and the token here. They go straight to dittoSPACE and are stored encrypted.") }
             }
-            E("label", "col", "gap:6px") {
+            if (known == null) E("label", "col", "gap:6px") {
                 E("span", "lab") { T("Trigger URL") }
                 Input(InputType.Url) { classes("inp", "mono"); value(url); attr("placeholder", "https://api.anthropic.com/v1/claude_code/routines/…/fire"); attr("autocomplete", "off"); onInput { url = it.value; err = null } }
                 if (url.isNotBlank() && !urlOk) E("span", "small", "color:var(--warn)") { T("That doesn't look like a routine trigger URL (…/routines/<id>/fire).") }

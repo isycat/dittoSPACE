@@ -171,6 +171,19 @@ func (s *Service) loadLocked(ctx context.Context) error {
 	} else if !errors.Is(err, gitstore.ErrNotFound) {
 		return err
 	}
+	for i, p := range projects {
+		if !IconIsImage(p.Icon) {
+			continue
+		}
+		b, _, err := r.ReadFile(ctx, head, "config/"+p.Icon)
+		if err != nil {
+			s.Log.Warn("backlog: project icon not readable", "project", p.ID, "icon", p.Icon, "err", err)
+			continue
+		}
+		if u, ok := iconDataURL(b); ok {
+			projects[i].IconImage = u
+		}
+	}
 	files, err := gitstore.ReadAll(ctx, r, head, "items/")
 	if err != nil {
 		return err

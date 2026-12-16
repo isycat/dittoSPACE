@@ -335,6 +335,11 @@ func NewHandler(o Options) http.Handler {
 		}
 	}
 	wd := &wake.Dispatcher{Store: o.Store, Config: o.Config, Keys: o.Keys, Secrets: o.WakeSecrets, Firer: o.Firer, Log: o.Log, Now: o.Now}
+	if ids, err := wd.PurgeRuntimeWakeTasks(context.Background()); err != nil {
+		slog.Error("purge retired relay tasks", "err", err)
+	} else if len(ids) > 0 {
+		slog.Info("purged retired relay tasks", "runtimes", ids)
+	}
 
 	var cs *chat.Service
 	if o.Firestore != nil {
@@ -460,6 +465,10 @@ func NewHandler(o Options) http.Handler {
 				Coordinator: n.Coordinator, Detail: n.Detail})
 		}
 		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
+		wd.OnProblem = func(ctx context.Context, agent, wakeID, problem string) {
+			toPC(ctx, chat.PCNotice{Kind: "wake_problem", Title: agent + " wake failed", Coordinator: agent, Ref: wakeID,
+				Link: "/coordinators", Body: strings.ToUpper(problem[:1]) + problem[1:] + "."})
+		}
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
 		if o.Updates != nil {
 			// After release.sh publish: tell every paired PC to update now
@@ -508,7 +517,7 @@ func NewHandler(o Options) http.Handler {
 			}})
 	}
 	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
-		PublicServer: !isLocal(o.Base), Seen: sn}
+		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
 	}

@@ -85,6 +85,7 @@ type Delivery struct {
 	LastError   string    `yaml:"last_error,omitempty"`
 	SkipReason  string    `yaml:"skip_reason,omitempty"`
 	Events      []string  `yaml:"events,omitempty"`
+	Inline      []string  `yaml:"inline,omitempty"` // events carried in the wake text: inbox_read with the wake id does not repeat them
 	Depth       int       `yaml:"depth"`
 	Created     time.Time `yaml:"created"`
 	SentAt      time.Time `yaml:"sent_at,omitempty"`

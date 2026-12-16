@@ -29,6 +29,12 @@ type Project struct {
 	// registers as its coordinator; its broadcast wakes reach only coordinators
 	// active on it, and whoever is active is responsible for it (owner).
 	Shared bool `yaml:"shared,omitempty" json:"shared"`
+	// Icon is set by the project's coordinator (project_set_icon): an emoji,
+	// or the path of an image under config/ (icons/<id>.png). Empty: the web
+	// app shows the name's first letter.
+	Icon string `yaml:"icon,omitempty" json:"icon,omitempty"`
+	// IconImage is the image icon as a data: URL, loaded with the config.
+	IconImage string `yaml:"-" json:"-"`
 }
 
 // Prefixes returns the project's id prefixes; the first is the default.

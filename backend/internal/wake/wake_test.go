@@ -99,13 +99,11 @@ func TestPairCap(t *testing.T) {
 		if i == 3 && (o.Result != "skipped" || o.Reason != "pair_cap") {
 			t.Fatalf("4th: %+v", o)
 		}
-		_, _ = d.InboxRead("b", "", 20)
-		_, _ = d.InboxRead("b", "", 20)
+		_, _ = d.InboxRead("b", o.WakeID, 20)
 	}
 	// A human event into B resets the cap.
-	emit(t, d, EventIn{Type: "h", Origin: "human", Actor: "ella", Targets: []string{"b"}})
-	_, _ = d.InboxRead("b", "", 20)
-	_, _ = d.InboxRead("b", "", 20)
+	oh := emit(t, d, EventIn{Type: "h", Origin: "human", Actor: "ella", Targets: []string{"b"}})
+	_, _ = d.InboxRead("b", oh.WakeID, 20)
 	if o := emit(t, d, EventIn{Type: "c", Origin: "coordinator", Actor: "a", Targets: []string{"b"}}); o.Result == "skipped" {
 		t.Fatalf("cap not reset: %+v", o)
 	}
@@ -115,11 +113,11 @@ func TestBudgetPausesAndResume(t *testing.T) {
 	now := time.Now()
 	d, f := newD(t, &now, agent("a", 2))
 	for i := 0; i < 2; i++ {
-		if o := emit(t, d, EventIn{Type: "h", Origin: "human", Targets: []string{"a"}}); o.Result != "new_wake" {
+		o := emit(t, d, EventIn{Type: "h", Origin: "human", Targets: []string{"a"}})
+		if o.Result != "new_wake" {
 			t.Fatalf("%d: %+v", i, o)
 		}
-		_, _ = d.InboxRead("a", "", 10)
-		_, _ = d.InboxRead("a", "", 10)
+		_, _ = d.InboxRead("a", o.WakeID, 10)
 	}
 	if o := emit(t, d, EventIn{Type: "h", Origin: "human", Targets: []string{"a"}}); o.Result != "paused" || f.n != 2 {
 		t.Fatalf("%+v fires=%d", o, f.n)
@@ -138,8 +136,9 @@ func TestWorkingTimeoutReturnsUnconfirmed(t *testing.T) {
 	now := time.Now()
 	d, _ := newD(t, &now, agent("a", 100))
 	o := emit(t, d, EventIn{Type: "h", Origin: "human", Targets: []string{"a"}})
-	r, _ := d.InboxRead("a", o.WakeID, 10) // returned, never confirmed, run dies
-	if len(r.Events) != 1 {
+	emit(t, d, EventIn{Type: "h1", Origin: "human", Targets: []string{"a"}}) // joins the wake, after the text went out
+	r, _ := d.InboxRead("a", o.WakeID, 10)                                   // returned, never confirmed, run dies
+	if len(r.Events) != 1 || r.Events[0].Type != "h1" {
 		t.Fatal(r)
 	}
 	now = now.Add(16 * time.Minute)
@@ -148,8 +147,8 @@ func TestWorkingTimeoutReturnsUnconfirmed(t *testing.T) {
 		t.Fatalf("%+v", o2)
 	}
 	r, _ = d.InboxRead("a", o2.WakeID, 10)
-	if len(r.Events) != 2 {
-		t.Fatalf("unconfirmed entry not returned again: %d", len(r.Events))
+	if len(r.Events) != 1 || r.Events[0].Type != "h1" {
+		t.Fatalf("unconfirmed entry not returned again: %+v", r.Events)
 	}
 }
 
@@ -221,8 +220,9 @@ func TestRuntimeWakeTask(t *testing.T) {
 	if err := d.SetRuntimeWakeTask("claude-1", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
 		t.Fatal(err)
 	}
-	if o := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Agent != "a" || f.n != 1 {
-		t.Fatalf("runtime wake task not used: %+v fires=%d", o, f.n)
+	// The account relay is retired: it is stored but never fired.
+	if o := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Agent != "a" || f.n != 0 {
+		t.Fatalf("relay fired: %+v fires=%d", o, f.n)
 	}
 }
 
@@ -280,5 +280,92 @@ func TestDebounceRefires(t *testing.T) {
 	now = now.Add(time.Second)
 	if o := emit(t, d, EventIn{Type: "z", Origin: "human", Actor: "ella", Targets: []string{"a"}}); o.Result != "resent" || f.n != 3 {
 		t.Fatalf("after window: %+v fires=%d", o, f.n)
+	}
+}
+
+// Wakes never fail quietly (owner 2026-12-16): a fired wake nobody reads
+// turns "unread" and the owner is told; a run's wake_error marks it failed.
+func TestWakeProblemsAreLoud(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 12))
+	d.AckWatch = 20 * time.Millisecond
+	got := make(chan string, 4)
+	d.OnProblem = func(_ context.Context, agent, wakeID, problem string) { got <- agent + "|" + wakeID + "|" + problem }
+	o := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	select {
+	case p := <-got:
+		if !strings.HasPrefix(p, "a|"+o.WakeID+"|") || !strings.Contains(p, "did not read") {
+			t.Fatalf("problem %q", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unread wake was not reported")
+	}
+	d.Store.View(func(st *store.State) {
+		if dl := st.Deliveries[o.WakeID]; dl.State != "unread" || st.Agents["a"].Status != "not_picked_up" {
+			t.Fatalf("state %s status %s", dl.State, st.Agents["a"].Status)
+		}
+	})
+	d.ReportError("a", "", "no payload came with this run")
+	if p := <-got; !strings.Contains(p, "no payload") {
+		t.Fatalf("problem %q", p)
+	}
+	d.Store.View(func(st *store.State) {
+		if dl := st.Deliveries[o.WakeID]; dl.State != "failed" || !strings.Contains(dl.LastError, "run reported") {
+			t.Fatalf("delivery %+v", dl)
+		}
+	})
+	// A read wake is never flagged.
+	d2, _ := newD(t, &now, agent("b", 12))
+	d2.AckWatch = 20 * time.Millisecond
+	flagged := false
+	d2.OnProblem = func(context.Context, string, string, string) { flagged = true }
+	o2 := emit(t, d2, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"b"}})
+	if _, err := d2.InboxRead("b", o2.WakeID, 10); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if flagged {
+		t.Fatal("read wake flagged")
+	}
+}
+
+// The retired account relay's tokens are deleted at start (owner 20:40).
+func TestPurgeRuntimeWakeTasks(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now)
+	d.Config.Runtimes = []config.Runtime{{ID: "claude-1", Kind: "claude"}}
+	if err := d.SetRuntimeWakeTask("claude-1", "https://api.anthropic.com/v1/claude_code/routines/trig_x/fire", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := d.PurgeRuntimeWakeTasks(context.Background())
+	if err != nil || len(ids) != 1 || ids[0] != "claude-1" {
+		t.Fatalf("purge %v %v", ids, err)
+	}
+	d.Store.View(func(st *store.State) {
+		if len(st.RuntimeWakeTasks) != 0 {
+			t.Fatal("entry kept")
+		}
+	})
+	if _, err := d.Secrets.Get(context.Background(), "runtime:claude-1"); err == nil {
+		t.Fatal("token kept")
+// An inbox_read without the wake id never acks: the id exists only inside the
+// delivered text, so naming it is the proof the text reached the run.
+func TestAckNeedsWakeID(t *testing.T) {
+	now := time.Now()
+	d, _ := newD(t, &now, agent("a", 100))
+	o := emit(t, d, EventIn{Type: "h", Origin: "human", Actor: "ella", Body: "hello", Targets: []string{"a"}})
+	r, _ := d.InboxRead("a", "", 10) // codex-style read with no id (not Claude)
+	if len(r.Events) != 0 && r.Wake != "" {
+		t.Fatalf("acked without id: %+v", r)
+	}
+	d.Store.View(func(st *store.State) {
+		if st.Deliveries[o.WakeID].State == "acked" {
+			t.Fatal("wake acked without its id")
+		}
+	})
+	// With the id: acked, and the inline event is not repeated.
+	r, err := d.InboxRead("a", o.WakeID, 10)
+	if err != nil || r.Wake != o.WakeID || len(r.Events) != 0 {
+		t.Fatalf("%+v %v", r, err)
 	}
 }

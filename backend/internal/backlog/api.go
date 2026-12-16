@@ -88,7 +88,8 @@ func (a *API) projects(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, p := range ps {
 		out = append(out, map[string]any{"id": p.ID, "key": p.Key, "name": p.Name, "repos": nonNilS(p.Repos),
-			"participants": nonNilS(p.Participants), "id_prefixes": p.Prefixes(), "hidden": p.Hidden, "shared": p.Shared})
+			"participants": nonNilS(p.Participants), "id_prefixes": p.Prefixes(), "hidden": p.Hidden, "shared": p.Shared,
+			"icon": p.IconEmoji(), "icon_image": p.IconImage})
 	}
 	send(w, 200, map[string]any{"projects": out})
 }
