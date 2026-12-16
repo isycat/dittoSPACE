@@ -102,10 +102,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
 
     Div({ classes("pagehead"); style { property("gap", "10px") } }) {
-        Div({ classes("seg") }) {
-            A(Route.Backlog.path, { if (listView) attr("aria-current", "page") }) { Icon("list"); Text("List") }
-            A(Route.Board.path, { if (!listView) attr("aria-current", "page") }) { Icon("view_kanban"); Text("Board") }
-        }
+        ProjectViews(route)
         FilterInput()
         Span({ classes("grow", "hide-c") })
         data.note?.let { Span({ classes("pill", "ter"); attr("title", "The backend does not serve this project's board yet") }) { Icon("bolt"); Text(it) } }

@@ -66,6 +66,9 @@ type Dispatcher struct {
 	// AckWatch overrides the unread window (tests).
 	AckWatch time.Duration
 
+	sweepMu   sync.Mutex
+	lastSweep time.Time
+
 	pairMu sync.Mutex
 	pairs  map[string][]time.Time // "A>B" -> wake times in the last hour
 }
@@ -127,33 +130,71 @@ func (d *Dispatcher) debounce() time.Duration {
 // every event that arrived meanwhile. A wake id that was already sent is never
 // sent again (owner 2026-12-16: either one wake with both events, or one each).
 func (d *Dispatcher) holdSend(wakeID string, after time.Duration) {
-	time.AfterFunc(after, func() {
-		var (
-			job    *sendJob
-			mirror *store.Delivery
-		)
-		_ = d.Store.Update(func(st *store.State) error {
-			dl := st.Deliveries[wakeID]
-			if dl == nil || dl.State != "pending" || dl.HoldUntil.IsZero() {
-				return nil
-			}
-			dl.HoldUntil = time.Time{}
-			job = d.job(st, dl)
-			if dl.Route != RouteClaude && dl.Route != RouteManual {
-				c := *dl
-				mirror = &c
-			}
+	time.AfterFunc(after, func() { d.releaseHeld(wakeID, true) })
+}
+
+// releaseHeld sends a held wake once its window has closed. Timers can be
+// late or lost (Cloud Run throttles CPU between requests, restarts drop
+// them), so Sweep calls this too.
+func (d *Dispatcher) releaseHeld(wakeID string, timer bool) {
+	var (
+		job    *sendJob
+		mirror *store.Delivery
+	)
+	now := d.now()
+	_ = d.Store.Update(func(st *store.State) error {
+		dl := st.Deliveries[wakeID]
+		if dl == nil || dl.State != "pending" || dl.HoldUntil.IsZero() || !timer && now.Before(dl.HoldUntil) {
 			return nil
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if mirror != nil && d.Mirror != nil {
-			d.Mirror(ctx, *mirror)
 		}
-		if job != nil {
-			d.send(ctx, *job)
+		dl.HoldUntil = time.Time{}
+		job = d.job(st, dl)
+		if dl.Route != RouteClaude && dl.Route != RouteManual {
+			c := *dl
+			mirror = &c
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if mirror != nil && d.Mirror != nil {
+		d.Mirror(ctx, *mirror)
+	}
+	if job != nil {
+		d.send(ctx, *job)
+	}
+}
+
+// Sweep does what the timers may have missed: it sends held wakes whose
+// window has closed and flags sent wakes nobody read in time. It runs at
+// start and, at most every few seconds, while the server handles a request.
+func (d *Dispatcher) Sweep() {
+	now := d.now()
+	d.sweepMu.Lock()
+	if now.Sub(d.lastSweep) < 5*time.Second && !d.lastSweep.IsZero() {
+		d.sweepMu.Unlock()
+		return
+	}
+	d.lastSweep = now
+	d.sweepMu.Unlock()
+	after := d.ackWindow()
+	var held, unread [][2]string
+	d.Store.View(func(st *store.State) {
+		for id, dl := range st.Deliveries {
+			switch {
+			case dl.State == "pending" && !dl.HoldUntil.IsZero() && !now.Before(dl.HoldUntil):
+				held = append(held, [2]string{dl.Agent, id})
+			case (dl.State == "sent" || dl.State == "relayed") && !dl.SentAt.IsZero() && now.Sub(dl.SentAt) >= after:
+				unread = append(unread, [2]string{dl.Agent, id})
+			}
 		}
 	})
+	for _, h := range held {
+		d.releaseHeld(h[1], false)
+	}
+	for _, u := range unread {
+		d.checkUnread(u[0], u[1], after)
+	}
 }
 
 type sendJob struct {
@@ -516,37 +557,44 @@ func (d *Dispatcher) problem(agent, wakeID, msg string) {
 // delivery turns "unread", the coordinator shows "not picked up", and the
 // owner is told.
 func (d *Dispatcher) watchAck(agent, wakeID string) {
-	after := time.Duration(d.Config.Limits.AckTimeoutMin) * time.Minute
+	after := d.ackWindow()
+	time.AfterFunc(after, func() { d.checkUnread(agent, wakeID, after) })
+}
+
+func (d *Dispatcher) ackWindow() time.Duration {
 	if d.AckWatch > 0 {
-		after = d.AckWatch
+		return d.AckWatch
 	}
-	if after <= 0 {
-		after = 2 * time.Minute
+	if after := time.Duration(d.Config.Limits.AckTimeoutMin) * time.Minute; after > 0 {
+		return after
 	}
-	time.AfterFunc(after, func() {
-		flagged := false
-		_ = d.Store.Update(func(st *store.State) error {
-			dl := st.Deliveries[wakeID]
-			if dl == nil || (dl.State != "sent" && dl.State != "relayed") {
-				return nil
-			}
-			// A later wake for the same coordinator was read after this one
-			// was sent: the coordinator is reading, so this one is covered.
-			if a := st.Agents[agent]; a != nil && a.LastAck.After(dl.SentAt) {
-				dl.State, dl.AckedAt = "acked", a.LastAck
-				return nil
-			}
-			dl.State, dl.LastError = "unread", "fired, but not read within "+after.String()
-			if a := st.Agents[agent]; a != nil && a.PendingWake == wakeID && a.Status != "paused" {
-				a.Status = "not_picked_up"
-			}
-			flagged = true
+	return 2 * time.Minute
+}
+
+// checkUnread flags a sent wake that is still unread (once).
+func (d *Dispatcher) checkUnread(agent, wakeID string, after time.Duration) {
+	flagged := false
+	_ = d.Store.Update(func(st *store.State) error {
+		dl := st.Deliveries[wakeID]
+		if dl == nil || (dl.State != "sent" && dl.State != "relayed") {
 			return nil
-		})
-		if flagged {
-			d.problem(agent, wakeID, "the wake was fired but its run did not read it within "+after.String())
 		}
+		// A later wake for the same coordinator was read after this one
+		// was sent: the coordinator is reading, so this one is covered.
+		if a := st.Agents[agent]; a != nil && a.LastAck.After(dl.SentAt) {
+			dl.State, dl.AckedAt = "acked", a.LastAck
+			return nil
+		}
+		dl.State, dl.LastError = "unread", "fired, but not read within "+after.String()
+		if a := st.Agents[agent]; a != nil && a.PendingWake == wakeID && a.Status != "paused" {
+			a.Status = "not_picked_up"
+		}
+		flagged = true
+		return nil
 	})
+	if flagged {
+		d.problem(agent, wakeID, "the wake was fired but its run did not read it within "+after.String())
+	}
 }
 
 // ReportError records a wake run that could not act (no payload, wrong

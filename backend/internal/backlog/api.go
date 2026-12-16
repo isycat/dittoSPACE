@@ -38,6 +38,7 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("POST /api/items/{project}/{id}/comments", a.comment)
 	h("POST /api/items/{project}/{id}/reactions", a.react)
 	h("GET /items/{project}/{id}", a.raw)
+	a.RegisterRoadmap(mux, wrap)
 }
 
 func send(w http.ResponseWriter, code int, v any) {
@@ -49,7 +50,7 @@ func send(w http.ResponseWriter, code int, v any) {
 
 func sendErr(w http.ResponseWriter, err error) {
 	code := Code(err)
-	status := map[string]int{CodeInvalid: 400, CodeBadEnum: 400, CodeTooLarge: 413, CodeNotFound: 404, CodeStale: 409}[code]
+	status := map[string]int{CodeInvalid: 400, CodeBadEnum: 400, CodeTooLarge: 413, CodeNotFound: 404, CodeStale: 409, CodeBadRoadmap: 400}[code]
 	if status == 0 {
 		status = 503
 	}

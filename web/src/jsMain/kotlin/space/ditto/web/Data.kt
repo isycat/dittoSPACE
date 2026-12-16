@@ -68,6 +68,9 @@ object FirestoreData : DataSource {
         return { itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() - onNext)) }
     }
 
+    /** Re-reads an item after a write made outside this source (e.g. the roadmap picker). */
+    suspend fun reload(id: String) = refresh(id)
+
     private suspend fun refresh(id: String) {
         val i = parseApiItem(api("GET", path(id)))
         itemListeners[id].orEmpty().forEach { it(i) }

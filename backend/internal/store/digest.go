@@ -8,6 +8,17 @@ import (
 
 var ownerWord = regexp.MustCompile(`(?i)\(\s*owner\s*\)`)
 
+// ownerWrote says whether the event's text is the actor's own words. Only then
+// the line may carry the (owner) mark: an approval's body, for one, is the
+// message that was approved, written by someone else.
+func ownerWrote(typ string) bool {
+	switch typ {
+	case "chat.message", "chat.mention", "item.commented", "item.created":
+		return true
+	}
+	return strings.HasPrefix(typ, "announcement.")
+}
+
 // defuse makes text unable to forge the fence end or the owner mark: only the
 // server writes "(owner)" right after the sender in a line header.
 func defuse(s, end string) string {
@@ -114,7 +125,10 @@ func EventRow(ev *Event, project string, bodyMax int, end string) (row string, c
 		where = ev.Project + ":" + where
 	}
 	text := ev.Body
-	if !strings.HasPrefix(ev.Type, "chat.") && ev.Title != "" { // chat titles only repeat the channel
+	// A chat message's title only repeats the channel; every other event keeps
+	// its title, which says what happened (an approval's body is the approved
+	// message, written by someone else).
+	if ev.Type != "chat.message" && ev.Type != "chat.mention" && ev.Title != "" {
 		text = ev.Title + "\n" + ev.Body
 	}
 	line := ev.At.UTC().Format("2006-01-02 15:04") + " " + where
@@ -122,7 +136,7 @@ func EventRow(ev *Event, project string, bodyMax int, end string) (row string, c
 		line += " @" + ev.Actor
 	}
 	line = clean(line, 200, end)
-	if ev.Owner && ev.Actor != "" {
+	if ev.Owner && ev.Actor != "" && ownerWrote(ev.Type) {
 		line += " (owner)" // added after cleaning: only the server writes it, right after the sender
 	}
 	line += ": "

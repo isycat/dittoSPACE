@@ -96,17 +96,20 @@ private val RAIL = listOf(
     Dest(Route.Later("overview"), "home", "Overview"),
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
+    Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
     Dest(Route.Later("chat"), "forum", "Chat"),
+    Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
     Dest(Route.Later("coordinators"), "smart_toy", "Robots"),
+    Dest(Route.Later("lawbook"), "gavel", "Lawbook"),
     Dest(Route.Later("deliveries"), "send", "Deliveries"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
-private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[3], RAIL[4], Dest(Route.Later("settings"), "more_horiz", "More"))
+private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[4], RAIL[6], Dest(Route.Later("settings"), "more_horiz", "More"))
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
     val route = Ui.route
-    val navRoute = when (route) { is Route.Item -> Route.Backlog; else -> route }
+    val navRoute = when (route) { is Route.Item -> Route.Backlog; Route.DittoRoadmap -> Route.Roadmap; is Route.Wiki -> Route.Wiki(); else -> route }
     val sidebarOpen = if (Ui.compact()) Ui.drawer else Ui.railOpen
     Div({
         classes("app"); id("shell")
@@ -138,14 +141,18 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             UserMenu(s)
         }
-        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog"; is Route.Later -> route.name }) }) {
+        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap, Route.DittoRoadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
             when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
+                Route.Roadmap -> RoadmapScreen(Config.project)
+                Route.DittoRoadmap -> RoadmapScreen(GLOBAL_ROADMAP)
                 is Route.Item -> ItemScreen(route.id, s)
+                is Route.Wiki -> WikiScreen(route)
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
                     "chat" -> ChatScreen(s)
                     "coordinators" -> CoordinatorsScreen()
+                    "lawbook" -> LawbookScreen()
                     "deliveries" -> DeliveriesScreen()
                     "settings" -> SettingsScreen()
                     else -> LaterScreen(route)
@@ -167,6 +174,8 @@ private fun newItem() { Ui.newItem = true }
 private fun DestLink(d: Dest, active: Boolean) {
     A(d.route.path, {
         classes("dest"); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
+        // On a phone, tapping Chat while a channel is open shows the channel list (the stream only fits one pane).
+        if (active && d.route == Route.Later("chat")) onClick { ChatUi.rooms = true }
     }) {
         Span({ classes("ind") }) {
             Span({ classes("line") }) { Icon(d.icon, "l") }
@@ -211,19 +220,19 @@ private fun TopLeft(route: Route) {
             Span({ classes("faint", "hide-c") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
-        Route.Backlog, Route.Board -> Button({
+        Route.Backlog, Route.Board, Route.Roadmap -> Button({
             classes("row", "projpill"); attr("title", "Switch project"); attr("aria-haspopup", "menu")
             onClick { e ->
-                val board = route == Route.Board
+                val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; else -> "items" }
                 space.ditto.web.ui.openMenu(e.nativeEvent, Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
-                    space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == Config.project) { Ui.navigate("/p/${p.id}/" + if (board) "board" else "items") }
+                    space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == Config.project) { Ui.navigate("/p/${p.id}/$view") }
                 })
             }
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
     }
     // Every project has its main chat channel (channels/{project id}); one click from its pages (owner 16:09).
-    if (route == Route.Backlog || route == Route.Board || route is Route.Item) {
+    if (route == Route.Backlog || route == Route.Board || route == Route.Roadmap || route is Route.Item) {
         A("/chat/${Config.project}", { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
     }
 }

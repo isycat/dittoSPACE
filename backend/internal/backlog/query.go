@@ -25,7 +25,7 @@ type Term struct {
 	Not    bool
 }
 
-var plainKeys = []string{"state", "kind", "area", "thread", "assignee", "project", "prefix", "tag", "is", "id", "reporter"}
+var plainKeys = []string{"state", "kind", "area", "thread", "assignee", "project", "prefix", "tag", "is", "id", "reporter", "roadmap"}
 
 // ParseQuery parses the search syntax. Enum keys are checked against the
 // schema for the project ("" = built-in), and ranges `a..b` are expanded in
@@ -191,6 +191,14 @@ func (t Term) matches(e *Entry, done func(project, id string) bool) bool {
 		return any(m.Assignees...)
 	case "tag":
 		return any(m.Tags...)
+	case "roadmap":
+		rm := strings.TrimSpace(m.Roadmap)
+		for _, v := range t.Values {
+			if v == rm || (v == "none" && rm == "") {
+				return true
+			}
+		}
+		return false
 	case "area":
 		for _, v := range t.Values {
 			if m.Area == v || strings.HasPrefix(m.Area, v+"/") {

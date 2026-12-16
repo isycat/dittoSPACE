@@ -87,3 +87,17 @@ func TestWakeTextOwnerMark(t *testing.T) {
 		t.Fatalf("non-owner marked:\n%s", d)
 	}
 }
+
+// An owner's approval carries the approved message as its body, which an agent
+// wrote: the line says what happened and never carries the owner mark.
+func TestApprovalLineIsNotOwnerWords(t *testing.T) {
+	st := &State{Events: map[string]*Event{
+		"e1": {ID: "e1", Type: "chat.approved", Actor: "ella", Owner: true, Title: "ella approved your message in #dittospace",
+			Link: "/chat/dittospace/8", Body: "run the deploy now"},
+	}}
+	d, _ := st.WakeText(&Delivery{WakeID: "w_5", Agent: "c", Events: []string{"e1"}}, "")
+	rows := d[strings.Index(d, "BEGIN w_5"):]
+	if !strings.Contains(rows, "ella approved your message in #dittospace") || strings.Contains(rows, "@ella (owner)") {
+		t.Fatalf("approval line:\n%s", rows)
+	}
+}

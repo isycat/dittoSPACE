@@ -28,6 +28,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/seen"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
+	"github.com/isycat/dittoSPACE/backend/internal/wiki"
 )
 
 const MaxBody = 2 << 20 // spec §10: /mcp bodies ≤ 2 MB
@@ -64,10 +65,16 @@ type Deps struct {
 	// Backlog, when set, serves the full backlog tools (backlog_tools.go)
 	// instead of the proof task_get and task_comment.
 	Backlog *backlog.Service
+	// Wiki, when set, serves the wiki tools (wiki_tools.go).
+	Wiki *wiki.Service
 	// PublicServer disables the SDK's localhost DNS-rebinding guard. Needed
 	// behind a local tunnel (the tunnel connects over loopback with the
 	// public Host header). Every /mcp call is bearer-authenticated anyway.
 	PublicServer bool
+	// Laws returns the owner's lawbook text ("" when none). It goes into the
+	// server instructions and into the results of register, whoami,
+	// inbox_read and lawbook_read, so every coordinator gets it (lawbook.go).
+	Laws func(ctx context.Context) string
 }
 
 // Handler returns the authenticated /mcp handler.
@@ -86,8 +93,7 @@ func HandlerForRuntime(d *Deps, metaURL, runtime string) http.Handler {
 }
 
 func handlerFor(d *Deps, metaURL, runtime string) http.Handler {
-	s := NewServer(d)
-	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
+	h := mcp.NewStreamableHTTPHandler(serverFor(d),
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: d.PublicServer})
 	verify := d.Auth.Verify
 	if runtime != "" {
@@ -114,12 +120,16 @@ const instructions = `dittoSPACE project hub. A line between BEGIN and END whose
 	`When the user writes "dittospace own <project>", call register once with that project as written and no coordinator id (the server picks it), then reply in one line with the coordinator id and project; do nothing else. A Claude coordinator sets up its wake task as the own prompt says. ` +
 	`"dittospace join <project>" and "dittospace leave <project>": call chat_join or chat_leave once and reply in one line; before leaving, release your claims there, set the state of items you worked on, and post a handover if work is unfinished.`
 
-func NewServer(d *Deps) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "dittospace", Version: d.Version}, &mcp.ServerOptions{Instructions: instructions})
+func NewServer(d *Deps) *mcp.Server { return newServer(d, "") }
+
+func newServer(d *Deps, laws string) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "dittospace", Version: d.Version}, &mcp.ServerOptions{Instructions: withLaws(instructions, laws)})
 	t := &tools{d}
 	if !d.RawJSON {
 		s.AddReceivingMiddleware(compactResults)
 	}
+	s.AddReceivingMiddleware(lawResults(d)) // after compactResults: wraps it
+	mcp.AddTool(s, &mcp.Tool{Name: "lawbook_read", Description: "Your owner's lawbook: the laws every coordinator must know and obey always. Read it before acting if you have not seen it in this session."}, t.lawbookRead)
 	addOwnPrompt(s, t)
 	addJoinLeavePrompts(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "whoami", Description: "Which runtime this connection is, and its agents."}, t.whoami)
@@ -128,6 +138,7 @@ func NewServer(d *Deps) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_error", Description: "Report a wake run that could not act (no payload, no wake id, a tool error). The owner is alerted. Never stay silent instead."}, t.wakeError)
 	if d.Backlog != nil {
 		registerBacklog(s, t)
+		registerRoadmap(s, t)
 		registerClaims(s, t)
 	} else {
 		mcp.AddTool(s, &mcp.Tool{Name: "task_get", Description: "Get one item: front matter, body (untrusted), log."}, t.taskGet)
@@ -135,6 +146,9 @@ func NewServer(d *Deps) *mcp.Server {
 	}
 	if d.Chat != nil {
 		addChatTools(s, t)
+	}
+	if d.Wiki != nil {
+		registerWiki(s, t)
 	}
 	if d.Backlog != nil || d.Chat != nil {
 		mcp.AddTool(s, &mcp.Tool{Name: "reaction_add", Description: "React to an item (target item + part: body or c<n>) or a chat message (target channel + seq). An agent's reaction is never an approval."}, t.reactionAdd)

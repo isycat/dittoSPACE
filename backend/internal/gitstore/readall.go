@@ -20,26 +20,37 @@ type File struct {
 // ReadAll returns every file under prefix at a commit. On GitHub this is one
 // archive download: a request per file takes minutes for a full backlog and
 // would run into GitHub's rate limits.
-func ReadAll(ctx context.Context, r Remote, commit, prefix string) (map[string]File, error) {
+func ReadAll(ctx context.Context, r Remote, commit string, prefixes ...string) (map[string]File, error) {
 	if g, ok := r.(*GitHub); ok {
-		return g.readArchive(ctx, commit, prefix)
+		return g.readArchive(ctx, commit, prefixes)
 	}
-	list, err := r.ListFiles(ctx, commit, prefix)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]File, len(list))
-	for path := range list {
-		b, sha, err := r.ReadFile(ctx, commit, path)
+	out := map[string]File{}
+	for _, prefix := range prefixes {
+		list, err := r.ListFiles(ctx, commit, prefix)
 		if err != nil {
 			return nil, err
 		}
-		out[path] = File{b, sha}
+		for path := range list {
+			b, sha, err := r.ReadFile(ctx, commit, path)
+			if err != nil {
+				return nil, err
+			}
+			out[path] = File{b, sha}
+		}
 	}
 	return out, nil
 }
 
-func (g *GitHub) readArchive(ctx context.Context, commit, prefix string) (map[string]File, error) {
+func hasAnyPrefix(path string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(path, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *GitHub) readArchive(ctx context.Context, commit string, prefixes []string) (map[string]File, error) {
 	out := map[string]File{}
 	if commit == "" {
 		return out, nil
@@ -68,7 +79,7 @@ func (g *GitHub) readArchive(ctx context.Context, commit, prefix string) (map[st
 		}
 		// Entries sit in one top folder, "<owner>-<repo>-<sha>/".
 		_, path, ok := strings.Cut(h.Name, "/")
-		if !ok || h.Typeflag != tar.TypeReg || !strings.HasPrefix(path, prefix) {
+		if !ok || h.Typeflag != tar.TypeReg || !hasAnyPrefix(path, prefixes) {
 			continue
 		}
 		b, err := io.ReadAll(tr)

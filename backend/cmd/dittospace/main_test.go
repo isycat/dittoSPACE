@@ -58,6 +58,7 @@ type tenv struct {
 	firer *fakeFirer
 	items *items.Memory
 	st    *store.Store
+	keys  *authz.Keys
 }
 
 func newEnv(t *testing.T) *tenv {

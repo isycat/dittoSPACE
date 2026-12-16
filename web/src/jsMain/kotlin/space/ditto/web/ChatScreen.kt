@@ -105,8 +105,8 @@ fun ChatScreen(s: SessionState.Member) {
             E("header") {
                 E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
-                E("div", "grow", "min-width:0") {
-                    E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name) }
+                E("div", "grow chtitle", "min-width:0", onClick = { ChatUi.rooms = true }) {
+                    E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name); E("span", "only-c chev") { Icon("expand_more") } }
                     if (ch.project.isNotEmpty()) E("a", "projlink small", href = "/p/${ch.project}/items", title = "Open the project's backlog") {
                         ProjectMark(projectName(ch.project), "xs", ch.project); E("span") { T(projectName(ch.project)) }; E("span", "mut hide-c") { T("· Backlog") }
                     }

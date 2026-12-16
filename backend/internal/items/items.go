@@ -85,7 +85,7 @@ func (m *Memory) AppendComment(id, actor, text string) (string, string, error) {
 	return it.SHA, eid, nil
 }
 
-// ProofItem is the one item the proof stub serves.
+// ProofItem is a test fixture only; the server never loads it.
 func ProofItem() Item {
 	return Item{
 		ID: "PROOF-1", Kind: "task", Project: "proof", Title: "Proof item: comment here when woken",

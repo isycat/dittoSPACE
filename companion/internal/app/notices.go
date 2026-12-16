@@ -59,6 +59,9 @@ func noticeCard(d deliveries.Delivery) (popup.Toast, error) {
 	case "wake_problem":
 		t.Buttons = []popup.Button{{ID: "open", Label: "Open coordinator"}}
 		t.Linger = 30 * time.Second
+	case "lawbook_rejected":
+		t.Buttons = []popup.Button{{ID: "open", Label: "Open lawbook"}}
+		t.Linger = 30 * time.Second
 	default:
 		return t, errors.New("unknown notice kind " + d.Kind)
 	}

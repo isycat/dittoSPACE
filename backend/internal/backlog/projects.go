@@ -35,6 +35,9 @@ type Project struct {
 	Icon string `yaml:"icon,omitempty" json:"icon,omitempty"`
 	// IconImage is the image icon as a data: URL, loaded with the config.
 	IconImage string `yaml:"-" json:"-"`
+	// RoadmapSections is the order of the roadmap's sections (DS-1). Sections
+	// not listed follow in the order of their first entry.
+	RoadmapSections []string `yaml:"roadmap_sections,omitempty" json:"roadmap_sections,omitempty"`
 }
 
 // Prefixes returns the project's id prefixes; the first is the default.

@@ -545,3 +545,34 @@ func TestSupersededWakeNotFlagged(t *testing.T) {
 		t.Fatal("superseded wake flagged")
 	}
 }
+
+// Sweep sends a held wake whose timer was lost, and flags an unread one.
+func TestSweepCatchesLostTimers(t *testing.T) {
+	now := time.Now()
+	d, f := newD(t, &now, agent("a", 12))
+	d.AckWatch = time.Hour // the timers never fire in this test
+	o1 := emit(t, d, EventIn{Type: "x", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	now = now.Add(time.Second)
+	o2 := emit(t, d, EventIn{Type: "y", Origin: "human", Actor: "ella", Targets: []string{"a"}})
+	if o2.Result != "held" {
+		t.Skipf("second event %s, not held", o2.Result)
+	}
+	sent := f.n
+	now = now.Add(10 * time.Second)
+	d.Sweep()
+	if f.n != sent+1 {
+		t.Fatalf("held wake not sent: %d fires", f.n)
+	}
+	got := 0
+	d.OnProblem = func(context.Context, string, string, string) { got++ }
+	now = now.Add(2 * time.Hour)
+	d.Sweep()
+	d.Store.View(func(st *store.State) {
+		if st.Deliveries[o1.WakeID].State != "unread" {
+			t.Fatalf("first wake %s", st.Deliveries[o1.WakeID].State)
+		}
+	})
+	if got != 2 {
+		t.Fatalf("problems %d", got)
+	}
+}

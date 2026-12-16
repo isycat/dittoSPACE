@@ -62,6 +62,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/indexsync"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
+	"github.com/isycat/dittoSPACE/backend/internal/lawbook"
 	"github.com/isycat/dittoSPACE/backend/internal/mcpserver"
 	"github.com/isycat/dittoSPACE/backend/internal/pairing"
 	"github.com/isycat/dittoSPACE/backend/internal/profile"
@@ -71,6 +72,7 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/wake"
 	"github.com/isycat/dittoSPACE/backend/internal/webapi"
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
+	"github.com/isycat/dittoSPACE/backend/internal/wiki"
 	"golang.org/x/oauth2/google"
 )
 
@@ -259,7 +261,7 @@ func run(log *slog.Logger) error {
 		wakeSecrets = &wake.MemSecrets{} // local runs
 	}
 	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(items.ProofItem()), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
+		Items: items.NewMemory(), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
 		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
@@ -329,6 +331,13 @@ type Options struct {
 // NewHandler wires every route. Exported shape kept small so tests can use it.
 func NewHandler(o Options) http.Handler {
 	sn := &seen.Tracker{Store: o.Store, Now: o.Now}
+	var laws *lawbook.Book
+	if o.DataRepo != nil && o.DataRepo.Remote != nil {
+		laws = &lawbook.Book{Remote: o.DataRepo.Remote, Now: o.Now}
+		if o.Keys != nil {
+			laws.Key = o.Keys.Sign // versions saved on the website are signed; nothing else is served
+		}
+	}
 	az := &authz.Server{Base: o.Base, Keys: o.Keys, Store: o.Store, Config: o.Config, OwnerKey: o.OwnerKey, Log: o.Log, Now: o.Now}
 	az.Seen = sn
 	if v := o.Verifier; v != nil {
@@ -386,7 +395,17 @@ func NewHandler(o Options) http.Handler {
 			go ensureProjectChannels(cs, bl, o.Log)
 		}
 	}
+	var wk *wiki.Service
+	if o.DataRepo != nil {
+		wk = newWiki(o.DataRepo.Remote, bl, o.Config, wd, o.Base, o.Log)
+	}
 	webAPI := func(mux *http.ServeMux) {
+		if wk != nil && o.Verifier != nil {
+			(&wiki.API{S: wk, Who: func(r *http.Request) (gitstore.Actor, bool) {
+				m, ok := webapp.MemberFrom(r.Context())
+				return gitstore.Actor{ID: m.ID}, ok
+			}}).Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
 		if bl != nil && o.Verifier != nil {
 			api := &backlog.API{S: bl, Who: func(r *http.Request) (gitstore.Actor, bool) {
 				m, ok := webapp.MemberFrom(r.Context())
@@ -407,6 +426,10 @@ func NewHandler(o Options) http.Handler {
 				wa.Items = bl
 			}
 			wa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil && laws != nil {
+			// The lawbook: every member reads it, only the owner's own web session writes it.
+			laws.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
 		}
 		if o.Verifier != nil && o.DataRepo != nil {
 			// Members and runtimes from the web (owner). The config is copied into sign-in, chat and
@@ -479,6 +502,11 @@ func NewHandler(o Options) http.Handler {
 				Link: "/coordinators", Body: strings.ToUpper(problem[:1]) + problem[1:] + "."})
 		}
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
+		if laws != nil {
+			laws.OnTamper = func(ctx context.Context, msg string) {
+				toPC(ctx, chat.PCNotice{Kind: "lawbook_rejected", Title: "Lawbook changed outside the website", Link: "/lawbook", Body: msg})
+			}
+		}
 		if o.Updates != nil {
 			// After release.sh publish: tell every paired PC to update now
 			// (pushed, so the companion never polls).
@@ -523,10 +551,16 @@ func NewHandler(o Options) http.Handler {
 				if h, _ := bl.Head(ctx); h != after {
 					bl.Reload()
 				}
+				if wk != nil {
+					wk.Reload()
+				}
 			}})
 	}
-	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl,
+	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl, Wiki: wk,
 		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base, RawJSON: o.RawJSON}
+	if laws != nil {
+		mcpDeps.Laws = laws.Text
+	}
 	if o.DataRepo != nil {
 		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
 	}
@@ -618,7 +652,15 @@ func NewHandler(o Options) http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	// Unauthenticated endpoints get a per-IP limit (spec §10).
 	mux.Handle("/", (&admin.Limiter{PerMinute: 60}).Wrap(public))
-	return noStore404(mux)
+	// Timers for held and unread wakes can be lost to a restart or to Cloud
+	// Run's CPU throttling between requests: catch up at start and while a
+	// request runs (Sweep runs at most every few seconds).
+	go wd.Sweep()
+	h := noStore404(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		go wd.Sweep()
+		h.ServeHTTP(w, r)
+	})
 }
 
 // noStore404 marks 404s no-store. Firebase Hosting caches a 404 without it for

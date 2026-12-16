@@ -72,7 +72,7 @@ func everyItemLoads(t *testing.T, res *Result) {
 }
 
 func TestCADGolden(t *testing.T) {
-	res := run(t, "cad.md", Options{Project: "democad", Repo: "example/demoCAD"})
+	res := run(t, "cad.md", Options{Actor: "ella", Project: "democad", Repo: "example/demoCAD"})
 	golden(t, "cad", res)
 	everyItemLoads(t, res)
 	r := res.Report
@@ -109,7 +109,7 @@ func TestCADGolden(t *testing.T) {
 }
 
 func TestYAMLGolden(t *testing.T) {
-	res := run(t, "yaml.md", Options{Project: "democode", Repo: "example/demoCODE"})
+	res := run(t, "yaml.md", Options{Actor: "ella", Project: "democode", Repo: "example/demoCODE"})
 	golden(t, "yaml", res)
 	everyItemLoads(t, res)
 	r := res.Report
@@ -154,7 +154,7 @@ func TestYAMLGolden(t *testing.T) {
 }
 
 func TestRenumber(t *testing.T) {
-	res := run(t, "yaml.md", Options{Project: "democode", Repo: "example/demoCODE", Renumber: true})
+	res := run(t, "yaml.md", Options{Actor: "ella", Project: "democode", Repo: "example/demoCODE", Renumber: true})
 	r := res.Report
 	if r.Renumbered["IDE-NATIVE-START-c"] != "IDE-13" {
 		t.Fatalf("renumbered %v, want IDE-NATIVE-START-c → IDE-13", r.Renumbered)
@@ -181,14 +181,14 @@ func TestStatusWord(t *testing.T) {
 }
 
 func TestProseGolden(t *testing.T) {
-	res := run(t, "prose.md", Options{Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
+	res := run(t, "prose.md", Options{Actor: "ella", Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
 	golden(t, "prose", res)
 	everyItemLoads(t, res)
 	r := res.Report
 	if r.Items != 3 || r.ByState["done"] != 1 || r.RoundTrip.Identical != 3 {
 		t.Fatalf("items %d states %v round trip %+v", r.Items, r.ByState, r.RoundTrip)
 	}
-	res = run(t, "prose-bullets.md", Options{Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
+	res = run(t, "prose-bullets.md", Options{Actor: "ella", Project: "demo", Key: "DEMO", Format: "prose", Repo: "example/demo"})
 	golden(t, "prose-bullets", res)
 	if res.Report.Items != 2 || res.Report.RoundTrip.Identical != 2 || res.Items[0].ID != "DEMO-1" ||
 		!strings.Contains(string(res.Items[0].Data), "title: Hotkey config\n") {

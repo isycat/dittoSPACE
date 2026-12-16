@@ -43,7 +43,7 @@ func newBacklogEnv(t *testing.T) (*tenv, *gitstore.LocalRepo) {
 	w := &gitstore.Writer{Remote: repo}
 	w.Start(ctx)
 	e := &tenv{t: t, clk: &clock{t: testStart()}, firer: &fakeFirer{res: wake.FireResult{Status: 200, SessionID: "s"}},
-		items: items.NewMemory()}
+		items: items.NewMemory(), keys: keys}
 	var h http.Handler
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(e.srv.Close)
