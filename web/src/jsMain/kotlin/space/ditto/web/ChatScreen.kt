@@ -103,7 +103,7 @@ fun ChatScreen(s: SessionState.Member) {
         Rooms(src, chans, if (view == null) ch.id else "")
         if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
-                E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
+                E("button", "ib only-c", "margin-left:-8px", title = "Leave chat", onClick = { Ui.leaveChat() }) { Icon("arrow_back") }
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
                 E("div", "grow chtitle", "min-width:0", onClick = { ChatUi.rooms = true }) {
                     E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name); E("span", "only-c chev") { Icon("expand_more") } }
@@ -476,7 +476,6 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
 private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
     @Suppress("UNUSED_VARIABLE") val v = src.version
     val root = ChatUi.thread
-    var also by remember(root) { mutableStateOf(false) }
     E("div", "pane") {
         E("header", "ph") {
             Icon("forum"); E("h3") { T("Thread") }; E("span", "small mut") { T("#${ch.name}") }
@@ -493,11 +492,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, alsoChannel = also, notify = notify) }
-        E("label", "also small mut") {
-            Input(InputType.Checkbox) { classes("cb"); checked(also); onChange { also = it.value } }
-            T("Also send to #${ch.name}")
-        }
+        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
     }
 }
 
