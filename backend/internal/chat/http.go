@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -396,7 +397,12 @@ func (h *HTTP) announcements(w http.ResponseWriter, r *http.Request, a Actor) {
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"announcements": list})
+	groups := []string{}
+	for g := range h.Chat.Dir.Groups {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	writeJSON(w, 200, map[string]any{"announcements": list, "groups": groups})
 }
 
 func (h *HTTP) announce(w http.ResponseWriter, r *http.Request, a Actor) {

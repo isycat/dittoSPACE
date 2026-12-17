@@ -77,6 +77,36 @@ func addOwnPrompt(s *mcp.Server, t *tools) {
 	}, t.ownPrompt)
 }
 
+func deregisterPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	coord := ""
+	if req != nil && req.Params != nil {
+		coord = strings.TrimSpace(req.Params.Arguments["coordinator"])
+	}
+	target := "your coordinator id (or pass your thread/conversation/project address_id; call whoami first if unsure)"
+	if coord != "" {
+		target = fmt.Sprintf("coordinator %q", coord)
+	}
+	text := fmt.Sprintf(`Deregister this thread from dittoSPACE so the thread, project, or runtime account can be deleted cleanly.
+
+1. First, leave any in-flight work in a good state: give items you were working on a correct state with a one-line task_comment, and if work is unfinished, post a short handover in your project's channel saying what is done and what is left. (Active claims and joined channels are released automatically when you deregister.)
+2. Call the dittospace deregister tool once with %s.
+3. For Claude: if you created a "dittoSPACE wake" trigger in claude.ai for this coordinator, delete it with delete_trigger (or tell the user to delete it at https://claude.ai/code/routines).
+4. Reply in one line confirming the deregistered coordinator id (and any handover posted), then stop. Do NOT call any other dittoSPACE tools afterwards.`, target)
+	return &mcp.GetPromptResult{
+		Description: "Deregister this coordinator from dittoSPACE",
+		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},
+	}, nil
+}
+
+func addDeregisterPrompt(s *mcp.Server) {
+	s.AddPrompt(&mcp.Prompt{
+		Name:        "deregister",
+		Title:       "Deregister coordinator",
+		Description: "Remove this thread as a dittoSPACE coordinator (stops wakes, releases claims, leaves channels).",
+		Arguments:   []*mcp.PromptArgument{{Name: "coordinator", Description: "Optional coordinator id (defaults to this thread's coordinator)", Required: false}},
+	}, deregisterPrompt)
+}
+
 // defaultAgent fills in.Agent when register is called without one. The
 // thread or conversation that already coordinates gets its coordinator back.
 // Otherwise Codex and Antigravity get a new coordinator with the next free id

@@ -369,7 +369,7 @@ func (s *Service) pauseForBudget(ctx context.Context, agent, reason string) {
 		s.Agents.Pause(agent, reason)
 	}
 	s.notify(ctx, PausedNotice(agent, reason))
-	if ag, ok := s.Dir.Agents[agent]; ok && ag.Project != "" {
+	if ag, ok := s.Dir.agent(agent); ok && ag.Project != "" {
 		if err := s.PostSystem(ctx, ag.Project, fmt.Sprintf("🤖 %s paused: %s. A member can resume it on Agents.", agent, reason)); err != nil {
 			s.log().Warn("pause notice", "coordinator", agent, "err", err)
 		}

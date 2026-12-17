@@ -201,12 +201,27 @@ func (d Directory) Name(id string) string {
 	return id
 }
 
+// agent returns the enabled coordinator with id, preferring live config so
+// coordinators that self-registered after startup work in chat right away.
+func (d Directory) agent(id string) (config.Agent, bool) {
+	if d.Live != nil {
+		for _, a := range d.Live() {
+			if a.ID == id {
+				return a, true
+			}
+		}
+		return config.Agent{}, false
+	}
+	a, ok := d.Agents[id]
+	return a, ok
+}
+
 // Kind returns member, agent or "" for an unknown id.
 func (d Directory) Kind(id string) string {
 	if d.Members[id] {
 		return KindMember
 	}
-	if _, ok := d.Agents[id]; ok {
+	if _, ok := d.agent(id); ok {
 		return KindAgent
 	}
 	return ""
@@ -377,7 +392,7 @@ func (s *Service) agentInChannel(agent string, c *Channel) bool {
 		return true
 	}
 	if c.Project != "" {
-		if ag, ok := s.Dir.Agents[agent]; ok && ag.Project == c.Project {
+		if ag, ok := s.Dir.agent(agent); ok && ag.Project == c.Project {
 			return true
 		}
 		if s.Dir.Follows != nil && s.Dir.Follows(agent, c.Project) {
@@ -406,7 +421,7 @@ func (s *Service) checkActor(a Actor) error {
 			return errf(ErrForbidden, "unknown member %s", a.ID)
 		}
 	case KindAgent:
-		if _, ok := s.Dir.Agents[a.ID]; !ok {
+		if _, ok := s.Dir.agent(a.ID); !ok {
 			return errf(ErrForbidden, "unknown agent %s", a.ID)
 		}
 		if s.Agents != nil && s.Agents.Paused(a.ID) {
@@ -591,6 +606,31 @@ func (s *Service) Join(ctx context.Context, a Actor, channel, agent string, join
 	return nil
 }
 
+// RemoveCoordinator drops a deregistered coordinator from every channel's
+// coordinators array and deletes its chat counter and read-state docs.
+func (s *Service) RemoveCoordinator(ctx context.Context, agent string) {
+	if s == nil || s.FS == nil || agent == "" {
+		return
+	}
+	chans, err := s.listChannels(ctx, s.FS.Collection("channels").Where("coordinators", "array-contains", agent))
+	if err != nil {
+		s.log().Warn("chat: list joined channels on deregister", "coordinator", agent, "err", err)
+	} else {
+		for _, c := range chans {
+			if _, err := s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "coordinators", Value: firestore.ArrayRemove(agent)}}); err != nil && status.Code(err) != codes.NotFound {
+				s.log().Warn("chat: remove coordinator from channel", "coordinator", agent, "channel", c.ID, "err", err)
+			}
+			s.forget(c.ID)
+		}
+	}
+	if _, err := s.FS.Collection("coordinators").Doc(agent).Delete(ctx); err != nil && status.Code(err) != codes.NotFound {
+		s.log().Warn("chat: delete coordinator doc", "coordinator", agent, "err", err)
+	}
+	if _, err := s.FS.Collection("chat_state").Doc(agent).Delete(ctx); err != nil && status.Code(err) != codes.NotFound {
+		s.log().Warn("chat: delete chat_state doc", "coordinator", agent, "err", err)
+	}
+}
+
 // SetTopic sets a channel topic (members only).
 func (s *Service) SetTopic(ctx context.Context, a Actor, channel, topic string) error {
 	if a.Kind != KindMember {
@@ -655,9 +695,9 @@ func (d Directory) Resolve(word string) (string, bool) {
 			return id, true
 		}
 	}
-	for id := range d.Agents {
-		if strings.EqualFold(id, word) {
-			return id, true
+	for _, ag := range d.liveAgents() {
+		if strings.EqualFold(ag.ID, word) {
+			return ag.ID, true
 		}
 	}
 	return "", false
@@ -742,6 +782,6 @@ func (d Directory) AgentProject(id string) (string, bool) {
 	if d.ProjectOf != nil {
 		return d.ProjectOf(id)
 	}
-	a, ok := d.Agents[id]
+	a, ok := d.agent(id)
 	return a.Project, ok
 }

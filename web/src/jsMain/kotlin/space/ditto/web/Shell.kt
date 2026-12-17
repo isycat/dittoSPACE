@@ -60,9 +60,9 @@ fun Workspace(s: SessionState.Member) {
     LaunchedEffect(data) {
         try { people = data.people() } catch (_: Throwable) { /* avatars fall back to ids */ }
         if (!Config.demo || Config.demoApi) try {
-            val names = loadMemberNames()
-            if (names.isNotEmpty()) people = people.mapValues { (id, p) -> names[id]?.let { p.copy(name = it) } ?: p } +
-                names.filterKeys { it !in people }.mapValues { (id, n) -> Person(id, n, false, "member") }
+            val members = loadMembers()
+            // Only members the server knows are listed; stale sys/people entries (e.g. old sample rows) are dropped.
+            if (members.isNotEmpty()) people = people.filterValues { it.agent } + members
         } catch (_: Throwable) { /* keep directory names */ }
         if (!Config.demo || Config.demoApi) try {
             val cs = CoordDir.load()
@@ -104,7 +104,8 @@ private val RAIL = listOf(
     Dest(Route.Later("deliveries"), "send", "Deliveries"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
-private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[4], RAIL[6], Dest(Route.Later("settings"), "more_horiz", "More"))
+private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[4], RAIL[6])
+private val BOTTOM_ROUTES = BOTTOM.map { it.route }.toSet()
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
@@ -160,7 +161,21 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
         }
         Nav({ classes("bottom"); attr("aria-label", "Main") }) {
-            BOTTOM.forEach { DestLink(it, it.route == navRoute) }
+            BOTTOM.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
+            val moreActive = Ui.drawer || navRoute !in BOTTOM_ROUTES
+            Button({
+                classes("dest")
+                if (moreActive) attr("aria-current", "page")
+                attr("aria-expanded", Ui.drawer.toString())
+                attr("title", "More screens")
+                onClick { Ui.toggleSidebar() }
+            }) {
+                Span({ classes("ind") }) {
+                    Span({ classes("line") }) { Icon("more_horiz", "l") }
+                    Span({ classes("fill") }) { Icon("more_horiz", "l", fill = true) }
+                }
+                Span({ classes("dl") }) { Text("More") }
+            }
         }
         if (route == Route.Backlog || route == Route.Board) {
             Button({ classes("fabx", "only-c"); onClick { newItem() } }) { Icon("add", "l"); Text("New item") }

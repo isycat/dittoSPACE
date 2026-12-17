@@ -49,10 +49,36 @@ func newWiki(remote gitstore.Remote, bl *backlog.Service, cfg *config.Config, wd
 			}
 			return e.Project, true
 		}
+		w.ItemBacklinks = func(ctx context.Context, space, path string) []wiki.ItemRef {
+			es := bl.ItemsLinkingWiki(ctx, space, path)
+			out := make([]wiki.ItemRef, 0, len(es))
+			for _, e := range es {
+				out = append(out, wiki.ItemRef{Project: e.Project, ID: e.ID, Title: e.Meta.Title, State: e.Meta.State})
+			}
+			return out
+		}
 	}
 	w.Changed = func(ctx context.Context, ev wiki.ChangeEvent) {
 		log.Info("wiki: "+ev.What, "space", ev.Space, "path", ev.Path, "new_path", ev.NewPath, "by", ev.By.ID)
-		if wd == nil || len(ev.Mentions) == 0 {
+		if wd == nil {
+			return
+		}
+		origin := "human"
+		if ev.By.Agent {
+			origin = "coordinator"
+		}
+		project := ev.Space
+		if project == wiki.SharedSpace {
+			project = ""
+		}
+		title := strings.TrimSpace(ev.Title)
+		// Always record wiki.changed in the activity log with no wake targets (DS-19).
+		actCtx, actCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, _ = wd.Emit(actCtx, wake.EventIn{Type: "wiki.changed", Project: project, Origin: origin, Actor: ev.By.ID,
+			Title: ev.What + " wiki page " + title, Link: wiki.PageURL(ev.Space, ev.Path), CauseWake: ev.By.Wake})
+		actCancel()
+
+		if len(ev.Mentions) == 0 {
 			return
 		}
 		var targets []string
@@ -67,17 +93,8 @@ func newWiki(remote gitstore.Remote, bl *backlog.Service, cfg *config.Config, wd
 		if len(targets) == 0 {
 			return
 		}
-		origin := "human"
-		if ev.By.Agent {
-			origin = "coordinator"
-		}
-		project := ev.Space
-		if project == wiki.SharedSpace {
-			project = ""
-		}
 		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		title := strings.TrimSpace(ev.Title)
 		if _, _, err := wd.Emit(ctx, wake.EventIn{Type: "wiki.mentioned", Project: project, Origin: origin, Actor: ev.By.ID,
 			Title: "mentioned you on wiki page " + title, Link: base + wiki.PageURL(ev.Space, ev.Path),
 			Body: "Read it with wiki_get space=" + ev.Space + " path=" + ev.Path, Targets: targets, CauseWake: ev.By.Wake}); err != nil {

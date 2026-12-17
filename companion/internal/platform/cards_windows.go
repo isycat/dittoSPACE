@@ -35,6 +35,7 @@ const (
 	wsExNoActivate   = 0x08000000
 	swShowNoActivate = 4
 	wmMouseActivate  = 0x0021
+	wmRButtonUp      = 0x0205
 	maNoActivate     = 3
 	pmRemove         = 1
 	qsAllInput       = 0x04FF
@@ -283,6 +284,10 @@ func cardWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		if !ok {
 			return 0
 		}
+		if h.Menu == popup.CloseID {
+			closeCard(c)
+			return 0
+		}
 		id := ""
 		if h.Row >= 0 {
 			id = h.Menu
@@ -292,6 +297,9 @@ func cardWndProc(hwnd windows.Handle, msg uint32, wp, lp uintptr) uintptr {
 		if cb != nil {
 			go cb(id)
 		}
+		return 0
+	case wmRButtonUp:
+		closeCard(c)
 		return 0
 	}
 	r, _, _ := procDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wp, lp)

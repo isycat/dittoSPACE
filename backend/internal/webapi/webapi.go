@@ -8,6 +8,7 @@
 //	PUT  /api/coordinators/{id}/wake-task       {fire_url, token}: Claude wake task (stored encrypted)
 //	POST /api/coordinators/{id}/pause           {reason}
 //	POST /api/coordinators/{id}/resume
+//	DELETE /api/coordinators/{id}               deregister a coordinator (owner)
 //	PUT  /api/runtimes/{id}/wake-task         {fire_url, token}: a Claude account's relay routine (owner)
 //	GET  /api/runtimes                    runtimes, their coordinators, and whether they are connected
 //	GET  /api/deliveries?coordinator=&state=&route=&limit=   wake log, newest first
@@ -58,8 +59,9 @@ type API struct {
 	Wake   *wake.Dispatcher
 	Items  Items
 	Guard  func() Guard
-	Seen   *seen.Tracker // last real use; nil: from the store only
-	Now    func() time.Time
+	Seen              *seen.Tracker // last real use; nil: from the store only
+	Now               func() time.Time
+	DeleteCoordinator func(ctx context.Context, id string) (wake.DeregisterResult, error)
 }
 
 func (a *API) now() time.Time {
@@ -78,6 +80,8 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("PUT /api/coordinators/{id}/wake-task", a.wakeTask)
 	h("POST /api/coordinators/{id}/pause", a.pause)
 	h("POST /api/coordinators/{id}/resume", a.resume)
+	h("POST /api/coordinators/{id}/resend", a.resendCoordinator)
+	h("DELETE /api/coordinators/{id}", a.deleteCoordinator)
 	h("GET /api/runtimes", a.runtimes)
 	h("PUT /api/runtimes/{id}/wake-task", a.runtimeWakeTask)
 	h("GET /api/deliveries", a.deliveries)
@@ -131,6 +135,12 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 			hour++
 		}
 	}
+	day := 0
+	for _, d := range st.Deliveries {
+		if d.Agent == ag.ID && d.State != "skipped" && a.now().Sub(d.Created) < 24*time.Hour {
+			day++
+		}
+	}
 	status := s.Status
 	if !ag.Enabled {
 		status = "disabled"
@@ -150,7 +160,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"id": ag.ID, "kind": "coordinator", "icon": "🤖", "project": ag.Project,
 		"runtime": ag.Runtime, "runtime_kind": rt.Kind, "runtime_label": rt.Label,
 		"route": ag.Route, "where": where, "enabled": ag.Enabled,
-		"status": status, "pause_reason": s.PauseReason, "pending_wake": s.PendingWake,
+		"status": status, "pause_reason": s.PauseReason, "note": s.Note, "pending_wake": s.PendingWake,
 		"last_wake": ts(s.LastWake), "last_ack": ts(s.LastAck), "last_read": ts(s.LastRead),
 		"address":       map[string]any{"kind": addressKind(rt.Kind), "id": s.Session},
 		"wake_task_set": hasTask, "inbox_pending": pending, "wake_trigger": s.ClaudeTrigger,
@@ -159,6 +169,7 @@ func (a *API) agentView(st *store.State, ag config.Agent) map[string]any {
 		"follows":         follows(st, ag),
 		"budget":          map[string]any{"wakes_per_hour": ag.Budget.WakesPerHour, "wakes_per_day": ag.Budget.WakesPerDay, "writes_per_hour": ag.Budget.WritesPerHour, "writes_per_day": ag.Budget.WritesPerDay},
 		"wakes_last_hour": hour,
+		"wakes_last_day":  day,
 		"last_seen":       ts(a.Seen.LastIn(st, "coordinator:"+ag.ID)),
 		"use_state":       a.useState(st, "coordinator:"+ag.ID, ag.Runtime),
 	}
@@ -275,6 +286,103 @@ func (a *API) resume(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Wake.Resume(r.PathValue("id"))
 	a.agent(w, r)
+}
+
+// resendCoordinator retries the coordinator's pending or most recent failed/unread wake (owner only).
+func (a *API) resendCoordinator(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can re-send a wake")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := a.Config.Agent(id); !ok {
+		fail(w, 404, "not_found", "no coordinator "+id)
+		return
+	}
+	wakeID := ""
+	a.Store.View(func(st *store.State) {
+		if as := st.Agents[id]; as != nil && as.PendingWake != "" {
+			if dl := st.Deliveries[as.PendingWake]; dl != nil && dl.State != "acked" && dl.State != "skipped" {
+				wakeID = dl.WakeID
+				return
+			}
+		}
+		var best *store.Delivery
+		for _, dl := range st.Deliveries {
+			if dl.Agent != id || dl.State == "acked" || dl.State == "skipped" {
+				continue
+			}
+			if best == nil || dl.Created.After(best.Created) {
+				best = dl
+			}
+		}
+		if best != nil {
+			wakeID = best.WakeID
+		}
+	})
+	if wakeID == "" {
+		fail(w, 409, "no_pending_wake", "no unacknowledged wake to re-send for "+id)
+		return
+	}
+	out, err := a.Wake.Retry(r.Context(), wakeID)
+	switch {
+	case errors.Is(err, wake.ErrNoDelivery):
+		fail(w, 404, "not_found", "no such delivery")
+	case err != nil:
+		fail(w, 409, "refused", err.Error())
+	default:
+		send(w, 200, map[string]any{"delivery": out})
+	}
+}
+
+// deleteCoordinator deregisters a coordinator (owner only): removes it from
+// coordinators.yaml, live config, wake state, claims, and Firestore without
+// restarting the server.
+func (a *API) deleteCoordinator(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can remove a coordinator")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	id := r.PathValue("id")
+	ag, ok := a.Config.Agent(id)
+	if !ok {
+		fail(w, 404, "not_found", "no coordinator "+id)
+		return
+	}
+	var (
+		res wake.DeregisterResult
+		err error
+	)
+	if a.DeleteCoordinator != nil {
+		res, err = a.DeleteCoordinator(r.Context(), id)
+	} else {
+		a.Config.RemoveAgent(id)
+		if a.Wake != nil {
+			res, err = a.Wake.Deregister(r.Context(), id)
+		}
+	}
+	if err != nil {
+		fail(w, 502, "not_saved", "could not remove coordinator "+id+": "+err.Error())
+		return
+	}
+	send(w, 200, map[string]any{
+		"deregistered":    true,
+		"coordinator":     ag.ID,
+		"project":         ag.Project,
+		"runtime":         ag.Runtime,
+		"released_claims": nonNil(res.ReleasedClaims),
+		"left_channels":   nonNil(res.LeftProjects),
+	})
 }
 
 func (a *API) runtimes(w http.ResponseWriter, r *http.Request) {

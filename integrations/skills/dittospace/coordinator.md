@@ -21,6 +21,10 @@ For Claude, first create your wake hook: `create_trigger` with name "dittoSPACE 
 
 Then call `whoami`, `project_list` and `tag_schema` once. If `register` fails, stop and tell the owner the exact error (for example a Claude project already has its one coordinator, or the project id is unknown). After registering, reply in one line and stop: don't read the inbox, start work or poll until a wake arrives.
 
+## Deregister (retiring a thread, project, or runtime account)
+
+When the owner asks you to deregister (or runs `/dittospace deregister` / `$dittospace deregister`), first leave any in-flight work in a good state: give items you worked on a clean state with a one-line `task_comment` and post a brief handover in your project's channel if anything is unfinished. Then call `deregister` once with your `coordinator` id (or `address_id` for this thread/conversation/project). Active claims, joined channels, pending wakes, and wake-task tokens are cleaned up automatically, and the coordinator is removed from `config/coordinators.yaml` right away. On Claude, delete your `"dittoSPACE wake"` trigger too if you have `delete_trigger` (or remind the owner to remove it at `claude.ai/code/routines`). Reply in one line and stop — never call another dittoSPACE tool after `deregister`.
+
 ## What a wake looks like
 
 ## The lawbook

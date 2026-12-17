@@ -101,7 +101,8 @@ fun ChatScreen(s: SessionState.Member) {
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
         Rooms(src, chans, if (view == null) ch.id else "")
-        if (view != null) InboxView(view, chans) else E("section", "thread") {
+        if (view == "announcements") AnnounceView(s)
+        else if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
                 E("button", "ib only-c", "margin-left:-8px", title = "Leave chat", onClick = { Ui.leaveChat() }) { Icon("arrow_back") }
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
@@ -113,7 +114,7 @@ fun ChatScreen(s: SessionState.Member) {
                     if (ch.topic.isNotEmpty()) E("div", "topic small mut ell hide-c") { T(ch.topic) }
                 }
                 E("span", "row", "gap:2px") {
-                    E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).forEach { Avatar(it, "xs") } }
+                    E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { Avatar(it, "xs") } }
                     E("button", "ib hide-c", title = "Topic, pins and members", onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
                     E("button", "ib", title = "Search", onClick = { Ui.palette = true }) { Icon("search") }
                 }
@@ -160,11 +161,11 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
-            val others = c.members.filter { it != myId }
+            val others = c.members.filter { it != myId }.map(CoordDir::canon).distinct()
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
-                val bot = others.size == 1 && (people[others[0]]?.agent ?: others[0].endsWith("-coord"))
-                E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null).joinToString(" ")) { T(c.name) }
+                val bot = others.size == 1 && (people[others[0]]?.agent ?: CoordDir.looksLikeCoordinator(others[0]))
+                E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null).joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
                 if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
             }
         }
@@ -524,13 +525,13 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
             }
             E("div", "lab", "margin-bottom:4px") { T("Members") }
             E("div", "rows") {
-                (ch.members + ch.agents).forEach { id ->
+                (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { id ->
                     val p = people[id]
                     E("div", style = "padding:8px 4px") {
                         Avatar(id)
                         E("div", "grow") {
                             E("div", if (p?.agent == true) "who bot" else "", "font-weight:600") { T(p?.name ?: id) }
-                            E("div", "sub") { T(if (p?.agent == true) (if (id == "cad-coord") "Coordinator" else "Participant") else (p?.role ?: "").replaceFirstChar { it.uppercase() }) }
+                            E("div", "sub") { T(if (p?.agent == true) (if (p.role == ch.project) "Coordinator" else "Participant") else (p?.role ?: "").replaceFirstChar { it.uppercase() }) }
                         }
                     }
                 }
@@ -547,11 +548,15 @@ val LocalMentionCands = androidx.compose.runtime.compositionLocalOf { emptyList<
 
 /** People and coordinators (directory, channel members, project coordinators) plus open channels. */
 private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: List<ChatChannel>, extraCoords: List<String>): List<MentionCand> {
-    val ids = (people.keys + ch.members + ch.agents + extraCoords).distinct()
+    // Only canonical entries (former coordinator aliases stay in people for lookups, never as duplicate @suggestions).
+    val canonicalPeople = people.filter { (k, p) -> k == p.id }
+    val members = ch.members.map(CoordDir::canon).toSet()
+    val agents = ch.agents.map(CoordDir::canon).toSet()
+    val ids = (canonicalPeople.keys + members + agents + extraCoords.map(CoordDir::canon)).distinct()
     val ppl = ids.map { id ->
         val p = people[id]
-        MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: id.endsWith("-coord"))
-    }.sortedWith(compareBy({ it.id !in ch.members && it.id !in ch.agents }, { it.bot }, { it.label.lowercase() }))
+        MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: CoordDir.looksLikeCoordinator(id))
+    }.sortedWith(compareBy({ it.id !in members && it.id !in agents }, { it.bot }, { it.label.lowercase() }))
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
     // Group mentions (backend groups.go), channels only; members only on the server.
     val groups = if (ch.kind != "channel") emptyList() else listOf(

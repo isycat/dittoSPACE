@@ -38,6 +38,9 @@ type Button struct {
 	Label string
 }
 
+// CloseID is the hit ID of the notification card's × dismiss button.
+const CloseID = "_close"
+
 // Toast metrics in CSS px.
 const (
 	toastW      = 364
@@ -142,12 +145,25 @@ func RenderToast(t *Toast, hover string, scale float64, f *Fonts) (*image.RGBA, 
 	iw := w - s(2+2*toastPadX)
 	y := y0 + s(1+toastPadY)
 
-	// App line: [ ] mark with badge, "dittoSPACE", age on the right.
+	// App line: [ ] mark with badge, "dittoSPACE", age and × close button on the right.
 	drawTico(img, x, y, scale, t.Badge)
 	textAt(img, small, "dittoSPACE", x+s(18+8), y, s(appLineH), cAppText)
+	closeBox := image.Rect(int(x+iw-s(22)), int(y-s(2)), int(x+iw+s(2)), int(y+s(appLineH+2)))
+	if hover == CloseID {
+		fillRRect(img, float64(closeBox.Min.X), float64(closeBox.Min.Y), float64(closeBox.Dx()), float64(closeBox.Dy()), s(4), cBtnHover)
+	}
+	ccx := float64(closeBox.Min.X+closeBox.Max.X) / 2
+	ccy := float64(closeBox.Min.Y+closeBox.Max.Y) / 2
+	xc := cAppText
+	if hover == CloseID {
+		xc = cText
+	}
+	stroke(img, [][2]float64{{ccx - s(4), ccy - s(4)}, {ccx + s(4), ccy + s(4)}}, s(1.4), xc)
+	stroke(img, [][2]float64{{ccx + s(4), ccy - s(4)}, {ccx - s(4), ccy + s(4)}}, s(1.4), xc)
+	hits = append(hits, Hit{Menu: CloseID, Row: 1000, Rect: closeBox})
 	if t.Age != "" {
 		aw := measure(small, t.Age)
-		textAt(img, small, t.Age, x+iw-aw, y, s(appLineH), cAppText)
+		textAt(img, small, t.Age, x+iw-s(28)-aw, y, s(appLineH), cAppText)
 	}
 	y += s(appLineH + appGap)
 

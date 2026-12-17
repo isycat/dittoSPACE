@@ -29,28 +29,45 @@ import kotlin.js.json
 /** Roadmap scope of the ditto project as a whole (backend backlog.GlobalRoadmap). */
 const val GLOBAL_ROADMAP = "ditto"
 
-class RoadmapItem(val id: String, val project: String, val title: String, val state: String, val kind: String)
+class RoadmapLink(val type: String, val url: String, val label: String, val item: String = "")
+class RoadmapItem(val id: String, val project: String, val title: String, val state: String, val kind: String, val links: List<RoadmapLink> = emptyList())
 class RoadmapChild(val project: String, val slug: String, val title: String, val state: String)
 class RoadmapProgress(val done: Int, val open: Int, val total: Int, val byState: Map<String, Int>)
 class RoadmapEntry(
     val slug: String, val title: String, val section: String, val state: String, val target: String, val doneAt: String,
     val sha: String, val progress: RoadmapProgress, val items: List<RoadmapItem>, val invalid: String?,
-    val parent: String, val children: List<RoadmapChild>,
+    val parent: String, val children: List<RoadmapChild>, val doneLinks: List<RoadmapLink> = emptyList(),
 )
 class RoadmapData(val project: String, val sections: List<String>, val entries: List<RoadmapEntry>, val unlinked: Map<String, Int>, val noEntry: Int)
 
 private fun str(v: dynamic): String = (v as? String) ?: ""
+
+private fun parseLink(l: dynamic) = RoadmapLink(str(l.type), str(l.url), str(l.label), str(l.item))
+
+private fun shortLinkLabel(l: RoadmapLink): String {
+    if (l.label.isNotEmpty()) return l.label
+    val tail = l.url.trimEnd('/').substringAfterLast('/')
+    return when (l.type) {
+        "commit" -> tail.take(7).ifEmpty { "commit" }
+        "pr" -> "#$tail"
+        else -> tail.ifEmpty { l.type }
+    }
+}
 
 private fun parseEntry(d: dynamic): RoadmapEntry {
     val p = d.progress
     val bs = mutableMapOf<String, Int>()
     val raw = p?.by_state
     if (raw != null) for (k in js("Object").keys(raw).unsafeCast<Array<String>>()) bs[k] = (raw[k] as? Int) ?: 0
-    val items = (d.items as? Array<dynamic>)?.map { RoadmapItem(str(it.id), str(it.project), str(it.title), str(it.state), str(it.kind)) }.orEmpty()
+    val items = (d.items as? Array<dynamic>)?.map {
+        val ls = (it.links as? Array<dynamic>)?.map(::parseLink).orEmpty()
+        RoadmapItem(str(it.id), str(it.project), str(it.title), str(it.state), str(it.kind), ls)
+    }.orEmpty()
     val ch = (d.children as? Array<dynamic>)?.map { RoadmapChild(str(it.project), str(it.slug), str(it.title), str(it.state)) }.orEmpty()
+    val dls = (d.done_links as? Array<dynamic>)?.map(::parseLink).orEmpty()
     return RoadmapEntry(str(d.slug), str(d.title), str(d.section), str(d.state), str(d.target), str(d.done_at), str(d.sha),
         RoadmapProgress((p?.done as? Int) ?: 0, (p?.open as? Int) ?: 0, (p?.total as? Int) ?: 0, bs), items, d.invalid as? String,
-        str(d.parent), ch)
+        str(d.parent), ch, dls)
 }
 
 private fun parseRoadmap(d: dynamic): RoadmapData {
@@ -250,6 +267,14 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             if (blocked > 0) Text(" · $blocked blocked")
             if (e.state == "done" && p.open > 0) Span({ classes("warnt") }) { Text(" · finished with ${p.open} open") }
         }
+        if (doneView && e.doneLinks.isNotEmpty()) Div({ classes("row", "wrap"); style { property("gap", "6px"); property("margin-top", "8px") } }) {
+            e.doneLinks.take(8).forEach { l ->
+                A(l.url, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener"); attr("title", l.url) }) {
+                    Icon(if (l.type == "pr") "merge" else "commit", "s")
+                    Span({ classes("mono") }) { Text(shortLinkLabel(l)) }
+                }
+            }
+        }
         if (open && e.children.isNotEmpty()) Div({ classes("rmkids") }) {
             e.children.forEach { c ->
                 A("/p/${c.project}/roadmap", { classes("chip"); attr("title", "Project roadmap entry") }) {
@@ -275,7 +300,15 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                     Div({ classes("ttl") }) {
                         A(href, { classes("t"); onClick { ev -> if (here && !ev.ctrlKey && !ev.metaKey && ev.button.toInt() == 0) { ev.preventDefault(); Ui.openItem(it.id) } } }) { Text(it.title) }
                     }
-                    Div({ classes("side", "small", "mut", "mono") }) { Text(it.id) }
+                    Div({ classes("side", "small", "mut", "mono", "row"); style { property("gap", "6px") } }) {
+                        it.links.take(3).forEach { l ->
+                            A(l.url, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener"); attr("title", l.url) }) {
+                                Icon(if (l.type == "pr") "merge" else "commit", "s")
+                                Text(shortLinkLabel(l))
+                            }
+                        }
+                        Text(it.id)
+                    }
                 }
             }
         }

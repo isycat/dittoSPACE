@@ -70,11 +70,16 @@ object Profile {
     }
 }
 
-/** GET /api/members: everyone's dittoSPACE display name, for chips and avatars (never the provider name). */
-suspend fun loadMemberNames(): Map<String, String> = try {
+/** GET /api/members: real members from config, with display names and avatars (never sample sys/people entries). */
+suspend fun loadMembers(): Map<String, Person> = try {
     val ms = api("GET", "/api/members").members as Array<dynamic>
     ms.forEach { m -> MemberAvatars.put(m.id as String, (m.avatar?.url as String?)?.takeIf { (m.avatar?.kind as String?) != "initial" && it.isNotBlank() }) }
-    ms.associate { (it.id as String) to ((it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: (it.id as String)) }
+    ms.associate {
+        val id = it.id as String
+        val name = (it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: id
+        val role = (it.role as String?)?.ifBlank { null } ?: "member"
+        id to Person(id, name, false, role)
+    }
 } catch (_: Throwable) { emptyMap() }
 
 /** Display name for the signed-in member: dittoSPACE's own (ella), never the Google/Firebase displayName. */

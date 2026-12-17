@@ -149,6 +149,13 @@ func (t *tools) wikiGet(ctx context.Context, req *mcp.CallToolRequest, in wikiGe
 		back = append(back, b.Space+":"+b.Path)
 	}
 	out["backlinks"] = back
+	if len(v.ItemBacklinks) > 0 {
+		var ibs []string
+		for _, it := range v.ItemBacklinks {
+			ibs = append(ibs, it.Project+"/"+it.ID)
+		}
+		out["item_backlinks"] = ibs
+	}
 	if t.d.PublicURL != "" {
 		out["url"] = t.d.PublicURL + wiki.PageURL(space, v.Path)
 	}

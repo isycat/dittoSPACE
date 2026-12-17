@@ -73,6 +73,8 @@ func registerBacklog(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, add("task_assign", "Add or remove assignees (members or agents)."), t.taskAssign)
 	mcp.AddTool(s, add("task_set_body", "Replace the item description (text above ## Log). Strict base_sha."), t.taskSetBody)
 	mcp.AddTool(s, add("task_comment", "Append a comment to an item's log."), t.taskCommentB)
+	mcp.AddTool(s, add("link_add", "Attach a typed link to an item (repo, issue, pr, commit, code, url, wiki, depends_on, blocks). code requires a GitHub blob permalink with a 40-hex commit SHA; wiki takes <space>/<path>."), t.linkAdd)
+	mcp.AddTool(s, add("link_remove", "Remove a link from an item by its url or id."), t.linkRemove)
 }
 
 // actor checks the agent and that it is not paused.
@@ -422,6 +424,47 @@ func (t *tools) taskCommentB(ctx context.Context, req *mcp.CallToolRequest, in t
 		return bErr(err), nil, nil
 	}
 	return nil, map[string]any{"sha": it.SHA, "entry_id": eid}, nil
+}
+
+type linkAddIn struct {
+	Agent  string `json:"coordinator"`
+	WakeID string `json:"wake_id,omitempty"`
+	ID     string `json:"id" jsonschema:"item id, or project/id when ambiguous"`
+	Type   string `json:"type" jsonschema:"repo, issue, pr, commit, code, url, wiki, depends_on, or blocks"`
+	URL    string `json:"url,omitempty" jsonschema:"URL (or item/wiki id for wiki/depends_on/blocks)"`
+	Target string `json:"target,omitempty" jsonschema:"item id or wiki <space>/<path> (alias for url on id-based links)"`
+	Label  string `json:"label,omitempty" jsonschema:"optional short label (<=160 chars)"`
+}
+
+func (t *tools) linkAdd(ctx context.Context, req *mcp.CallToolRequest, in linkAddIn) (*mcp.CallToolResult, any, error) {
+	by, e := t.actor(req, in.Agent, in.WakeID)
+	if e != nil {
+		return e, nil, nil
+	}
+	it, err := t.d.Backlog.AddLink(ctx, by, in.ID, gitstore.Link{Type: in.Type, URL: in.URL, ID: in.Target, Label: in.Label})
+	if err != nil {
+		return bErr(err), nil, nil
+	}
+	return nil, map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "links": it.Meta.Links}, nil
+}
+
+type linkRemoveIn struct {
+	Agent  string `json:"coordinator"`
+	WakeID string `json:"wake_id,omitempty"`
+	ID     string `json:"id" jsonschema:"item id, or project/id when ambiguous"`
+	URL    string `json:"url" jsonschema:"the link url (or item/wiki id) to remove"`
+}
+
+func (t *tools) linkRemove(ctx context.Context, req *mcp.CallToolRequest, in linkRemoveIn) (*mcp.CallToolResult, any, error) {
+	by, e := t.actor(req, in.Agent, in.WakeID)
+	if e != nil {
+		return e, nil, nil
+	}
+	it, err := t.d.Backlog.RemoveLink(ctx, by, in.ID, in.URL)
+	if err != nil {
+		return bErr(err), nil, nil
+	}
+	return nil, map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "links": it.Meta.Links}, nil
 }
 
 func (t *tools) itemReact(ctx context.Context, req *mcp.CallToolRequest, in reactionIn, on bool) (*mcp.CallToolResult, any, error) {

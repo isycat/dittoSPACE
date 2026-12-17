@@ -59,3 +59,18 @@ func TestColorEmojiPreview(t *testing.T) {
 		fo.Close()
 	}
 }
+
+func TestToastHasCloseButton(t *testing.T) {
+	f := LoadFonts(nil, nil, nil)
+	toast := &Toast{Age: "now", Avatar: '🤖', Title: "hello", Body: "body", Buttons: []Button{{ID: "open", Label: "Open"}}}
+	_, hits := RenderToast(toast, CloseID, 1.0, f)
+	found := false
+	for _, h := range hits {
+		if h.Menu == CloseID && h.Rect.Dx() >= 18 && h.Rect.Dy() >= 18 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected CloseID hit in toast, got %+v", hits)
+	}
+}

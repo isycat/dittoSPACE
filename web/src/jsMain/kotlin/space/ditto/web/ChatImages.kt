@@ -17,10 +17,25 @@ import kotlin.js.json
  */
 object ChatImages {
     const val MAX = 900 * 1024
+    const val MAX_GENERAL = 10 * 1024 * 1024
     private val OK = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
-    val LINE = Regex("!\\[[^\\]\\n]*\\]\\((/api/chat/images/[0-9a-f]{32})\\)")
+    val LINE = Regex("!\\[[^\\]\\n]*\\]\\((/api/chat/images/[0-9a-f]{32}|/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif))\\)")
 
     fun markdown(url: String) = "![image]($url)"
+
+    /** Uploads [file] to the general private image store (POST /api/images, <= 10 MB) for items, comments, and wiki pages. */
+    suspend fun uploadGeneral(file: dynamic): String {
+        val type = (file.type as String?).orEmpty()
+        if (type !in OK && type != "image/bmp") throw Exception("Only PNG, JPEG, WebP or GIF pictures")
+        val blob: dynamic = if ((file.size as Number).toInt() <= MAX_GENERAL && type in OK) file else shrink(file, MAX_GENERAL)
+        if ((blob.size as Number).toInt() > MAX_GENERAL) throw Exception("Picture too big (max 10 MB)")
+        val init = RequestInit(method = "POST", headers = json("Content-Type" to (blob.type as String), "Accept" to "application/json"), body = blob, credentials = "same-origin".asDynamic())
+        val res = window.fetch("/api/images", init).await()
+        val text = res.text().await()
+        val d: dynamic = try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
+        if (!res.ok) throw Exception((d?.message as String?) ?: "HTTP ${res.status}")
+        return d.url as String
+    }
 
     /** Uploads [file] (a File or Blob) to [channel]; returns the image URL. Throws with a plain reason. */
     suspend fun upload(channel: String, file: dynamic): String {
@@ -37,7 +52,7 @@ object ChatImages {
     }
 
     /** Draw into a canvas at most 2048 px wide/high and re-encode as WebP, stepping quality down until it fits. */
-    private suspend fun shrink(file: dynamic): dynamic {
+    private suspend fun shrink(file: dynamic, maxBytes: Int = MAX): dynamic {
         val url = js("URL").createObjectURL(file) as String
         try {
             val img = document.createElement("img").asDynamic()
@@ -54,10 +69,10 @@ object ChatImages {
                 cv.width = maxOf(1, (w * k).toInt()); cv.height = maxOf(1, (h * k).toInt())
                 cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height)
                 val out: dynamic = Promise<dynamic> { ok, _ -> cv.toBlob({ b: dynamic -> ok(b) }, "image/webp", q) }.await()
-                if (out != null && (out.size as Number).toInt() <= MAX) return out
+                if (out != null && (out.size as Number).toInt() <= maxBytes) return out
                 side *= 0.8
             }
-            throw Exception("Picture too big even after scaling down (max 900 KB)")
+            throw Exception("Picture too big even after scaling down")
         } finally { js("URL").revokeObjectURL(url) }
     }
 }

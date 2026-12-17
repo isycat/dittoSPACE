@@ -249,6 +249,22 @@ func (c *Config) AddAgent(a Agent) error {
 	return nil
 }
 
+// RemoveAgent removes a deregistered coordinator from live config.
+func (c *Config) RemoveAgent(id string) (Agent, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.Agents {
+		if a.ID == id {
+			next := make([]Agent, 0, len(c.Agents)-1)
+			next = append(next, c.Agents[:i]...)
+			next = append(next, c.Agents[i+1:]...)
+			c.Agents = next
+			return a, true
+		}
+	}
+	return Agent{}, false
+}
+
 // CheckAgent runs AddAgent's checks without adding the coordinator.
 func (c *Config) CheckAgent(a Agent) error {
 	c.mu.RLock()

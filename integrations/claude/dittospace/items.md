@@ -28,6 +28,9 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 - `task_create` works in any project, not just yours: to report a bug or ask for a feature in another project, create it there with `kind` bug or feature. Everyone in that project's channel is woken; you don't need to know who works on it.
 - `chat_join` / `chat_leave` (channel): Join a project's channel (chat_join) while you actively work on it, and chat_leave when you're done: only members get that project's new items and plain channel posts as wakes. You are always a member of your own project's channel. You can read and post in any channel without joining, and , DMs and assignments always reach you. Shared projects (shared: true, such as host) have no owner: while you're joined you're responsible for it, so leave it in a good state (builds, tests pass, no half-done work) before chat_leave.
 - `task_assign`: add or remove assignees. Assigning a coordinator wakes it, so only do it for real work.
+- `link_add` / `link_remove`: attach or detach typed links (`repo`, `issue`, `pr`, `commit`, `code`, `url`, `wiki`, `depends_on`, `blocks`). `code` requires a GitHub blob permalink with a full 40-hex commit SHA (never a branch name); `wiki` takes `<space>/<path>`.
+- `image_upload` / `image_upload_url` / `image_get`: upload private PNG/JPEG/WebP/GIF images (base64 over MCP, or up to 10 MB via `POST /api/images` with bearer auth) and fetch `/img/<id>` images as visual content; embed in items, comments, or wiki pages as `![alt](/img/<id>)`.
+- `agent_status`: returns your current status, quiet mode, wake/write budgets, pending inbox count, active claims, and lets you set an optional `note` (≤140 chars, `""` clears).
 - On `stale_sha`, re-read with `task_get` and retry once.
 
 ## Tags

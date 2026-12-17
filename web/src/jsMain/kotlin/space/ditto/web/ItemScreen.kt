@@ -8,8 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
+import kotlin.js.json
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Article
 import org.jetbrains.compose.web.dom.Aside
@@ -169,18 +172,79 @@ private fun Comment(
 @Composable
 private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
-    Div({ classes("composer"); style { property("position", "relative") } }) {
+    var uploading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var fileInput: org.w3c.dom.HTMLInputElement? = null
+
+    fun attachFiles(files: dynamic) {
+        if (files == null || (files.length as Int) == 0) return
+        val f = files[0]
+        val mime = (f?.type as? String).orEmpty()
+        if (!mime.startsWith("image/")) return
+        if (Config.demo && !Config.demoApi) { notYet("Attach image"); return }
+        uploading = true
+        scope.launch {
+            try {
+                val url = ChatImages.uploadGeneral(f)
+                val sep = if (text.isBlank() || text.endsWith("\n")) "" else "\n"
+                text += sep + ChatImages.markdown(url) + "\n"
+            } catch (e: Throwable) {
+                Ui.toast("Image upload failed: ${e.message}")
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    Div({
+        classes("composer"); style { property("position", "relative") }
+        onDragOver { e -> e.preventDefault() }
+        onDrop { e ->
+            val dt = e.nativeEvent.asDynamic().dataTransfer
+            if (dt?.files != null && (dt.files.length as Int) > 0) {
+                e.preventDefault()
+                attachFiles(dt.files)
+            }
+        }
+    }) {
         Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
         TextArea(text) {
-            classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste an image, or @mention someone")
+            classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste or drop an image, or @mention someone")
             onInput { text = it.value }
+            onPaste { e ->
+                val items = e.nativeEvent.asDynamic().clipboardData?.items
+                if (items != null) {
+                    for (i in 0 until (items.length as Int)) {
+                        val it = items[i]
+                        if ((it.type as? String)?.startsWith("image/") == true) {
+                            e.preventDefault()
+                            attachFiles(arrayOf(it.getAsFile()))
+                            break
+                        }
+                    }
+                }
+            }
             onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && text.isNotBlank()) { e.preventDefault(); onSend(text.trim()); text = "" } }
         }
+        Input(InputType.File) {
+            attr("accept", "image/png,image/jpeg,image/webp,image/gif")
+            style { property("display", "none") }
+            ref { el -> fileInput = el; onDispose { fileInput = null } }
+            onChange {
+                val fs = it.target.asDynamic().files
+                if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
+                it.target.value = ""
+            }
+        }
         Div({ classes("tools") }) {
-            Span({ classes("small", "faint", "hide-c") }) { Text("Markdown · Ctrl+Enter to send") }
+            Button({
+                classes("ib", "s"); attr("title", "Attach image"); attr("aria-label", "Attach image")
+                onClick { fileInput?.click() }
+            }) { Icon("image") }
+            Span({ classes("small", "faint", "hide-c") }) { Text(if (uploading) "Uploading image…" else "Markdown · paste/drop image · Ctrl+Enter") }
             Span({ classes("end", "row") }) {
                 Button({
-                    classes("btn", "sm"); if (text.isBlank()) attr("disabled", "")
+                    classes("btn", "sm"); if (text.isBlank() || uploading) attr("disabled", "")
                     onClick { onSend(text.trim()); text = "" }
                 }) { Text("Comment") }
             }
@@ -258,16 +322,48 @@ private fun Sidebar(item: Item) {
         }
         Section { H4 { Text("Roadmap") }; ItemRoadmapField(item) }
         item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13.5px") } }) { Text(it) } } }
-        if (item.links.isNotEmpty()) Section {
-            H4 { Text("Development") }
+        Section {
+            Div({ classes("row", "sbhead") }) {
+                H4({ classes("grow") }) { Text("Links") }
+                Button({
+                    classes("ib", "s"); attr("title", "Add link"); attr("aria-label", "Add link")
+                    onClick { addItemLink(item) }
+                }) { Icon("add") }
+            }
+            if (item.links.isEmpty()) Span({ classes("mut", "small") }) { Text("No links yet") }
             item.links.forEach { l ->
-                A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                    Span({ style { property("color", if (l.type == "code" || l.type == "commit") "var(--mut)" else "var(--ok)") } }) {
-                        Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" })
+                when (l.type) {
+                    "wiki" -> {
+                        val sp = l.id.substringBefore('/')
+                        val pg = l.id.substringAfter('/', "")
+                        A(wikiUrl(sp, pg), { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                            Span({ style { property("color", "var(--pri)") } }) { Icon("menu_book") }
+                            Div({ classes("grow") }) {
+                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: pg.ifEmpty { sp }) }
+                                Div({ classes("small", "mut", "mono") }) { Text("wiki:${l.id}") }
+                            }
+                        }
                     }
-                    Div({ classes("grow") }) {
-                        Div({ style { property("font-weight", "500") } }) { Text(l.label ?: githubShort(l.url)) }
-                        Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
+                    "depends_on", "blocks" -> if (l.id.isNotEmpty()) {
+                        val href = if (l.id.contains('/')) "/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}" else Route.Item(l.id).path
+                        A(href, { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                            Span({ style { property("color", "var(--mut)") } }) { Icon("link") }
+                            Div({ classes("grow") }) {
+                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: l.id) }
+                                Div({ classes("small", "mut") }) { Text(l.type.replace('_', ' ')) }
+                            }
+                        }
+                    }
+                    else -> if (l.url.isNotEmpty()) {
+                        A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                            Span({ style { property("color", if (l.type == "code" || l.type == "commit") "var(--mut)" else "var(--ok)") } }) {
+                                Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" })
+                            }
+                            Div({ classes("grow") }) {
+                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: githubShort(l.url)) }
+                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
+                            }
+                        }
                     }
                 }
             }
@@ -279,6 +375,23 @@ private fun Sidebar(item: Item) {
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
             }
         }
+    }
+}
+
+private fun addItemLink(item: Item) {
+    val types = listOf("wiki" to "Wiki page (<space>/<path>)", "pr" to "GitHub PR", "commit" to "Commit", "issue" to "GitHub issue", "code" to "Code permalink (40-hex SHA)", "url" to "URL", "repo" to "Repository")
+    Dlg.form("Add link to ${item.id}", listOf(
+        Dlg.Field("type", "Type", "wiki", options = types),
+        Dlg.Field("target", "URL or wiki path", placeholder = "dittospace/design/wiki or https://github.com/...", mono = true),
+        Dlg.Field("label", "Label (optional)", placeholder = "Short description", required = false),
+    ), "Add link", okIcon = "link") { v ->
+        val typ = v["type"].orEmpty()
+        val tgt = v["target"].orEmpty().trim()
+        val body = if (typ == "wiki") json("type" to typ, "id" to tgt, "label" to v["label"].orEmpty().trim())
+        else json("type" to typ, "url" to tgt, "label" to v["label"].orEmpty().trim())
+        api("POST", "/api/items/${Config.project}/${item.id}/links", body)
+        FirestoreData.reload(item.id)
+        Ui.toast("Link added")
     }
 }
 

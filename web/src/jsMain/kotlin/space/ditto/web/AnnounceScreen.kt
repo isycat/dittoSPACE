@@ -1,0 +1,427 @@
+package space.ditto.web
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.dom.Input
+import org.jetbrains.compose.web.dom.TextArea
+import space.ditto.web.ui.Avatar
+import space.ditto.web.ui.E
+import space.ditto.web.ui.Icon
+import space.ditto.web.ui.LocalPeople
+import space.ditto.web.ui.T
+import kotlin.js.json
+
+private data class AnnItem(
+    val id: String, val author: String, val kind: String, val text: String, val item: String,
+    val ackRequired: Boolean, val recipients: List<String>, val groups: List<String>,
+    val sent: Int, val read: Int, val acked: Int, val skipped: Int, val at: String,
+)
+
+private data class AnnReceipt(
+    val user: String, val kind: String, val state: String, val wakeId: String,
+    val skipReason: String, val lastError: String, val readAt: String?, val ackedAt: String?,
+)
+
+private data class AnnPreview(
+    val recipients: List<String>, val people: Int, val coordinators: Int,
+    val paused: List<String>, val tooMany: Boolean,
+)
+
+private fun parseAnn(a: dynamic): AnnItem {
+    val c = a.counts
+    return AnnItem(
+        id = (a.id as? String) ?: "",
+        author = (a.author as? String) ?: "",
+        kind = (a.kind as? String) ?: "message",
+        text = (a.text as? String) ?: "",
+        item = (a.item as? String) ?: "",
+        ackRequired = a.ack_required == true,
+        recipients = (a.recipients as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+        groups = (a.groups as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+        sent = (c?.sent as? Number)?.toInt() ?: 0,
+        read = (c?.read as? Number)?.toInt() ?: 0,
+        acked = (c?.acked as? Number)?.toInt() ?: 0,
+        skipped = (c?.skipped as? Number)?.toInt() ?: 0,
+        at = (a.at as? String) ?: "",
+    )
+}
+
+private fun parseReceipt(r: dynamic) = AnnReceipt(
+    user = (r.user as? String) ?: "",
+    kind = (r.kind as? String) ?: "",
+    state = (r.state as? String) ?: "",
+    wakeId = (r.wake_id as? String) ?: "",
+    skipReason = (r.skip_reason as? String) ?: "",
+    lastError = (r.last_error as? String) ?: "",
+    readAt = r.read_at as? String,
+    ackedAt = r.acked_at as? String,
+)
+
+private fun parsePreview(p: dynamic) = AnnPreview(
+    recipients = (p.recipients as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+    people = (p.people as? Number)?.toInt() ?: 0,
+    coordinators = (p.coordinators as? Number)?.toInt() ?: 0,
+    paused = (p.paused_agents as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+    tooMany = p.too_many == true,
+)
+
+private fun groupLabel(g: String): String = when {
+    g == "all-agents" -> "All coordinators"
+    g == "all-people" -> "All people"
+    g == "everyone" -> "Everyone"
+    g.startsWith("participants:") -> "${projectName(g.removePrefix("participants:"))} participants"
+    g.startsWith("runtime:") -> "On ${g.removePrefix("runtime:")}"
+    else -> g
+}
+
+/**
+ * Announcements composer, sent history, and per-recipient delivery receipts (DS-5, spec §2.9, mockup announce.html).
+ * Shown inside /chat/announcements (and /announce).
+ */
+@Composable
+fun AnnounceView(s: SessionState.Member) {
+    val scope = rememberCoroutineScope()
+    val me = me(s) ?: s.user.uid
+    val people = LocalPeople.current.filter { (k, p) -> k == p.id && k != me }.values
+        .sortedWith(compareBy({ !it.agent }, { it.name.lowercase() }))
+    val coordsLoad = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    val runtimesLoad = useApi("/api/runtimes") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val coords = (coordsLoad as? Load.Ready)?.value.orEmpty()
+    val runtimes = (runtimesLoad as? Load.Ready)?.value.orEmpty()
+
+    var reload by remember { mutableStateOf(0) }
+    val annLoad = useApi("/api/announcements?limit=30", reload) { r ->
+        val items = (r.announcements as? Array<dynamic>).orEmpty().map(::parseAnn)
+        val groups = (r.groups as? Array<dynamic>).orEmpty().map { it.toString() }
+        items to groups
+    }
+
+    // Composer state.
+    var selUsers by remember { mutableStateOf(emptySet<String>()) }
+    var selGroups by remember { mutableStateOf(setOf("all-agents")) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    var kind by remember { mutableStateOf("message") }
+    var text by remember { mutableStateOf("") }
+    var itemId by remember { mutableStateOf("") }
+    var ackReq by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<AnnPreview?>(null) }
+
+    // Live dry-run recipient count + paused warning.
+    LaunchedEffect(selUsers, selGroups) {
+        if (selUsers.isEmpty() && selGroups.isEmpty()) { preview = null; return@LaunchedEffect }
+        if (Config.demo && !Config.demoApi) { preview = null; return@LaunchedEffect }
+        delay(150)
+        preview = try {
+            parsePreview(api("POST", "/api/announcements", json(
+                "dry_run" to true,
+                "recipients" to selUsers.sorted().toTypedArray(),
+                "groups" to selGroups.sorted().toTypedArray(),
+            )))
+        } catch (_: Throwable) { null }
+    }
+
+    // Expanded receipt state per announcement id.
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var receiptsByAnn by remember { mutableStateOf<Map<String, List<AnnReceipt>>>(emptyMap()) }
+    var loadingRcpt by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun loadReceipts(id: String) {
+        if (Config.demo && !Config.demoApi) return
+        loadingRcpt = loadingRcpt + id
+        scope.launch {
+            try {
+                val res = api("GET", "/api/announcements/$id")
+                val list = (res.receipts as? Array<dynamic>).orEmpty().map(::parseReceipt)
+                receiptsByAnn = receiptsByAnn + (id to list)
+            } catch (e: Throwable) {
+                Ui.toast("Could not load receipts: ${e.message}")
+            } finally {
+                loadingRcpt = loadingRcpt - id
+            }
+        }
+    }
+
+    fun toggleExpand(id: String) {
+        if (id in expanded) {
+            expanded = expanded - id
+        } else {
+            expanded = expanded + id
+            loadReceipts(id)
+        }
+    }
+
+    val customGroups = (annLoad as? Load.Ready)?.value?.second.orEmpty()
+    val allGroupChoices = buildList {
+        add("all-agents")
+        add("all-people")
+        add("everyone")
+        Projects.list.filter { !it.hidden }.forEach { add("participants:${it.id}") }
+        runtimes.forEach { add("runtime:${it.id}") }
+        customGroups.forEach { if (it !in this) add(it) }
+    }
+
+    E("section", "thread", "overflow:auto") {
+        E("header") {
+            E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
+            E("span", "hide-c", "display:inline-grid") { Icon("campaign", fill = true) }
+            E("div", "grow", "min-width:0") { E("h3") { T("Announcements") } }
+        }
+
+        // --- Composer ---
+        E("div", "col", "padding:12px 16px 16px;gap:10px;max-width:860px") {
+            E("div", "lab") { T("To") }
+            E("div", "row wrap", "gap:6px") {
+                selGroups.sorted().forEach { g ->
+                    E("button", "chip in", title = "Remove ${groupLabel(g)}", onClick = { selGroups = selGroups - g }) {
+                        if (g == "all-agents") Icon("smart_toy", "s") else Icon("group", "s")
+                        T(groupLabel(g))
+                        Icon("close", "s")
+                    }
+                }
+                selUsers.sorted().forEach { u ->
+                    val p = LocalPeople.current[u]
+                    E("button", "chip in", title = "Remove $u", onClick = { selUsers = selUsers - u }) {
+                        Avatar(u, "xs")
+                        E("span", if (p?.agent == true) "who bot" else "") { T(p?.name ?: u) }
+                        Icon("close", "s")
+                    }
+                }
+                E("div", "anchor") {
+                    E("button", "chip", attrs = mapOf("aria-expanded" to pickerOpen.toString()), onClick = { pickerOpen = !pickerOpen }) {
+                        Icon("add"); T("Add")
+                    }
+                    if (pickerOpen) {
+                        E("div", "scrim-clear", onClick = { pickerOpen = false })
+                        E("div", "pop sheet", "left:0;top:40px;width:340px;max-height:420px;overflow:auto") {
+                            E("div", "row wrap", "gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--outv)") {
+                                allGroupChoices.forEach { g ->
+                                    val on = g in selGroups
+                                    E("button", "chip" + if (on) " in" else "", attrs = mapOf("aria-pressed" to on.toString()), onClick = {
+                                        selGroups = if (on) selGroups - g else selGroups + g
+                                    }) {
+                                        if (g == "all-agents") T("🤖 ")
+                                        T(groupLabel(g))
+                                    }
+                                }
+                            }
+                            if (people.isEmpty()) {
+                                E("div", "small mut", "padding:10px 8px") { T("No other recipients in directory.") }
+                            } else people.forEach { p ->
+                                val on = p.id in selUsers
+                                val coord = coords.firstOrNull { it.id == p.id }
+                                val sub = when {
+                                    coord?.status == "paused" -> "Paused"
+                                    coord != null -> coord.project
+                                    p.agent -> p.role
+                                    else -> p.role.replaceFirstChar { it.uppercase() }
+                                }
+                                E("div", "mi", onClick = { selUsers = if (on) selUsers - p.id else selUsers + p.id }) {
+                                    Avatar(p.id, "s")
+                                    E("span", "grow" + if (p.agent) " who bot" else "", "font-weight:500") { T(p.name) }
+                                    E("span", "end small mut hide-c") { T(sub) }
+                                    Input(InputType.Checkbox) {
+                                        classes("cb"); checked(on)
+                                        onClick { it.stopPropagation() }
+                                        onChange { selUsers = if (it.value) selUsers + p.id else selUsers - p.id }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            E("div", "lab", "margin-top:4px") { T("Kind") }
+            E("div", "seg sm", attrs = mapOf("role" to "group", "aria-label" to "Announcement kind")) {
+                E("button", attrs = mapOf("aria-pressed" to (kind == "message").toString()), onClick = { kind = "message" }) {
+                    Icon("forum", "s"); T("Message")
+                }
+                E("button", attrs = mapOf("aria-pressed" to (kind == "alert").toString()), onClick = { kind = "alert" }) {
+                    Icon("warning", "s", fill = kind == "alert"); T("Alert")
+                }
+            }
+
+            TextArea(text) {
+                classes("inp")
+                placeholder("Write an announcement for people and coordinators…")
+                attr("rows", "4")
+                style {
+                    property("width", "100%")
+                    property("min-height", "110px")
+                    property("padding", "12px 16px")
+                    property("border-radius", "20px")
+                    property("resize", "vertical")
+                }
+                onInput { text = it.value }
+            }
+
+            E("div", "row wrap", "gap:8px;align-items:center") {
+                if (itemId.isEmpty()) {
+                    E("button", "chip", onClick = {
+                        Dlg.form("Link an item", listOf(Dlg.Field("item", "Item id", placeholder = "e.g. DS-5", mono = true)), "Link", okIcon = "link") { v ->
+                            itemId = v["item"].orEmpty().trim()
+                        }
+                    }) { Icon("link"); T("Link item") }
+                } else {
+                    E("button", "chip in", title = "Remove linked item", onClick = { itemId = "" }) {
+                        Icon("link", "s"); E("span", "mono") { T(itemId) }; Icon("close", "s")
+                    }
+                }
+                E("label", "row small", "gap:6px;cursor:pointer;margin-left:4px") {
+                    Input(InputType.Checkbox) {
+                        classes("cb"); checked(ackReq)
+                        onChange { ackReq = it.value }
+                    }
+                    T("Ask for acknowledgement")
+                }
+                E("span", "grow")
+                preview?.let { p ->
+                    val parts = buildList {
+                        add("${p.recipients.size} recipient${if (p.recipients.size == 1) "" else "s"}")
+                        if (p.coordinators > 0) add("wakes ${p.coordinators} coordinator${if (p.coordinators == 1) "" else "s"}")
+                        if (p.paused.isNotEmpty()) add("${p.paused.size} paused (skipped)")
+                    }
+                    E("span", "small " + if (p.tooMany) "errt" else "mut") { T(parts.joinToString(" · ")) }
+                }
+                val canSend = !sending && text.isNotBlank() && (selUsers.isNotEmpty() || selGroups.isNotEmpty()) && (preview?.tooMany != true)
+                E("button", "btn",
+                    style = if (kind == "alert") "background:var(--err);color:var(--md-sys-color-on-error)" else null,
+                    attrs = if (!canSend) mapOf("disabled" to "true") else emptyMap(),
+                    onClick = {
+                        if (!canSend) return@E
+                        if (Config.demo && !Config.demoApi) { notYet("Send announcement"); return@E }
+                        sending = true
+                        scope.launch {
+                            try {
+                                val res = api("POST", "/api/announcements", json(
+                                    "kind" to kind,
+                                    "text" to text.trim(),
+                                    "item" to itemId.trim(),
+                                    "ack_required" to ackReq,
+                                    "recipients" to selUsers.sorted().toTypedArray(),
+                                    "groups" to selGroups.sorted().toTypedArray(),
+                                ))
+                                val created = parseAnn(res.announcement)
+                                val rcpts = (res.receipts as? Array<dynamic>).orEmpty().map(::parseReceipt)
+                                receiptsByAnn = receiptsByAnn + (created.id to rcpts)
+                                expanded = expanded + created.id
+                                text = ""; itemId = ""
+                                reload++
+                                val wakes = rcpts.count { it.kind == "coordinator" && it.state != "skipped" }
+                                Ui.toast("${if (created.kind == "alert") "Alert" else "Announcement"} sent to ${rcpts.size} recipient${if (rcpts.size == 1) "" else "s"} ($wakes woken).")
+                            } catch (e: Throwable) {
+                                Ui.toast("Could not send: ${e.message}")
+                            } finally {
+                                sending = false
+                            }
+                        }
+                    },
+                ) {
+                    Icon("send", fill = true)
+                    T(if (sending) "Sending…" else if (kind == "alert") "Send alert" else "Send announcement")
+                }
+            }
+        }
+
+        // --- Sent history & delivery receipts ---
+        E("div", "col", "padding:0 16px 24px;gap:12px;max-width:860px") {
+            E("div", "lab") { T("Sent") }
+            when (annLoad) {
+                is Load.Loading -> E("p", "small mut") { T("Loading announcements…") }
+                is Load.Failed -> E("div", "banner warn") { Icon("cloud_off"); E("div", "grow") { T("Could not load announcements (${annLoad.message}).") } }
+                is Load.Ready -> {
+                    val list = annLoad.value.first
+                    if (list.isEmpty()) {
+                        E("div", "card flat r20 empty") { E("p", "mut small", "margin:0") { T("No announcements sent yet.") } }
+                    } else list.forEach { a ->
+                        val isOpen = a.id in expanded
+                        val total = a.recipients.size.coerceAtLeast(1)
+                        val progressNum = if (a.ackRequired) a.acked else a.read
+                        val pct = (progressNum * 100 / total).coerceIn(0, 100)
+                        val summary = buildList {
+                            if (a.ackRequired) add("${a.acked} of ${a.recipients.size} acknowledged")
+                            else add("${a.read} of ${a.recipients.size} read")
+                            if (a.skipped > 0) add("${a.skipped} skipped")
+                        }.joinToString(" · ")
+                        val myRcpt = receiptsByAnn[a.id]?.firstOrNull { it.user == me }
+                        val canAck = me in a.recipients && myRcpt?.ackedAt == null
+
+                        E("div", "card flat r20 col", "gap:8px") {
+                            E("div", "row wrap", "gap:8px;cursor:pointer", onClick = { toggleExpand(a.id) }) {
+                                if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s", fill = true); T("Alert") }
+                                else E("span", "pill") { Icon("campaign", "s"); T("Message") }
+                                E("span", "small") { E("b") { T(a.author) } }
+                                E("span", "time") { T(ago(a.at)) }
+                                if (a.item.isNotEmpty()) E("button", "key", onClick = { Ui.openItem(a.item) }) { T(a.item) }
+                                E("span", "end small mut") { T(summary) }
+                                Icon(if (isOpen) "keyboard_arrow_up" else "keyboard_arrow_down", "s")
+                            }
+                            E("p", style = "font-size:15px;line-height:22px;margin:0;white-space:pre-wrap") { T(a.text) }
+                            E("div", "bar") { E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }
+                            if (canAck) E("div", "row", "justify-content:flex-end") {
+                                E("button", "btn sm tonal", onClick = {
+                                    scope.launch {
+                                        try {
+                                            api("POST", "/api/announcements/${a.id}/ack", json())
+                                            Ui.toast("Acknowledged")
+                                            reload++
+                                            if (isOpen) loadReceipts(a.id)
+                                        } catch (e: Throwable) { Ui.toast("Ack failed: ${e.message}") }
+                                    }
+                                }) { Icon("done_all", "s"); T("Acknowledge") }
+                            }
+                            if (isOpen) {
+                                val rcpts = receiptsByAnn[a.id]
+                                if (a.id in loadingRcpt && rcpts == null) {
+                                    E("div", "small mut", "padding:4px 0") { T("Loading delivery receipts…") }
+                                } else if (rcpts != null) {
+                                    E("div", "rows", "margin-top:4px") {
+                                        rcpts.forEach { r ->
+                                            val canon = CoordDir.canon(r.user)
+                                            val (pillCls, pillIcon, pillText) = when (r.state) {
+                                                "acked" -> Triple("ok", "done_all", "Acknowledged")
+                                                "read" -> Triple("ter", "visibility", "Read")
+                                                "delivered" -> Triple("", "check", "Delivered")
+                                                "queued" -> Triple("warn", "schedule", "Queued")
+                                                "skipped" -> Triple("err", "block", "Skipped" + if (r.skipReason.isNotEmpty()) " · ${r.skipReason}" else "")
+                                                else -> Triple("", "info", r.state)
+                                            }
+                                            E("div", style = "padding:8px 4px") {
+                                                Avatar(canon, "s")
+                                                E("span", "grow" + if (r.kind == "coordinator") " who bot" else "", "font-weight:500") { T(canon) }
+                                                if (r.wakeId.isNotEmpty()) E("a", "via hide-c", href = Route.Later("deliveries").path, title = "Open Deliveries") { T(r.wakeId) }
+                                                E("span", "pill $pillCls", title = r.lastError.ifEmpty { null }) { Icon(pillIcon, "s"); T(pillText) }
+                                                if (r.kind == "coordinator" && (r.state == "skipped" || r.state == "queued")) {
+                                                    E("button", "btn sm tonal", onClick = {
+                                                        scope.launch {
+                                                            try {
+                                                                api("POST", "/api/announcements/${a.id}/resend", json("agent" to r.user))
+                                                                Ui.toast("Re-sent to $canon")
+                                                                reload++
+                                                                loadReceipts(a.id)
+                                                            } catch (e: Throwable) { Ui.toast("Resend failed: ${e.message}") }
+                                                        }
+                                                    }) { Icon("refresh", "s"); T("Resend") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

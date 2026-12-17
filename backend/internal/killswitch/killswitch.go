@@ -54,8 +54,9 @@ type Handler struct {
 	HTTP  *http.Client
 	Token func(ctx context.Context) (string, error)
 	Log   *slog.Logger
+	Now   func() time.Time
 	// API base URLs (tests override).
-	RunAPI, BillingAPI, RulesAPI string
+	RunAPI, BillingAPI, RulesAPI, FirestoreAPI string
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -126,6 +127,12 @@ func (h *Handler) Act(ctx context.Context, n Notification) error {
 	}
 	ratio := n.CostAmount / n.BudgetAmount
 	h.log().Info("killswitch: budget notification", "cost", n.CostAmount, "budget", n.BudgetAmount, "ratio", ratio, "simulate", c.Simulate)
+	if c.FirestoreDB != "" {
+		if err := h.recordSpend(ctx, n); err != nil {
+			// Best effort: never prevent softStop / hardStop from running.
+			h.log().Warn("killswitch: record spend failed", "err", err)
+		}
+	}
 	if ratio >= soft {
 		if err := h.softStop(ctx); err != nil {
 			return err
@@ -259,6 +266,31 @@ func MetadataToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("metadata token: %v", err)
 	}
 	return t.AccessToken, nil
+}
+
+// recordSpend writes the latest budget figure to Firestore sys/spend so the
+// Overview and Settings screens can show real monthly spend without polling
+// Cloud Billing. Uses the Firestore REST API to keep zero extra dependencies.
+func (h *Handler) recordSpend(ctx context.Context, n Notification) error {
+	base := h.FirestoreAPI
+	if base == "" {
+		base = "https://firestore.googleapis.com"
+	}
+	now := time.Now().UTC()
+	if h.Now != nil {
+		now = h.Now().UTC()
+	}
+	u := fmt.Sprintf("%s/v1/projects/%s/databases/%s/documents/sys/spend", base, h.Cfg.Project, h.Cfg.FirestoreDB)
+	doc := map[string]any{
+		"fields": map[string]any{
+			"cost_amount":   map[string]any{"doubleValue": n.CostAmount},
+			"budget_amount": map[string]any{"doubleValue": n.BudgetAmount},
+			"currency":      map[string]any{"stringValue": strings.ToUpper(strings.TrimSpace(n.CurrencyCode))},
+			"budget_name":   map[string]any{"stringValue": n.BudgetDisplayName},
+			"updated_at":    map[string]any{"timestampValue": now.Format(time.RFC3339)},
+		},
+	}
+	return h.do(ctx, "PATCH", u, doc)
 }
 
 // DenyAllRules replaces the Firestore rules at the hard stop: no client can

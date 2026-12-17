@@ -115,7 +115,6 @@ func TestRuntimeChannelWakes(t *testing.T) {
 func TestRuntimeChannelMembership(t *testing.T) {
 	r, w, live := runtimeRig(t)
 	*live = append(*live, config.Agent{ID: "new-claude", Project: "host", Runtime: "claude-2", Enabled: true})
-	r.s.Dir.Agents["new-claude"] = (*live)[len(*live)-1]
 	r.post(t, Member("ella"), "claude", "hello", 0)
 	if got := targets(w, "chat.message"); got != "cad-coord,code-coord,new-claude" {
 		t.Fatalf("after register woke %q", got)

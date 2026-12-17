@@ -29,7 +29,7 @@ val LATER = listOf("overview", "chat", "coordinators", "lawbook", "deliveries", 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
     val first = p.trim('/').substringBefore('/')
-    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "roadmap" || first == "wiki"
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki"
 }
 
 fun parseRoute(path: String): Route {
@@ -46,6 +46,7 @@ fun parseRoute(path: String): Route {
         "board" -> Route.Board
         "roadmap" -> Route.DittoRoadmap
         "agents" -> Route.Later("coordinators")
+        "announce", "announcements" -> Route.Later("chat")
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
@@ -65,6 +66,9 @@ private external fun encodeURIComponent(s: String): String
 private fun applyChatPath(p: String) {
     val parts = p.removePrefix("#").trim('/').split('/')
     if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
+    if (parts.firstOrNull() == "announce" || parts.firstOrNull() == "announcements") {
+        ChatUi.view = "announcements"
+    }
     if (parts.firstOrNull() == "chat") {
         val seg = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
         // /chat/threads, /chat/mentions and /chat/announcements are views, not channels.

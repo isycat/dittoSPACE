@@ -48,6 +48,7 @@ type AgentState struct {
 	ClaudeTrigger   string      `yaml:"claude_trigger,omitempty"`    // trig_...: the coordinator's own poke-only scheduled task; firing it resumes the coordinator
 	Where           string      `yaml:"where,omitempty"`
 	PauseReason     string      `yaml:"pause_reason,omitempty"`
+	Note            string      `yaml:"note,omitempty"`
 	WakesHour       []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
 }
 
@@ -122,6 +123,7 @@ type State struct {
 	Deliveries       map[string]*Delivery              `yaml:"deliveries"`
 	RuntimeDevices   map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
 	DeviceNames      map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
+	DeviceQuiet      map[string]bool                   `yaml:"device_quiet,omitempty"`    // paired device id -> quiet mode
 	Profiles         map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
 	Seen             map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
 	Claims           map[string]*ItemClaim             `yaml:"claims,omitempty"`          // "project/id" -> lease (backlog claims)
@@ -155,6 +157,9 @@ func (s *State) init() {
 	}
 	if s.DeviceNames == nil {
 		s.DeviceNames = map[string]string{}
+	}
+	if s.DeviceQuiet == nil {
+		s.DeviceQuiet = map[string]bool{}
 	}
 	if s.RuntimeDevices == nil {
 		s.RuntimeDevices = map[string]string{}

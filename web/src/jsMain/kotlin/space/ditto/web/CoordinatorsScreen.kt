@@ -50,18 +50,24 @@ private fun routeLabel(route: String) = when (route) {
 
 private fun Coord.toRow(): AgentRow {
     val (tone, label) = statusShown()
-    val note = when {
+    val noteText = when {
         pauseReason != null -> pauseReason
         needsWakeTask -> "Can't be woken yet: no wake routine"
+        !note.isNullOrBlank() -> note
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
         lastRead != null -> "Read ${hhmm(lastRead)}"
         lastWake != null -> "Last wake ${hhmm(lastWake)}"
         else -> "Never woken"
     }
+    val (act, actIcon) = when {
+        status == "paused" -> "Resume" to "play_arrow"
+        status == "not_picked_up" -> "Resend" to "refresh"
+        else -> null to null
+    }
     return AgentRow(
-        id, project, label, tone, note, runtimeLabel, routeLabel(route), where != "local" && where != "device",
-        wakesLastHour, -1, -1, -1,
-        action = if (status == "paused") "Resume" else null, actionIcon = if (status == "paused") "play_arrow" else null,
+        id, project, label, tone, noteText, runtimeLabel, routeLabel(route), where != "local" && where != "device",
+        wakesLastHour, -1, wakesLastDay, -1,
+        action = act, actionIcon = actIcon,
         maxWakesH = budget.wakesH, maxWritesH = budget.writesH, maxWakesD = budget.wakesD, maxWritesD = budget.writesD,
         paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
     )
@@ -103,11 +109,29 @@ fun CoordinatorsScreen() {
             catch (e: Throwable) { Ui.toast("$what failed: ${e.message}") }
         }
     }
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     val pause = { r: AgentRow -> write("Pause ${r.id}", "/api/coordinators/${r.id}/pause", json("reason" to "Paused from the web")) }
     val resume = { r: AgentRow -> write("Resume ${r.id}", "/api/coordinators/${r.id}/resume") }
+    val resend = { r: AgentRow -> write("Resend wake to ${r.id}", "/api/coordinators/${r.id}/resend") }
+    val removeCoord = { r: AgentRow ->
+        if (!live) notYet("Deregister ${r.id}")
+        else Dlg.confirm(
+            "Deregister ${r.id}?",
+            "Stops wakes for ${r.id}, releases its active claims, leaves joined channels, and removes it from coordinators.yaml. You can then safely delete its thread, project, or runtime account.",
+            "Deregister",
+            danger = true,
+        ) {
+            api("DELETE", "/api/coordinators/${r.id}")
+            Ui.toast("Deregistered ${r.id}")
+            reload++
+            RuntimeRefresh.now()
+            scope.launch { try { Follows.refresh() } catch (_: Throwable) {} }
+        }
+    }
 
     var newOpen by remember { mutableStateOf(false) }
     PageHead("Coordinators", sample = Config.demo && !live) {
+        E("a", "btn tonal hide-c", href = "/chat/announcements", title = "Send an announcement to coordinators or people") { Icon("campaign"); T("Announce") }
         E("button", "btn tonal", title = "Add a coordinator to a project", onClick = { newOpen = !newOpen }) { Icon("add"); T("New coordinator") }
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
@@ -140,7 +164,7 @@ fun CoordinatorsScreen() {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
                 E("div", "dg codg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
-                    rows.forEach { r -> AgentLine(r, r.id == a.id, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }) }
+                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { removeCoord(r) }) }
                 }
             }
             }
@@ -151,13 +175,13 @@ fun CoordinatorsScreen() {
                     active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
-        AgentAside(a, { if (a.paused) resume(a) else pause(a) }, { reload++ })
+        AgentAside(a, owner, { if (a.paused) resume(a) else pause(a) }, { removeCoord(a) }, { reload++ })
         WakeSetupDialog { reload++ }
     }
 }
 
 @Composable
-private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAction: () -> Unit) {
+private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onRemove: () -> Unit = {}) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px") {
             E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
@@ -175,7 +199,11 @@ private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAc
         E("div", "hide-c") { MiniBar(r.writesH, r.maxWritesH) }
         E("div", "end") {
             if (r.action != null) E("button", "btn sm" + if (r.action == "Resume") "" else " tonal", onClick = {
-                if (r.action == "Resume") onAction() else notYet("${r.action} ${r.id}")
+                when (r.action) {
+                    "Resume" -> onAction()
+                    "Resend" -> onResend()
+                    else -> notYet("${r.action} ${r.id}")
+                }
             }) {
                 Icon(r.actionIcon ?: "send", fill = r.action == "Resume"); T(r.action)
             } else E("button", "ib s", title = "Pause", onClick = { onAction() }) { Icon("pause") }
@@ -184,6 +212,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, onSelect: () -> Unit, onAc
                 onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
                     if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
                     space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
+                    if (owner) space.ditto.web.ui.MenuItem("delete", "Deregister…", danger = true) { onRemove() } else null,
                 )) }
             }) { Icon("more_vert") }
         }
@@ -326,7 +355,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
 
 
 @Composable
-private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit = {}) {
+private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemove: () -> Unit = {}, onChanged: () -> Unit = {}) {
     E("aside", "card col", "gap:16px") {
         E("div", "row", "gap:16px") {
             Avatar(a.id, "xl")
@@ -370,6 +399,11 @@ private fun AgentAside(a: AgentRow, onPause: () -> Unit, onChanged: () -> Unit =
                 MeterN("Wakes / day", a.wakesD, a.maxWakesD)
                 MeterN("Writes / hour", a.writesH, a.maxWritesH)
                 MeterN("Writes / day", a.writesD, a.maxWritesD)
+            }
+        }
+        if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--bd)") {
+            E("button", "btn sm out", "color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)", onClick = { onRemove() }) {
+                Icon("delete"); T("Deregister coordinator…")
             }
         }
     }

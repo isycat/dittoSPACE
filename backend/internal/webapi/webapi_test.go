@@ -135,4 +135,52 @@ func TestRetryOwnerOnly(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("cross-site: %d", w.Code)
 	}
+	if code, _ := call(t, as("member"), "POST", "/api/coordinators/codex-proof/resend", ""); code != 403 {
+		t.Fatalf("member resend: %d", code)
+	}
+	if code, m := call(t, as("owner"), "POST", "/api/coordinators/codex-proof/resend", ""); code != 200 || m["delivery"].(map[string]any)["wake_id"] != "w2" {
+		t.Fatalf("owner resend: %d %v", code, m)
+	}
+	if code, _ := call(t, as("owner"), "POST", "/api/coordinators/proof-coord/resend", ""); code != 409 {
+		t.Fatalf("acked-only resend should be 409, got %d", code)
+	}
+}
+
+func TestDeleteCoordinator(t *testing.T) {
+	mux, st := setup(t)
+	_ = st.Update(func(s *store.State) error {
+		s.Claims["alpha/A-1"] = &store.ItemClaim{By: "codex-proof", Until: time.Now().Add(time.Hour)}
+		s.Joined[store.JoinKey("codex-proof", "beta")] = true
+		return nil
+	})
+	as := func(role string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.ServeHTTP(w, r.WithContext(webapp.WithMember(r.Context(), config.Member{ID: "x", Role: role})))
+		})
+	}
+	if code, _ := call(t, as("member"), "DELETE", "/api/coordinators/codex-proof", ""); code != 403 {
+		t.Fatalf("member delete: %d", code)
+	}
+	r := httptest.NewRequest("DELETE", "/api/coordinators/codex-proof", nil)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	w := httptest.NewRecorder()
+	as("owner").ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("cross-site delete: %d", w.Code)
+	}
+	if code, _ := call(t, as("owner"), "DELETE", "/api/coordinators/nobody", ""); code != 404 {
+		t.Fatalf("unknown delete: %d", code)
+	}
+	code, m := call(t, as("owner"), "DELETE", "/api/coordinators/codex-proof", "")
+	if code != 200 || m["deregistered"] != true || m["coordinator"] != "codex-proof" {
+		t.Fatalf("owner delete: %d %v", code, m)
+	}
+	if code, _ := call(t, as("owner"), "GET", "/api/coordinators/codex-proof", ""); code != 404 {
+		t.Fatalf("deleted coordinator still returned: %d", code)
+	}
+	st.View(func(s *store.State) {
+		if s.Deliveries["w2"] != nil || s.Claims["alpha/A-1"] != nil || s.Joined[store.JoinKey("codex-proof", "beta")] {
+			t.Fatalf("state not cleaned after DELETE: %+v", s)
+		}
+	})
 }

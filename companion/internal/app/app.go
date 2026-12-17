@@ -723,9 +723,6 @@ func (a *App) handleDelivery(ctx context.Context, d deliveries.Delivery) {
 		if err != nil {
 			ack.Result, ack.Error = "failed", err.Error()
 			a.Log.Warn("delivery failed", "wake", d.WakeID, "route", d.Route, "err", err)
-			if d.Route != deliveries.RouteControl && d.Route != deliveries.RouteNotify {
-				a.toast("dittoSPACE: wake failed", d.Coordinator+": "+err.Error())
-			}
 		}
 		p := a.presenceNow("online")
 		ack.Presence = &p
@@ -765,25 +762,8 @@ func (a *App) wakeCodex(ctx context.Context, d deliveries.Delivery) (string, err
 		a.lastWake = time.Now().Format("15:04") + " " + d.Coordinator
 		a.mu.Unlock()
 		go a.fetchCoordinators(a.ctx)
-		if d.Session != "" {
-			go a.watchCodexQueue(p, d)
-		}
 	}
 	return thread, err
-}
-
-// watchCodexQueue tells the owner when a queued wake hasn't run after 20 s:
-// the chat is busy (it runs after that turn) or not open in the Codex app.
-func (a *App) watchCodexQueue(p *codex.Process, d deliveries.Delivery) {
-	time.Sleep(20 * time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	still, err := p.StillQueued(ctx, d.Session, d.WakeID)
-	if err != nil || !still {
-		return
-	}
-	a.Log.Info("codex: wake waits for the thread to be opened in the Codex app", "coordinator", d.Coordinator, "thread", d.Session, "wake", d.WakeID)
-	a.toast("dittoSPACE: "+d.Coordinator+" has a message queued", "It runs when its current turn ends. If its Codex chat isn't open, open it.")
 }
 
 // wakeAntigravity sends the owner's fixed line to the coordinator's own thread.

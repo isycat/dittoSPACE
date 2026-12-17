@@ -27,7 +27,8 @@
 .app .top, .app.rail-closed .top { padding-left: 26px; }
 .top > button.mark.logo, .app.rail-closed .top > button.mark.logo { display: grid !important; animation: none; }
 .rail .rhead { display: none; }
-.rail { padding-top: 4px; }
+.rail { padding-top: 4px; overflow-y: auto; scrollbar-width: none; }
+.rail .dest, .rail .fab { flex-shrink: 0; }
 /* plain mark: one thin [ ] with a clear empty space, no tile ever (owner, 13:13: "2 icons ew") */
 button.mark.logo, button.mark.logo:hover, button.mark.logo:active { background: transparent !important; border-color: transparent !important; border-radius: 12px; }
 button.mark.logo svg { width: 76%; height: 76%; }
@@ -52,7 +53,7 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
   .app.toggled.drawer .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
-  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding-top: 12px; }
+  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding: 12px 0 calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; }
   .app.drawer .scrim { top: 60px; }
 }
 .card.empty.later { gap: 12px; min-height: 280px; align-content: center; justify-items: center; }
@@ -679,3 +680,5 @@ a.wnode { padding-left: 12px; gap: 10px; }
 }
 .wnarrow { display: none !important; }
 @media (max-width: 839px) { .wnarrow { display: inline-flex !important; } }
+.mdimg, .wbody img { max-width: 100%; max-height: 460px; border-radius: 12px; display: block; margin: 8px 0; border: 1px solid var(--outv); }
+.imglink { display: inline-block; max-width: 100%; }

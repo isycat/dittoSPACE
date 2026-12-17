@@ -36,6 +36,41 @@ func TestParseMentions(t *testing.T) {
 	}
 }
 
+func TestDirectoryLiveAgents(t *testing.T) {
+	cfg := &config.Config{
+		Members:  []config.Member{{ID: "ella", Name: "Ella", Role: "owner"}},
+		Runtimes: []config.Runtime{{ID: "antigravity", Kind: "antigravity", Label: "Antigravity"}},
+		Agents:   []config.Agent{{ID: "old-coord", Project: "dittocad", Runtime: "antigravity", Enabled: true}},
+	}
+	dir := DirectoryFrom(cfg)
+	if err := cfg.AddAgent(config.Agent{ID: "new-coord", Project: "dittospace", Runtime: "antigravity", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dir.Kind("new-coord"); got != KindAgent {
+		t.Fatalf("Kind(new-coord) = %q, want %q", got, KindAgent)
+	}
+	if id, ok := dir.Resolve("NEW-COORD"); !ok || id != "new-coord" {
+		t.Fatalf("Resolve(NEW-COORD) = %q %v", id, ok)
+	}
+	if p, ok := dir.AgentProject("new-coord"); !ok || p != "dittospace" {
+		t.Fatalf("AgentProject(new-coord) = %q %v", p, ok)
+	}
+	if rc := dir.RuntimeChannelOf("new-coord"); rc != RuntimeAntigravity {
+		t.Fatalf("RuntimeChannelOf(new-coord) = %q", rc)
+	}
+	s := &Service{Dir: dir}
+	if err := s.checkActor(Agent("new-coord", "")); err != nil {
+		t.Fatalf("checkActor(new-coord): %v", err)
+	}
+	if !s.agentInChannel("new-coord", &Channel{ID: "dittospace", Kind: ChanChannel, Project: "dittospace"}) {
+		t.Fatal("agentInChannel(new-coord, #dittospace) = false")
+	}
+	got, err := s.Expand("ella", nil, []string{GroupAllAgents})
+	if err != nil || strings.Join(got, ",") != "new-coord,old-coord" {
+		t.Fatalf("Expand(all_agents) = %v %v", got, err)
+	}
+}
+
 func TestNormalizeEmoji(t *testing.T) {
 	for in, want := range map[string]string{"👍": "+1", "+1": "+1", ":tada:": "hooray", "❤️": "heart", "🦖": "🦖", "👍🏽": "👍🏽"} {
 		if got, ok := NormalizeEmoji(in); !ok || got != want {

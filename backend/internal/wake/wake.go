@@ -177,14 +177,14 @@ func (d *Dispatcher) Sweep() {
 	}
 	d.lastSweep = now
 	d.sweepMu.Unlock()
-	after := d.ackWindow()
 	var held, unread [][2]string
 	d.Store.View(func(st *store.State) {
 		for id, dl := range st.Deliveries {
+			win := d.routeAckWindow(dl.Route)
 			switch {
 			case dl.State == "pending" && !dl.HoldUntil.IsZero() && !now.Before(dl.HoldUntil):
 				held = append(held, [2]string{dl.Agent, id})
-			case (dl.State == "sent" || dl.State == "relayed") && !dl.SentAt.IsZero() && now.Sub(dl.SentAt) >= after:
+			case (dl.State == "sent" || dl.State == "relayed") && !dl.SentAt.IsZero() && now.Sub(dl.SentAt) >= win:
 				unread = append(unread, [2]string{dl.Agent, id})
 			}
 		}
@@ -193,7 +193,7 @@ func (d *Dispatcher) Sweep() {
 		d.releaseHeld(h[1], false)
 	}
 	for _, u := range unread {
-		d.checkUnread(u[0], u[1], after)
+		d.checkUnread(u[0], u[1], d.ackWindow())
 	}
 }
 
@@ -571,6 +571,19 @@ func (d *Dispatcher) ackWindow() time.Duration {
 	return 2 * time.Minute
 }
 
+// routeAckWindow gives local companion routes (Codex, Antigravity) the working
+// timeout (default 15 min) instead of the 2 min Claude Haiku ack timeout, since
+// a local agent mid-turn legitimately takes longer than 2 min to pick up a wake.
+func (d *Dispatcher) routeAckWindow(route string) time.Duration {
+	if d.AckWatch > 0 || route == RouteClaude {
+		return d.ackWindow()
+	}
+	if w := time.Duration(d.Config.Limits.WorkingTimeoutMin) * time.Minute; w > 0 {
+		return w
+	}
+	return 15 * time.Minute
+}
+
 // checkUnread flags a sent wake that is still unread (once).
 func (d *Dispatcher) checkUnread(agent, wakeID string, after time.Duration) {
 	flagged := false
@@ -578,6 +591,9 @@ func (d *Dispatcher) checkUnread(agent, wakeID string, after time.Duration) {
 		dl := st.Deliveries[wakeID]
 		if dl == nil || (dl.State != "sent" && dl.State != "relayed") {
 			return nil
+		}
+		if win := d.routeAckWindow(dl.Route); win > after {
+			after = win
 		}
 		// A later wake for the same coordinator was read after this one
 		// was sent: the coordinator is reading, so this one is covered.
@@ -1088,4 +1104,86 @@ func (d *Dispatcher) PurgeRuntimeWakeTasks(ctx context.Context) ([]string, error
 	})
 	sort.Strings(ids)
 	return ids, err
+}
+
+// DeregisterResult summarizes live state cleared when a coordinator deregisters.
+type DeregisterResult struct {
+	ReleasedClaims      []string
+	LeftProjects        []string
+	CancelledDeliveries []string
+	WakeTaskDeleted     bool
+}
+
+// Deregister removes a coordinator's live state, wake task (and its Secret
+// Manager token), inbox, deliveries, last-seen time, active claims, joined
+// channels, pair-cap counters, and pending event target references.
+func (d *Dispatcher) Deregister(ctx context.Context, agent string) (DeregisterResult, error) {
+	var res DeregisterResult
+	if d == nil || d.Store == nil {
+		return res, nil
+	}
+	var secretKey string
+	d.Store.View(func(st *store.State) {
+		if wt := st.WakeTasks[agent]; wt != nil {
+			res.WakeTaskDeleted = true
+			if k, ok := strings.CutPrefix(wt.TokenEnc, secretRef); ok {
+				secretKey = k
+			}
+		}
+	})
+	if secretKey != "" && d.Secrets != nil {
+		if err := d.Secrets.Delete(ctx, secretKey); err != nil {
+			d.log().Warn("deregister: delete wake token", "coordinator", agent, "err", err)
+		}
+	}
+	err := d.Store.Update(func(st *store.State) error {
+		delete(st.Agents, agent)
+		delete(st.WakeTasks, agent)
+		delete(st.Inbox, agent)
+		delete(st.Seen, "coordinator:"+agent)
+		for w, dl := range st.Deliveries {
+			if dl.Agent == agent {
+				if dl.State == "pending" && dl.Route != RouteClaude && dl.Route != RouteManual {
+					res.CancelledDeliveries = append(res.CancelledDeliveries, w)
+				}
+				delete(st.Deliveries, w)
+			}
+		}
+		for k, cl := range st.Claims {
+			if cl != nil && cl.By == agent {
+				res.ReleasedClaims = append(res.ReleasedClaims, k)
+				delete(st.Claims, k)
+			}
+		}
+		for k := range st.Joined {
+			if p, ok := strings.CutPrefix(k, agent+"|"); ok {
+				res.LeftProjects = append(res.LeftProjects, p)
+				delete(st.Joined, k)
+			}
+		}
+		for _, ev := range st.Events {
+			if len(ev.Targets) == 0 {
+				continue
+			}
+			var keep []string
+			for _, t := range ev.Targets {
+				if t != agent {
+					keep = append(keep, t)
+				}
+			}
+			ev.Targets = keep
+		}
+		return nil
+	})
+	d.pairMu.Lock()
+	for k := range d.pairs {
+		if strings.HasPrefix(k, agent+">") || strings.HasSuffix(k, ">"+agent) {
+			delete(d.pairs, k)
+		}
+	}
+	d.pairMu.Unlock()
+	sort.Strings(res.ReleasedClaims)
+	sort.Strings(res.LeftProjects)
+	sort.Strings(res.CancelledDeliveries)
+	return res, err
 }

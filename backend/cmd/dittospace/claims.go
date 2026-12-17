@@ -1,6 +1,8 @@
 package main
 
 import (
+	"sort"
+
 	"github.com/isycat/dittoSPACE/backend/internal/backlog"
 	"github.com/isycat/dittoSPACE/backend/internal/store"
 )
@@ -29,4 +31,19 @@ func (s storeClaims) SetClaim(k string, c *backlog.Claim) {
 		}
 		return nil
 	})
+}
+
+func (s storeClaims) ReleaseClaimsBy(by string) []string {
+	var keys []string
+	_ = s.st.Update(func(st *store.State) error {
+		for k, v := range st.Claims {
+			if v != nil && v.By == by {
+				keys = append(keys, k)
+				delete(st.Claims, k)
+			}
+		}
+		return nil
+	})
+	sort.Strings(keys)
+	return keys
 }
