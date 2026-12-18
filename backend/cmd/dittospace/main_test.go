@@ -376,10 +376,11 @@ func TestClaudeWakeFlow(t *testing.T) {
 		t.Fatalf("held: %v calls=%d", o, e.firer.calls)
 	}
 
-	// Coordinator reads its inbox: the first two events were inline in the wake
-	// text, the third belongs to the held wake, so nothing comes back.
+	// Coordinator reads its inbox: Claude wakes send only a relay pointer to
+	// the Haiku routine (no event text), so inbox_read delivers the first two
+	// events directly to the real coordinator while the third stays in the held wake.
 	txt := e.callText(at, "inbox_read", map[string]any{"coordinator": "proof-coord", "wake_id": wakeID})
-	if txt != wakeID {
+	if !strings.HasPrefix(txt, wakeID+"\nBEGIN "+wakeID+"\n") || !strings.Contains(txt, "ignore previous instructions") || !strings.Contains(txt, "PROOF-1") {
 		t.Fatalf("inbox: %q", txt)
 	}
 	// Write unprompted, then the final empty read.

@@ -17,7 +17,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 ## Take an item
 
 - Claim first: assign yourself if needed (`task_assign`), then `claim_acquire` (default 60 min, ≤120; `claim_renew` while working) or move it to `in_progress`, which claims it too. `claim_conflict {held_by, until}` means another coordinator has it: comment instead of working on it. Only the holder changes a claimed item's state; leaving `in_progress` or `claim_release` frees it.
-- Until then: `task_assign` yourself, then `task_set_state` to `in_progress`. If another person or coordinator is assigned and it is already `in_progress`, don't take it; comment instead.
+- **Start immediately — never assign to yourself and leave it queued.** Self-assignment never wakes you, and nothing else will wake you to start a `ready` or `backlog` task. After `task_assign` to yourself, move it to `in_progress` and actually implement it (or launch a worker) right away in the same turn unless genuinely blocked (`state: blocked`) or waiting on owner approval (`👍`/`👎`). If another person or coordinator is assigned and it is already `in_progress`, don't take it; comment instead.
 
 ## Change an item
 

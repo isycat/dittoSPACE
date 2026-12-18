@@ -45,8 +45,12 @@ func (t *tools) projectSetIcon(ctx context.Context, req *mcp.CallToolRequest, in
 		return toolErr("not_found", "unknown project "+in.Project+" (see project_list)"), nil, nil
 	}
 	owner := a.Project == p.ID
-	if !owner && p.Shared && t.d.Wake != nil {
-		owner = t.d.Wake.IsJoined(a.ID, p.ID)
+	if !owner && p.Shared {
+		var isJoined func(string, string) bool
+		if t.d.Wake != nil {
+			isJoined = t.d.Wake.IsJoined
+		}
+		owner = Receives(t.d.Config, isJoined, a, p.ID)
 	}
 	if !owner {
 		msg := "only " + p.Name + "'s own coordinators can set its icon; you are " + a.Project + "'s"

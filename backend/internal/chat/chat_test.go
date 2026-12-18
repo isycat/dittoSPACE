@@ -65,6 +65,9 @@ func TestDirectoryLiveAgents(t *testing.T) {
 	if !s.agentInChannel("new-coord", &Channel{ID: "dittospace", Kind: ChanChannel, Project: "dittospace"}) {
 		t.Fatal("agentInChannel(new-coord, #dittospace) = false")
 	}
+	if s.agentInChannel("new-coord", &Channel{ID: "general", Kind: ChanChannel}) {
+		t.Fatal("agentInChannel(new-coord, #general) = true; nobody should be subscribed to #general")
+	}
 	got, err := s.Expand("ella", nil, []string{GroupAllAgents})
 	if err != nil || strings.Join(got, ",") != "new-coord,old-coord" {
 		t.Fatalf("Expand(all_agents) = %v %v", got, err)
@@ -313,13 +316,13 @@ func TestDMsWakeAndArePrivate(t *testing.T) {
 	if _, err := r.s.Read(r.ctx, Agent("code-coord", ""), ReadIn{Channel: dm.ID}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other agent read DM: %v", err)
 	}
-	// The agent's channel list: its project channel, general, the DM; not dittocode.
+	// The agent's channel list: its project channel and the DM; not general (nobody is subscribed) or dittocode.
 	chans, _ := r.s.Channels(r.ctx, Agent("cad-coord", ""))
 	var ids []string
 	for _, c := range chans {
 		ids = append(ids, c.ID)
 	}
-	if strings.Join(ids, ",") != "dittocad,general,dm~cad-coord~ella" {
+	if strings.Join(ids, ",") != "dittocad,dm~cad-coord~ella" {
 		t.Fatalf("agent channels: %v", ids)
 	}
 }
@@ -776,5 +779,70 @@ func TestImageHTTP(t *testing.T) {
 	}
 	if rec := do("POST", "/api/chat/channels/dittocad/images", "image/png", make([]byte, MaxImage+10)); rec.Code != 413 {
 		t.Fatalf("too large: %d", rec.Code)
+	}
+}
+
+// #general has no subscribers (owner 2026-12-18): coordinators are not listed
+// as members of #general, plain posts alert no one, and only explicit @name,
+// @all, or @all-coordinators mentions notify/wake people.
+func TestGeneralUnsubscribedMentionsOnly(t *testing.T) {
+	r := newRig(t)
+	ella := Member("ella")
+	cad := Agent("cad-coord", "")
+
+	if err := r.s.EnsureGeneralChannel(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := r.s.Channel(r.ctx, ella, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.WakeOn != WakeOnMentions {
+		t.Fatalf("#general wake_on = %q, want %q", ch.WakeOn, WakeOnMentions)
+	}
+	if err := r.s.SetWakeOn(r.ctx, ella, "general", WakeOnAll); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SetWakeOn(general, all) = %v, want ErrInvalid", err)
+	}
+	if err := r.s.Join(r.ctx, cad, "general", "", true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Join(general) = %v, want ErrInvalid", err)
+	}
+	chans, err := r.s.Channels(r.ctx, cad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range chans {
+		if c.ID == "general" {
+			t.Fatalf("coordinator should not be subscribed to #general: %+v", chans)
+		}
+	}
+
+	var notices []PCNotice
+	r.s.Notify = func(_ context.Context, n PCNotice) { notices = append(notices, n) }
+
+	// Plain post in #general (even with notify=true) wakes and alerts nobody.
+	if res := r.post(t, ella, "general", "just chatting in general", 0); len(res.Wakes) != 0 || len(notices) != 0 {
+		t.Fatalf("plain #general post alerted someone: wakes=%+v notices=%+v", res.Wakes, notices)
+	}
+	if res := r.post(t, cad, "general", "bot update in general", 0); len(res.Wakes) != 0 || len(notices) != 0 {
+		t.Fatalf("plain coordinator #general post alerted someone: wakes=%+v notices=%+v", res.Wakes, notices)
+	}
+
+	// Explicit @all notifies members and wakes all coordinators.
+	res := r.post(t, ella, "general", "@all heads up", 0)
+	if got := woken(res); strings.Join(got, ",") != "ag-coord,cad-coord,code-coord" {
+		t.Fatalf("@all in #general woke %v", got)
+	}
+	if len(notices) == 0 {
+		t.Fatalf("@all in #general sent no member notice")
+	}
+
+	// Explicit @all-coordinators wakes all coordinators (and no member PC notice).
+	notices = nil
+	res = r.post(t, ella, "general", "@all-coordinators sync up", 0)
+	if got := woken(res); strings.Join(got, ",") != "ag-coord,cad-coord,code-coord" {
+		t.Fatalf("@all-coordinators in #general woke %v", got)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("@all-coordinators sent member notice: %+v", notices)
 	}
 }

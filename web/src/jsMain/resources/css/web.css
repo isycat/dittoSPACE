@@ -141,6 +141,8 @@ button:disabled { cursor: default; }
 .stream .msg.cont { padding-top: 1px; padding-bottom: 1px; }
 .stream .msg.cont > .gut { visibility: hidden; font-size: 11px; color: var(--outline); text-align: right; line-height: 21px; padding-top: 0; white-space: nowrap; }
 .stream .msg.cont:hover > .gut, .stream .msg.cont:focus-within > .gut { visibility: visible; }
+.stream .msg.del, .tstream .msg.del { align-items: center; }
+.stream .msg.del > .av.sys, .tstream .msg.del > .av.sys { width: 36px; height: 22px; margin-top: 0; }
 .stream .msg.sending { opacity: .6; }
 .stream .msg.failed .tx { color: var(--mut); }
 .sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }

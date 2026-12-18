@@ -139,7 +139,7 @@ object ApiChat : ChatSource {
         id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
         topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
         pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-        project = (c.project as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "all", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
+        project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "all", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
     )
 
     /**

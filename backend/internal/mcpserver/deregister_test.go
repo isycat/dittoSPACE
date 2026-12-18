@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -175,5 +177,44 @@ func TestDeregisterPrompt(t *testing.T) {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("missing %q in %s", want, txt)
 		}
+	}
+}
+
+// Disabling listChanged stops MCP 2026-07-28 clients (Claude) from holding
+// long-lived POST subscriptions/listen streams open until Cloud Run's 60s timeout.
+func TestNoListChangedOrHangingListen(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s := NewServer(&Deps{Version: "test", Config: &config.Config{}, RawJSON: true})
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := s.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "c"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	caps := cs.InitializeResult().Capabilities
+	if caps.Tools == nil || caps.Tools.ListChanged {
+		t.Fatalf("tools.listChanged must be false: %+v", caps.Tools)
+	}
+	if caps.Prompts == nil || caps.Prompts.ListChanged {
+		t.Fatalf("prompts.listChanged must be false: %+v", caps.Prompts)
+	}
+
+	// Even if a client sends subscriptions/listen anyway, stateless HTTP returns promptly instead of blocking.
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
+	body := `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"subscriptions":{"toolsListChanged":true,"promptsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	w := httptest.NewRecorder()
+	start := time.Now()
+	h.ServeHTTP(w, req)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("subscriptions/listen hung for %v (status %d, body %s)", d, w.Code, w.Body.String())
 	}
 }

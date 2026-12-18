@@ -265,6 +265,42 @@ func (c *Config) RemoveAgent(id string) (Agent, bool) {
 	return Agent{}, false
 }
 
+// SetSubscription adds or removes project in coordinator id's Subscriptions
+// list in live config. Returns true if the list changed.
+func (c *Config) SetSubscription(id, project string, on bool) bool {
+	if id == "" || project == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.Agents {
+		if a.ID != id {
+			continue
+		}
+		if a.Project == project {
+			return false
+		}
+		has := slices.Contains(a.Subscriptions, project)
+		if on == has {
+			return false
+		}
+		var next []string
+		if on {
+			next = append(append([]string(nil), a.Subscriptions...), project)
+		} else {
+			for _, p := range a.Subscriptions {
+				if p != project {
+					next = append(next, p)
+				}
+			}
+		}
+		a.Subscriptions = next
+		c.Agents[i] = a
+		return true
+	}
+	return false
+}
+
 // CheckAgent runs AddAgent's checks without adding the coordinator.
 func (c *Config) CheckAgent(a Agent) error {
 	c.mu.RLock()

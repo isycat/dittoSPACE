@@ -121,7 +121,12 @@ fun ChatScreen(s: SessionState.Member) {
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
-            SendBox(ch.id, if (ch.kind == "channel") "Message #${ch.name}" else "Message ${ch.name}") { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            val ph = when {
+                ch.kind != "channel" -> "Message ${ch.name}"
+                !ch.hasSubscribers -> "Message #${ch.name} (use @name, @all, or @all-coordinators to alert)"
+                else -> "Message #${ch.name}"
+            }
+            SendBox(ch.id, ph, hasSubscribers = ch.hasSubscribers) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
@@ -139,11 +144,12 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { newChannel(src) }) { Icon("add") } }
-        // #general always sits at the top (owner 16:05); the rest keep their order.
+        // #general always sits at the top (owner 16:05); nobody is subscribed to #general so it only badges on @mentions/@all (owner 2026-12-18).
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
+            val badge = if (c.id == "general") c.mentions else c.unread
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
-                Icon("tag"); E("span", if (c.unread > 0) "unr" else "") { T(c.name) }
-                if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+                Icon("tag"); E("span", if (badge > 0) "unr" else "") { T(c.name) }
+                if (badge > 0) E("span", "bdg end") { T(badge.toString()) }
             }
         }
         // Each project's main channel, under the project's own tile and name (owner 16:09).
@@ -371,7 +377,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 }
 
 @Composable
-private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
+private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", hasSubscribers: Boolean = true, onSend: (String, Boolean) -> Unit) {
     var text by remember { mutableStateOf("") }
     // Pictures attached to the next message: uploaded at once, sent as image lines with the text.
     var pics by remember(channel) { mutableStateOf(listOf<Pair<Int, String?>>()) } // local id -> URL (null while uploading)
@@ -467,8 +473,10 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                 }
             }
         }
-        E("button", "ib" + if (notify) "" else " quiet", title = if (notify) "Notify: channel members and followers are woken. Click to send quietly." else "Quiet: only @mentions are notified. Click to notify everyone.",
-            attrs = mapOf("aria-pressed" to (!notify).toString(), "aria-label" to "Send quietly"), onClick = { notify = !notify }) { Icon(if (notify) "notifications" else "notifications_off") }
+        if (hasSubscribers) {
+            E("button", "ib" + if (notify) "" else " quiet", title = if (notify) "Notify: channel members and followers are woken. Click to send quietly." else "Quiet: only @mentions are notified. Click to notify everyone.",
+                attrs = mapOf("aria-pressed" to (!notify).toString(), "aria-label" to "Send quietly"), onClick = { notify = !notify }) { Icon(if (notify) "notifications" else "notifications_off") }
+        }
         E("button", "btn", title = "Send", onClick = { send() }) { Icon("send", fill = true) }
     }
 }
@@ -493,7 +501,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
+        SendBox(ch.id, "Reply…", "tsend", "thread", hasSubscribers = ch.hasSubscribers) { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
     }
 }
 
@@ -506,14 +514,17 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
             E("button", "ib end", title = "Close", onClick = { ChatUi.side = null }) { Icon("close") }
         }
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
-            if (ch.project.isNotEmpty()) {
-                // Backend a868687: a plain message here wakes the coordinators following the project, unless set to mentions only.
+            if (ch.hasSubscribers) {
+                // Backend a868687: a plain message here wakes the coordinators following the project/runtime, unless set to mentions only.
                 E("div", "lab", "margin-bottom:6px") { T("Wake coordinators on") }
                 E("div", "seg sm", "margin-bottom:16px", attrs = mapOf("role" to "group", "aria-label" to "Wake coordinators on")) {
                     listOf("all" to "Every message", "mentions" to "@mentions only").forEach { (v, label) ->
                         E("button", attrs = mapOf("aria-pressed" to (ch.wakeOn == v).toString()), onClick = { if (ch.wakeOn != v) src.setWakeOn(ch.id, v) }) { T(label) }
                     }
                 }
+            } else if (ch.kind == "channel") {
+                E("div", "lab", "margin-bottom:6px") { T("Alerts") }
+                E("p", "small mut", "margin-bottom:16px") { T("Mentions only — nobody is subscribed to #${ch.name}. Use @name, @all, or @all-coordinators to alert people.") }
             }
             if (ch.topic.isNotEmpty()) {
                 E("div", "lab", "margin-bottom:6px") { T("Topic") }
@@ -560,7 +571,7 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
     // Group mentions (backend groups.go), channels only; members only on the server.
     val groups = if (ch.kind != "channel") emptyList() else listOf(
-        MentionCand("@", "all", "Everyone in this channel (notifies even in a quiet post)", bot = false),
+        MentionCand("@", "all", if (ch.id == "general") "Everyone (all members and coordinators)" else "Everyone in this channel (notifies even in a quiet post)", bot = false),
         MentionCand("@", "all-coordinators", "All coordinators", bot = true),
         MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true),
     )

@@ -385,7 +385,7 @@ func (s *Service) agentInChannel(agent string, c *Channel) bool {
 	if c.Kind != ChanChannel {
 		return contains(c.Members, agent)
 	}
-	if c.ID == "general" || contains(c.Agents, agent) {
+	if contains(c.Agents, agent) {
 		return true
 	}
 	if c.Runtime != "" && s.Dir.RuntimeChannelOf(agent) == c.Runtime {
@@ -480,10 +480,42 @@ func (s *Service) EnsureChannel(ctx context.Context, name, project, topic string
 		return errf(ErrInvalid, "bad channel name %q", name)
 	}
 	now := s.now()
-	_, err := s.chanRef(name).Create(ctx, &Channel{Kind: ChanChannel, Name: name, Project: project, Topic: topic, CreatedBy: KindSystem, CreatedAt: now, LastAt: now})
+	wakeOn := ""
+	if name == "general" {
+		wakeOn = WakeOnMentions
+	}
+	_, err := s.chanRef(name).Create(ctx, &Channel{Kind: ChanChannel, Name: name, Project: project, Topic: topic, WakeOn: wakeOn, CreatedBy: KindSystem, CreatedAt: now, LastAt: now})
 	if status.Code(err) == codes.AlreadyExists {
 		return nil
 	}
+	return err
+}
+
+// EnsureGeneralChannel ensures #general exists as a mentions-only channel with
+// no subscribed coordinators (owner 2026-12-18). Plain messages in #general
+// alert no one; use @id, @all, @all-coordinators, or @all-runtimes.
+func (s *Service) EnsureGeneralChannel(ctx context.Context) error {
+	if err := s.EnsureChannel(ctx, "general", "", ""); err != nil {
+		return err
+	}
+	snap, err := s.chanRef("general").Get(ctx)
+	if err != nil {
+		return err
+	}
+	var updates []firestore.Update
+	if w, _ := snap.DataAt("wake_on"); w != WakeOnMentions {
+		updates = append(updates, firestore.Update{Path: "wake_on", Value: WakeOnMentions})
+	}
+	if raw, err := snap.DataAt("coordinators"); err == nil {
+		if xs, ok := raw.([]any); ok && len(xs) > 0 {
+			updates = append(updates, firestore.Update{Path: "coordinators", Value: []string{}})
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	defer s.forget("general")
+	_, err = s.chanRef("general").Update(ctx, updates)
 	return err
 }
 
@@ -724,6 +756,9 @@ func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) 
 	}
 	if c.Kind != ChanChannel {
 		return errf(ErrInvalid, "wake_on is for channels")
+	}
+	if mode == WakeOnAll && (c.ID == "general" || (c.Project == "" && c.Runtime == "")) {
+		return errf(ErrInvalid, "#%s has no subscribers; use @mentions, @all, or @all-coordinators", c.Name)
 	}
 	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "wake_on", Value: mode}})
 	s.forget(c.ID)

@@ -22,9 +22,14 @@ data class ChatChannel(
     val createdAt: String = "",
     /** Project id when this is a project's main channel (channel.project). */
     val project: String = "",
-    /** Project channels: "all" (a plain message wakes the project's coordinators) or "mentions" (only @mentions do). */
+    /** Runtime family ("claude" | "codex" | "antigravity") for runtime channels (channel.runtime). */
+    val runtime: String = "",
+    /** Project/runtime channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
     val wakeOn: String = "all",
-)
+) {
+    /** True when this channel has subscribers who are woken by plain messages (project or runtime channel). */
+    val hasSubscribers: Boolean get() = kind == "channel" && (project.isNotEmpty() || runtime.isNotEmpty())
+}
 
 data class ChatMessage(
     val seq: Long,

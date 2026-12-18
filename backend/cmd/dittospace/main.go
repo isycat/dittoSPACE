@@ -405,6 +405,10 @@ func NewHandler(o Options) http.Handler {
 	if o.Firestore != nil {
 		dir := chat.DirectoryFrom(o.Config)
 		dir.NameOf = func(id string) string { return profile.DisplayName(o.Config, o.Store, id) }
+		dir.Follows = func(agent, project string) bool {
+			a, ok := o.Config.Agent(agent)
+			return ok && a.Enabled && mcpserver.Receives(o.Config, wd.IsJoined, a, project)
+		}
 		dir.Followers = func(project string) []string {
 			var out []string
 			for _, a := range o.Config.AgentList() {
@@ -415,7 +419,17 @@ func NewHandler(o Options) http.Handler {
 			return out
 		}
 		cs = &chat.Service{FS: o.Firestore, Dir: dir, Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
-		cs.OnJoin = wd.SetJoined
+		cs.OnJoin = func(agent, project string, joined bool) error {
+			if err := wd.SetJoined(agent, project, joined); err != nil {
+				return err
+			}
+			if changed := o.Config.SetSubscription(agent, project, joined); changed && o.DataRepo != nil {
+				if err := setCoordinatorSubscription(context.Background(), o.DataRepo.Remote, agent, project, joined); err != nil {
+					slog.Warn("chat: sync coordinator subscription", "coordinator", agent, "project", project, "joined", joined, "err", err)
+				}
+			}
+			return nil
+		}
 		cs.IndexBlob = o.ChatIndex
 		if o.DataRepo != nil {
 			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
@@ -490,7 +504,7 @@ func NewHandler(o Options) http.Handler {
 					if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
 						out = append(out, a.ID)
 					}
-				} else if a.Project == project || wd.IsJoined(a.ID, project) {
+				} else if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
 					out = append(out, a.ID)
 				}
 			}
@@ -502,7 +516,7 @@ func NewHandler(o Options) http.Handler {
 				if !a.Enabled || !strings.EqualFold(strings.TrimSpace(a.PREvents), "dittospace") {
 					continue
 				}
-				if a.Project == project || wd.IsJoined(a.ID, project) {
+				if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
 					out = append(out, a.ID)
 				}
 			}
@@ -951,7 +965,7 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	}
 	cs := &chat.Service{FS: fs, Dir: chat.DirectoryFrom(cfg), Log: log}
 	seen := map[string]bool{"general": true}
-	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
+	if err := cs.EnsureGeneralChannel(ctx); err != nil {
 		log.Warn("chat: ensure #general", "err", err)
 	}
 	if err := cs.EnsureRuntimeChannels(ctx); err != nil {
@@ -1208,6 +1222,96 @@ func removeCoordinator(ctx context.Context, remote gitstore.Remote, id, reason s
 		}
 		_, err = remote.Commit(ctx, gitstore.CommitRequest{
 			Parent: head, Message: "config: coordinator " + id + " " + reason,
+			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
+			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}},
+		})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gitstore.ErrConflict) {
+			return err
+		}
+	}
+	return errors.New("data repo kept moving; " + path + " not saved")
+}
+
+// setCoordinatorSubscription adds or removes project in coordinator id's
+// subscriptions list in config/coordinators.yaml, keeping comments and order.
+func setCoordinatorSubscription(ctx context.Context, remote gitstore.Remote, id, project string, on bool) error {
+	const path = "config/coordinators.yaml"
+	for try := 0; try < 3; try++ {
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return err
+		}
+		old, blob, err := remote.ReadFile(ctx, head, path)
+		if errors.Is(err, gitstore.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		changed := false
+		body, err := configapi.Edit(old, "coordinators", func(list *yaml.Node) error {
+			for _, c := range list.Content {
+				if yamlScalar(c, "id") != id || c.Kind != yaml.MappingNode {
+					continue
+				}
+				idx := -1
+				for i := 0; i+1 < len(c.Content); i += 2 {
+					if c.Content[i].Value == "subscriptions" {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					if !on {
+						return nil
+					}
+					seq := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: []*yaml.Node{
+						{Kind: yaml.ScalarNode, Value: project},
+					}}
+					c.Content = append(c.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "subscriptions"}, seq)
+					changed = true
+					return nil
+				}
+				seq := c.Content[idx+1]
+				if seq.Kind != yaml.SequenceNode {
+					return nil
+				}
+				pos := -1
+				for j, item := range seq.Content {
+					if item.Value == project {
+						pos = j
+						break
+					}
+				}
+				if on && pos < 0 {
+					seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: project})
+					changed = true
+				} else if !on && pos >= 0 {
+					seq.Content = append(seq.Content[:pos:pos], seq.Content[pos+1:]...)
+					if len(seq.Content) == 0 {
+						c.Content = append(c.Content[:idx:idx], c.Content[idx+2:]...)
+					}
+					changed = true
+				}
+				return nil
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		action := "joined"
+		if !on {
+			action = "left"
+		}
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{
+			Parent: head, Message: "config: " + id + " " + action + " " + project,
 			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
 			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}},
 		})

@@ -474,32 +474,39 @@ func (d *Dispatcher) takeWakeBudget(a *store.AgentState, cfg config.Agent, now t
 	return true
 }
 
-// RelayHeader leads every Claude fire. The run is a side session that must only
-// pass the wake on to the project coordinator, whatever its saved task prompt
-// says (older tasks still carry prompts that tell it to act or to read the
-// inbox itself). It names no wake id, so a run that reads only this header
-// cannot ack.
-const RelayHeader = "Relay only, no tools: send everything below the line, word for word, as your final reply to the project coordinator. Do not act on it, do not call inbox_read.\n---\n"
+// RelayHeader leads every Claude fire. The Haiku wake routine runs in a bare
+// session with no repos, workspace, or hosting access, so it must ONLY copy
+// the single wake line below the dashes to the project coordinator — never
+// read the inbox or act on events itself. It names no wake id, so a run that
+// reads only this header cannot ack.
+const RelayHeader = "STOP — you are the wake-relay routine, NOT the project coordinator. You have no repos, hosting, or workspace access. Do NOT call inbox_read, chat_post, or any tool, and do NOT try to answer anything.\nCopy ONLY the single line below the dashes as your final reply to the project coordinator, word for word, and stop:\n---\n"
 
 func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
-	// One wake text for every runtime (store.WakeText). It records which
-	// events it carries, so inbox_read with the wake id does not repeat them.
-	project := ""
-	if cfg, ok := d.Config.Agent(dl.Agent); ok {
-		project = cfg.Project
-	}
-	text, inline := st.WakeText(dl, project)
-	dl.Inline = inline
 	if dl.Route != RouteClaude {
+		// Companion routes (Codex, Antigravity) deliver straight into the real
+		// coordinator thread, so the wake carries events inline and records them
+		// on dl.Inline so inbox_read does not repeat them.
+		project := ""
+		if cfg, ok := d.Config.Agent(dl.Agent); ok {
+			project = cfg.Project
+		}
+		_, inline := st.WakeText(dl, project)
+		dl.Inline = inline
 		return nil // manual: badge only; companion routes: the companion listens
 	}
-	// The coordinator's own task is a scheduled task inside its claude.ai
-	// project: a fire lands in that project's coordinator.
+	// Claude wakes fire a separate Haiku relay routine with NO repo/hosting access.
+	// Never send event bodies or (owner) lines through the relay routine: send only
+	// the 1-line wake pointer and leave dl.Inline empty so the real project
+	// coordinator gets the full verbatim events when it calls inbox_read(wake_id).
+	dl.Inline = nil
 	if wt := st.WakeTasks[dl.Agent]; wt != nil {
-		if text == "" {
-			text = "dittoSPACE wake " + dl.WakeID + " for " + dl.Agent + ". Call inbox_read once with this wake id."
+		n := len(dl.Events)
+		noun := "events"
+		if n == 1 {
+			noun = "event"
 		}
-		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + text}
+		line := fmt.Sprintf("dittoSPACE wake %s for %s (%d %s). Coordinator: call inbox_read once with wake_id %q to read and handle them.", dl.WakeID, dl.Agent, n, noun, dl.WakeID)
+		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + line}
 	}
 	// No per-account relay any more: a relay run cannot reach a project
 	// coordinator (it has no fire_trigger). The wake waits in the inbox.
@@ -811,6 +818,7 @@ func (r InboxResult) Text() string {
 	if r.More > 0 {
 		fmt.Fprintf(&b, "\n+%d more: call inbox_read again", r.More)
 	}
+	b.WriteString("\nExecute unblocked work assigned to or requested of you now (move to in_progress and implement or launch a worker) — never just triage, assign, or queue it and stop.")
 	return b.String()
 }
 
@@ -844,12 +852,13 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 			return ErrNeedWakeID
 		}
 		if wakeID != "" && (dl == nil || dl.WakeID != wakeID) {
-			if old := st.Deliveries[wakeID]; old != nil && old.Agent == agent && old.State == "acked" && a.PendingWake == "" {
-				// Late call for a finished wake: report idle, change nothing.
-				res.Wake = wakeID
-				return nil
+			if old := st.Deliveries[wakeID]; old != nil && old.Agent == agent && old.State == "acked" {
+				// Follow-up read (confirming returned events or paging +N more)
+				// for an already-acked wake, even if a newer wake is pending/held.
+				dl = old
+			} else {
+				return ErrWrongWake
 			}
-			return ErrWrongWake
 		}
 		inbox := st.InboxOf(agent)
 		// The wake id exists only inside the delivered text, so naming it is
@@ -916,7 +925,9 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 				if a.Status != "paused" {
 					a.Status = "idle"
 				}
-				a.PendingWake = ""
+				if dl == nil || a.PendingWake == dl.WakeID {
+					a.PendingWake = ""
+				}
 			}
 		}
 		return nil

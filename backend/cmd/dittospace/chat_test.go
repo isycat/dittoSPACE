@@ -50,8 +50,12 @@ func TestChatTools(t *testing.T) {
 
 	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
 	m, isErr := e.call(tok, "chat_channels", map[string]any{"coordinator": "codex-proof"})
-	if isErr || !strings.Contains(fmt.Sprint(m["channels"]), "general") {
-		t.Fatalf("channels: %v", m)
+	if isErr || !strings.Contains(fmt.Sprint(m["channels"]), "proof") || strings.Contains(fmt.Sprint(m["channels"]), "general") {
+		t.Fatalf("channels (expected proof, no general): %v", m)
+	}
+	// #general is unsubscribed: a coordinator can still post there, and a plain post wakes nobody.
+	if m, isErr = e.call(tok, "chat_post", map[string]any{"coordinator": "codex-proof", "channel": "general", "text": "fyi in general", "notify": true}); isErr || fmt.Sprint(m["woke"]) != "[]" {
+		t.Fatalf("plain general post: %v", m)
 	}
 	// A post in the project channel wakes the mentioned coordinator and every
 	// other follower of the project, never the sender.

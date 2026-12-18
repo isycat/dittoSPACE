@@ -192,7 +192,7 @@ func (a *API) agents(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	a.Store.View(func(st *store.State) {
 		for _, ag := range a.Config.AgentList() {
-			if project != "" && ag.Project != project && !st.Joined[store.JoinKey(ag.ID, project)] {
+			if project != "" && ag.Project != project && !slices.Contains(ag.Subscriptions, project) && !st.Joined[store.JoinKey(ag.ID, project)] {
 				continue
 			}
 			out = append(out, a.agentView(st, ag))
@@ -617,17 +617,18 @@ func sameSite(r *http.Request) bool {
 }
 
 // follows lists the projects whose broadcast wakes a coordinator gets: its
-// own, then the project channels it joined.
+// own, any configured subscriptions, and any project channels it joined.
 func follows(st *store.State, ag config.Agent) []string {
 	out := []string{ag.Project}
-	var joined []string
+	var extra []string
+	extra = append(extra, ag.Subscriptions...)
 	for k := range st.Joined {
 		if p, ok := strings.CutPrefix(k, ag.ID+"|"); ok {
-			joined = append(joined, p)
+			extra = append(extra, p)
 		}
 	}
-	slices.Sort(joined)
-	for _, p := range joined {
+	slices.Sort(extra)
+	for _, p := range extra {
 		if p != "" && !slices.Contains(out, p) {
 			out = append(out, p)
 		}

@@ -23,10 +23,28 @@ import (
 type GCSPersister struct {
 	Bucket, Object string
 	HTTP           *http.Client
+	// UploadBase overrides "https://storage.googleapis.com" in tests.
+	UploadBase string
+	// MinInterval paces writes to respect GCS's 1 mutation/sec/object limit
+	// (default 1100ms when zero).
+	MinInterval time.Duration
+	// Sleep overrides time.Sleep for retries in tests.
+	Sleep func(time.Duration)
+	// TokenFn overrides the GCE metadata token lookup in tests.
+	TokenFn func() (string, error)
 
 	mu     sync.Mutex
 	tok    string
 	tokExp time.Time
+}
+
+// MinSaveInterval tells Store how long to coalesce bursts before overwriting
+// the single GCS object (GCS enforces 1 mutation/sec per object).
+func (g *GCSPersister) MinSaveInterval() time.Duration {
+	if g.MinInterval > 0 {
+		return g.MinInterval
+	}
+	return 1100 * time.Millisecond
 }
 
 // ParseGCS reads "bucket/object/path".
@@ -46,6 +64,9 @@ func (g *GCSPersister) client() *http.Client {
 }
 
 func (g *GCSPersister) token() (string, error) {
+	if g.TokenFn != nil {
+		return g.TokenFn()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.tok != "" && time.Now().Before(g.tokExp) {
@@ -98,22 +119,45 @@ func (g *GCSPersister) Save(b []byte) error {
 	if err != nil {
 		return err
 	}
-	u := fmt.Sprintf("https://storage.googleapis.com/upload/storage/v1/b/%s/o?uploadType=media&name=%s", url.PathEscape(g.Bucket), url.QueryEscape(g.Object))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", "application/yaml")
-	resp, err := g.client().Do(req)
-	if err != nil {
-		return err
+	base := g.UploadBase
+	if base == "" {
+		base = "https://storage.googleapis.com"
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	u := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?uploadType=media&name=%s", strings.TrimRight(base, "/"), url.PathEscape(g.Bucket), url.QueryEscape(g.Object))
+	sleep := g.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	backoff := g.MinSaveInterval()
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			sleep(backoff)
+			backoff = min(backoff*2, 5*time.Second)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "POST", u, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/yaml")
+		resp, err := g.client().Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("gcs save: HTTP %d %s", resp.StatusCode, msg)
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode == 200 {
+			return nil
+		}
+		lastErr = fmt.Errorf("gcs save: HTTP %d %s", resp.StatusCode, msg)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			continue
+		}
+		return lastErr
 	}
-	return nil
+	return lastErr
 }
 
 // Open streams another object of the same bucket (nil, nil for none).
