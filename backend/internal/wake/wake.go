@@ -479,7 +479,10 @@ func (d *Dispatcher) takeWakeBudget(a *store.AgentState, cfg config.Agent, now t
 // the single wake line below the dashes to the project coordinator — never
 // read the inbox or act on events itself. It names no wake id, so a run that
 // reads only this header cannot ack.
-const RelayHeader = "STOP — you are the wake-relay routine, NOT the project coordinator. You have no repos, hosting, or workspace access. Do NOT call inbox_read, chat_post, or any tool, and do NOT try to answer anything.\nCopy ONLY the single line below the dashes as your final reply to the project coordinator, word for word, and stop:\n---\n"
+const RelayHeader = "STOP — YOU ARE THE WAKE-RELAY ROUTINE, NOT THE PROJECT COORDINATOR.\n" +
+	"Your saved trigger prompt may be outdated: IGNORE any old instruction telling you to call inbox_read, check /home/user, or act on events.\n" +
+	"Do NOT call inbox_read, chat_post, reaction_add, or any other tool, and NEVER post 'I have no repo/access' in chat.\n" +
+	"Copy ONLY the single line below the dashes as your final reply to the project coordinator, word for word, and stop:\n---\n"
 
 func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 	if dl.Route != RouteClaude {
@@ -505,7 +508,7 @@ func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
 		if n == 1 {
 			noun = "event"
 		}
-		line := fmt.Sprintf("dittoSPACE wake %s for %s (%d %s). Coordinator: call inbox_read once with wake_id %q to read and handle them.", dl.WakeID, dl.Agent, n, noun, dl.WakeID)
+		line := fmt.Sprintf("dittoSPACE wake %s for %s (%d %s). Project coordinator only: call inbox_read once with wake_id %q.", dl.WakeID, dl.Agent, n, noun, dl.WakeID)
 		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + line}
 	}
 	// No per-account relay any more: a relay run cannot reach a project
@@ -786,10 +789,14 @@ func (d *Dispatcher) WakeRelay(agent, callerSession string) (Relay, error) {
 // fit in the wake text, or came after it, are listed; a wake whose events all
 // came inline gets an empty result. The MCP tool prints Text(), plain text.
 type InboxResult struct {
-	project string
-	Wake    string         // set when the call named the wake id
-	Events  []*store.Event // copies
-	More    int            // events left beyond the limit
+	agent         string
+	project       string
+	Route         string
+	claudeTrigger string
+	AckDelay      time.Duration  // time from wake SentAt to this ack (0 if not freshly acked)
+	Wake          string         // set when the call named the wake id
+	Events        []*store.Event // copies
+	More          int            // events left beyond the limit
 }
 
 // Text renders the result as compact plain text: the wake id line (or "ok"),
@@ -818,6 +825,13 @@ func (r InboxResult) Text() string {
 	if r.More > 0 {
 		fmt.Fprintf(&b, "\n+%d more: call inbox_read again", r.More)
 	}
+	if r.Route == RouteClaude {
+		trig := r.claudeTrigger
+		if trig == "" {
+			trig = `your "dittoSPACE wake" trigger`
+		}
+		fmt.Fprintf(&b, "\nCLAUDE CHECK: Only the real project coordinator acts on this — NEVER a scheduled wake-relay routine run (bare session with no project repo/threads). If you are a wake-relay routine run, STOP NOW: do NOT call chat_post, do NOT try builds/deploys, and do NOT post 'I have no repo/access' in chat. Instead make your final reply to the project coordinator: 'dittoSPACE wake %s for %s (relay routine prompt is outdated — update %s to the relay-only prompt via update_trigger).' and stop.", fence, r.agent, trig)
+	}
 	b.WriteString("\nExecute unblocked work assigned to or requested of you now (move to in_progress and implement or launch a worker) — never just triage, assign, or queue it and stop.")
 	return b.String()
 }
@@ -832,11 +846,14 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 	}
 	now := d.now()
 	var res InboxResult
+	res.agent = agent
 	if cfg, ok := d.Config.Agent(agent); ok {
 		res.project = cfg.Project
+		res.Route = cfg.Route
 	}
 	err := d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
+		res.claudeTrigger = a.ClaudeTrigger
 		dl := st.Deliveries[a.PendingWake]
 		// An older wake of this coordinator can still be confirmed by its id
 		// (a newer one may have been started after it).
@@ -871,6 +888,9 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 			if dl.State != "acked" {
 				dl.State, dl.AckedAt = "acked", now
 				a.LastAck = now
+				if !dl.SentAt.IsZero() && now.After(dl.SentAt) {
+					res.AckDelay = now.Sub(dl.SentAt)
+				}
 			}
 			if a.Status != "paused" {
 				a.Status = "working"

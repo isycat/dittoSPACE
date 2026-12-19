@@ -513,6 +513,9 @@ func TestOwnerMarkOnlyFromVerifiedHuman(t *testing.T) {
 func TestFireTextLeadsWithRelayHeader(t *testing.T) {
 	now := time.Now()
 	d, f := newD(t, &now, agent("a", 100))
+	if err := d.Register("a", "cloud", "claude_project", "chan_test", "projA", "trig_test123"); err != nil {
+		t.Fatal(err)
+	}
 	o := emit(t, d, EventIn{Type: "chat.message", Origin: "human", Actor: "sam", Body: "hello", Targets: []string{"a"}})
 	if f.n != 1 || !strings.HasPrefix(f.text, RelayHeader+"dittoSPACE wake w_") {
 		t.Fatalf("fire text: %q", f.text)
@@ -523,9 +526,25 @@ func TestFireTextLeadsWithRelayHeader(t *testing.T) {
 	if strings.Contains(RelayHeader, "w_") {
 		t.Fatal("the header must not carry a wake id")
 	}
+	now = now.Add(14 * time.Second)
 	r, err := d.InboxRead("a", o.WakeID, 10)
 	if err != nil || len(r.Events) != 1 || r.Events[0].Body != "hello" {
 		t.Fatalf("coordinator inbox_read should receive full event: %+v %v", r, err)
+	}
+	if r.AckDelay != 14*time.Second {
+		t.Fatalf("AckDelay = %v, want 14s", r.AckDelay)
+	}
+	txt := r.Text()
+	if !strings.Contains(txt, "CLAUDE CHECK:") || !strings.Contains(txt, "trig_test123") {
+		t.Fatalf("Claude InboxResult.Text missing relay circuit-breaker: %q", txt)
+	}
+	// Non-Claude coordinators with events should not get the Claude routine warning.
+	codexTxt := InboxResult{agent: "c", project: "p", Route: "codex-app-server", Wake: "w_codex", Events: r.Events}.Text()
+	if strings.Contains(codexTxt, "CLAUDE CHECK:") {
+		t.Fatalf("non-Claude route got CLAUDE CHECK: %q", codexTxt)
+	}
+	if !strings.Contains(codexTxt, "Execute unblocked work") {
+		t.Fatalf("non-Claude route missing execute directive: %q", codexTxt)
 	}
 }
 
