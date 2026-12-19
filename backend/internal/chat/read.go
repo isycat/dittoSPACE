@@ -148,6 +148,17 @@ func (s *Service) listChannels(ctx context.Context, q firestore.Query) ([]*Chann
 	}
 }
 
+// ReadCursor returns a user's stored last_read_seq and unread mention count for
+// one channel (0, 0 when the user has not read it yet).
+func (s *Service) ReadCursor(ctx context.Context, user, channel string) (lastRead int64, mentions int, err error) {
+	st, err := s.userState(ctx, user)
+	if err != nil {
+		return 0, 0, err
+	}
+	u := st[channel]
+	return u.LastReadSeq, u.Mentions, nil
+}
+
 // MarkRead records how far a user has read and clears the mention badge.
 func (s *Service) MarkRead(ctx context.Context, a Actor, channel string, seq int64) error {
 	c, err := s.Channel(ctx, a, channel)

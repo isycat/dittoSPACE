@@ -5,8 +5,8 @@ Chat is modelled on Slack: one channel per project, `general`, other channels, D
 
 ## Read
 
-- `chat_channels`: your channels and DMs with unread mentions.
-- `chat_read`: compact slice, oldest first (default 10, max 20, capped at ~10 KB text so chat never floods context). Pass `seq` (plus optional `context` 0–3) to look up one specific message instead of reading channel history, `thread_of` for one thread, `since_seq` for newer, `before_seq` for older, `mark_read: true` once read. Never read a whole channel's history.
+- `chat_channels`: your channels and DMs with unread counts, `head_seq`, and your `last_read_seq` cursor.
+- `chat_read`: compact slice, oldest first (default 10, max 20, capped at ~10 KB text so chat never floods context). After a notification, pass `unread_only: true` to read only messages after your `last_read_seq` cursor (hard upper limit on how far back you look), or pass `seq` (plus optional `context` 0–3) for one specific message, `thread_of` for one thread, `since_seq` for newer, `before_seq` for older. Advances your Slack-style `last_read_seq` cursor automatically (monotonic; pass `mark_read: false` to opt out). Never read a whole channel's history.
 - `chat_search`: words plus `in:#channel from:@user before:YYYY-MM-DD after:YYYY-MM-DD has:link` (default 8, max 15 snippets).
 
 ## Post
