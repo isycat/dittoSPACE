@@ -13,12 +13,13 @@ import (
 // fakeServer imitates app-server: it answers the calls the companion makes
 // and records them.
 type fakeServer struct {
-	t       *testing.T
-	in      *bufio.Scanner
-	out     io.Writer
-	methods chan map[string]any
-	owned   bool     // thread/resume answers "active writer"
-	queue   []string // clientUserMessageIds on the thread's queue
+	t           *testing.T
+	in          *bufio.Scanner
+	out         io.Writer
+	methods     chan map[string]any
+	owned       bool     // thread/resume answers "active writer"
+	runningTurn string   // non-empty: thread/turns/list returns this turn as inProgress
+	queue       []string // clientUserMessageIds on the thread's queue
 }
 
 func (f *fakeServer) send(v any) {
@@ -59,6 +60,12 @@ func (f *fakeServer) run() {
 			f.send(map[string]any{"id": id, "result": map[string]any{"status": "unsubscribed"}})
 		case "turn/steer":
 			f.send(map[string]any{"id": id, "result": map[string]any{"turnId": "turn_1"}})
+		case "thread/turns/list":
+			var data []any
+			if f.runningTurn != "" {
+				data = append(data, map[string]any{"id": f.runningTurn, "status": "inProgress"})
+			}
+			f.send(map[string]any{"id": id, "result": map[string]any{"data": data}})
 		case "thread/queue/list":
 			var data []any
 			for i, q := range f.queue {
@@ -190,5 +197,34 @@ func TestWakeQueuesWhenAnotherAppOwnsTheThread(t *testing.T) {
 		if m := <-f.methods; m["method"] == "turn/start" || m["method"] == "thread/resume" {
 			t.Fatal("must not load or run an existing thread here")
 		}
+	}
+}
+
+func TestWakeSteersWhenShared(t *testing.T) {
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	f := &fakeServer{t: t, in: bufio.NewScanner(sr), out: sw, methods: make(chan map[string]any, 50), runningTurn: "turn_live"}
+	go f.run()
+	c := NewClient(cr, cw, nil)
+	c.Shared = true
+	ctx := context.Background()
+	if err := c.Initialize(ctx, "0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	next(t, f.methods) // initialize
+	next(t, f.methods) // initialized
+
+	if _, err := c.Wake(ctx, "thr_1", "wake now", "w_steer", ThreadOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if m := next(t, f.methods); m["method"] != "thread/turns/list" {
+		t.Fatalf("want thread/turns/list, got %v", m)
+	}
+	m := next(t, f.methods)
+	if m["method"] != "turn/steer" || m["params"].(map[string]any)["expectedTurnId"] != "turn_live" {
+		t.Fatalf("want turn/steer with expectedTurnId=turn_live, got %v", m)
+	}
+	if len(f.queue) != 0 {
+		t.Fatalf("steered wake should not queue, got %v", f.queue)
 	}
 }

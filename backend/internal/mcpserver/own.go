@@ -61,7 +61,7 @@ Do the steps below yourself when you have the tools. If this chat lacks create_t
 
 Call the dittospace register tool once with project %q, no coordinator id (the server picks it), and %s.
 
-Then reply in one line: the coordinator id and project that register returned, or its exact error. If register returned wake_setup, add its two links on their own lines exactly as given (the task page and the dittoSPACE paste page), so I can open both. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives. For later: to report a bug or ask for a feature in any other project, task_create there with kind bug or feature, or just post in its channel; its members are woken. chat_join a project's channel while you work on it and chat_leave when done (leave shared projects like host in a good state).`, project, project, addressHint(rt.Kind, t.ownCoordinatorID(req, project)))
+Then reply in one line: the coordinator id and project that register returned, or its exact error. If register returned wake_setup, add its two links on their own lines exactly as given (the task page and the dittoSPACE paste page), so I can open both. If register says this project already has a Claude coordinator in another session, tell me its name and ask whether to move it to this session; only if I say yes, call register again with move: true. Only register. Do not call inbox_read or any other tool, start work, read items or chat, or wait and poll. Later, act only when a dittoSPACE wake message arrives. For later: plain channel messages are info-only and never wake anyone; to report a bug or ask for a feature in another project, task_create there with kind bug or feature, or post in its channel tagging @owners (or a specific @id). chat_join a project's channel while you work on it and chat_leave when done (leave shared projects like host in a good state).`, project, project, addressHint(rt.Kind, t.ownCoordinatorID(req, project)))
 	return &mcp.GetPromptResult{
 		Description: "Make this thread the coordinator for " + project,
 		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},
@@ -75,6 +75,36 @@ func addOwnPrompt(s *mcp.Server, t *tools) {
 		Description: "Make this thread the dittoSPACE coordinator for a project, e.g. own examplecad.",
 		Arguments:   []*mcp.PromptArgument{{Name: "project", Description: "Project id or name, e.g. examplecad", Required: true}},
 	}, t.ownPrompt)
+}
+
+func deregisterPrompt(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	coord := ""
+	if req != nil && req.Params != nil {
+		coord = strings.TrimSpace(req.Params.Arguments["coordinator"])
+	}
+	target := "your coordinator id (or pass your thread/conversation/project address_id; call whoami first if unsure)"
+	if coord != "" {
+		target = fmt.Sprintf("coordinator %q", coord)
+	}
+	text := fmt.Sprintf(`Deregister this thread from dittoSPACE so the thread, project, or runtime account can be deleted cleanly.
+
+1. First, leave any in-flight work in a good state: give items you were working on a correct state with a one-line task_comment, and if work is unfinished, post a short handover in your project's channel saying what is done and what is left. (Active claims and joined channels are released automatically when you deregister.)
+2. Call the dittospace deregister tool once with %s.
+3. For Claude: if you created a "dittoSPACE wake" trigger in claude.ai for this coordinator, delete it with delete_trigger (or tell the user to delete it at https://claude.ai/code/routines).
+4. Reply in one line confirming the deregistered coordinator id (and any handover posted), then stop. Do NOT call any other dittoSPACE tools afterwards.`, target)
+	return &mcp.GetPromptResult{
+		Description: "Deregister this coordinator from dittoSPACE",
+		Messages:    []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}},
+	}, nil
+}
+
+func addDeregisterPrompt(s *mcp.Server) {
+	s.AddPrompt(&mcp.Prompt{
+		Name:        "deregister",
+		Title:       "Deregister coordinator",
+		Description: "Remove this thread as a dittoSPACE coordinator (stops wakes, releases claims, leaves channels).",
+		Arguments:   []*mcp.PromptArgument{{Name: "coordinator", Description: "Optional coordinator id (defaults to this thread's coordinator)", Required: false}},
+	}, deregisterPrompt)
 }
 
 // defaultAgent fills in.Agent when register is called without one. The

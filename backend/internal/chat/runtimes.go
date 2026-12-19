@@ -58,12 +58,7 @@ func (d Directory) runtimeFamilyOf(rt string) string {
 // RuntimeChannelOf is the runtime channel coordinator id belongs to ("" if
 // none), from live config so self-registered coordinators count.
 func (d Directory) RuntimeChannelOf(agent string) string {
-	for _, a := range d.liveAgents() {
-		if a.ID == agent {
-			return d.runtimeFamilyOf(a.Runtime)
-		}
-	}
-	if a, ok := d.Agents[agent]; ok {
+	if a, ok := d.agent(agent); ok {
 		return d.runtimeFamilyOf(a.Runtime)
 	}
 	return ""

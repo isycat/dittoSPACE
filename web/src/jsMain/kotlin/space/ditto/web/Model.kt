@@ -35,7 +35,7 @@ data class Board(val project: String, val rows: List<BoardRow>, val doneCount: I
 /** `sys/people`: members and agents in one directory (spec §2.8). */
 data class Person(val id: String, val name: String, val agent: Boolean, val role: String)
 
-data class Link(val type: String, val url: String, val label: String?)
+data class Link(val type: String, val url: String, val label: String?, val id: String = "")
 
 data class LogEntry(val id: String, val at: String, val actor: String, val via: String?, val what: String, val bodyHtml: String?)
 
@@ -114,7 +114,7 @@ fun parsePeople(d: dynamic): Map<String, Person> {
 }
 
 fun parseItem(d: dynamic): Item {
-    val links = if (d.links == null) emptyList() else (d.links as Array<dynamic>).map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
+    val links = if (d.links == null) emptyList() else (d.links as Array<dynamic>).map { Link(str(it.type), str(it.url), strOrNull(it.label), str(it.id)) }
     val log = if (d.log == null) emptyList() else (d.log as Array<dynamic>).map {
         LogEntry(str(it.id), str(it.at), str(it.actor), strOrNull(it.via), str(it.what), strOrNull(it.body_html))
     }
@@ -215,7 +215,9 @@ private fun mdHtml(text: String): String =
 fun parseApiItem(d: dynamic): Item {
     val f = d.front
     val links = part("links", emptyList()) {
-        if (f.links == null) emptyList() else (f.links as Array<dynamic>).filter { it?.url != null }.map { Link(str(it.type), str(it.url), strOrNull(it.label)) }
+        if (f.links == null) emptyList() else (f.links as Array<dynamic>)
+            .filter { it?.url != null || it?.id != null }
+            .map { Link(str(it.type), str(it.url), strOrNull(it.label), str(it.id)) }
     }
     val log = part("log", emptyList()) {
         if (d.log == null) emptyList() else (d.log as Array<dynamic>).mapNotNull { e ->

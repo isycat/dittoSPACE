@@ -480,6 +480,12 @@ func (s *Service) savePresence(ctx context.Context, device string, p presenceIn)
 	if !p.Quiet.Until.IsZero() {
 		q["until"] = p.Quiet.Until.UTC()
 	}
+	if s.State != nil {
+		_ = s.State.Update(func(st *store.State) error {
+			st.DeviceQuiet[device] = p.Quiet.On
+			return nil
+		})
+	}
 	return s.Store.PutDevice(ctx, device, map[string]any{"presence": map[string]any{
 		"state": p.State, "version": clip(p.Version, 40), "quiet": q, "runtimes": rts,
 		"last_error": clip(p.LastError, 500), "at": s.now().UTC(),
@@ -659,6 +665,19 @@ func (s *Service) Mirror(ctx context.Context, d store.Delivery) {
 		Attempts: d.Attempts, Session: session, Created: d.Created, Digest: digest})
 	if err != nil {
 		s.log().Error("mirror delivery", "wake_id", d.WakeID, "err", err)
+	}
+}
+
+// CancelDeliveries marks mirrored pending deliveries as skipped so a paired PC
+// stops trying to deliver wakes to a deregistered coordinator.
+func (s *Service) CancelDeliveries(ctx context.Context, wakeIDs []string) {
+	if s == nil || s.Store == nil {
+		return
+	}
+	for _, wid := range wakeIDs {
+		if err := s.Store.SetDeliveryState(ctx, wid, "skipped"); err != nil {
+			s.log().Warn("cancel mirrored delivery", "wake_id", wid, "err", err)
+		}
 	}
 }
 

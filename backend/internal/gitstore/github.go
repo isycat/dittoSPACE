@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 // GitHub is the production Remote: the data repo through the GitHub REST API,
@@ -201,6 +202,20 @@ func (g *GitHub) Commit(ctx context.Context, c CommitRequest) (CommitResult, err
 		if f.Content == nil {
 			e["sha"] = nil // an explicit null sha deletes the path [I]
 			res.Blobs[f.Path] = ""
+		} else if !utf8.Valid(f.Content) {
+			// GitHub's /git/trees inline "content" is UTF-8 JSON; binary files
+			// (such as PNG/WebP/JPEG project icons) must be created via
+			// POST /git/blobs with base64 encoding and referenced by sha so
+			// non-UTF-8 bytes are not replaced with U+FFFD.
+			var bl struct{ SHA string }
+			if err := g.do(ctx, "POST", "/git/blobs", map[string]any{
+				"content":  base64.StdEncoding.EncodeToString(f.Content),
+				"encoding": "base64",
+			}, &bl); err != nil {
+				return res, err
+			}
+			e["sha"] = bl.SHA
+			res.Blobs[f.Path] = bl.SHA
 		} else {
 			e["content"] = string(f.Content)
 			res.Blobs[f.Path] = BlobSHA(f.Content)

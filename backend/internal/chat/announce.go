@@ -92,8 +92,8 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 		switch {
 		case g == GroupAllAgents || g == GroupEveryone || g == GroupAllPeople:
 			if g != GroupAllPeople {
-				for id := range s.Dir.Agents {
-					all = append(all, id)
+				for _, ag := range s.Dir.liveAgents() {
+					all = append(all, ag.ID)
 				}
 			}
 			if g != GroupAllAgents {
@@ -104,9 +104,9 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 		case strings.HasPrefix(g, GroupParticipants):
 			p := strings.TrimPrefix(g, GroupParticipants)
 			// The project's own coordinators plus its channel members (4a90af8).
-			for id, ag := range s.Dir.Agents {
+			for _, ag := range s.Dir.liveAgents() {
 				if ag.Project == p {
-					all = append(all, id)
+					all = append(all, ag.ID)
 				}
 			}
 			if s.Dir.Followers != nil {
@@ -115,9 +115,9 @@ func (s *Service) Expand(author string, users, groups []string) ([]string, error
 			all = append(all, s.Dir.Participants[p]...)
 		case strings.HasPrefix(g, GroupRuntime):
 			rt := strings.TrimPrefix(g, GroupRuntime)
-			for id, ag := range s.Dir.Agents {
+			for _, ag := range s.Dir.liveAgents() {
 				if ag.Runtime == rt {
-					all = append(all, id)
+					all = append(all, ag.ID)
 				}
 			}
 		default:

@@ -54,12 +54,22 @@ func (s *Service) Mentions(ctx context.Context, a Actor, limit int) ([]Hit, erro
 	if limit <= 0 || limit > MaxHits {
 		limit = 50
 	}
+	owned := map[string]bool{}
+	if s.FS != nil {
+		if open, err := s.openChannelsCached(ctx); err == nil {
+			for _, c := range open {
+				if contains(s.ownersOf(c), a.ID) {
+					owned[c.ID] = true
+				}
+			}
+		}
+	}
 	x := s.Index
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 	var docs []*Doc
 	for _, d := range x.docs {
-		if d.Author != a.ID && canReadID(a, d.Channel) && mentionsUser(d, a.ID) {
+		if d.Author != a.ID && canReadID(a, d.Channel) && (mentionsUser(d, a.ID) || (contains(d.Mentions, GroupOwners) && owned[d.Channel])) {
 			docs = append(docs, d)
 		}
 	}

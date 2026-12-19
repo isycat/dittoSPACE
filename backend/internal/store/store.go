@@ -48,6 +48,7 @@ type AgentState struct {
 	ClaudeTrigger   string      `yaml:"claude_trigger,omitempty"`    // trig_...: the coordinator's own poke-only scheduled task; firing it resumes the coordinator
 	Where           string      `yaml:"where,omitempty"`
 	PauseReason     string      `yaml:"pause_reason,omitempty"`
+	Note            string      `yaml:"note,omitempty"`
 	WakesHour       []time.Time `yaml:"wakes_hour,omitempty"` // wake timestamps in the last hour (budget)
 }
 
@@ -122,6 +123,7 @@ type State struct {
 	Deliveries       map[string]*Delivery              `yaml:"deliveries"`
 	RuntimeDevices   map[string]string                 `yaml:"runtime_devices,omitempty"` // runtime -> paired companion device
 	DeviceNames      map[string]string                 `yaml:"device_names,omitempty"`    // paired device id -> PC name
+	DeviceQuiet      map[string]bool                   `yaml:"device_quiet,omitempty"`    // paired device id -> quiet mode
 	Profiles         map[string]*Profile               `yaml:"profiles,omitempty"`        // member id -> what they set through /api/me
 	Seen             map[string]time.Time              `yaml:"seen,omitempty"`            // "runtime:<id>" / "coordinator:<id>" -> last real use
 	Claims           map[string]*ItemClaim             `yaml:"claims,omitempty"`          // "project/id" -> lease (backlog claims)
@@ -155,6 +157,9 @@ func (s *State) init() {
 	}
 	if s.DeviceNames == nil {
 		s.DeviceNames = map[string]string{}
+	}
+	if s.DeviceQuiet == nil {
+		s.DeviceQuiet = map[string]bool{}
 	}
 	if s.RuntimeDevices == nil {
 		s.RuntimeDevices = map[string]string{}
@@ -199,11 +204,24 @@ type Persister interface {
 	Save([]byte) error
 }
 
+// pacedPersister is optionally implemented by persisters with a per-object
+// write rate limit (GCS allows at most 1 mutation/sec per object). Store
+// coalesces concurrent Updates during the wait so a burst of writes becomes
+// one Save containing all of them.
+type pacedPersister interface {
+	MinSaveInterval() time.Duration
+}
+
 type Store struct {
-	mu  sync.Mutex
-	st  State
-	per Persister
-	now func() time.Time
+	mu       sync.Mutex
+	saveMu   sync.Mutex
+	st       State
+	per      Persister
+	now      func() time.Time
+	sleep    func(time.Duration)
+	dirtyGen uint64
+	savedGen uint64
+	lastSave time.Time
 }
 
 // New opens a store backed by a local file. path may be empty (memory only).
@@ -216,7 +234,7 @@ func New(path string) (*Store, error) {
 
 // Open opens a store with any persister (nil = memory only).
 func Open(p Persister) (*Store, error) {
-	s := &Store{per: p, now: time.Now}
+	s := &Store{per: p, now: time.Now, sleep: time.Sleep}
 	if p != nil {
 		b, err := p.Load()
 		if err != nil {
@@ -265,23 +283,83 @@ func (s *Store) View(f func(*State)) {
 // Update runs f as a transaction. If f returns an error nothing is saved.
 // (The memory copy is not rolled back: callers validate before mutating,
 // the same discipline a Firestore transaction needs anyway.)
+//
+// Persistence uses synchronous group-commit: concurrent Updates do not hold
+// the state mutex during I/O, and if the persister enforces a minimum write
+// interval (GCS: 1 write/sec per object), Updates arriving during the spacing
+// window coalesce into one snapshot write while still remaining durable before
+// Update returns.
 func (s *Store) Update(f func(*State) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := f(&s.st); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	return s.saveLocked()
+	if s.per == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.dirtyGen++
+	myGen := s.dirtyGen
+	s.mu.Unlock()
+	return s.flush(myGen)
+}
+
+func (s *Store) minSaveInterval() time.Duration {
+	if pp, ok := s.per.(pacedPersister); ok {
+		return pp.MinSaveInterval()
+	}
+	return 0
+}
+
+func (s *Store) flush(myGen uint64) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	s.mu.Lock()
+	if s.savedGen >= myGen {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	if minInt := s.minSaveInterval(); minInt > 0 && !s.lastSave.IsZero() {
+		if wait := minInt - s.now().Sub(s.lastSave); wait > 0 {
+			s.sleep(wait)
+		}
+	}
+
+	s.mu.Lock()
+	if s.savedGen >= myGen {
+		s.mu.Unlock()
+		return nil
+	}
+	b, err := s.marshalLocked()
+	gen := s.dirtyGen
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	err = s.per.Save(b)
+	s.lastSave = s.now()
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if gen > s.savedGen {
+		s.savedGen = gen
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // Retention stands in for Firestore TTL (spec §2.5): events and deliveries
 // older than this are dropped on save, so the snapshot stays small.
 const Retention = 3 * 24 * time.Hour
 
-func (s *Store) saveLocked() error {
-	if s.per == nil {
-		return nil
-	}
+func (s *Store) marshalLocked() ([]byte, error) {
 	cut := s.now().Add(-Retention)
 	for id, e := range s.st.Events {
 		if e.At.Before(cut) {
@@ -293,11 +371,7 @@ func (s *Store) saveLocked() error {
 			delete(s.st.Deliveries, id)
 		}
 	}
-	b, err := yaml.Marshal(&s.st)
-	if err != nil {
-		return err
-	}
-	return s.per.Save(b)
+	return yaml.Marshal(&s.st)
 }
 
 // ItemClaim is a coordinator's lease on an item (spec: claim_acquire).

@@ -288,16 +288,17 @@ func TestDebounceHoldsNewWake(t *testing.T) {
 	if f.n != 2 {
 		t.Fatalf("held wake sent once: fires=%d", f.n)
 	}
-	if !strings.Contains(f.text, o.WakeID) || !strings.Contains(f.text, " y @erin") || !strings.Contains(f.text, " y2 @erin") || strings.Contains(f.text, " x @erin") {
-		t.Fatalf("held wake text repeats the first wake or lacks its own events:\n%s", f.text)
+	if !strings.Contains(f.text, o.WakeID) || !strings.Contains(f.text, "(2 events)") || strings.Contains(f.text, " x @erin") || strings.Contains(f.text, " y @erin") {
+		t.Fatalf("held Claude wake must carry only the pointer (2 events), no inline event bodies:\n%s", f.text)
 	}
 	now = now.Add(time.Second)
 	if o := emit(t, d, EventIn{Type: "z", Origin: "human", Actor: "erin", Targets: []string{"a"}}); o.Result != "new_wake" || f.n != 3 {
 		t.Fatalf("after window: %+v fires=%d", o, f.n)
 	}
-	// The first wake can still be confirmed by its id after newer ones exist.
-	if _, err := d.InboxRead("a", first.WakeID, 10); err != nil {
-		t.Fatalf("older wake: %v", err)
+	// The first wake can still be confirmed by its id after newer ones exist,
+	// and returns its own event (x) while y/y2/z stay in their own in-flight wakes.
+	if r, err := d.InboxRead("a", first.WakeID, 10); err != nil || len(r.Events) != 1 || r.Events[0].Type != "x" {
+		t.Fatalf("older wake: %+v %v", r, err)
 	}
 	d.Store.View(func(st *store.State) {
 		if st.Deliveries[first.WakeID].State != "acked" {
@@ -389,7 +390,7 @@ func TestAckNeedsWakeID(t *testing.T) {
 			t.Fatal("wake acked without its id")
 		}
 	})
-	// With the id: acked, and the inline event is not repeated.
+	// With the id: acked (and the event returned on the unacked read above is now marked read).
 	r, err := d.InboxRead("a", o.WakeID, 10)
 	if err != nil || r.Wake != o.WakeID || len(r.Events) != 0 {
 		t.Fatalf("%+v %v", r, err)
@@ -421,12 +422,9 @@ func TestNextMessageWakesAgainOnEveryRuntime(t *testing.T) {
 				t.Fatalf("first: %+v", o)
 			}
 			emit(t, d, EventIn{Type: "m1b", Origin: "human", Actor: "erin", Targets: []string{"c"}})
-			// Claude: m1b waits in a wake of its own. Companion routes: it joined
-			// the wake before the companion took it and comes back as an extra.
+			// Claude: m1 comes from inbox_read (relay sends no inline body) while m1b waits in its own wake.
+			// Companion routes: m1 was inline, m1b joined before the companion took it and comes back as an extra.
 			wantExtra := 1
-			if rt.route == RouteClaude {
-				wantExtra = 0
-			}
 			if r, err := d.InboxRead("c", o.WakeID, 10); err != nil || len(r.Events) != wantExtra {
 				t.Fatalf("read: %+v %v", r, err)
 			}
@@ -515,12 +513,38 @@ func TestOwnerMarkOnlyFromVerifiedHuman(t *testing.T) {
 func TestFireTextLeadsWithRelayHeader(t *testing.T) {
 	now := time.Now()
 	d, f := newD(t, &now, agent("a", 100))
-	emit(t, d, EventIn{Type: "chat.message", Origin: "human", Actor: "sam", Body: "hello", Targets: []string{"a"}})
-	if f.n != 1 || !strings.HasPrefix(f.text, RelayHeader+"dittoSPACE wake w_") || !strings.Contains(f.text, "@sam: hello") {
+	if err := d.Register("a", "cloud", "claude_project", "chan_test", "projA", "trig_test123"); err != nil {
+		t.Fatal(err)
+	}
+	o := emit(t, d, EventIn{Type: "chat.message", Origin: "human", Actor: "sam", Body: "hello", Targets: []string{"a"}})
+	if f.n != 1 || !strings.HasPrefix(f.text, RelayHeader+"dittoSPACE wake w_") {
 		t.Fatalf("fire text: %q", f.text)
+	}
+	if strings.Contains(f.text, "@sam") || strings.Contains(f.text, "hello") {
+		t.Fatalf("Claude relay fire must not leak event content to the Haiku relay run: %q", f.text)
 	}
 	if strings.Contains(RelayHeader, "w_") {
 		t.Fatal("the header must not carry a wake id")
+	}
+	now = now.Add(14 * time.Second)
+	r, err := d.InboxRead("a", o.WakeID, 10)
+	if err != nil || len(r.Events) != 1 || r.Events[0].Body != "hello" {
+		t.Fatalf("coordinator inbox_read should receive full event: %+v %v", r, err)
+	}
+	if r.AckDelay != 14*time.Second {
+		t.Fatalf("AckDelay = %v, want 14s", r.AckDelay)
+	}
+	txt := r.Text()
+	if !strings.Contains(txt, "CLAUDE CHECK:") || !strings.Contains(txt, "trig_test123") {
+		t.Fatalf("Claude InboxResult.Text missing relay circuit-breaker: %q", txt)
+	}
+	// Non-Claude coordinators with events should not get the Claude routine warning.
+	codexTxt := InboxResult{agent: "c", project: "p", Route: "codex-app-server", Wake: "w_codex", Events: r.Events}.Text()
+	if strings.Contains(codexTxt, "CLAUDE CHECK:") {
+		t.Fatalf("non-Claude route got CLAUDE CHECK: %q", codexTxt)
+	}
+	if !strings.Contains(codexTxt, "Execute unblocked work") {
+		t.Fatalf("non-Claude route missing execute directive: %q", codexTxt)
 	}
 }
 

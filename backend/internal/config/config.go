@@ -249,6 +249,58 @@ func (c *Config) AddAgent(a Agent) error {
 	return nil
 }
 
+// RemoveAgent removes a deregistered coordinator from live config.
+func (c *Config) RemoveAgent(id string) (Agent, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.Agents {
+		if a.ID == id {
+			next := make([]Agent, 0, len(c.Agents)-1)
+			next = append(next, c.Agents[:i]...)
+			next = append(next, c.Agents[i+1:]...)
+			c.Agents = next
+			return a, true
+		}
+	}
+	return Agent{}, false
+}
+
+// SetSubscription adds or removes project in coordinator id's Subscriptions
+// list in live config. Returns true if the list changed.
+func (c *Config) SetSubscription(id, project string, on bool) bool {
+	if id == "" || project == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, a := range c.Agents {
+		if a.ID != id {
+			continue
+		}
+		if a.Project == project {
+			return false
+		}
+		has := slices.Contains(a.Subscriptions, project)
+		if on == has {
+			return false
+		}
+		var next []string
+		if on {
+			next = append(append([]string(nil), a.Subscriptions...), project)
+		} else {
+			for _, p := range a.Subscriptions {
+				if p != project {
+					next = append(next, p)
+				}
+			}
+		}
+		a.Subscriptions = next
+		c.Agents[i] = a
+		return true
+	}
+	return false
+}
+
 // CheckAgent runs AddAgent's checks without adding the coordinator.
 func (c *Config) CheckAgent(a Agent) error {
 	c.mu.RLock()

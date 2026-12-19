@@ -36,11 +36,19 @@ fun Palette(board: BoardState) {
             add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
         }
         add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
+        add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
         add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
+        add(Cmd("Go to", "home", "Overview") { Ui.go(Route.Later("overview")) })
         add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
         add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
+        add(Cmd("Go to", "flag", "Roadmap", keys = listOf("G", "R")) { Ui.go(Route.Roadmap) })
+        add(Cmd("Go to", "forum", "Chat") { Ui.go(Route.Later("chat")) })
         add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
+        add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })
+        add(Cmd("Go to", "gavel", "Lawbook") { Ui.go(Route.Later("lawbook")) })
+        add(Cmd("Go to", "send", "Deliveries") { Ui.go(Route.Later("deliveries")) })
+        add(Cmd("Go to", "tune", "Settings") { Ui.go(Route.Later("settings")) })
     }
     val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()
     val items = rows.map { r -> Cmd("Items", null, r.title, sub = Config.projectName, itemState = r.state, itemId = r.id) { Ui.openItem(r.id) } }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -182,10 +183,11 @@ func (h *HTTP) openDM(w http.ResponseWriter, r *http.Request, a Actor) {
 
 func (h *HTTP) patchChannel(w http.ResponseWriter, r *http.Request, a Actor) {
 	var in struct {
-		Topic   *string `json:"topic"`
-		Muted   *bool   `json:"muted"`
-		Starred *bool   `json:"starred"`
-		WakeOn  *string `json:"wake_on"`
+		Topic   *string   `json:"topic"`
+		Muted   *bool     `json:"muted"`
+		Starred *bool     `json:"starred"`
+		WakeOn  *string   `json:"wake_on"`
+		Owners  *[]string `json:"owners"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -199,6 +201,12 @@ func (h *HTTP) patchChannel(w http.ResponseWriter, r *http.Request, a Actor) {
 	}
 	if in.WakeOn != nil {
 		if err := h.Chat.SetWakeOn(r.Context(), a, c, *in.WakeOn); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if in.Owners != nil {
+		if err := h.Chat.SetOwners(r.Context(), a, c, *in.Owners); err != nil {
 			h.fail(w, err)
 			return
 		}
@@ -289,11 +297,8 @@ func (h *HTTP) post(w http.ResponseWriter, r *http.Request, a Actor) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Notify == nil {
-		writeJSON(w, 400, map[string]string{"error": "notify is required (true: wake channel members and subscribers; false: only direct @mentions and DMs)"})
-		return
-	}
-	res, err := h.Chat.Post(r.Context(), a, PostIn{Channel: r.PathValue("c"), Text: in.Text, ThreadOf: in.ThreadOf, AlsoChannel: in.AlsoChannel, Notify: *in.Notify})
+	notify := in.Notify != nil && *in.Notify
+	res, err := h.Chat.Post(r.Context(), a, PostIn{Channel: r.PathValue("c"), Text: in.Text, ThreadOf: in.ThreadOf, AlsoChannel: in.AlsoChannel, Notify: notify})
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -396,7 +401,12 @@ func (h *HTTP) announcements(w http.ResponseWriter, r *http.Request, a Actor) {
 		h.fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"announcements": list})
+	groups := []string{}
+	for g := range h.Chat.Dir.Groups {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	writeJSON(w, 200, map[string]any{"announcements": list, "groups": groups})
 }
 
 func (h *HTTP) announce(w http.ResponseWriter, r *http.Request, a Actor) {

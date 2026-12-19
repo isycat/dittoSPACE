@@ -30,6 +30,7 @@ func Start(ctx context.Context, exe, version string, log *slog.Logger, hide func
 	cancel()
 	if perr == nil {
 		p.Shared = true
+		p.Client.Shared = true
 		log.Info("codex: connected to the running Codex app's server")
 		return p, nil
 	}

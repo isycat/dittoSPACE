@@ -3,7 +3,41 @@ package backlog
 import (
 	"net/http"
 	"strings"
+
+	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
 )
+
+func deliveryLinks(links []gitstore.Link) []map[string]any {
+	var out []map[string]any
+	for _, l := range links {
+		if (l.Type == "commit" || l.Type == "pr") && l.URL != "" {
+			m := map[string]any{"type": l.Type, "url": l.URL}
+			if l.Label != "" {
+				m["label"] = l.Label
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func entryDoneLinks(items []*Entry) []map[string]any {
+	seen := map[string]bool{}
+	var out []map[string]any
+	for _, it := range items {
+		for _, l := range it.Meta.Links {
+			if (l.Type == "commit" || l.Type == "pr") && l.URL != "" && !seen[l.URL] {
+				seen[l.URL] = true
+				m := map[string]any{"type": l.Type, "url": l.URL, "item": it.ID}
+				if l.Label != "" {
+					m["label"] = l.Label
+				}
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
 
 // RoadmapRowView is an entry as the web API and the MCP tools show it.
 // withDetail adds the body (untrusted), the linked items and the log.
@@ -12,6 +46,9 @@ func (s *Service) RoadmapRowView(row RoadmapRow, withDetail bool) map[string]any
 	m := map[string]any{"slug": f.Slug, "project": f.Project, "title": f.Title, "section": f.Section, "state": f.State,
 		"rank": f.Rank, "target": f.Target, "parent": f.Parent, "done_at": f.DoneAt, "created": f.Created, "updated": f.Updated,
 		"sha": row.SHA, "progress": row.Progress}
+	if dl := entryDoneLinks(row.Items); len(dl) > 0 {
+		m["done_links"] = dl
+	}
 	if row.Invalid != "" {
 		m["invalid"] = row.Invalid
 	}
@@ -27,8 +64,12 @@ func (s *Service) RoadmapRowView(row RoadmapRow, withDetail bool) map[string]any
 	}
 	items := []map[string]any{}
 	for _, it := range row.Items {
-		items = append(items, map[string]any{"id": it.ID, "project": it.Project, "title": it.Meta.Title, "state": it.Meta.State,
-			"kind": it.Meta.Kind, "priority": it.Priority(), "assignees": nonNilS(it.Meta.Assignees)})
+		im := map[string]any{"id": it.ID, "project": it.Project, "title": it.Meta.Title, "state": it.Meta.State,
+			"kind": it.Meta.Kind, "priority": it.Priority(), "assignees": nonNilS(it.Meta.Assignees)}
+		if ls := deliveryLinks(it.Meta.Links); len(ls) > 0 {
+			im["links"] = ls
+		}
+		items = append(items, im)
 	}
 	m["items"] = items
 	m["body_md"] = map[string]any{"untrusted": Untrusted(row.Body, "the roadmap entry body")}
@@ -52,7 +93,11 @@ func (s *Service) RoadmapViewJSON(v *RoadmapView, withItems bool) map[string]any
 		if withItems {
 			items := []map[string]any{}
 			for _, it := range row.Items {
-				items = append(items, map[string]any{"id": it.ID, "project": it.Project, "title": it.Meta.Title, "state": it.Meta.State, "kind": it.Meta.Kind})
+				im := map[string]any{"id": it.ID, "project": it.Project, "title": it.Meta.Title, "state": it.Meta.State, "kind": it.Meta.Kind}
+				if ls := deliveryLinks(it.Meta.Links); len(ls) > 0 {
+					im["links"] = ls
+				}
+				items = append(items, im)
 			}
 			m["items"] = items
 		}

@@ -31,12 +31,14 @@ import (
 //	mention wake: the project's followers in a project channel, every
 //	coordinator in any other open channel, plus coordinators added to it.
 const (
+	GroupOwners          = "owners"
 	GroupAll             = "all"
 	GroupAllCoordinators = "all-coordinators"
 	GroupAllRuntimes     = "all-runtimes"
 )
 
 var groupWords = map[string]string{
+	"owners":           GroupOwners,
 	"all":              GroupAll,
 	"all-coordinators": GroupAllCoordinators,
 	"all-agents":       GroupAllCoordinators,
@@ -169,26 +171,68 @@ func (d Directory) liveAgents() []config.Agent {
 	return out
 }
 
+// ownersOf returns the users notified by @owners in channel c:
+//   - explicit channel owners/admins (c.Owners: humans and/or coordinators)
+//   - for a project channel: every enabled coordinator that owns c.Project
+//     (called "own" on it); if the project is shared and has no dedicated owner
+//     yet (such as #host), every follower/subscriber of c.Project and c.Agents
+//   - for a runtime channel: that runtime's coordinators
+func (s *Service) ownersOf(c *Channel) []string {
+	var set []string
+	set = append(set, c.Owners...)
+	if c.Project != "" {
+		var own []string
+		for _, ag := range s.Dir.liveAgents() {
+			if ag.Project == c.Project {
+				own = append(own, ag.ID)
+			}
+		}
+		if len(own) > 0 {
+			set = append(set, own...)
+		} else {
+			if s.Dir.Followers != nil {
+				set = append(set, s.Dir.Followers(c.Project)...)
+			}
+			set = append(set, c.Agents...)
+		}
+	} else if c.Runtime != "" {
+		set = append(set, s.Dir.RuntimeMembers(c.Runtime)...)
+	}
+	return uniqSorted(set)
+}
+
 // reach is everyone a message notifies by name: its @mentions, in a DM every
-// other member, and for @all everyone in the channel. Excludes the author.
+// other member, for @owners the channel/project owners, and for @all everyone
+// in the channel. Excludes the author.
 func (s *Service) reach(c *Channel, author string, mentions []string) []string {
-	if c.Kind != ChanChannel || !contains(mentions, GroupAll) {
+	if c.Kind != ChanChannel {
+		return withoutGroups(notifyUsers(c, author, mentions))
+	}
+	hasAll := contains(mentions, GroupAll)
+	hasOwners := contains(mentions, GroupOwners)
+	if !hasAll && !hasOwners {
 		return withoutGroups(notifyUsers(c, author, mentions))
 	}
 	set := append([]string{}, mentions...)
-	for id := range s.Dir.Members {
-		set = append(set, id)
+	if hasOwners {
+		set = append(set, s.ownersOf(c)...)
 	}
-	set = append(set, c.Agents...)
-	if c.Runtime != "" {
-		set = append(set, s.Dir.RuntimeMembers(c.Runtime)...)
-	} else if c.Project != "" {
-		if s.Dir.Followers != nil {
-			set = append(set, s.Dir.Followers(c.Project)...)
+	if hasAll {
+		for id := range s.Dir.Members {
+			set = append(set, id)
 		}
-	} else {
-		for _, ag := range s.Dir.liveAgents() {
-			set = append(set, ag.ID)
+		set = append(set, c.Owners...)
+		set = append(set, c.Agents...)
+		if c.Runtime != "" {
+			set = append(set, s.Dir.RuntimeMembers(c.Runtime)...)
+		} else if c.Project != "" {
+			if s.Dir.Followers != nil {
+				set = append(set, s.Dir.Followers(c.Project)...)
+			}
+		} else {
+			for _, ag := range s.Dir.liveAgents() {
+				set = append(set, ag.ID)
+			}
 		}
 	}
 	return withoutGroups(notifyUsers(c, author, set))

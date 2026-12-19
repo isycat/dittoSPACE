@@ -86,6 +86,8 @@ type Service struct {
 	Spaces func(ctx context.Context) ([]SpaceInfo, error)
 	// Item resolves an item id to its project (links in pages). May be nil.
 	Item func(id string) (string, bool)
+	// ItemBacklinks returns backlog items that link to (space, path). May be nil.
+	ItemBacklinks func(ctx context.Context, space, path string) []ItemRef
 	// Changed is told about every write (events, mentions). May be nil.
 	Changed func(ctx context.Context, ev ChangeEvent)
 	Now     func() time.Time
@@ -296,17 +298,26 @@ func sortTree(es []TreeEntry) {
 	sort.Slice(es, func(i, j int) bool { return slices.Compare(sortKey(es[i].Path), sortKey(es[j].Path)) < 0 })
 }
 
+// ItemRef is a backlog item linking to a wiki page (derived backlink, DS-19).
+type ItemRef struct {
+	Project string `json:"project"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+}
+
 // View is one page as read: the page, rendered HTML and its neighbourhood.
 type View struct {
 	*Page
-	Title       string      `json:"title"`
-	HTML        string      `json:"html"`
-	TOC         []Heading   `json:"toc"`
-	Exists      bool        `json:"exists"` // a file exists (false: folder only, or a new page)
-	Children    []TreeEntry `json:"children"`
-	Breadcrumbs []Crumb     `json:"breadcrumbs"`
-	Backlinks   []Crumb     `json:"backlinks"`
-	Head        string      `json:"head_sha"`
+	Title         string      `json:"title"`
+	HTML          string      `json:"html"`
+	TOC           []Heading   `json:"toc"`
+	Exists        bool        `json:"exists"` // a file exists (false: folder only, or a new page)
+	Children      []TreeEntry `json:"children"`
+	Breadcrumbs   []Crumb     `json:"breadcrumbs"`
+	Backlinks     []Crumb     `json:"backlinks"`
+	ItemBacklinks []ItemRef   `json:"item_backlinks,omitempty"`
+	Head          string      `json:"head_sha"`
 }
 
 // Crumb is a link to a page.
@@ -383,6 +394,9 @@ func (s *Service) Get(ctx context.Context, space, path string, render bool) (*Vi
 	sortTree(children)
 	sort.Slice(back, func(i, j int) bool { return back[i].Title < back[j].Title })
 	v := &View{Page: p, Title: p.Title(), Exists: ok, Children: children, Breadcrumbs: crumbs, Backlinks: back, Head: head}
+	if s.ItemBacklinks != nil {
+		v.ItemBacklinks = s.ItemBacklinks(ctx, space, path)
+	}
 	if render {
 		v.HTML, v.TOC = Render(p.Body, s.resolver(space))
 	}

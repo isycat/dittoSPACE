@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1
+# Kotlin/Native (linuxX64) + Compose HTML multi-stage build for Cloud Run.
+# Mirrors steambans's proven bookworm-slim native image (~25 MB runtime).
+
+FROM eclipse-temurin:21-jdk-jammy AS jdk
+
+FROM debian:bookworm-slim AS builder
+
+COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libcurl4-openssl-dev \
+    libcrypt-dev \
+    libncurses5 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+COPY gradlew gradlew.bat gradle.properties settings.gradle.kts build.gradle.kts ./
+COPY gradle ./gradle
+COPY shared-core/build.gradle.kts ./shared-core/
+COPY shared-ai/build.gradle.kts ./shared-ai/
+COPY server-core/build.gradle.kts ./server-core/
+COPY server-ai/build.gradle.kts ./server-ai/
+COPY server-app/build.gradle.kts ./server-app/
+COPY web/build.gradle.kts ./web/
+
+RUN chmod +x ./gradlew
+
+COPY shared-core/src ./shared-core/src
+COPY shared-ai/src ./shared-ai/src
+COPY server-core/src ./server-core/src
+COPY server-ai/src ./server-ai/src
+COPY server-app/src ./server-app/src
+COPY web/src ./web/src
+
+RUN ./gradlew --no-daemon --console=plain \
+    :shared-core:linuxX64Test \
+    :shared-ai:linuxX64Test \
+    :server-core:linuxX64Test \
+    :web:jsBrowserDistribution \
+    :server-app:linkReleaseExecutableLinuxX64
+
+RUN mkdir -p /out/web \
+    && cp server-app/build/bin/linuxX64/releaseExecutable/dittospace-server.kexe /out/dittospace-server \
+    && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
+    && chmod +x /out/dittospace-server \
+    && ldd /out/dittospace-server
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libcurl4 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home dittospace
+
+WORKDIR /app
+COPY --from=builder /out/dittospace-server /app/dittospace-server
+COPY --from=builder /out/web /app/web
+
+USER dittospace
+
+ENV PORT=8080
+ENV HOST=0.0.0.0
+ENV DS_WEB_DIR=/app/web
+ENV DS_ENABLE_AI=true
+
+EXPOSE 8080
+
+ENTRYPOINT ["/app/dittospace-server"]

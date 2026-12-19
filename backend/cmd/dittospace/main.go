@@ -32,6 +32,7 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,9 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/chat"
 	"github.com/isycat/dittoSPACE/backend/internal/config"
 	"github.com/isycat/dittoSPACE/backend/internal/configapi"
+	"github.com/isycat/dittoSPACE/backend/internal/ghevent"
 	"github.com/isycat/dittoSPACE/backend/internal/gitstore"
+	"github.com/isycat/dittoSPACE/backend/internal/images"
 	"github.com/isycat/dittoSPACE/backend/internal/indexsync"
 	"github.com/isycat/dittoSPACE/backend/internal/items"
 	"github.com/isycat/dittoSPACE/backend/internal/killswitch"
@@ -107,16 +110,22 @@ func run(log *slog.Logger) error {
 	var dataAppID int64
 	var dataAppKey string
 	var dataHookSecret string
+	var eventsAppID int64
+	var eventsAppKeyPEM string
+	var eventsHookSecret string
 	var updateKey string
 	var keys *authz.Keys
 	if f := os.Getenv("DS_SECRETS_FILE"); f != "" {
 		var sec struct {
-			OwnerKey       string `yaml:"owner_key"`
-			SigningKeyPEM  string `yaml:"signing_key_pem"`
-			DataAppID      int64  `yaml:"data_app_id"`
-			DataAppKeyPEM  string `yaml:"data_app_key_pem"`
-			DataHookSecret string `yaml:"data_webhook_secret"`
-			UpdateKey      string `yaml:"update_key"` // base64 ed25519 seed signing companion releases
+			OwnerKey         string `yaml:"owner_key"`
+			SigningKeyPEM    string `yaml:"signing_key_pem"`
+			DataAppID        int64  `yaml:"data_app_id"`
+			DataAppKeyPEM    string `yaml:"data_app_key_pem"`
+			DataHookSecret   string `yaml:"data_webhook_secret"`
+			EventsAppID      int64  `yaml:"events_app_id"`
+			EventsAppKeyPEM  string `yaml:"events_app_key_pem"`
+			EventsHookSecret string `yaml:"events_webhook_secret"`
+			UpdateKey        string `yaml:"update_key"` // base64 ed25519 seed signing companion releases
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -131,7 +140,26 @@ func run(log *slog.Logger) error {
 		owner = sec.OwnerKey
 		dataAppID, dataAppKey = sec.DataAppID, sec.DataAppKeyPEM
 		dataHookSecret = sec.DataHookSecret
+		eventsAppID, eventsAppKeyPEM = sec.EventsAppID, sec.EventsAppKeyPEM
+		eventsHookSecret = sec.EventsHookSecret
 		updateKey = sec.UpdateKey
+	}
+	if s := os.Getenv("DS_EVENTS_APP_ID"); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return fmt.Errorf("DS_EVENTS_APP_ID: %w", err)
+		}
+		eventsAppID = id
+	}
+	if s := os.Getenv("DS_EVENTS_WEBHOOK_SECRET"); s != "" {
+		eventsHookSecret = s
+	}
+	var eventsAppKey *rsa.PrivateKey
+	if eventsAppKeyPEM != "" {
+		var err error
+		if eventsAppKey, err = gitstore.ParseAppKey([]byte(eventsAppKeyPEM)); err != nil {
+			return fmt.Errorf("events_app_key_pem: %w", err)
+		}
 	}
 	if len(owner) < 16 {
 		return errors.New("DS_OWNER_KEY must be at least 16 characters")
@@ -210,6 +238,9 @@ func run(log *slog.Logger) error {
 	if remote != nil && fs != nil && len(cfg.AgentList()) > 0 {
 		pruneFirestoreCoordinators(fs, cfg, log)
 	}
+	if fs != nil && (len(cfg.Members) > 0 || len(cfg.AgentList()) > 0) {
+		syncPeopleDoc(fs, cfg, st, log)
+	}
 	data, err := openDataRepo(remote, fs, log)
 	if err != nil {
 		return err
@@ -260,9 +291,20 @@ func run(log *slog.Logger) error {
 	} else if os.Getenv("DS_CONFIG_DIR") != "" {
 		wakeSecrets = &wake.MemSecrets{} // local runs
 	}
+	var imgStore images.Store = images.NewMemStore()
+	if b := strings.TrimSpace(os.Getenv("DS_IMAGE_BUCKET")); b != "" {
+		imgStore = &images.GCSStore{Bucket: b}
+	} else if g := strings.TrimSpace(os.Getenv("DS_STATE_GCS")); g != "" {
+		if b, _, ok := strings.Cut(g, "/"); ok && b != "" {
+			imgStore = &images.GCSStore{Bucket: b}
+		}
+	}
+	imgSvc := &images.Service{Store: imgStore}
 	var h http.Handler = NewHandler(Options{Updates: upd, Base: base, OwnerKey: owner, Config: cfg, Keys: keys, Store: st, Firestore: fs,
-		Items: items.NewMemory(), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataHookSecret: dataHookSecret, Verifier: ver, Guard: guardFromEnv(), Signer: signer,
-		ChatIndex: chatIndex, ChatReady: func(c *chat.Service) { chatSvc = c }})
+		Items: items.NewMemory(), Firer: wake.HTTPFirer{}, WakeSecrets: wakeSecrets, Log: log, DataRepo: data, DataRepoName: os.Getenv("DS_DATA_REPO"), DataAppID: dataAppID, DataHookSecret: dataHookSecret,
+		EventsAppID: eventsAppID, EventsAppKey: eventsAppKey, EventsHookSecret: eventsHookSecret,
+		Verifier: ver, Guard: guardFromEnv(fs, log), Signer: signer,
+		ChatIndex: chatIndex, Images: imgSvc, ChatReady: func(c *chat.Service) { chatSvc = c }})
 	if dir := os.Getenv("DS_WEB_DIR"); dir != "" {
 		if h, err = withWeb(h, dir, cfg, log); err != nil {
 			return err
@@ -316,12 +358,18 @@ type Options struct {
 	Firer          wake.Firer
 	WakeSecrets    wake.Secrets        // fire tokens (Secret Manager); nil: wake tasks refused
 	Firestore      *firestore.Client   // nil: chat off
-	DataRepo       *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
-	DataHookSecret string              // data App webhook secret; empty: no /github/webhook (outside pushes seen at cold start only)
+	DataRepo         *gitstore.Writer    // nil: proof items only; set: the backlog tools (internal/backlog)
+	DataRepoName     string              // owner/name of the data repo (for Settings > GitHub status)
+	DataAppID        int64               // data App id (disambiguates unified /github/webhook)
+	DataHookSecret   string              // data App webhook secret; empty: outside pushes seen on cold start / Resync only
+	EventsAppID      int64               // dittospace-events App id for project repos (spec §7, DS-12)
+	EventsAppKey     *rsa.PrivateKey     // dittospace-events App private key
+	EventsHookSecret string              // dittospace-events webhook secret
 	Verifier       *webapp.Verifier    // session cookie check for the web API; nil: no web API
 	Guard          func() webapi.Guard // bill guard for /api/overview; nil: not shown
 	Signer         pairing.Signer      // Firebase custom tokens for companion pairing; nil: no pairing routes
 	ChatIndex      chat.Blob           // search/index.bin; nil: chat search off
+	Images         *images.Service     // /api/images, /img/{id}, MCP image_*; nil: memory store
 	ChatReady      func(*chat.Service) // called once with the chat service (start-up and shutdown flushes)
 	Updates        *updates.Server     // companion releases; nil: no /companion/update
 	Log            *slog.Logger
@@ -357,6 +405,10 @@ func NewHandler(o Options) http.Handler {
 	if o.Firestore != nil {
 		dir := chat.DirectoryFrom(o.Config)
 		dir.NameOf = func(id string) string { return profile.DisplayName(o.Config, o.Store, id) }
+		dir.Follows = func(agent, project string) bool {
+			a, ok := o.Config.Agent(agent)
+			return ok && a.Enabled && mcpserver.Receives(o.Config, wd.IsJoined, a, project)
+		}
 		dir.Followers = func(project string) []string {
 			var out []string
 			for _, a := range o.Config.AgentList() {
@@ -367,7 +419,17 @@ func NewHandler(o Options) http.Handler {
 			return out
 		}
 		cs = &chat.Service{FS: o.Firestore, Dir: dir, Waker: wd, Agents: chat.StoreAgents{Store: o.Store}, Log: o.Log, Now: o.Now}
-		cs.OnJoin = wd.SetJoined
+		cs.OnJoin = func(agent, project string, joined bool) error {
+			if err := wd.SetJoined(agent, project, joined); err != nil {
+				return err
+			}
+			if changed := o.Config.SetSubscription(agent, project, joined); changed && o.DataRepo != nil {
+				if err := setCoordinatorSubscription(context.Background(), o.DataRepo.Remote, agent, project, joined); err != nil {
+					slog.Warn("chat: sync coordinator subscription", "coordinator", agent, "project", project, "joined", joined, "err", err)
+				}
+			}
+			return nil
+		}
 		cs.IndexBlob = o.ChatIndex
 		if o.DataRepo != nil {
 			cs.Archive = chat.RemoteCommitter{Remote: o.DataRepo.Remote, AuthorName: "dittoSPACE chat", AuthorEmail: "chat@system.dittospace"}
@@ -399,6 +461,123 @@ func NewHandler(o Options) http.Handler {
 	if o.DataRepo != nil {
 		wk = newWiki(o.DataRepo.Remote, bl, o.Config, wd, o.Base, o.Log)
 	}
+	var dataPushHook http.Handler
+	dataBranch := getenv("DS_DATA_BRANCH", "main")
+	if bl != nil && o.DataHookSecret != "" {
+		dataPushHook = &gitstore.PushHook{Secret: []byte(o.DataHookSecret), Branch: dataBranch,
+			OnPush: func(ctx context.Context, ref, before, after string) {
+				if sy, ok := o.DataRepo.Index.(*indexsync.Sync); ok {
+					if err := sy.HandlePush(ctx, indexsync.PushEvent{Ref: ref, Before: before, After: after}); err != nil {
+						slog.Error("data repo push: index", "err", err)
+					}
+				}
+				if h, _ := bl.Head(ctx); h != after {
+					bl.Reload()
+				}
+				if wk != nil {
+					wk.Reload()
+				}
+			}}
+	}
+	ghSvc := &ghevent.Service{
+		Backlog:          bl,
+		Config:           o.Config,
+		Wake:             wd,
+		PublicURL:        o.Base,
+		Log:              o.Log,
+		Now:              o.Now,
+		DataRepo:         o.DataRepoName,
+		DataBranch:       dataBranch,
+		DataAppID:        o.DataAppID,
+		DataHookSecret:   []byte(o.DataHookSecret),
+		DataPushHook:     dataPushHook,
+		EventsAppID:      o.EventsAppID,
+		EventsAppKey:     o.EventsAppKey,
+		EventsHookSecret: []byte(o.EventsHookSecret),
+		ProjectTargets: func(project string, includeSubscribers bool) []string {
+			var out []string
+			for _, a := range o.Config.AgentList() {
+				if !a.Enabled {
+					continue
+				}
+				if includeSubscribers {
+					if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
+						out = append(out, a.ID)
+					}
+				} else if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
+					out = append(out, a.ID)
+				}
+			}
+			return out
+		},
+		PRTargets: func(project string) []string {
+			var out []string
+			for _, a := range o.Config.AgentList() {
+				if !a.Enabled || !strings.EqualFold(strings.TrimSpace(a.PREvents), "dittospace") {
+					continue
+				}
+				if mcpserver.Receives(o.Config, wd.IsJoined, a, project) {
+					out = append(out, a.ID)
+				}
+			}
+			return out
+		},
+		OnDataResync: func(ctx context.Context) error {
+			if bl != nil {
+				bl.Reload()
+			}
+			if wk != nil {
+				wk.Reload()
+			}
+			if o.DataRepo != nil {
+				if sy, ok := o.DataRepo.Index.(*indexsync.Sync); ok {
+					return sy.ColdStart(ctx)
+				}
+			}
+			return nil
+		},
+	}
+	var cancelMirrored func(context.Context, []string)
+	deregisterCoord := func(ctx context.Context, id, reason string) (wake.DeregisterResult, error) {
+		a, ok := o.Config.Agent(id)
+		if !ok {
+			return wake.DeregisterResult{}, errors.New("unknown coordinator " + id)
+		}
+		if o.DataRepo != nil {
+			if err := removeCoordinator(ctx, o.DataRepo.Remote, id, reason); err != nil {
+				return wake.DeregisterResult{}, err
+			}
+		}
+		o.Config.RemoveAgent(id)
+		res, err := wd.Deregister(ctx, id)
+		if err != nil {
+			slog.Warn("deregister: store cleanup", "coordinator", id, "err", err)
+		}
+		if bl != nil {
+			for _, k := range bl.ReleaseAll(id) {
+				if !slices.Contains(res.ReleasedClaims, k) {
+					res.ReleasedClaims = append(res.ReleasedClaims, k)
+				}
+			}
+			slices.Sort(res.ReleasedClaims)
+		}
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		go func() {
+			defer cancel()
+			if cs != nil {
+				cs.RemoveCoordinator(bgCtx, id)
+			}
+			if cancelMirrored != nil && len(res.CancelledDeliveries) > 0 {
+				cancelMirrored(bgCtx, res.CancelledDeliveries)
+			}
+			if o.Firestore != nil {
+				syncPeopleDoc(o.Firestore, o.Config, o.Store, o.Log)
+			}
+		}()
+		slog.Info("coordinator deregistered", "coordinator", id, "project", a.Project, "runtime", a.Runtime,
+			"released_claims", len(res.ReleasedClaims), "left_projects", len(res.LeftProjects), "reason", reason)
+		return res, nil
+	}
 	webAPI := func(mux *http.ServeMux) {
 		if wk != nil && o.Verifier != nil {
 			(&wiki.API{S: wk, Who: func(r *http.Request) (gitstore.Actor, bool) {
@@ -407,10 +586,29 @@ func NewHandler(o Options) http.Handler {
 			}}).Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 		if bl != nil && o.Verifier != nil {
-			api := &backlog.API{S: bl, Who: func(r *http.Request) (gitstore.Actor, bool) {
-				m, ok := webapp.MemberFrom(r.Context())
-				return gitstore.Actor{ID: m.ID}, ok
-			}}
+			api := &backlog.API{
+				S: bl,
+				Who: func(r *http.Request) (gitstore.Actor, bool) {
+					m, ok := webapp.MemberFrom(r.Context())
+					return gitstore.Actor{ID: m.ID}, ok
+				},
+				IsOwner: func(r *http.Request) bool {
+					m, ok := webapp.MemberFrom(r.Context())
+					return ok && m.Role == "owner"
+				},
+				CreateProject: func(ctx context.Context, p backlog.Project) error {
+					if err := saveProject(ctx, o.DataRepo.Remote, p); err != nil {
+						return err
+					}
+					bl.Reload()
+					if cs != nil {
+						if err := cs.EnsureProjectChannel(ctx, p.ID); err != nil {
+							slog.Warn("chat: project channel", "project", p.ID, "err", err)
+						}
+					}
+					return nil
+				},
+			}
 			api.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 		if o.Verifier != nil {
@@ -421,7 +619,10 @@ func NewHandler(o Options) http.Handler {
 			pa.Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 300}).Wrap(o.Verifier.Require(h)) })
 		}
 		if o.Verifier != nil {
-			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Seen: sn, Now: o.Now}
+			wa := &webapi.API{Config: o.Config, Store: o.Store, Wake: wd, Guard: o.Guard, Seen: sn, Now: o.Now,
+				DeleteCoordinator: func(ctx context.Context, id string) (wake.DeregisterResult, error) {
+					return deregisterCoord(ctx, id, "removed from the web")
+				}}
 			if bl != nil {
 				wa.Items = bl
 			}
@@ -436,6 +637,12 @@ func NewHandler(o Options) http.Handler {
 			// wake routing at startup, so a change restarts the server to load it everywhere.
 			(&configapi.API{Remote: o.DataRepo.Remote, Config: o.Config, Restart: selfRestart(o.Log)}).
 				Register(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 30}).Wrap(o.Verifier.Require(h)) })
+		}
+		if o.Verifier != nil {
+			ghSvc.RegisterWeb(mux,
+				func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) },
+				func(r *http.Request) bool { m, ok := webapp.MemberFrom(r.Context()); return ok && m.Role == "owner" },
+			)
 		}
 	}
 
@@ -452,6 +659,7 @@ func NewHandler(o Options) http.Handler {
 		ps := &pairing.Service{Store: pairing.FirestoreStore{FS: o.Firestore}, Signer: o.Signer, Sessions: o.Verifier,
 			IDTokens: &webapp.Verifier{Project: o.Verifier.Project, KeysURL: webapp.IDTokenKeysURL}, Config: o.Config, State: o.Store, Seen: sn, Log: o.Log, Now: o.Now, TakeCode: az.TakeCode}
 		wd.Mirror = ps.Mirror
+		cancelMirrored = ps.CancelDeliveries
 		if cs != nil {
 			// @all-runtimes: a runtime with no coordinator for the project gets
 			// a new Codex thread / Antigravity conversation via its PC.
@@ -497,10 +705,8 @@ func NewHandler(o Options) http.Handler {
 				Coordinator: n.Coordinator, Detail: n.Detail})
 		}
 		wd.OnPaused = func(ctx context.Context, agent, reason string) { toPC(ctx, chat.PausedNotice(agent, reason)) }
-		wd.OnProblem = func(ctx context.Context, agent, wakeID, problem string) {
-			toPC(ctx, chat.PCNotice{Kind: "wake_problem", Title: agent + " wake failed", Coordinator: agent, Ref: wakeID,
-				Link: "/coordinators", Body: strings.ToUpper(problem[:1]) + problem[1:] + "."})
-		}
+		// Per-wake unread/error diagnostics stay in logs and the Coordinators / Deliveries
+		// screens instead of popping up desktop notification cards.
 		ps.Actions.Resume = func(_ context.Context, id string) error { wd.Resume(id); return nil }
 		if laws != nil {
 			laws.OnTamper = func(ctx context.Context, msg string) {
@@ -539,30 +745,31 @@ func NewHandler(o Options) http.Handler {
 		ps.Register(mux, (&admin.Limiter{PerMinute: 60}).Wrap)
 		ps.RegisterWeb(mux, func(h http.Handler) http.Handler { return (&admin.Limiter{PerMinute: 60}).Wrap(o.Verifier.Require(h)) })
 	}
-	if bl != nil && o.DataHookSecret != "" {
-		branch := getenv("DS_DATA_BRANCH", "main")
-		mux.Handle("POST /github/webhook", &gitstore.PushHook{Secret: []byte(o.DataHookSecret), Branch: branch,
-			OnPush: func(ctx context.Context, ref, before, after string) {
-				if sy, ok := o.DataRepo.Index.(*indexsync.Sync); ok {
-					if err := sy.HandlePush(ctx, indexsync.PushEvent{Ref: ref, Before: before, After: after}); err != nil {
-						slog.Error("data repo push: index", "err", err)
-					}
-				}
-				if h, _ := bl.Head(ctx); h != after {
-					bl.Reload()
-				}
-				if wk != nil {
-					wk.Reload()
-				}
-			}})
+	// GitHub webhooks (spec §7, DS-12): /github/webhook dispatches both dittospace-data
+	// and dittospace-events by app id/signature; /github/events handles project events directly.
+	hookLim := (&admin.Limiter{PerMinute: 120}).Wrap
+	mux.Handle("POST /github/webhook", hookLim(http.HandlerFunc(ghSvc.Webhook)))
+	mux.Handle("POST /github/events", hookLim(http.HandlerFunc(ghSvc.EventsWebhook)))
+	imgSvc := o.Images
+	if imgSvc == nil {
+		imgSvc = &images.Service{Store: images.NewMemStore(), Now: o.Now}
 	}
-	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl, Wiki: wk,
+	mcpDeps := &mcpserver.Deps{Version: version, Config: o.Config, Store: o.Store, Items: o.Items, Wake: wd, Auth: az, Chat: cs, Backlog: bl, Wiki: wk, Images: imgSvc,
 		PublicServer: !isLocal(o.Base), Seen: sn, PublicURL: o.Base, RawJSON: o.RawJSON}
 	if laws != nil {
 		mcpDeps.Laws = laws.Text
 	}
 	if o.DataRepo != nil {
-		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error { return saveCoordinator(ctx, o.DataRepo.Remote, a) }
+		mcpDeps.SaveCoordinator = func(ctx context.Context, a config.Agent) error {
+			err := saveCoordinator(ctx, o.DataRepo.Remote, a)
+			if o.Firestore != nil {
+				go syncPeopleDoc(o.Firestore, o.Config, o.Store, o.Log)
+			}
+			return err
+		}
+	}
+	mcpDeps.DeregisterCoordinator = func(ctx context.Context, id string) (wake.DeregisterResult, error) {
+		return deregisterCoord(ctx, id, "deregistered")
 	}
 	if bl != nil {
 		mcpDeps.ResolveProject = func(ctx context.Context, name string) (string, bool) {
@@ -629,6 +836,23 @@ func NewHandler(o Options) http.Handler {
 			return m.ID, err
 		}}).Register(mux)
 	}
+	// Private images (spec §8, DS-14): accessible to signed-in web members OR valid MCP bearer tokens.
+	(&images.API{Svc: imgSvc, Auth: func(r *http.Request) (string, error) {
+		if o.Verifier != nil {
+			if m, err := o.Verifier.Member(r); err == nil && m.ID != "" {
+				return m.ID, nil
+			}
+		}
+		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			tok := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+			if ti, err := az.Verify(r.Context(), tok, r); err == nil {
+				if id, ok := authz.IdentityFrom(ti); ok && id.Runtime != "" {
+					return "runtime:" + id.Runtime, nil
+				}
+			}
+		}
+		return "", errors.New("unauthorized")
+	}}).Register(mux, (&admin.Limiter{PerMinute: 120}).Wrap)
 	// Non-secret Firebase web config for the companion (same values the web
 	// bundle ships). 503 until set.
 	mux.Handle("GET /companion/config", (&admin.Limiter{PerMinute: 30}).Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -741,7 +965,7 @@ func openChat(project, db string, cfg *config.Config, log *slog.Logger) (*firest
 	}
 	cs := &chat.Service{FS: fs, Dir: chat.DirectoryFrom(cfg), Log: log}
 	seen := map[string]bool{"general": true}
-	if err := cs.EnsureChannel(ctx, "general", "", ""); err != nil {
+	if err := cs.EnsureGeneralChannel(ctx); err != nil {
 		log.Warn("chat: ensure #general", "err", err)
 	}
 	if err := cs.EnsureRuntimeChannels(ctx); err != nil {
@@ -853,19 +1077,60 @@ func loadConfig(remote gitstore.Remote, log *slog.Logger) (*config.Config, error
 
 // guardFromEnv reads the bill guard shown on the overview: DS_BUDGET like
 // "50 USD" (the same value as budget in deploy.yaml), DS_BUDGET_SOFT_STOP
-// (default half the budget). Unset: no guard shown.
-func guardFromEnv() func() webapi.Guard {
-	g, ok := parseBudget(os.Getenv("DS_BUDGET"))
+// (default half the budget). When fs is set, it also reads the latest monthly
+// spend written to Firestore sys/spend by the killswitch service (cached 5 min).
+// Unset: no guard shown.
+func guardFromEnv(fs *firestore.Client, log *slog.Logger) func() webapi.Guard {
+	base, ok := parseBudget(os.Getenv("DS_BUDGET"))
 	if !ok {
 		return nil
 	}
-	g.SoftStop = g.Budget / 2
+	base.SoftStop = base.Budget / 2
 	if s := os.Getenv("DS_BUDGET_SOFT_STOP"); s != "" {
 		if v, err := strconv.ParseFloat(s, 64); err == nil {
-			g.SoftStop = v
+			base.SoftStop = v
 		}
 	}
-	return func() webapi.Guard { return g }
+	if fs == nil {
+		return func() webapi.Guard { return base }
+	}
+	var mu sync.Mutex
+	var cached webapi.Guard = base
+	var fetchedAt time.Time
+	return func() webapi.Guard {
+		mu.Lock()
+		defer mu.Unlock()
+		if !fetchedAt.IsZero() && time.Since(fetchedAt) < 5*time.Minute {
+			return cached
+		}
+		g := base
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		snap, err := fs.Collection("sys").Doc("spend").Get(ctx)
+		if err == nil {
+			var doc struct {
+				CostAmount   float64   `firestore:"cost_amount"`
+				BudgetAmount float64   `firestore:"budget_amount"`
+				Currency     string    `firestore:"currency"`
+				UpdatedAt    time.Time `firestore:"updated_at"`
+			}
+			if derr := snap.DataTo(&doc); derr == nil {
+				v := doc.CostAmount
+				g.Spent = &v
+				if !doc.UpdatedAt.IsZero() {
+					g.SpentAt = doc.UpdatedAt.UTC().Format(time.RFC3339)
+				}
+				if doc.Currency != "" && g.Currency == "" {
+					g.Currency = doc.Currency
+				}
+			}
+		} else if status.Code(err) != codes.NotFound && log != nil {
+			log.Warn("guard: read sys/spend", "err", err)
+		}
+		cached = g
+		fetchedAt = time.Now()
+		return cached
+	}
 }
 
 func parseBudget(s string) (webapi.Guard, bool) {
@@ -920,6 +1185,156 @@ func saveCoordinator(ctx context.Context, remote gitstore.Remote, a config.Agent
 	return appendConfig(ctx, remote, "config/coordinators.yaml", "coordinators", []config.Agent{a},
 		"# Coordinators register themselves when they first connect.\n",
 		"config: coordinator "+a.ID+" registered ("+a.Project+", "+a.Runtime+")")
+}
+
+// removeCoordinator deletes coordinator id from the data repo's
+// config/coordinators.yaml, keeping the file's comments and order.
+func removeCoordinator(ctx context.Context, remote gitstore.Remote, id, reason string) error {
+	const path = "config/coordinators.yaml"
+	for try := 0; try < 3; try++ {
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return err
+		}
+		old, blob, err := remote.ReadFile(ctx, head, path)
+		if errors.Is(err, gitstore.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		removed := false
+		body, err := configapi.Edit(old, "coordinators", func(list *yaml.Node) error {
+			for i, c := range list.Content {
+				if yamlScalar(c, "id") == id {
+					list.Content = append(list.Content[:i:i], list.Content[i+1:]...)
+					removed = true
+					return nil
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return nil
+		}
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{
+			Parent: head, Message: "config: coordinator " + id + " " + reason,
+			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
+			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}},
+		})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gitstore.ErrConflict) {
+			return err
+		}
+	}
+	return errors.New("data repo kept moving; " + path + " not saved")
+}
+
+// setCoordinatorSubscription adds or removes project in coordinator id's
+// subscriptions list in config/coordinators.yaml, keeping comments and order.
+func setCoordinatorSubscription(ctx context.Context, remote gitstore.Remote, id, project string, on bool) error {
+	const path = "config/coordinators.yaml"
+	for try := 0; try < 3; try++ {
+		head, err := remote.Head(ctx)
+		if err != nil {
+			return err
+		}
+		old, blob, err := remote.ReadFile(ctx, head, path)
+		if errors.Is(err, gitstore.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		changed := false
+		body, err := configapi.Edit(old, "coordinators", func(list *yaml.Node) error {
+			for _, c := range list.Content {
+				if yamlScalar(c, "id") != id || c.Kind != yaml.MappingNode {
+					continue
+				}
+				idx := -1
+				for i := 0; i+1 < len(c.Content); i += 2 {
+					if c.Content[i].Value == "subscriptions" {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					if !on {
+						return nil
+					}
+					seq := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle, Content: []*yaml.Node{
+						{Kind: yaml.ScalarNode, Value: project},
+					}}
+					c.Content = append(c.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "subscriptions"}, seq)
+					changed = true
+					return nil
+				}
+				seq := c.Content[idx+1]
+				if seq.Kind != yaml.SequenceNode {
+					return nil
+				}
+				pos := -1
+				for j, item := range seq.Content {
+					if item.Value == project {
+						pos = j
+						break
+					}
+				}
+				if on && pos < 0 {
+					seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: project})
+					changed = true
+				} else if !on && pos >= 0 {
+					seq.Content = append(seq.Content[:pos:pos], seq.Content[pos+1:]...)
+					if len(seq.Content) == 0 {
+						c.Content = append(c.Content[:idx:idx], c.Content[idx+2:]...)
+					}
+					changed = true
+				}
+				return nil
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		action := "joined"
+		if !on {
+			action = "left"
+		}
+		_, err = remote.Commit(ctx, gitstore.CommitRequest{
+			Parent: head, Message: "config: " + id + " " + action + " " + project,
+			AuthorName: "dittoSPACE", AuthorEmail: "config@system.dittospace",
+			Files: []gitstore.FileChange{{Path: path, Content: body, BaseBlob: blob}},
+		})
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gitstore.ErrConflict) {
+			return err
+		}
+	}
+	return errors.New("data repo kept moving; " + path + " not saved")
+}
+
+func yamlScalar(m *yaml.Node, key string) string {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return ""
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1].Value
+		}
+	}
+	return ""
 }
 
 // saveProject appends a project created by a coordinator's register to the
@@ -1036,6 +1451,47 @@ func pruneUnknownCoordinators(st *store.Store, cfg *config.Config, log *slog.Log
 		}
 		slices.Sort(ids)
 		log.Info("removed state of coordinators no longer in config", "coordinators", ids)
+	}
+}
+
+// syncPeopleDoc writes Firestore sys/people from live config so the web app's
+// directory never carries stale or sample entries.
+func syncPeopleDoc(fs *firestore.Client, cfg *config.Config, st *store.Store, log *slog.Logger) {
+	if fs == nil || cfg == nil {
+		return
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	rows := make([]map[string]any, 0, len(cfg.Members)+len(cfg.AgentList()))
+	for _, m := range cfg.Members {
+		name := m.Name
+		if st != nil {
+			name = profile.DisplayName(cfg, st, m.ID)
+		}
+		if name == "" {
+			name = m.ID
+		}
+		role := m.Role
+		if role == "" {
+			role = "member"
+		}
+		rows = append(rows, map[string]any{
+			"id": m.ID, "name": name, "kind": "member", "role": role,
+		})
+	}
+	for _, a := range cfg.AgentList() {
+		if !a.Enabled {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"id": a.ID, "name": a.ID, "kind": "coordinator", "role": a.Project,
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := fs.Collection("sys").Doc("people").Set(ctx, map[string]any{"people": rows}); err != nil {
+		log.Warn("sync sys/people", "err", err)
 	}
 }
 

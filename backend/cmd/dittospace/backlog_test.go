@@ -313,3 +313,36 @@ func TestClaims(t *testing.T) {
 		t.Fatalf("release: %v", m)
 	}
 }
+
+// Self-assigning or commenting on a self-assigned item while it is still
+// inbox/backlog/ready returns a server "next" nudge so coordinators do not
+// queue work to themselves and stop idle.
+func TestSelfAssignedUnstartedNudge(t *testing.T) {
+	e, _ := newBacklogEnv(t)
+	tok := e.admin("/admin/static-token", map[string]string{"runtime": "codex-local"})["token"].(string)
+	if m, isErr := e.call(tok, "register", map[string]any{"coordinator": "worker-a", "project": "proof",
+		"address": map[string]any{"kind": "codex_thread", "id": "thread-worker-a"}}); isErr {
+		t.Fatalf("register: %v", m)
+	}
+	// Self-assigned task_create in ready state nudges to move to in_progress.
+	it, isErr := e.call(tok, "task_create", map[string]any{"coordinator": "worker-a", "project": "proof", "title": "Streaming", "state": "ready", "assignees": []string{"worker-a"}})
+	if isErr || !strings.Contains(fmt.Sprint(it["next"]), "in_progress") {
+		t.Fatalf("self-assigned ready task_create should nudge: %v", it)
+	}
+	id := it["id"].(string)
+	// Commenting while still ready and self-assigned nudges too.
+	cm, isErr := e.call(tok, "task_comment", map[string]any{"coordinator": "worker-a", "id": id, "text_md": "Queued for implementation."})
+	if isErr || !strings.Contains(fmt.Sprint(cm["next"]), "in_progress") {
+		t.Fatalf("comment on unstarted self-assigned task should nudge: %v", cm)
+	}
+	// Moving to in_progress clears the nudge.
+	st, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "worker-a", "id": id, "base_sha": "", "state": "in_progress"})
+	if isErr || st["next"] != nil {
+		t.Fatalf("in_progress should not nudge: %v", st)
+	}
+	// Moving back to ready while still self-assigned nudges again.
+	st2, isErr := e.call(tok, "task_set_state", map[string]any{"coordinator": "worker-a", "id": id, "base_sha": "", "state": "ready"})
+	if isErr || !strings.Contains(fmt.Sprint(st2["next"]), "in_progress") {
+		t.Fatalf("moving self-assigned task to ready should nudge: %v", st2)
+	}
+}

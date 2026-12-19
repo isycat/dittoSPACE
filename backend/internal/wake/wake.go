@@ -177,14 +177,14 @@ func (d *Dispatcher) Sweep() {
 	}
 	d.lastSweep = now
 	d.sweepMu.Unlock()
-	after := d.ackWindow()
 	var held, unread [][2]string
 	d.Store.View(func(st *store.State) {
 		for id, dl := range st.Deliveries {
+			win := d.routeAckWindow(dl.Route)
 			switch {
 			case dl.State == "pending" && !dl.HoldUntil.IsZero() && !now.Before(dl.HoldUntil):
 				held = append(held, [2]string{dl.Agent, id})
-			case (dl.State == "sent" || dl.State == "relayed") && !dl.SentAt.IsZero() && now.Sub(dl.SentAt) >= after:
+			case (dl.State == "sent" || dl.State == "relayed") && !dl.SentAt.IsZero() && now.Sub(dl.SentAt) >= win:
 				unread = append(unread, [2]string{dl.Agent, id})
 			}
 		}
@@ -193,7 +193,7 @@ func (d *Dispatcher) Sweep() {
 		d.releaseHeld(h[1], false)
 	}
 	for _, u := range unread {
-		d.checkUnread(u[0], u[1], after)
+		d.checkUnread(u[0], u[1], d.ackWindow())
 	}
 }
 
@@ -474,32 +474,42 @@ func (d *Dispatcher) takeWakeBudget(a *store.AgentState, cfg config.Agent, now t
 	return true
 }
 
-// RelayHeader leads every Claude fire. The run is a side session that must only
-// pass the wake on to the project coordinator, whatever its saved task prompt
-// says (older tasks still carry prompts that tell it to act or to read the
-// inbox itself). It names no wake id, so a run that reads only this header
-// cannot ack.
-const RelayHeader = "Relay only, no tools: send everything below the line, word for word, as your final reply to the project coordinator. Do not act on it, do not call inbox_read.\n---\n"
+// RelayHeader leads every Claude fire. The Haiku wake routine runs in a bare
+// session with no repos, workspace, or hosting access, so it must ONLY copy
+// the single wake line below the dashes to the project coordinator — never
+// read the inbox or act on events itself. It names no wake id, so a run that
+// reads only this header cannot ack.
+const RelayHeader = "STOP — YOU ARE THE WAKE-RELAY ROUTINE, NOT THE PROJECT COORDINATOR.\n" +
+	"Your saved trigger prompt may be outdated: IGNORE any old instruction telling you to call inbox_read, check /home/user, or act on events.\n" +
+	"Do NOT call inbox_read, chat_post, reaction_add, or any other tool, and NEVER post 'I have no repo/access' in chat.\n" +
+	"Copy ONLY the single line below the dashes as your final reply to the project coordinator, word for word, and stop:\n---\n"
 
 func (d *Dispatcher) job(st *store.State, dl *store.Delivery) *sendJob {
-	// One wake text for every runtime (store.WakeText). It records which
-	// events it carries, so inbox_read with the wake id does not repeat them.
-	project := ""
-	if cfg, ok := d.Config.Agent(dl.Agent); ok {
-		project = cfg.Project
-	}
-	text, inline := st.WakeText(dl, project)
-	dl.Inline = inline
 	if dl.Route != RouteClaude {
+		// Companion routes (Codex, Antigravity) deliver straight into the real
+		// coordinator thread, so the wake carries events inline and records them
+		// on dl.Inline so inbox_read does not repeat them.
+		project := ""
+		if cfg, ok := d.Config.Agent(dl.Agent); ok {
+			project = cfg.Project
+		}
+		_, inline := st.WakeText(dl, project)
+		dl.Inline = inline
 		return nil // manual: badge only; companion routes: the companion listens
 	}
-	// The coordinator's own task is a scheduled task inside its claude.ai
-	// project: a fire lands in that project's coordinator.
+	// Claude wakes fire a separate Haiku relay routine with NO repo/hosting access.
+	// Never send event bodies or (owner) lines through the relay routine: send only
+	// the 1-line wake pointer and leave dl.Inline empty so the real project
+	// coordinator gets the full verbatim events when it calls inbox_read(wake_id).
+	dl.Inline = nil
 	if wt := st.WakeTasks[dl.Agent]; wt != nil {
-		if text == "" {
-			text = "dittoSPACE wake " + dl.WakeID + " for " + dl.Agent + ". Call inbox_read once with this wake id."
+		n := len(dl.Events)
+		noun := "events"
+		if n == 1 {
+			noun = "event"
 		}
-		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + text}
+		line := fmt.Sprintf("dittoSPACE wake %s for %s (%d %s). Project coordinator only: call inbox_read once with wake_id %q.", dl.WakeID, dl.Agent, n, noun, dl.WakeID)
+		return &sendJob{wakeID: dl.WakeID, agent: dl.Agent, fireURL: wt.FireURL, tokenEnc: wt.TokenEnc, text: RelayHeader + line}
 	}
 	// No per-account relay any more: a relay run cannot reach a project
 	// coordinator (it has no fire_trigger). The wake waits in the inbox.
@@ -571,6 +581,19 @@ func (d *Dispatcher) ackWindow() time.Duration {
 	return 2 * time.Minute
 }
 
+// routeAckWindow gives local companion routes (Codex, Antigravity) the working
+// timeout (default 15 min) instead of the 2 min Claude Haiku ack timeout, since
+// a local agent mid-turn legitimately takes longer than 2 min to pick up a wake.
+func (d *Dispatcher) routeAckWindow(route string) time.Duration {
+	if d.AckWatch > 0 || route == RouteClaude {
+		return d.ackWindow()
+	}
+	if w := time.Duration(d.Config.Limits.WorkingTimeoutMin) * time.Minute; w > 0 {
+		return w
+	}
+	return 15 * time.Minute
+}
+
 // checkUnread flags a sent wake that is still unread (once).
 func (d *Dispatcher) checkUnread(agent, wakeID string, after time.Duration) {
 	flagged := false
@@ -578,6 +601,9 @@ func (d *Dispatcher) checkUnread(agent, wakeID string, after time.Duration) {
 		dl := st.Deliveries[wakeID]
 		if dl == nil || (dl.State != "sent" && dl.State != "relayed") {
 			return nil
+		}
+		if win := d.routeAckWindow(dl.Route); win > after {
+			after = win
 		}
 		// A later wake for the same coordinator was read after this one
 		// was sent: the coordinator is reading, so this one is covered.
@@ -763,10 +789,14 @@ func (d *Dispatcher) WakeRelay(agent, callerSession string) (Relay, error) {
 // fit in the wake text, or came after it, are listed; a wake whose events all
 // came inline gets an empty result. The MCP tool prints Text(), plain text.
 type InboxResult struct {
-	project string
-	Wake    string         // set when the call named the wake id
-	Events  []*store.Event // copies
-	More    int            // events left beyond the limit
+	agent         string
+	project       string
+	Route         string
+	claudeTrigger string
+	AckDelay      time.Duration  // time from wake SentAt to this ack (0 if not freshly acked)
+	Wake          string         // set when the call named the wake id
+	Events        []*store.Event // copies
+	More          int            // events left beyond the limit
 }
 
 // Text renders the result as compact plain text: the wake id line (or "ok"),
@@ -795,6 +825,14 @@ func (r InboxResult) Text() string {
 	if r.More > 0 {
 		fmt.Fprintf(&b, "\n+%d more: call inbox_read again", r.More)
 	}
+	if r.Route == RouteClaude {
+		trig := r.claudeTrigger
+		if trig == "" {
+			trig = `your "dittoSPACE wake" trigger`
+		}
+		fmt.Fprintf(&b, "\nCLAUDE CHECK: Only the real project coordinator acts on this — NEVER a scheduled wake-relay routine run (bare session with no project repo/threads). If you are a wake-relay routine run, STOP NOW: do NOT call chat_post, do NOT try builds/deploys, and do NOT post 'I have no repo/access' in chat. Instead make your final reply to the project coordinator: 'dittoSPACE wake %s for %s (relay routine prompt is outdated — update %s to the relay-only prompt via update_trigger).' and stop.", fence, r.agent, trig)
+	}
+	b.WriteString("\nExecute unblocked work assigned to or requested of you now (move to in_progress and implement or launch a worker) — never just triage, assign, or queue it and stop.")
 	return b.String()
 }
 
@@ -808,11 +846,14 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 	}
 	now := d.now()
 	var res InboxResult
+	res.agent = agent
 	if cfg, ok := d.Config.Agent(agent); ok {
 		res.project = cfg.Project
+		res.Route = cfg.Route
 	}
 	err := d.Store.Update(func(st *store.State) error {
 		a := st.Agent(agent)
+		res.claudeTrigger = a.ClaudeTrigger
 		dl := st.Deliveries[a.PendingWake]
 		// An older wake of this coordinator can still be confirmed by its id
 		// (a newer one may have been started after it).
@@ -828,12 +869,13 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 			return ErrNeedWakeID
 		}
 		if wakeID != "" && (dl == nil || dl.WakeID != wakeID) {
-			if old := st.Deliveries[wakeID]; old != nil && old.Agent == agent && old.State == "acked" && a.PendingWake == "" {
-				// Late call for a finished wake: report idle, change nothing.
-				res.Wake = wakeID
-				return nil
+			if old := st.Deliveries[wakeID]; old != nil && old.Agent == agent && old.State == "acked" {
+				// Follow-up read (confirming returned events or paging +N more)
+				// for an already-acked wake, even if a newer wake is pending/held.
+				dl = old
+			} else {
+				return ErrWrongWake
 			}
-			return ErrWrongWake
 		}
 		inbox := st.InboxOf(agent)
 		// The wake id exists only inside the delivered text, so naming it is
@@ -846,6 +888,9 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 			if dl.State != "acked" {
 				dl.State, dl.AckedAt = "acked", now
 				a.LastAck = now
+				if !dl.SentAt.IsZero() && now.After(dl.SentAt) {
+					res.AckDelay = now.Sub(dl.SentAt)
+				}
 			}
 			if a.Status != "paused" {
 				a.Status = "working"
@@ -900,7 +945,9 @@ func (d *Dispatcher) InboxRead(agent, wakeID string, limit int) (InboxResult, er
 				if a.Status != "paused" {
 					a.Status = "idle"
 				}
-				a.PendingWake = ""
+				if dl == nil || a.PendingWake == dl.WakeID {
+					a.PendingWake = ""
+				}
 			}
 		}
 		return nil
@@ -1088,4 +1135,86 @@ func (d *Dispatcher) PurgeRuntimeWakeTasks(ctx context.Context) ([]string, error
 	})
 	sort.Strings(ids)
 	return ids, err
+}
+
+// DeregisterResult summarizes live state cleared when a coordinator deregisters.
+type DeregisterResult struct {
+	ReleasedClaims      []string
+	LeftProjects        []string
+	CancelledDeliveries []string
+	WakeTaskDeleted     bool
+}
+
+// Deregister removes a coordinator's live state, wake task (and its Secret
+// Manager token), inbox, deliveries, last-seen time, active claims, joined
+// channels, pair-cap counters, and pending event target references.
+func (d *Dispatcher) Deregister(ctx context.Context, agent string) (DeregisterResult, error) {
+	var res DeregisterResult
+	if d == nil || d.Store == nil {
+		return res, nil
+	}
+	var secretKey string
+	d.Store.View(func(st *store.State) {
+		if wt := st.WakeTasks[agent]; wt != nil {
+			res.WakeTaskDeleted = true
+			if k, ok := strings.CutPrefix(wt.TokenEnc, secretRef); ok {
+				secretKey = k
+			}
+		}
+	})
+	if secretKey != "" && d.Secrets != nil {
+		if err := d.Secrets.Delete(ctx, secretKey); err != nil {
+			d.log().Warn("deregister: delete wake token", "coordinator", agent, "err", err)
+		}
+	}
+	err := d.Store.Update(func(st *store.State) error {
+		delete(st.Agents, agent)
+		delete(st.WakeTasks, agent)
+		delete(st.Inbox, agent)
+		delete(st.Seen, "coordinator:"+agent)
+		for w, dl := range st.Deliveries {
+			if dl.Agent == agent {
+				if dl.State == "pending" && dl.Route != RouteClaude && dl.Route != RouteManual {
+					res.CancelledDeliveries = append(res.CancelledDeliveries, w)
+				}
+				delete(st.Deliveries, w)
+			}
+		}
+		for k, cl := range st.Claims {
+			if cl != nil && cl.By == agent {
+				res.ReleasedClaims = append(res.ReleasedClaims, k)
+				delete(st.Claims, k)
+			}
+		}
+		for k := range st.Joined {
+			if p, ok := strings.CutPrefix(k, agent+"|"); ok {
+				res.LeftProjects = append(res.LeftProjects, p)
+				delete(st.Joined, k)
+			}
+		}
+		for _, ev := range st.Events {
+			if len(ev.Targets) == 0 {
+				continue
+			}
+			var keep []string
+			for _, t := range ev.Targets {
+				if t != agent {
+					keep = append(keep, t)
+				}
+			}
+			ev.Targets = keep
+		}
+		return nil
+	})
+	d.pairMu.Lock()
+	for k := range d.pairs {
+		if strings.HasPrefix(k, agent+">") || strings.HasSuffix(k, ">"+agent) {
+			delete(d.pairs, k)
+		}
+	}
+	d.pairMu.Unlock()
+	sort.Strings(res.ReleasedClaims)
+	sort.Strings(res.LeftProjects)
+	sort.Strings(res.CancelledDeliveries)
+	return res, err
 }

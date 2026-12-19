@@ -27,7 +27,8 @@
 .app .top, .app.rail-closed .top { padding-left: 26px; }
 .top > button.mark.logo, .app.rail-closed .top > button.mark.logo { display: grid !important; animation: none; }
 .rail .rhead { display: none; }
-.rail { padding-top: 4px; }
+.rail { padding-top: 4px; overflow-y: auto; scrollbar-width: none; }
+.rail .dest, .rail .fab { flex-shrink: 0; }
 /* plain mark: one thin [ ] with a clear empty space, no tile ever */
 button.mark.logo, button.mark.logo:hover, button.mark.logo:active { background: transparent !important; border-color: transparent !important; border-radius: 12px; }
 button.mark.logo svg { width: 76%; height: 76%; }
@@ -52,7 +53,7 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
   .app.toggled.drawer .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
-  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding-top: 12px; }
+  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding: 12px 0 calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; }
   .app.drawer .scrim { top: 60px; }
 }
 .card.empty.later { gap: 12px; min-height: 280px; align-content: center; justify-items: center; }
@@ -115,9 +116,9 @@ button:disabled { cursor: default; }
 .rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
 .msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
 
-/* Slack-style message toolbar): compact icon buttons at the message's own top-right, never over the previous message. */
+/* Slack-style message toolbar: floats ABOVE the message's top-right edge so it never covers text when selecting. */
 .msg { position: relative; }
-.msg .msgtools { display: none; position: absolute; top: 4px; right: 8px; z-index: 3; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
+.msg .msgtools { display: none; position: absolute; top: -20px; right: 8px; z-index: 6; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
 .msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
 .msgtools .ib.s { width: 32px; height: 32px; border-radius: 10px; }
 .msgtools .ib.s svg { width: 18px; height: 18px; }
@@ -140,6 +141,8 @@ button:disabled { cursor: default; }
 .stream .msg.cont { padding-top: 1px; padding-bottom: 1px; }
 .stream .msg.cont > .gut { visibility: hidden; font-size: 11px; color: var(--outline); text-align: right; line-height: 21px; padding-top: 0; white-space: nowrap; }
 .stream .msg.cont:hover > .gut, .stream .msg.cont:focus-within > .gut { visibility: visible; }
+.stream .msg.del, .tstream .msg.del { align-items: center; }
+.stream .msg.del > .av.sys, .tstream .msg.del > .av.sys { width: 36px; height: 22px; margin-top: 0; }
 .stream .msg.sending { opacity: .6; }
 .stream .msg.failed .tx { color: var(--mut); }
 .sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }
@@ -679,3 +682,78 @@ a.wnode { padding-left: 12px; gap: 10px; }
 }
 .wnarrow { display: none !important; }
 @media (max-width: 839px) { .wnarrow { display: inline-flex !important; } }
+.mdimg, .wbody img { max-width: 100%; max-height: 460px; border-radius: 12px; display: block; margin: 8px 0; border: 1px solid var(--line); }
+.imglink { display: inline-block; max-width: 100%; }
+
+/* ---------- Material 3 / Compose-HTML polish & bug fixes ----------
+   1) Never animate border-radius from 999px with a spring curve: CSS interpolates the
+      computed length (999px -> 12px) rather than the rendered pill radius, so an overshoot
+      cubic-bezier shoots past 0px (clamped to sharp square corners) before bouncing back to
+      rounded. Use exact half-height pill radii on every shape-morphing control instead.
+   2) Define token aliases used by app.css / screens so no var() resolves to undefined. */
+body {
+  --on-s: var(--ink);
+  --on-sv: var(--mut);
+  --outv: var(--line);
+  --outline-v: var(--line);
+  --bd: var(--line);
+  --hair: var(--line);
+  --font: var(--md-sys-typescale-font);
+  --mono: var(--md-sys-typescale-mono);
+  --s2: var(--sc-h);
+  --surf-hi: var(--sc-hh);
+  --sc-hhh: var(--pri-c);
+}
+button, a { -webkit-tap-highlight-color: transparent; }
+.btn, .ib, .chip, .seg > *, .tabs > *, .rx button { user-select: none; }
+
+/* Exact half-height pill radii so spring morphs stay smooth and never clamp through 0px. */
+.btn { border-radius: 20px; transition: border-radius .26s var(--spring), box-shadow .2s, background .2s; }
+.btn:active:not(:disabled):not(.dis) { border-radius: 12px; }
+.btn:disabled:active, .btn.dis:active { border-radius: 20px; }
+.btn.sm { border-radius: 16px; }
+.btn.sm:active:not(:disabled):not(.dis) { border-radius: 10px; }
+.btn.sm:disabled:active, .btn.sm.dis:active { border-radius: 16px; }
+.btn.lg { border-radius: 28px; }
+.btn.lg:active:not(:disabled):not(.dis) { border-radius: 16px; }
+.btn.lg:disabled:active, .btn.lg.dis:active { border-radius: 28px; }
+.send .btn { border-radius: 22px; }
+.send .btn:active:not(:disabled):not(.dis) { border-radius: 12px; }
+
+.ib { border-radius: 20px; transition: background .2s, border-radius .26s var(--spring); }
+.ib:active:not(:disabled) { border-radius: 12px; }
+.ib:disabled:active { border-radius: 20px; }
+.ib.s { border-radius: 16px; }
+.ib.s:active:not(:disabled) { border-radius: 10px; }
+.ib.s:disabled:active { border-radius: 16px; }
+.msgtools .ib.s { border-radius: 10px; }
+.msgtools .ib.s:active:not(:disabled) { border-radius: 8px; }
+.send .picstrip .pic .ib { border-radius: 11px; }
+.send .picstrip .pic .ib:active:not(:disabled) { border-radius: 6px; }
+@media (pointer: coarse) {
+  .ib { border-radius: 22px; }
+  .ib.s { border-radius: 20px; }
+}
+
+.seg > :first-child { border-radius: 20px 8px 8px 20px; }
+.seg > :last-child { border-radius: 8px 20px 20px 8px; }
+.seg > :only-child, .seg > [aria-pressed=true], .seg > [aria-current] { border-radius: 20px; }
+.seg.sm > :first-child { border-radius: 16px 8px 8px 16px; }
+.seg.sm > :last-child { border-radius: 8px 16px 16px 8px; }
+.seg.sm > :only-child, .seg.sm > [aria-pressed=true], .seg.sm > [aria-current] { border-radius: 16px; }
+
+.tabs > * { border-radius: 20px; }
+.chip.in { border-radius: 14px; }
+.rx button { border-radius: 14px; }
+.rx button:active:not(:disabled) { border-radius: 10px; }
+.stream .msg .rx button { border-radius: 12px; }
+.stream .msg .rx button:active:not(:disabled) { border-radius: 8px; }
+.pop.rxpick button.z { border-radius: 20px; }
+.pop.rxpick button.z:active:not(:disabled) { border-radius: 12px; }
+
+/* Keep the checked M3 switch thumb inside the track while pressed. */
+.tg:checked:active::after { left: 18px; width: 28px; height: 28px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

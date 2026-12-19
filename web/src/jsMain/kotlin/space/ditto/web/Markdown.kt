@@ -16,6 +16,7 @@ object Markdown {
     // Every literal ] is escaped: Kotlin/JS compiles Regex with the "u" flag, where a lone ] is a syntax error
     // (that broke the whole Markdown object, so every item failed to open with "reading 'yb'").
     private val OL = Regex("^\\s*(\\d{1,3})[.)] ")
+    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\((/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif)|/api/chat/images/[0-9a-f]{32})\\)")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
 
     /** Never throws: if rendering fails for any reason, the text is shown escaped as plain paragraphs. */
@@ -78,6 +79,7 @@ object Markdown {
         val codes = mutableListOf<String>()
         var h = CODE.replace(s) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
         h = escapeHtml(h)
+        h = IMG.replace(h) { m -> "<a class=\"imglink\" href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener\"><img class=\"mdimg\" src=\"${m.groupValues[2]}\" alt=\"${m.groupValues[1]}\" loading=\"lazy\"></a>" }
         h = LINK.replace(h) { m -> "<a href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener nofollow\">${m.groupValues[1]}</a>" }
         h = BOLD.replace(h) { m -> "<b>${m.groupValues[1]}</b>" }
         h = EM.replace(h) { m -> "<i>${m.groupValues[1]}</i>" }

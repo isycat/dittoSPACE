@@ -142,9 +142,9 @@ func TestFirestoreLock(t *testing.T) {
 	}))
 	defer api.Close()
 	h := &Handler{
-		Cfg:    Config{Project: "remy", Region: "region-1", Service: "dittospace", FirestoreDB: "dittospace"},
-		Token:  func(context.Context) (string, error) { return "tok", nil },
-		RunAPI: api.URL, RulesAPI: api.URL,
+		Cfg:          Config{Project: "remy", Region: "region-1", Service: "dittospace", FirestoreDB: "dittospace"},
+		Token:        func(context.Context) (string, error) { return "tok", nil },
+		RunAPI:       api.URL, RulesAPI: api.URL, FirestoreAPI: api.URL,
 	}
 	if c := push(h, Notification{CostAmount: 11, BudgetAmount: 10}); c != 204 {
 		t.Fatal(c, calls)
@@ -176,5 +176,34 @@ func TestFirestoreLock(t *testing.T) {
 		if strings.Contains(c, "rulesets") || strings.Contains(c, "releases") {
 			t.Fatalf("soft stop touched rules: %v", calls)
 		}
+	}
+}
+
+func TestRecordSpend(t *testing.T) {
+	var mu sync.Mutex
+	var gotPath, gotBody string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		mu.Lock()
+		gotPath = req.Method + " " + req.URL.Path
+		gotBody = string(b)
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer api.Close()
+	h := &Handler{
+		Cfg:          Config{Project: "remy", Region: "region-1", Service: "dittospace", Budget: "dittoSPACE", FirestoreDB: "dittospace"},
+		Token:        func(context.Context) (string, error) { return "tok", nil },
+		RunAPI:       api.URL,
+		FirestoreAPI: api.URL,
+	}
+	if c := push(h, Notification{BudgetDisplayName: "dittoSPACE", CostAmount: 24.36, BudgetAmount: 500, CurrencyCode: "SEK"}); c != 204 {
+		t.Fatalf("expected 204, got %d", c)
+	}
+	if gotPath != "PATCH /v1/projects/remy/databases/dittospace/documents/sys/spend" {
+		t.Fatalf("unexpected spend path: %s", gotPath)
+	}
+	if !strings.Contains(gotBody, `"doubleValue":24.36`) || !strings.Contains(gotBody, `"stringValue":"SEK"`) {
+		t.Fatalf("unexpected spend body: %s", gotBody)
 	}
 }

@@ -29,7 +29,7 @@ val LATER = listOf("overview", "chat", "coordinators", "lawbook", "deliveries", 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
     val first = p.trim('/').substringBefore('/')
-    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "roadmap" || first == "wiki"
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki"
 }
 
 fun parseRoute(path: String): Route {
@@ -46,6 +46,7 @@ fun parseRoute(path: String): Route {
         "board" -> Route.Board
         "roadmap" -> Route.DittoRoadmap
         "agents" -> Route.Later("coordinators")
+        "announce", "announcements" -> Route.Later("chat")
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
@@ -65,6 +66,9 @@ private external fun encodeURIComponent(s: String): String
 private fun applyChatPath(p: String) {
     val parts = p.removePrefix("#").trim('/').split('/')
     if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
+    if (parts.firstOrNull() == "announce" || parts.firstOrNull() == "announcements") {
+        ChatUi.view = "announcements"
+    }
     if (parts.firstOrNull() == "chat") {
         val seg = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
         // /chat/threads, /chat/mentions and /chat/announcements are views, not channels.
@@ -96,6 +100,13 @@ object Ui {
     var modalItem: String? by mutableStateOf(itemParam())
         private set
     private var modalPushed = false
+    /** History entries this page pushed itself; 0 means Back would leave the app, so "leave chat" goes to Overview. */
+    private var pushes = 0
+
+    /** Leaves chat to wherever you came from, or to Overview when chat was the first page. */
+    fun leaveChat() {
+        if (pushes > 0) window.history.back() else navigate(Route.Later("overview").path)
+    }
     /** Index of the keyboard-focused row in the current list or board (j/k). */
     var focus: Int by mutableStateOf(-1)
     var theme: String by mutableStateOf(localStorage.getItem("ds-theme") ?: "dark")
@@ -110,7 +121,9 @@ object Ui {
         // Legacy hash link or bare "/": rewrite the address bar to the clean path without a new history entry.
         val clean = if (start.startsWith("#/") || start == "/" || start.isEmpty()) route.path else null
         if (clean != null) window.history.replaceState(null, "", clean + window.location.search)
+        else if (start == "/chat" || start == "/chat/") window.history.replaceState(null, "", "/chat/" + ChatUi.channel)
         window.addEventListener("popstate", {
+            if (pushes > 0) pushes--
             val p = currentPath()
             applyChatPath(p)
             route = parseRoute(p)
@@ -132,8 +145,15 @@ object Ui {
     }
 
     /** Push [p] (an app path) and show it. */
-    fun navigate(p: String) {
-        if (window.location.pathname + window.location.search != p) window.history.pushState(null, "", p)
+    fun navigate(p0: String) {
+        // Bare /chat is always a channel path, so Back from it leaves chat instead of landing on a second /chat entry.
+        val p = if (p0 == "/chat") "/chat/" + ChatUi.channel else p0
+        val here = window.location.pathname + window.location.search
+        val inChat = window.location.pathname.startsWith("/chat/") && p.startsWith("/chat/")
+        if (here != p) {
+            // Switching channel or view inside chat replaces the entry: one Back leaves chat, not channel by channel.
+            if (inChat) window.history.replaceState(null, "", p) else { window.history.pushState(null, "", p); pushes++ }
+        }
         applyChatPath(p)
         route = parseRoute(p.substringBefore('?'))
         modalItem = null; modalPushed = false
@@ -146,7 +166,7 @@ object Ui {
     /** Open an item from a list or the board: as a modal over the current view (?item=). */
     fun openItem(id: String) {
         val url = window.location.pathname + "?item=" + encodeURIComponent(id)
-        if (modalItem == null) { window.history.pushState(null, "", url); modalPushed = true } else window.history.replaceState(null, "", url)
+        if (modalItem == null) { window.history.pushState(null, "", url); modalPushed = true; pushes++ } else window.history.replaceState(null, "", url)
         modalItem = id
     }
 

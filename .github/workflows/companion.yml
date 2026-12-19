@@ -13,11 +13,8 @@ jobs:
   test:
     # Spec §6.0: build and unit-test on both OSes from day one, so
     # Windows-only code cannot leak into the core unnoticed.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    # Windows runner commented out per owner (2026-12-19) to reduce Actions cost.
+    runs-on: [self-hosted, linux, x64, gcp-spot]
     defaults:
       run:
         working-directory: companion
@@ -37,7 +34,7 @@ jobs:
 
   emulator:
     # Proof 3 rules side on the Auth + Firestore emulators.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, gcp-spot]
     defaults:
       run:
         working-directory: companion
@@ -49,5 +46,11 @@ jobs:
           cache-dependency-path: companion/go.sum
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: "21"}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-firebase-tools-v1
+          restore-keys: |
+            ${{ runner.os }}-npm-firebase-tools-
       - run: npm install -g firebase-tools
       - run: ./scripts/emulator-test.sh

@@ -55,6 +55,10 @@ import (
 // Client is one app-server connection.
 type Client struct {
 	Log *slog.Logger
+	// Shared is true when connected via `codex app-server proxy` to the running
+	// Codex app's server, where turn/steer and turn/start can act directly on
+	// existing threads without locking the app out.
+	Shared bool
 
 	w      io.Writer
 	wmu    sync.Mutex
@@ -318,6 +322,9 @@ func textInput(s string) []map[string]any {
 // released when its first turn ends, and is then the app's like any other.
 func (c *Client) Wake(ctx context.Context, threadID, sentence, wakeID string, opts ThreadOptions) (string, error) {
 	if threadID != "" {
+		if c.Shared && c.tryDirectWake(ctx, threadID, sentence, wakeID) {
+			return threadID, nil
+		}
 		if err := c.Enqueue(ctx, threadID, sentence, wakeID); err != nil {
 			return threadID, err
 		}
@@ -338,6 +345,43 @@ func (c *Client) Wake(ctx context.Context, threadID, sentence, wakeID string, op
 		return threadID, fmt.Errorf("turn/start: %w", err)
 	}
 	return threadID, nil
+}
+
+// tryDirectWake steers an in-progress turn or starts a turn directly when
+// connected to the shared Codex app-server (proxy mode). Returns false on any
+// failure so the caller falls back cleanly to Enqueue.
+func (c *Client) tryDirectWake(ctx context.Context, threadID, sentence, wakeID string) bool {
+	var turns struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := c.Call(ctx, "thread/turns/list", map[string]any{
+		"threadId": threadID, "limit": 1, "itemsView": "notLoaded",
+	}, &turns); err != nil {
+		return false
+	}
+	if len(turns.Data) > 0 && turns.Data[0].Status == "inProgress" && turns.Data[0].ID != "" {
+		params := map[string]any{
+			"threadId":       threadID,
+			"expectedTurnId": turns.Data[0].ID,
+			"input":          textInput(sentence),
+		}
+		if wakeID != "" {
+			params["clientUserMessageId"] = wakeID
+		}
+		if err := c.Call(ctx, "turn/steer", params, nil); err == nil {
+			c.Log.Info("codex: steered running turn", "thread", threadID, "turn", turns.Data[0].ID, "wake", wakeID)
+			return true
+		}
+		return false
+	}
+	if err := c.Call(ctx, "turn/start", map[string]any{"threadId": threadID, "input": textInput(sentence)}, nil); err == nil {
+		c.Log.Info("codex: started turn on shared server", "thread", threadID, "wake", wakeID)
+		return true
+	}
+	return false
 }
 
 // StillQueued reports whether the wake is still waiting on the thread's

@@ -68,11 +68,13 @@ func registerBacklog(s *mcp.Server, t *tools) {
 	mcp.AddTool(s, add("task_list", "List and filter items. Open items only unless state or q says otherwise. q accepts `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy state:ready assignee:me area:kernel is:unassigned is:waiting sort:updated` and free words. Without project: items assigned to you across projects."), t.taskList)
 	mcp.AddTool(s, add("task_get", "Get one item: front matter, sha (base_sha for writes), body and comments (untrusted), log, reactions, approvals."), t.taskGetB)
 	mcp.AddTool(s, add("task_create", "Create an item. The id is the next number for the prefix (default: the project's first)."), t.taskCreate)
-	mcp.AddTool(s, add("task_set_state", "Change an item's state (inbox, backlog, ready, in_progress, blocked, review, done, dropped)."), t.taskSetState)
+	mcp.AddTool(s, add("task_set_state", "Change an item's state (inbox, backlog, ready, in_progress, blocked, review, done, dropped). When taking an unblocked task assigned to you, move it to in_progress and start implementing right away — never leave it in ready/queued and stop."), t.taskSetState)
 	mcp.AddTool(s, add("task_set_fields", "Set fields: title, enum_tags (null clears a key), tags_add/tags_remove, priority, area, goal, roadmap, done_when, thread, needs, rank_before/rank_after, depends_on_add/depends_on_remove."), t.taskSetFields)
-	mcp.AddTool(s, add("task_assign", "Add or remove assignees (members or agents)."), t.taskAssign)
+	mcp.AddTool(s, add("task_assign", "Add or remove assignees (members or agents). Assigning yourself never sends you a wake: move the item to in_progress and begin executing (or start a worker) immediately in this turn unless blocked or awaiting approval."), t.taskAssign)
 	mcp.AddTool(s, add("task_set_body", "Replace the item description (text above ## Log). Strict base_sha."), t.taskSetBody)
 	mcp.AddTool(s, add("task_comment", "Append a comment to an item's log."), t.taskCommentB)
+	mcp.AddTool(s, add("link_add", "Attach a typed link to an item (repo, issue, pr, commit, code, url, wiki, depends_on, blocks). code requires a GitHub blob permalink with a 40-hex commit SHA; wiki takes <space>/<path>."), t.linkAdd)
+	mcp.AddTool(s, add("link_remove", "Remove a link from an item by its url or id."), t.linkRemove)
 }
 
 // actor checks the agent and that it is not paused.
@@ -212,29 +214,43 @@ type taskListIn struct {
 	TagsAny  []string       `json:"tags_any,omitempty"`
 	Priority string         `json:"priority,omitempty"`
 	Q        string         `json:"q,omitempty" jsonschema:"filter syntax, e.g. priority:P0..P1 model:opus tag:buggy -tag:docs"`
-	Limit    int            `json:"limit,omitempty" jsonschema:"≤200"`
+	Limit    int            `json:"limit,omitempty" jsonschema:"≤100, default 25"`
 }
 
 func (t *tools) taskList(ctx context.Context, req *mcp.CallToolRequest, in taskListIn) (*mcp.CallToolResult, any, error) {
 	if _, e := t.checkAgent(req, in.Agent); e != nil {
 		return e, nil, nil
 	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 25
+	} else if limit > 100 {
+		limit = 100
+	}
 	es, head, err := t.d.Backlog.List(ctx, backlog.ListIn{Project: in.Project, State: in.State, Kind: in.Kind, Assignee: in.Assignee,
-		Enum: in.Enum, TagsAll: in.TagsAll, TagsAny: in.TagsAny, Priority: in.Priority, Q: in.Q, Limit: in.Limit, Me: in.Agent})
+		Enum: in.Enum, TagsAll: in.TagsAll, TagsAny: in.TagsAny, Priority: in.Priority, Q: in.Q, Limit: limit + 1, Me: in.Agent})
 	if err != nil {
 		return bErr(err), nil, nil
+	}
+	more := len(es) > limit
+	if more {
+		es = es[:limit]
 	}
 	rows := make([]map[string]any, 0, len(es))
 	for _, e := range es {
 		rows = append(rows, t.row(e))
 	}
-	return nil, map[string]any{"rows": rows, "head_sha": head}, nil
+	out := map[string]any{"rows": rows, "head_sha": head}
+	if more {
+		out["more"] = true
+	}
+	return nil, out, nil
 }
 
 type taskGetBIn struct {
 	Agent    string `json:"coordinator"`
 	ID       string `json:"id" jsonschema:"CAD-142, or examplecad/KB-27 when the id is in several projects"`
-	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50"`
+	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50, default 15"`
 }
 
 func (t *tools) taskGetB(ctx context.Context, req *mcp.CallToolRequest, in taskGetBIn) (*mcp.CallToolResult, any, error) {
@@ -245,7 +261,11 @@ func (t *tools) taskGetB(ctx context.Context, req *mcp.CallToolRequest, in taskG
 	if err != nil {
 		return bErr(err), nil, nil
 	}
-	return nil, t.detail(ctx, e, in.LogLimit), nil
+	logLimit := in.LogLimit
+	if logLimit <= 0 {
+		logLimit = 15
+	}
+	return nil, t.detail(ctx, e, logLimit), nil
 }
 
 // --- writes ---
@@ -285,7 +305,25 @@ func (t *tools) taskCreate(ctx context.Context, req *mcp.CallToolRequest, in tas
 	if err != nil {
 		return bErr(err), nil, nil
 	}
-	return nil, map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "url": "/items/" + it.Project + "/" + it.ID}, nil
+	out := map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "url": "/items/" + it.Project + "/" + it.ID}
+	if note := unstartedSelfNote(in.Agent, it.Meta.State, it.Meta.Assignees); note != "" {
+		out["next"] = note
+	}
+	return nil, out, nil
+}
+
+// unstartedSelfNote reminds a coordinator when it leaves an item assigned to
+// itself in inbox/backlog/ready: self-assignment never sends a wake, so ending
+// the turn leaves the task stuck idle until a human intervenes.
+func unstartedSelfNote(agent, state string, assignees []string) string {
+	if !slices.Contains(assignees, agent) {
+		return ""
+	}
+	switch state {
+	case "inbox", "backlog", "ready":
+		return "This item is assigned to you and still in " + state + ": self-assignment never sends a wake, and nothing else will wake you to start it. Move it to in_progress and begin implementing (or launch a worker) now in this turn unless blocked or waiting on owner approval."
+	}
+	return ""
 }
 
 func (t *tools) update(ctx context.Context, req *mcp.CallToolRequest, agent, wakeID, id, base string, u backlog.UpdateIn) (*mcp.CallToolResult, any, error) {
@@ -297,7 +335,13 @@ func (t *tools) update(ctx context.Context, req *mcp.CallToolRequest, agent, wak
 	if err != nil {
 		return bErr(err), nil, nil
 	}
-	return nil, t.row(it), nil
+	row := t.row(it)
+	if (len(u.AssignAdd) > 0 || u.State != nil) && slices.Contains(it.Meta.Assignees, agent) {
+		if note := unstartedSelfNote(agent, it.Meta.State, it.Meta.Assignees); note != "" {
+			row["next"] = note
+		}
+	}
+	return nil, row, nil
 }
 
 type taskSetStateIn struct {
@@ -421,7 +465,52 @@ func (t *tools) taskCommentB(ctx context.Context, req *mcp.CallToolRequest, in t
 	if err != nil {
 		return bErr(err), nil, nil
 	}
-	return nil, map[string]any{"sha": it.SHA, "entry_id": eid}, nil
+	out := map[string]any{"sha": it.SHA, "entry_id": eid}
+	if note := unstartedSelfNote(in.Agent, it.Meta.State, it.Meta.Assignees); note != "" {
+		out["next"] = note
+	}
+	return nil, out, nil
+}
+
+type linkAddIn struct {
+	Agent  string `json:"coordinator"`
+	WakeID string `json:"wake_id,omitempty"`
+	ID     string `json:"id" jsonschema:"item id, or project/id when ambiguous"`
+	Type   string `json:"type" jsonschema:"repo, issue, pr, commit, code, url, wiki, depends_on, or blocks"`
+	URL    string `json:"url,omitempty" jsonschema:"URL (or item/wiki id for wiki/depends_on/blocks)"`
+	Target string `json:"target,omitempty" jsonschema:"item id or wiki <space>/<path> (alias for url on id-based links)"`
+	Label  string `json:"label,omitempty" jsonschema:"optional short label (<=160 chars)"`
+}
+
+func (t *tools) linkAdd(ctx context.Context, req *mcp.CallToolRequest, in linkAddIn) (*mcp.CallToolResult, any, error) {
+	by, e := t.actor(req, in.Agent, in.WakeID)
+	if e != nil {
+		return e, nil, nil
+	}
+	it, err := t.d.Backlog.AddLink(ctx, by, in.ID, gitstore.Link{Type: in.Type, URL: in.URL, ID: in.Target, Label: in.Label})
+	if err != nil {
+		return bErr(err), nil, nil
+	}
+	return nil, map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "links": it.Meta.Links}, nil
+}
+
+type linkRemoveIn struct {
+	Agent  string `json:"coordinator"`
+	WakeID string `json:"wake_id,omitempty"`
+	ID     string `json:"id" jsonschema:"item id, or project/id when ambiguous"`
+	URL    string `json:"url" jsonschema:"the link url (or item/wiki id) to remove"`
+}
+
+func (t *tools) linkRemove(ctx context.Context, req *mcp.CallToolRequest, in linkRemoveIn) (*mcp.CallToolResult, any, error) {
+	by, e := t.actor(req, in.Agent, in.WakeID)
+	if e != nil {
+		return e, nil, nil
+	}
+	it, err := t.d.Backlog.RemoveLink(ctx, by, in.ID, in.URL)
+	if err != nil {
+		return bErr(err), nil, nil
+	}
+	return nil, map[string]any{"id": it.ID, "project": it.Project, "sha": it.SHA, "links": it.Meta.Links}, nil
 }
 
 func (t *tools) itemReact(ctx context.Context, req *mcp.CallToolRequest, in reactionIn, on bool) (*mcp.CallToolResult, any, error) {
@@ -440,15 +529,15 @@ func (t *tools) itemReact(ctx context.Context, req *mcp.CallToolRequest, in reac
 }
 
 // Receives says whether coordinator a gets project's broadcast wakes (new
-// items, channel posts): always for its own project; for another project
-// only while it has joined that project's channel (joined). Mentions, DMs
-// and assignments wake anyone regardless.
+// items, channel posts): always for its own project, any project listed in
+// config subscriptions, or any project channel it joined (joined). Mentions,
+// DMs and assignments wake anyone regardless.
 func Receives(cfg *config.Config, joined func(coordinator, project string) bool, a config.Agent, project string) bool {
 	if a.Project == project {
 		return true
 	}
-	if joined == nil {
-		return cfg.Follows(a, project)
+	if cfg != nil && cfg.Follows(a, project) {
+		return true
 	}
-	return joined(a.ID, project)
+	return joined != nil && joined(a.ID, project)
 }

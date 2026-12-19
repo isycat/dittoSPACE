@@ -51,6 +51,7 @@
 
   --md-sys-motion-spring: cubic-bezier(.34, 1.56, .64, 1);
   --md-sys-motion-std: cubic-bezier(.2, 0, 0, 1);
+  --md-sys-elevation-1: 0 1px 3px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
   --md-sys-elevation-2: 0 2px 6px rgba(0,0,0,.25), 0 8px 24px rgba(0,0,0,.25);
   --md-sys-elevation-3: 0 6px 16px rgba(0,0,0,.35), 0 18px 48px rgba(0,0,0,.35);
   color-scheme: dark;

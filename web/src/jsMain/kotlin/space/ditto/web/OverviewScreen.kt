@@ -4,7 +4,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import kotlin.js.json
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Bold
 import space.ditto.web.ui.E
@@ -20,9 +23,10 @@ import space.ditto.web.ui.T
  */
 @Composable
 fun OverviewScreen() {
-    val load = useApi("/api/overview") { parseOverview(it) }
-    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()); return }
+    var reload by remember { mutableStateOf(0) }
+    val load = useApi("/api/overview", reload) { parseOverview(it) }
+    val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }; return }
     PageHead("Overview", sample = Config.demo)
     if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
@@ -234,22 +238,25 @@ private val STATE_COLOR = mapOf(
 )
 
 @Composable
-private fun LiveOverview(o: Overview, coords: List<Coord>) {
+private fun LiveOverview(o: Overview, coords: List<Coord>, onReload: () -> Unit) {
     PageHead("Overview", sample = false)
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
-            LiveAttention(coords, o)
-            LiveProjects(o, coords)
+            LiveAttention(coords, o, onReload)
+            LiveProjects(o, coords, onReload)
         }
         E("div", "col", "gap:16px") {
             LiveActivity(o.recent)
             LiveToday(o)
         }
     }
+    WakeSetupDialog { onReload() }
 }
 
 @Composable
-private fun LiveAttention(coords: List<Coord>, o: Overview) {
+private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") || it.needsWakeTask }
     val failed = o.deliveries24h["failed"] ?: 0
     E("section", "card") {
@@ -258,10 +265,32 @@ private fun LiveAttention(coords: List<Coord>, o: Overview) {
         E("div", "rows", "margin:0 -12px") {
             trouble.forEach { c ->
                 val (tone, label) = c.statusShown()
-                E("a", href = "/coordinators?c=${c.id}") {
-                    Avatar(c.id, "s")
-                    E("div", "grow") { E("div", "t who bot") { T(c.id) }; E("div", "sub") { T(c.pauseReason ?: if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") } }
+                E("div", "hov", "align-items:center;flex-wrap:wrap;gap:10px") {
+                    E("a", "row grow", "gap:12px;min-width:180px;text-decoration:none;color:inherit", href = "/coordinators?c=${c.id}") {
+                        Avatar(c.id, "s")
+                        E("div", "grow") {
+                            E("div", "t who bot") { T(c.id) }
+                            E("div", "sub") { T(c.pauseReason ?: if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") }
+                        }
+                    }
                     E("span", "pill $tone") { T(label) }
+                    when {
+                        c.status == "paused" -> E("button", "btn sm", onClick = {
+                            scope.launch {
+                                try { api("POST", "/api/coordinators/${c.id}/resume", json()); Ui.toast("Resumed ${c.id}"); onReload() }
+                                catch (e: Throwable) { Ui.toast("Resume failed: ${e.message}") }
+                            }
+                        }) { Icon("play_arrow", "s", fill = true); T("Resume") }
+                        c.needsWakeTask -> E("button", "btn sm tonal", onClick = {
+                            WakeSetup.forCoordinator(c.id, Follows.projectName(c.project), c.wakeTrigger)
+                        }) { Icon("alarm", "s"); T("Paste token") }
+                        owner && c.status == "not_picked_up" -> E("button", "btn sm tonal", onClick = {
+                            scope.launch {
+                                try { api("POST", "/api/coordinators/${c.id}/resend", json()); Ui.toast("Wake re-sent to ${c.id}"); onReload() }
+                                catch (e: Throwable) { Ui.toast("Resend failed: ${e.message}") }
+                            }
+                        }) { Icon("refresh", "s"); T("Resend") }
+                    }
                 }
             }
             if (failed > 0) E("a", href = Route.Later("deliveries").path) {
@@ -274,7 +303,8 @@ private fun LiveAttention(coords: List<Coord>, o: Overview) {
 }
 
 @Composable
-private fun LiveProjects(o: Overview, coords: List<Coord>) {
+private fun LiveProjects(o: Overview, coords: List<Coord>, onReload: () -> Unit) {
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     // Item counts come keyed by project id, coordinators by project name: fold both onto the project id.
     fun pidOf(x: String) = Projects.list.firstOrNull { it.id.equals(x, true) || it.name.equals(x, true) }?.id ?: x.lowercase()
     fun nameOf(id: String) = Projects.list.firstOrNull { it.id == id }?.name ?: id
@@ -282,9 +312,14 @@ private fun LiveProjects(o: Overview, coords: List<Coord>) {
     val counts = o.byProject.entries.groupBy({ pidOf(it.key) }, { it.value }).mapValues { it.value.sum() }
     // Projects marked hidden/test in projects.yaml stay off the overview.
     val hidden = Projects.list.filter { it.hidden }.map { it.id }.toSet()
-    val names = (counts.keys + byProject.keys).distinct().filter { it !in hidden }.sortedByDescending { counts[it] ?: 0 }
+    val known = Projects.list.filter { !it.hidden }.map { it.id }
+    val names = (known + counts.keys + byProject.keys).distinct().filter { it !in hidden }.sortedByDescending { counts[it] ?: 0 }
     E("section", "card") {
-        E("div", "ch") { E("h3") { T("Projects") }; E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open items" } ?: "")) } }
+        E("div", "ch") {
+            E("h3") { T("Projects") }
+            E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open items" } ?: "")) }
+            if (owner) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
+        }
         if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
             names.forEach { pid ->
@@ -353,10 +388,27 @@ private fun LiveToday(o: Overview) {
             val budget = o.budget?.let { "${it.toInt()} $cur".trim() }
             if (budget != null) {
                 val spent = o.spent
-                Meter("Spend this month", if (spent == null) "unknown / $budget" else "${spent.toInt()} / $budget",
-                    if (spent == null) 0 else (spent * 100 / (o.budget ?: 1.0)).toInt().coerceIn(0, 100))
-                o.softStop?.let { E("div", "small mut") { T("Traffic stops at ${it.toInt()} $cur, everything stops at $budget.") } }
+                val pct = if (spent == null) 0 else (spent * 100 / (o.budget ?: 1.0)).toInt().coerceIn(0, 100)
+                val tone = when {
+                    spent == null -> ""
+                    spent >= (o.budget ?: 1.0) -> "err"
+                    o.softStop != null && spent >= o.softStop -> "warn"
+                    else -> ""
+                }
+                Meter("Spend this month", if (spent == null) "not reported yet / $budget" else "${formatSpend(spent)} / $budget", pct, tone)
+                val guardLine = listOfNotNull(
+                    o.softStop?.let { "Traffic stops at ${it.toInt()} $cur, everything stops at $budget." },
+                    o.spentAt?.let { "Updated ${ago(it)}." },
+                ).joinToString(" ")
+                if (guardLine.isNotEmpty()) E("div", "small mut") { T(guardLine) }
             }
         }
     }
+}
+
+fun formatSpend(v: Double): String {
+    val rounded = (v * 100.0).toInt()
+    val whole = rounded / 100
+    val frac = rounded % 100
+    return if (frac == 0) "$whole" else "$whole.${frac.toString().padStart(2, '0')}"
 }

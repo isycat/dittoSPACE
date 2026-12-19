@@ -211,13 +211,13 @@ func TestHTTPAPI(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&m)
 		return resp.StatusCode, m
 	}
-	if code, m := call("POST", "/api/chat/channels/examplecad/messages", map[string]any{"text": "@cad-coord look at the fillet", "notify": true}); code != 201 || len(m["wakes"].([]any)) != 1 {
+	if code, m := call("POST", "/api/chat/channels/examplecad/messages", map[string]any{"text": "@cad-coord look at the fillet"}); code != 201 || len(m["wakes"].([]any)) != 1 {
 		t.Fatalf("post: %d %v", code, m)
 	}
-	if code, _ := call("POST", "/api/chat/channels/examplecad/messages", map[string]any{"text": "no notify field"}); code != 400 {
-		t.Fatalf("post without notify: %d, want 400", code)
+	if code, m := call("POST", "/api/chat/channels/examplecad/messages", map[string]any{"text": "plain info message"}); code != 201 || m["wakes"] != nil {
+		t.Fatalf("plain post: %d %v", code, m)
 	}
-	if code, m := call("GET", "/api/chat/channels/examplecad/messages?limit=10", nil); code != 200 || len(m["messages"].([]any)) != 1 {
+	if code, m := call("GET", "/api/chat/channels/examplecad/messages?limit=10", nil); code != 200 || len(m["messages"].([]any)) != 2 {
 		t.Fatalf("read: %d %v", code, m)
 	}
 	if code, _ := call("POST", "/api/chat/channels/examplecad/messages/1/reactions", map[string]any{"emoji": "🎉"}); code != 200 {

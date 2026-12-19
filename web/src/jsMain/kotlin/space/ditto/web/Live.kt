@@ -35,6 +35,8 @@ data class Coord(
     val route: String, val where: String, val enabled: Boolean, val status: String, val pauseReason: String?,
     val pendingWake: String?, val lastWake: String?, val lastRead: String?, val wakeTaskSet: Boolean, val inboxPending: Int,
     val subscriptions: List<String>, val budget: Budget, val wakesLastHour: Int,
+    val wakesLastDay: Int = -1,
+    val note: String? = null,
     val useState: String? = null,
     /** Former ids (config aliases): old messages and mentions show this coordinator. */
     val aliases: List<String> = emptyList(),
@@ -58,7 +60,7 @@ data class Wake(
 data class Overview(
     val coordsTotal: Int, val coordsByStatus: Map<String, Int>, val deliveries24h: Map<String, Int>, val recent: List<OpsEvent>,
     val openItems: Int?, val byProject: Map<String, Int>, val byState: Map<String, Int>,
-    val currency: String?, val budget: Double?, val softStop: Double?, val spent: Double?,
+    val currency: String?, val budget: Double?, val softStop: Double?, val spent: Double?, val spentAt: String? = null,
 )
 
 private fun s(v: dynamic): String = if (v == null || v == undefined) "" else v.toString()
@@ -76,7 +78,8 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour), useState = so(a.use_state), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour),
+        wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
     )
 }
 
@@ -96,7 +99,7 @@ fun parseOverview(o: dynamic) = Overview(
     n(o.coordinators?.total), counts(o.coordinators?.by_status), counts(o.deliveries_last_24h),
     (o.recent as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(),
     if (o.items == null) null else n(o.items.open), counts(o.items?.by_project), counts(o.items?.by_state),
-    so(o.guard?.currency), d(o.guard?.budget), d(o.guard?.soft_stop), d(o.guard?.spent),
+    so(o.guard?.currency), d(o.guard?.budget), d(o.guard?.soft_stop), d(o.guard?.spent), so(o.guard?.spent_at),
 )
 
 /** Status pill tone and label for a coordinator status. */

@@ -201,12 +201,27 @@ func (d Directory) Name(id string) string {
 	return id
 }
 
+// agent returns the enabled coordinator with id, preferring live config so
+// coordinators that self-registered after startup work in chat right away.
+func (d Directory) agent(id string) (config.Agent, bool) {
+	if d.Live != nil {
+		for _, a := range d.Live() {
+			if a.ID == id {
+				return a, true
+			}
+		}
+		return config.Agent{}, false
+	}
+	a, ok := d.Agents[id]
+	return a, ok
+}
+
 // Kind returns member, agent or "" for an unknown id.
 func (d Directory) Kind(id string) string {
 	if d.Members[id] {
 		return KindMember
 	}
-	if _, ok := d.Agents[id]; ok {
+	if _, ok := d.agent(id); ok {
 		return KindAgent
 	}
 	return ""
@@ -277,6 +292,7 @@ type Channel struct {
 	Runtime            string     `firestore:"runtime,omitempty" json:"runtime,omitempty"`
 	Members            []string   `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
 	Agents             []string   `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
+	Owners             []string   `firestore:"owners,omitempty" json:"owners,omitempty"`             // channel: explicit human/coordinator owners (admins, pinged by @owners)
 	Seq                int64      `firestore:"seq" json:"seq"`
 	LastAt             time.Time  `firestore:"last_at" json:"last_at"`
 	ArchivedThroughSeq int64      `firestore:"archived_through_seq" json:"archived_through_seq"`
@@ -370,14 +386,14 @@ func (s *Service) agentInChannel(agent string, c *Channel) bool {
 	if c.Kind != ChanChannel {
 		return contains(c.Members, agent)
 	}
-	if c.ID == "general" || contains(c.Agents, agent) {
+	if contains(c.Agents, agent) {
 		return true
 	}
 	if c.Runtime != "" && s.Dir.RuntimeChannelOf(agent) == c.Runtime {
 		return true
 	}
 	if c.Project != "" {
-		if ag, ok := s.Dir.Agents[agent]; ok && ag.Project == c.Project {
+		if ag, ok := s.Dir.agent(agent); ok && ag.Project == c.Project {
 			return true
 		}
 		if s.Dir.Follows != nil && s.Dir.Follows(agent, c.Project) {
@@ -406,7 +422,7 @@ func (s *Service) checkActor(a Actor) error {
 			return errf(ErrForbidden, "unknown member %s", a.ID)
 		}
 	case KindAgent:
-		if _, ok := s.Dir.Agents[a.ID]; !ok {
+		if _, ok := s.Dir.agent(a.ID); !ok {
 			return errf(ErrForbidden, "unknown agent %s", a.ID)
 		}
 		if s.Agents != nil && s.Agents.Paused(a.ID) {
@@ -450,10 +466,13 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, name, project, top
 		return nil, errf(ErrTooLarge, "topic over %d bytes", MaxTopic)
 	}
 	now := s.now()
-	c := &Channel{ID: name, Kind: ChanChannel, Name: name, Project: project, Topic: topic, CreatedBy: a.ID, CreatedAt: now, LastAt: now}
+	c := &Channel{ID: name, Kind: ChanChannel, Name: name, Project: project, Topic: topic, Owners: []string{a.ID}, WakeOn: WakeOnMentions, CreatedBy: a.ID, CreatedAt: now, LastAt: now}
 	_, err := s.chanRef(name).Create(ctx, c)
 	if status.Code(err) == codes.AlreadyExists {
 		return nil, errf(ErrInvalid, "channel %s exists", name)
+	}
+	if err == nil {
+		s.forget(name)
 	}
 	return c, err
 }
@@ -465,10 +484,45 @@ func (s *Service) EnsureChannel(ctx context.Context, name, project, topic string
 		return errf(ErrInvalid, "bad channel name %q", name)
 	}
 	now := s.now()
-	_, err := s.chanRef(name).Create(ctx, &Channel{Kind: ChanChannel, Name: name, Project: project, Topic: topic, CreatedBy: KindSystem, CreatedAt: now, LastAt: now})
+	wakeOn := ""
+	if name == "general" {
+		wakeOn = WakeOnMentions
+	}
+	_, err := s.chanRef(name).Create(ctx, &Channel{Kind: ChanChannel, Name: name, Project: project, Topic: topic, WakeOn: wakeOn, CreatedBy: KindSystem, CreatedAt: now, LastAt: now})
 	if status.Code(err) == codes.AlreadyExists {
 		return nil
 	}
+	if err == nil {
+		s.forget(name)
+	}
+	return err
+}
+
+// EnsureGeneralChannel ensures #general exists as a mentions-only channel with
+// no subscribed coordinators. Plain messages in #general
+// alert no one; use @id, @all, @all-coordinators, or @all-runtimes.
+func (s *Service) EnsureGeneralChannel(ctx context.Context) error {
+	if err := s.EnsureChannel(ctx, "general", "", ""); err != nil {
+		return err
+	}
+	snap, err := s.chanRef("general").Get(ctx)
+	if err != nil {
+		return err
+	}
+	var updates []firestore.Update
+	if w, _ := snap.DataAt("wake_on"); w != WakeOnMentions {
+		updates = append(updates, firestore.Update{Path: "wake_on", Value: WakeOnMentions})
+	}
+	if raw, err := snap.DataAt("coordinators"); err == nil {
+		if xs, ok := raw.([]any); ok && len(xs) > 0 {
+			updates = append(updates, firestore.Update{Path: "coordinators", Value: []string{}})
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	defer s.forget("general")
+	_, err = s.chanRef("general").Update(ctx, updates)
 	return err
 }
 
@@ -591,6 +645,31 @@ func (s *Service) Join(ctx context.Context, a Actor, channel, agent string, join
 	return nil
 }
 
+// RemoveCoordinator drops a deregistered coordinator from every channel's
+// coordinators array and deletes its chat counter and read-state docs.
+func (s *Service) RemoveCoordinator(ctx context.Context, agent string) {
+	if s == nil || s.FS == nil || agent == "" {
+		return
+	}
+	chans, err := s.listChannels(ctx, s.FS.Collection("channels").Where("coordinators", "array-contains", agent))
+	if err != nil {
+		s.log().Warn("chat: list joined channels on deregister", "coordinator", agent, "err", err)
+	} else {
+		for _, c := range chans {
+			if _, err := s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "coordinators", Value: firestore.ArrayRemove(agent)}}); err != nil && status.Code(err) != codes.NotFound {
+				s.log().Warn("chat: remove coordinator from channel", "coordinator", agent, "channel", c.ID, "err", err)
+			}
+			s.forget(c.ID)
+		}
+	}
+	if _, err := s.FS.Collection("coordinators").Doc(agent).Delete(ctx); err != nil && status.Code(err) != codes.NotFound {
+		s.log().Warn("chat: delete coordinator doc", "coordinator", agent, "err", err)
+	}
+	if _, err := s.FS.Collection("chat_state").Doc(agent).Delete(ctx); err != nil && status.Code(err) != codes.NotFound {
+		s.log().Warn("chat: delete chat_state doc", "coordinator", agent, "err", err)
+	}
+}
+
 // SetTopic sets a channel topic (members only).
 func (s *Service) SetTopic(ctx context.Context, a Actor, channel, topic string) error {
 	if a.Kind != KindMember {
@@ -655,9 +734,9 @@ func (d Directory) Resolve(word string) (string, bool) {
 			return id, true
 		}
 	}
-	for id := range d.Agents {
-		if strings.EqualFold(id, word) {
-			return id, true
+	for _, ag := range d.liveAgents() {
+		if strings.EqualFold(ag.ID, word) {
+			return ag.ID, true
 		}
 	}
 	return "", false
@@ -669,8 +748,47 @@ const (
 	WakeOnMentions = "mentions"
 )
 
-// SetWakeOn sets whether a project channel's plain messages wake its
-// coordinators (members only).
+// SetOwners replaces a channel's explicit owner/admin list (members only).
+// Owners may include multiple humans and/or coordinators; all are notified by @owners.
+func (s *Service) SetOwners(ctx context.Context, a Actor, channel string, owners []string) error {
+	if a.Kind != KindMember {
+		return errf(ErrForbidden, "only members change channel owners")
+	}
+	if err := s.checkActor(a); err != nil {
+		return err
+	}
+	c, err := s.Channel(ctx, a, channel)
+	if err != nil {
+		return err
+	}
+	if c.Kind != ChanChannel {
+		return errf(ErrInvalid, "only open channels have owners")
+	}
+	resolved := make([]string, 0, len(owners))
+	for _, raw := range owners {
+		u := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+		if u == "" {
+			continue
+		}
+		if id, ok := s.Dir.Renamed[u]; ok {
+			u = id
+		}
+		if s.Dir.Kind(u) == "" {
+			return errf(ErrNotFound, "no user %s", u)
+		}
+		resolved = append(resolved, u)
+	}
+	resolved = uniqSorted(resolved)
+	if resolved == nil {
+		resolved = []string{}
+	}
+	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "owners", Value: resolved}})
+	s.forget(c.ID)
+	return err
+}
+
+// SetWakeOn is kept for API compatibility; plain channel wakeups are disabled
+//, so only WakeOnMentions is accepted.
 func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) error {
 	if a.Kind != KindMember {
 		return errf(ErrForbidden, "only members change wake settings")
@@ -684,6 +802,9 @@ func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) 
 	}
 	if c.Kind != ChanChannel {
 		return errf(ErrInvalid, "wake_on is for channels")
+	}
+	if mode == WakeOnAll {
+		return errf(ErrInvalid, "plain channel wakeups are disabled; use @owners, @name, or @all to notify")
 	}
 	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "wake_on", Value: mode}})
 	s.forget(c.ID)
@@ -742,6 +863,6 @@ func (d Directory) AgentProject(id string) (string, bool) {
 	if d.ProjectOf != nil {
 		return d.ProjectOf(id)
 	}
-	a, ok := d.Agents[id]
+	a, ok := d.agent(id)
 	return a.Project, ok
 }

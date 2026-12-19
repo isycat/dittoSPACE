@@ -1,6 +1,7 @@
 package backlog
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 // cookie). Auth runs in front of it; Who returns the signed-in member.
 //
 //	GET    /api/projects
+//	POST   /api/projects                               {name, key?, repos?, shared?} (owner)
 //	GET    /api/tags?project=
 //	GET    /api/items?project=&q=&state=&kind=&assignee=&limit=&all=1
 //	POST   /api/items                                  create
@@ -20,16 +22,21 @@ import (
 //	PATCH  /api/items/{project}/{id}                   fields, state, assignees, body, deps (base_sha)
 //	POST   /api/items/{project}/{id}/comments          {text_md}
 //	POST   /api/items/{project}/{id}/reactions         {part, emoji, on}
+//	POST   /api/items/{project}/{id}/links             {type, url?, id?, label?}
+//	DELETE /api/items/{project}/{id}/links             {url}
 //	GET    /api/items/{project}/{id}.md and /items/{project}/{id}.md   raw file
 type API struct {
-	S   *Service
-	Who func(*http.Request) (gitstore.Actor, bool)
+	S             *Service
+	Who           func(*http.Request) (gitstore.Actor, bool)
+	IsOwner       func(*http.Request) bool
+	CreateProject func(ctx context.Context, p Project) error
 }
 
 // Register adds the routes. wrap is the auth middleware.
 func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler) {
 	h := func(pattern string, f http.HandlerFunc) { mux.Handle(pattern, wrap(f)) }
 	h("GET /api/projects", a.projects)
+	h("POST /api/projects", a.createProject)
 	h("GET /api/tags", a.tags)
 	h("GET /api/items", a.list)
 	h("POST /api/items", a.create)
@@ -37,6 +44,8 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("PATCH /api/items/{project}/{id}", a.update)
 	h("POST /api/items/{project}/{id}/comments", a.comment)
 	h("POST /api/items/{project}/{id}/reactions", a.react)
+	h("POST /api/items/{project}/{id}/links", a.addLink)
+	h("DELETE /api/items/{project}/{id}/links", a.removeLink)
 	h("GET /items/{project}/{id}", a.raw)
 	a.RegisterRoadmap(mux, wrap)
 }
@@ -93,6 +102,74 @@ func (a *API) projects(w http.ResponseWriter, r *http.Request) {
 			"icon": p.IconEmoji(), "icon_image": p.IconImage})
 	}
 	send(w, 200, map[string]any{"projects": out})
+}
+
+func (a *API) createProject(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.actor(w, r); !ok {
+		return
+	}
+	if a.IsOwner != nil && !a.IsOwner(r) {
+		send(w, http.StatusForbidden, map[string]any{"error": "owner_only", "message": "only the owner can create a project"})
+		return
+	}
+	if a.CreateProject == nil {
+		send(w, http.StatusServiceUnavailable, map[string]any{"error": "unavailable", "message": "project creation is not configured"})
+		return
+	}
+	var in struct {
+		Name   string   `json:"name"`
+		Key    string   `json:"key"`
+		Repos  []string `json:"repos"`
+		Shared bool     `json:"shared"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	existing, err := a.S.Projects(r.Context())
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	if len(existing) >= MaxProjects {
+		send(w, http.StatusBadRequest, map[string]any{"error": CodeInvalid, "message": "project limit reached"})
+		return
+	}
+	p, err := NewProject(in.Name, existing)
+	if err != nil {
+		send(w, http.StatusBadRequest, map[string]any{"error": CodeInvalid, "message": err.Error()})
+		return
+	}
+	if k := strings.ToUpper(strings.TrimSpace(in.Key)); k != "" {
+		if !prefixRe.MatchString(k) {
+			send(w, http.StatusBadRequest, map[string]any{"error": CodeInvalid, "message": "key must be A-Z then A-Z0-9, max 12"})
+			return
+		}
+		for _, ex := range existing {
+			for _, x := range ex.Prefixes() {
+				if x == k {
+					send(w, http.StatusConflict, map[string]any{"error": "exists", "message": "prefix " + k + " is already used by " + ex.Name})
+					return
+				}
+			}
+		}
+		p.Key = k
+	}
+	for _, repo := range in.Repos {
+		repo = strings.TrimSpace(repo)
+		if repo != "" {
+			p.Repos = append(p.Repos, repo)
+		}
+	}
+	p.Shared = in.Shared
+	if err := a.CreateProject(r.Context(), p); err != nil {
+		send(w, http.StatusBadGateway, map[string]any{"error": "not_saved", "message": err.Error()})
+		return
+	}
+	send(w, http.StatusCreated, map[string]any{"project": map[string]any{
+		"id": p.ID, "key": p.Key, "name": p.Name, "repos": nonNilS(p.Repos),
+		"participants": []string{}, "id_prefixes": p.Prefixes(), "hidden": false, "shared": p.Shared,
+		"icon": "", "icon_image": "",
+	}})
 }
 
 func (a *API) tags(w http.ResponseWriter, r *http.Request) {
@@ -306,4 +383,48 @@ func (a *API) react(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, 200, map[string]any{"reactions": rs, "sha": e.SHA})
+}
+
+func (a *API) addLink(w http.ResponseWriter, r *http.Request) {
+	by, ok := a.actor(w, r)
+	if !ok {
+		return
+	}
+	var in gitstore.Link
+	if !decode(w, r, &in) {
+		return
+	}
+	e, err := a.S.AddLink(r.Context(), by, ref(r), in)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	send(w, 200, a.S.DetailView(r.Context(), e, 0))
+}
+
+func (a *API) removeLink(w http.ResponseWriter, r *http.Request) {
+	by, ok := a.actor(w, r)
+	if !ok {
+		return
+	}
+	target := strings.TrimSpace(r.URL.Query().Get("url"))
+	if target == "" {
+		var in struct {
+			URL string `json:"url"`
+			ID  string `json:"id"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		target = strings.TrimSpace(in.URL)
+		if target == "" {
+			target = strings.TrimSpace(in.ID)
+		}
+	}
+	e, err := a.S.RemoveLink(r.Context(), by, ref(r), target)
+	if err != nil {
+		sendErr(w, err)
+		return
+	}
+	send(w, 200, a.S.DetailView(r.Context(), e, 0))
 }

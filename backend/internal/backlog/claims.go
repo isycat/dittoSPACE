@@ -2,6 +2,7 @@ package backlog
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -33,6 +34,12 @@ type ClaimStore interface {
 	SetClaim(key string, c *Claim) // nil removes
 }
 
+// ClaimReleaser is an optional extension of ClaimStore that drops every claim
+// held by one coordinator (used when a coordinator deregisters).
+type ClaimReleaser interface {
+	ReleaseClaimsBy(by string) []string
+}
+
 type memClaims struct {
 	mu sync.Mutex
 	m  map[string]Claim
@@ -56,6 +63,20 @@ func (m *memClaims) SetClaim(k string, c *Claim) {
 		return
 	}
 	m.m[k] = *c
+}
+
+func (m *memClaims) ReleaseClaimsBy(by string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var keys []string
+	for k, c := range m.m {
+		if c.By == by {
+			keys = append(keys, k)
+			delete(m.m, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (s *Service) claims() ClaimStore {
@@ -124,6 +145,16 @@ func (s *Service) Release(ctx context.Context, by gitstore.Actor, ref string) (*
 		s.claims().SetClaim(e.Key(), nil)
 	}
 	return e, nil
+}
+
+// ReleaseAll drops every claim held by coordinator id and returns their keys.
+func (s *Service) ReleaseAll(by string) []string {
+	s.claimMu.Lock()
+	defer s.claimMu.Unlock()
+	if rel, ok := s.claims().(ClaimReleaser); ok {
+		return rel.ReleaseClaimsBy(by)
+	}
+	return nil
 }
 
 // checkClaim runs before a coordinator changes an item's state: moving to

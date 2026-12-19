@@ -12,6 +12,7 @@ data class ChatChannel(
     val topic: String = "",
     val members: List<String> = emptyList(),
     val agents: List<String> = emptyList(),
+    val owners: List<String> = emptyList(),
     val pins: List<Long> = emptyList(),
     val unread: Int = 0,
     /** Latest message number in the channel (thread replies included). */
@@ -22,9 +23,14 @@ data class ChatChannel(
     val createdAt: String = "",
     /** Project id when this is a project's main channel (channel.project). */
     val project: String = "",
-    /** Project channels: "all" (a plain message wakes the project's coordinators) or "mentions" (only @mentions do). */
+    /** Runtime family ("claude" | "codex" | "antigravity") for runtime channels (channel.runtime). */
+    val runtime: String = "",
+    /** Project/runtime channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
     val wakeOn: String = "all",
-)
+) {
+    /** True when this channel has subscribers who are woken by plain messages (project or runtime channel). */
+    val hasSubscribers: Boolean get() = kind == "channel" && (project.isNotEmpty() || runtime.isNotEmpty())
+}
 
 data class ChatMessage(
     val seq: Long,
@@ -69,6 +75,8 @@ interface ChatSource {
     fun viewing(channel: String?) {}
     /** Project channels: who gets woken by a plain message ("all" or "mentions"). */
     fun setWakeOn(channel: String, mode: String) {}
+    /** Replace a channel's explicit owner/admin list (humans and/or coordinators pinged by @owners). */
+    fun setOwners(channel: String, owners: List<String>) {}
     /** Change the text of my own message. Throws with the server's reason. */
     suspend fun edit(channel: String, seq: Long, text: String)
     /** Delete my own message (it stays as "This message was deleted."). Throws with the server's reason. */
