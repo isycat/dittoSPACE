@@ -292,6 +292,7 @@ type Channel struct {
 	Runtime            string     `firestore:"runtime,omitempty" json:"runtime,omitempty"`
 	Members            []string   `firestore:"members,omitempty" json:"members,omitempty"`           // dm / group_dm: who is in it
 	Agents             []string   `firestore:"coordinators,omitempty" json:"coordinators,omitempty"` // channel: coordinators added besides the project's own
+	Owners             []string   `firestore:"owners,omitempty" json:"owners,omitempty"`             // channel: explicit human/coordinator owners (admins, pinged by @owners)
 	Seq                int64      `firestore:"seq" json:"seq"`
 	LastAt             time.Time  `firestore:"last_at" json:"last_at"`
 	ArchivedThroughSeq int64      `firestore:"archived_through_seq" json:"archived_through_seq"`
@@ -465,10 +466,13 @@ func (s *Service) CreateChannel(ctx context.Context, a Actor, name, project, top
 		return nil, errf(ErrTooLarge, "topic over %d bytes", MaxTopic)
 	}
 	now := s.now()
-	c := &Channel{ID: name, Kind: ChanChannel, Name: name, Project: project, Topic: topic, CreatedBy: a.ID, CreatedAt: now, LastAt: now}
+	c := &Channel{ID: name, Kind: ChanChannel, Name: name, Project: project, Topic: topic, Owners: []string{a.ID}, WakeOn: WakeOnMentions, CreatedBy: a.ID, CreatedAt: now, LastAt: now}
 	_, err := s.chanRef(name).Create(ctx, c)
 	if status.Code(err) == codes.AlreadyExists {
 		return nil, errf(ErrInvalid, "channel %s exists", name)
+	}
+	if err == nil {
+		s.forget(name)
 	}
 	return c, err
 }
@@ -487,6 +491,9 @@ func (s *Service) EnsureChannel(ctx context.Context, name, project, topic string
 	_, err := s.chanRef(name).Create(ctx, &Channel{Kind: ChanChannel, Name: name, Project: project, Topic: topic, WakeOn: wakeOn, CreatedBy: KindSystem, CreatedAt: now, LastAt: now})
 	if status.Code(err) == codes.AlreadyExists {
 		return nil
+	}
+	if err == nil {
+		s.forget(name)
 	}
 	return err
 }
@@ -741,8 +748,47 @@ const (
 	WakeOnMentions = "mentions"
 )
 
-// SetWakeOn sets whether a project channel's plain messages wake its
-// coordinators (members only).
+// SetOwners replaces a channel's explicit owner/admin list (members only).
+// Owners may include multiple humans and/or coordinators; all are notified by @owners.
+func (s *Service) SetOwners(ctx context.Context, a Actor, channel string, owners []string) error {
+	if a.Kind != KindMember {
+		return errf(ErrForbidden, "only members change channel owners")
+	}
+	if err := s.checkActor(a); err != nil {
+		return err
+	}
+	c, err := s.Channel(ctx, a, channel)
+	if err != nil {
+		return err
+	}
+	if c.Kind != ChanChannel {
+		return errf(ErrInvalid, "only open channels have owners")
+	}
+	resolved := make([]string, 0, len(owners))
+	for _, raw := range owners {
+		u := strings.TrimPrefix(strings.TrimSpace(raw), "@")
+		if u == "" {
+			continue
+		}
+		if id, ok := s.Dir.Renamed[u]; ok {
+			u = id
+		}
+		if s.Dir.Kind(u) == "" {
+			return errf(ErrNotFound, "no user %s", u)
+		}
+		resolved = append(resolved, u)
+	}
+	resolved = uniqSorted(resolved)
+	if resolved == nil {
+		resolved = []string{}
+	}
+	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "owners", Value: resolved}})
+	s.forget(c.ID)
+	return err
+}
+
+// SetWakeOn is kept for API compatibility; plain channel wakeups are disabled
+// (owner 2026-12-19), so only WakeOnMentions is accepted.
 func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) error {
 	if a.Kind != KindMember {
 		return errf(ErrForbidden, "only members change wake settings")
@@ -757,8 +803,8 @@ func (s *Service) SetWakeOn(ctx context.Context, a Actor, channel, mode string) 
 	if c.Kind != ChanChannel {
 		return errf(ErrInvalid, "wake_on is for channels")
 	}
-	if mode == WakeOnAll && (c.ID == "general" || (c.Project == "" && c.Runtime == "")) {
-		return errf(ErrInvalid, "#%s has no subscribers; use @mentions, @all, or @all-coordinators", c.Name)
+	if mode == WakeOnAll {
+		return errf(ErrInvalid, "plain channel wakeups are disabled; use @owners, @name, or @all to notify")
 	}
 	_, err = s.chanRef(c.ID).Update(ctx, []firestore.Update{{Path: "wake_on", Value: mode}})
 	s.forget(c.ID)

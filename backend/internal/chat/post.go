@@ -15,12 +15,40 @@ import (
 )
 
 // ParseMentions returns the known user ids mentioned as @id in text, in
-// order of first use. Unknown @words are ignored (emails, handles).
+// order of first use. Unknown @words are ignored (emails, handles), and
+// @mentions inside markdown inline code (`...`) or fenced code blocks
+// (```...```) are ignored so quoting examples never triggers wakes.
 // resolve maps a typed @word to a user id (nil: exact match only).
 func ParseMentions(text string, resolve func(string) (string, bool)) []string {
 	var out []string
 	seen := map[string]bool{}
 	for i := 0; i < len(text); i++ {
+		if text[i] == '`' {
+			// Fenced code block (3+ backticks): skip until closing fence or EOF.
+			if i+2 < len(text) && text[i+1] == '`' && text[i+2] == '`' {
+				n := 3
+				for i+n < len(text) && text[i+n] == '`' {
+					n++
+				}
+				fence := text[i : i+n]
+				if end := strings.Index(text[i+n:], fence); end >= 0 {
+					i = i + n + end + n - 1
+					continue
+				}
+				break
+			}
+			// Inline code span (`...` on the same line): skip if closed before newline.
+			rest := text[i+1:]
+			nl := strings.IndexByte(rest, '\n')
+			if nl >= 0 {
+				rest = rest[:nl]
+			}
+			if end := strings.IndexByte(rest, '`'); end >= 0 {
+				i = i + 1 + end
+				continue
+			}
+			continue
+		}
 		if text[i] != '@' {
 			continue
 		}
@@ -238,15 +266,11 @@ func notifyUsers(c *Channel, author string, mentions []string) []string {
 	return out
 }
 
-// wakeFor wakes the coordinators a message reaches. @mentions and DMs wake
-// the coordinators named (chat.mention). In a project channel any plain
-// message, a member's or a coordinator's, also wakes every coordinator that
-// follows the project except the sender (chat.message), unless the channel is
-// set to wake_on: mentions: anyone can just post a bug or request in #project
-// (owner, 2026-12-15). Loops are held by the wake pipeline: wakes coalesce
-// into a pending wake, depth grows along a chain of wakes (limits max_depth),
-// the per-pair cap and the hourly wake budget.
-func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, notify bool) (string, []wake.Outcome) {
+// wakeFor wakes the coordinators a message explicitly addresses.
+// Plain messages in channels are info-only and never wake anyone (owner
+// 2026-12-19). Only direct @<id> mentions, @owners (project/channel owners),
+// @all, @all-coordinators, @all-runtimes (members only), and DMs send wakes.
+func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, _ bool) (string, []wake.Outcome) {
 	if s.Waker == nil {
 		return "", nil
 	}
@@ -256,13 +280,11 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, 
 			mentioned = append(mentioned, u)
 		}
 	}
-	// Group mentions, members only (groups.go).
 	group := ""
 	var spawnRTs []config.Runtime
 	var notes []string
-	// @all-coordinators: anyone (owner-approved guidance 14:03); @all-runtimes
-	// starts threads, so members only.
-	if notify && c.Kind == ChanChannel {
+	// @all-coordinators: anyone; @all-runtimes starts threads, so members only.
+	if c.Kind == ChanChannel {
 		add := func(ids ...string) {
 			for _, id := range ids {
 				if id != a.ID && !contains(mentioned, id) {
@@ -284,22 +306,6 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, 
 			}
 			sort.Strings(ids)
 			add(ids...)
-		}
-	}
-	var followers []string
-	if notify && c.Kind == ChanChannel && c.Project != "" && c.WakeOn != WakeOnMentions && s.Dir.Followers != nil {
-		for _, id := range s.Dir.Followers(c.Project) {
-			if id != a.ID && !contains(mentioned, id) {
-				followers = append(followers, id)
-			}
-		}
-	}
-	// Runtime channels: every coordinator of that runtime kind (runtimes.go).
-	if notify && c.Kind == ChanChannel && c.Runtime != "" && c.WakeOn != WakeOnMentions {
-		for _, id := range s.Dir.RuntimeMembers(c.Runtime) {
-			if id != a.ID && !contains(mentioned, id) {
-				followers = append(followers, id)
-			}
 		}
 	}
 	origin := "human"
@@ -337,6 +343,9 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, 
 		at[i] = "@" + id
 	}
 	title := fmt.Sprintf("mentioned %s in #%s", strings.Join(at, ", "), c.Name)
+	if group == "" && contains(m.Mentions, GroupOwners) {
+		group = GroupOwners
+	}
 	if group == "" && contains(m.Mentions, GroupAll) {
 		group = GroupAll
 	}
@@ -347,7 +356,6 @@ func (s *Service) wakeFor(ctx context.Context, a Actor, c *Channel, m *Message, 
 		title = "sent a DM to " + strings.Join(at, ", ")
 	}
 	emit("chat.mention", title, mentioned)
-	emit("chat.message", fmt.Sprintf("wrote in #%s", c.Name), followers)
 	if group == GroupAllRuntimes || len(spawnRTs) > 0 {
 		notes = append(notes, s.spawn(ctx, a, c, m, spawnRTs)...)
 		if len(notes) > 0 {

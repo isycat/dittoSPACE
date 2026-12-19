@@ -16,7 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # Windows runner commented out per owner (2026-12-19) to reduce Actions cost.
+        # os: [windows-latest, ubuntu-slim]
+        os: [ubuntu-slim]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -37,7 +39,7 @@ jobs:
 
   emulator:
     # Proof 3 rules side on the Auth + Firestore emulators.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     defaults:
       run:
         working-directory: companion

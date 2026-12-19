@@ -138,8 +138,9 @@ object ApiChat : ChatSource {
     private fun channelOf(id: String, c: dynamic) = ChatChannel(
         id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
         topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
+        owners = strs(c.owners),
         pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-        project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "all", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
+        project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
     )
 
     /**
@@ -387,6 +388,20 @@ object ApiChat : ChatSource {
             try { api("PATCH", "/api/chat/channels/$channel", json("wake_on" to mode)) } catch (e: Throwable) {
                 live[channel] = before; refresh()
                 Ui.toast("Couldn't change who gets woken: ${e.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    /** PATCH owners (human/coordinator channel admins pinged by @owners). */
+    override fun setOwners(channel: String, owners: List<String>) {
+        val before = live[channel] ?: chans.firstOrNull { it.id == channel } ?: return
+        val next = owners.distinct().sorted()
+        live[channel] = before.copy(owners = next)
+        refresh()
+        scope.launch {
+            try { api("PATCH", "/api/chat/channels/$channel", json("owners" to next.toTypedArray())) } catch (e: Throwable) {
+                live[channel] = before; refresh()
+                Ui.toast("Couldn't update channel owners: ${e.message ?: "unknown error"}")
             }
         }
     }

@@ -12,6 +12,7 @@ data class ChatChannel(
     val topic: String = "",
     val members: List<String> = emptyList(),
     val agents: List<String> = emptyList(),
+    val owners: List<String> = emptyList(),
     val pins: List<Long> = emptyList(),
     val unread: Int = 0,
     /** Latest message number in the channel (thread replies included). */
@@ -74,6 +75,8 @@ interface ChatSource {
     fun viewing(channel: String?) {}
     /** Project channels: who gets woken by a plain message ("all" or "mentions"). */
     fun setWakeOn(channel: String, mode: String) {}
+    /** Replace a channel's explicit owner/admin list (humans and/or coordinators pinged by @owners). */
+    fun setOwners(channel: String, owners: List<String>) {}
     /** Change the text of my own message. Throws with the server's reason. */
     suspend fun edit(channel: String, seq: Long, text: String)
     /** Delete my own message (it stays as "This message was deleted."). Throws with the server's reason. */

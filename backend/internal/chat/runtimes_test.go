@@ -71,8 +71,8 @@ func targets(w *recWaker, typ string) string {
 	return strings.Join(out, ",")
 }
 
-// A notify post in each runtime channel wakes exactly that runtime's
-// coordinators; a quiet one wakes nobody.
+// Plain posts in runtime channels are info-only (no wakes); @owners and @all
+// wake exactly that runtime's coordinators.
 func TestRuntimeChannelWakes(t *testing.T) {
 	r, w, _ := runtimeRig(t)
 	ella := Member("ella")
@@ -82,23 +82,21 @@ func TestRuntimeChannelWakes(t *testing.T) {
 		"antigravity": "ag-coord",
 	} {
 		w.events = nil
-		r.post(t, ella, ch, "use Haiku for lookups", 0)
-		if got := targets(w, "chat.message"); got != want {
-			t.Errorf("#%s woke %q, want %q", ch, got, want)
+		r.post(t, ella, ch, "fyi plain message", 0)
+		if len(w.events) != 0 {
+			t.Errorf("plain post in #%s woke %+v", ch, w.events)
 		}
 		w.events = nil
-		if _, err := r.s.Post(r.ctx, ella, PostIn{Channel: ch, Text: "fyi", Notify: false}); err != nil {
-			t.Fatal(err)
-		}
-		if len(w.events) != 0 {
-			t.Errorf("quiet post in #%s woke %+v", ch, w.events)
+		r.post(t, ella, ch, "@owners use Haiku for lookups", 0)
+		if got := targets(w, "chat.mention"); got != want {
+			t.Errorf("#%s @owners woke %q, want %q", ch, got, want)
 		}
 	}
-	// A coordinator's own post wakes the others, not itself.
+	// A coordinator's @owners post wakes the others, not itself.
 	w.events = nil
-	r.post(t, Agent("cad-coord", ""), "claude", "noted", 0)
-	if got := targets(w, "chat.message"); got != "code-coord" {
-		t.Fatalf("coordinator post woke %q", got)
+	r.post(t, Agent("cad-coord", ""), "claude", "@owners noted", 0)
+	if got := targets(w, "chat.mention"); got != "code-coord" {
+		t.Fatalf("coordinator @owners post woke %q", got)
 	}
 	// @all in a runtime channel reaches that runtime only.
 	w.events = nil
@@ -115,9 +113,9 @@ func TestRuntimeChannelWakes(t *testing.T) {
 func TestRuntimeChannelMembership(t *testing.T) {
 	r, w, live := runtimeRig(t)
 	*live = append(*live, config.Agent{ID: "new-claude", Project: "host", Runtime: "claude-2", Enabled: true})
-	r.post(t, Member("ella"), "claude", "hello", 0)
-	if got := targets(w, "chat.message"); got != "cad-coord,code-coord,new-claude" {
-		t.Fatalf("after register woke %q", got)
+	r.post(t, Member("ella"), "claude", "@owners hello", 0)
+	if got := targets(w, "chat.mention"); got != "cad-coord,code-coord,new-claude" {
+		t.Fatalf("after register @owners woke %q", got)
 	}
 	for agent, ch := range map[string]string{"new-claude": "claude", "cx-coord": "codex", "ag-coord": "antigravity"} {
 		chans, err := r.s.Channels(r.ctx, Agent(agent, ""))

@@ -555,46 +555,26 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 		sort.Strings(ids)
 		return ids
 	}
-	// A member's plain post wakes every follower of the project.
-	if got := woke(r.post(t, Member("ella"), "dittocad", "the export is broken", 0)); strings.Join(got, ",") != "ag-coord,cad-coord" {
-		t.Fatalf("member post woke %v", got)
+	// Plain messages in channels are info-only and never wake anyone (owner 2026-12-19).
+	if got := woke(r.post(t, Member("ella"), "dittocad", "the export is broken", 0)); len(got) != 0 {
+		t.Fatalf("plain member post woke %v", got)
 	}
-	// Another project's coordinator can just post there; it wakes the
-	// followers, never itself.
-	res := r.post(t, Agent("code-coord", ""), "dittocad", "bug: sketch import fails", 0)
-	if len(res.Wakes) == 0 {
-		t.Fatal("coordinator post woke nobody")
+	if got := woke(r.post(t, Agent("code-coord", ""), "dittocad", "bug: sketch import fails", 0)); len(got) != 0 {
+		t.Fatalf("plain coordinator post woke %v", got)
 	}
-	for _, o := range res.Wakes {
-		if o.Agent == "code-coord" {
-			t.Fatal("a sender must not wake itself")
-		}
+	// @owners wakes the project's owners (and explicit channel owners), never the sender.
+	if got := woke(r.post(t, Member("ella"), "dittocad", "@owners the export is broken", 0)); strings.Join(got, ",") != "cad-coord" {
+		t.Fatalf("@owners in #dittocad woke %v", got)
 	}
-	// notify=false (owner 2026-12-16): a quiet post wakes no follower, but a
-	// direct @mention in it still reaches who it names.
-	quiet, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "progress: 3 of 5 done"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := woke(quiet); len(got) != 0 {
-		t.Fatalf("quiet post woke %v", got)
-	}
-	quiet, err = r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "@cad-coord quick note"})
+	// Direct @mention still reaches who it names, even without notify=true.
+	quiet, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "@cad-coord quick note"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := woke(quiet); strings.Join(got, ",") != "cad-coord" {
-		t.Fatalf("quiet post with a mention woke %v", got)
+		t.Fatalf("post with a mention woke %v", got)
 	}
-	// wake_on: mentions turns plain-post wakes off; mentions still wake.
-	if err := r.s.SetWakeOn(r.ctx, Member("ella"), "dittocad", WakeOnMentions); err != nil {
-		t.Fatal(err)
-	}
-	if res := r.post(t, Member("ella"), "dittocad", "just chatting", 0); len(res.Wakes) != 0 {
-		t.Fatalf("mentions-only channel woke %v", res.Wakes)
-	}
-	// @all (owner 2026-12-16) reaches every follower even in a quiet post in a
-	// mentions-only channel, from a coordinator too, and flags it for people.
+	// @all reaches every follower in the channel, from a coordinator too, and flags it for people.
 	all, err := r.s.Post(r.ctx, Agent("code-coord", ""), PostIn{Channel: "dittocad", Text: "@all heads up: main is frozen"})
 	if err != nil {
 		t.Fatal(err)
@@ -607,6 +587,9 @@ func TestChannelPostWakesFollowers(t *testing.T) {
 	}
 	if err := r.s.SetWakeOn(r.ctx, Agent("cad-coord", ""), "dittocad", WakeOnAll); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("coordinator changed wake_on: %v", err)
+	}
+	if err := r.s.SetWakeOn(r.ctx, Member("ella"), "dittocad", WakeOnAll); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SetWakeOn(all) = %v, want ErrInvalid", err)
 	}
 }
 

@@ -21,8 +21,72 @@ func woken(res *PostResult) []string {
 }
 
 func TestMentionGroups(t *testing.T) {
-	if g := MentionGroups("hey @All-Agents and @all-runtimes, not a@all-coordinators"); strings.Join(g, ",") != "all-coordinators,all-runtimes" {
+	if g := MentionGroups("hey @Owners, @All-Agents and @all-runtimes, not a@all-coordinators"); strings.Join(g, ",") != "owners,all-coordinators,all-runtimes" {
 		t.Fatalf("groups %v", g)
+	}
+	// Backtick inline code spans and fenced code blocks must NOT trigger mentions.
+	quoted := "Use `@owners`, `@all`, or `@all-coordinators`:\n```\n@all @all-runtimes @owners\n```\nping @owners now"
+	if g := MentionGroups(quoted); strings.Join(g, ",") != "owners" {
+		t.Fatalf("code-span mentions leaked: %v", g)
+	}
+	// Unclosed stray backtick must not swallow later real mentions on the next line.
+	stray := "don`t break\n@owners please check"
+	if g := MentionGroups(stray); strings.Join(g, ",") != "owners" {
+		t.Fatalf("stray backtick broke mention: %v", g)
+	}
+}
+
+// Pure unit test (no Firestore emulator required): verifies @owners resolution
+// across dedicated projects, shared projects (#host), runtime channels, and
+// human/coordinator channel owners, plus that plain messages reach nobody.
+func TestOwnersReachResolution(t *testing.T) {
+	s := &Service{
+		Dir: Directory{
+			Members: map[string]bool{"ella": true, "sam": true},
+			Agents: map[string]config.Agent{
+				"cad-coord":  {ID: "cad-coord", Project: "dittocad", Runtime: "claude-1", Enabled: true},
+				"code-coord": {ID: "code-coord", Project: "dittocode", Runtime: "codex-local", Enabled: true},
+				"d3d-coord":  {ID: "d3d-coord", Project: "ditto3d", Runtime: "antigravity", Enabled: true},
+			},
+			Followers: func(project string) []string {
+				if project == "host" {
+					return []string{"cad-coord", "code-coord", "d3d-coord"}
+				}
+				if project == "dittocad" {
+					return []string{"cad-coord", "code-coord"} // code-coord joined temporarily, does not own dittocad
+				}
+				return nil
+			},
+		},
+	}
+
+	// Dedicated project channel: @owners wakes project owners + explicit channel owners, NOT temporary joiners.
+	cadCh := &Channel{ID: "dittocad", Kind: ChanChannel, Name: "dittocad", Project: "dittocad", Owners: []string{"ella"}}
+	if got := strings.Join(s.reach(cadCh, "code-coord", []string{GroupOwners}), ","); got != "cad-coord,ella" {
+		t.Fatalf("#dittocad @owners = %q, want cad-coord,ella", got)
+	}
+	// Sender is excluded even if owner.
+	if got := strings.Join(s.reach(cadCh, "ella", []string{GroupOwners}), ","); got != "cad-coord" {
+		t.Fatalf("#dittocad @owners from ella = %q, want cad-coord", got)
+	}
+	// Plain post (no mentions) reaches nobody.
+	if got := s.reach(cadCh, "ella", nil); len(got) != 0 {
+		t.Fatalf("plain post reached %v", got)
+	}
+
+	// Shared project channel (#host, no dedicated project owner): @owners wakes every host user/follower + channel owners.
+	hostCh := &Channel{ID: "host", Kind: ChanChannel, Name: "host", Project: "host", Owners: []string{"ella"}}
+	if got := strings.Join(s.reach(hostCh, "ella", []string{GroupOwners}), ","); got != "cad-coord,code-coord,d3d-coord" {
+		t.Fatalf("#host @owners = %q, want cad-coord,code-coord,d3d-coord", got)
+	}
+
+	// Custom channel with multiple human owners (admins): @owners notifies all human owners except sender.
+	customCh := &Channel{ID: "ops", Kind: ChanChannel, Name: "ops", Owners: []string{"ella", "sam"}}
+	if got := strings.Join(s.reach(customCh, "code-coord", []string{GroupOwners}), ","); got != "ella,sam" {
+		t.Fatalf("#ops @owners = %q, want ella,sam", got)
+	}
+	if got := strings.Join(s.reach(customCh, "ella", []string{GroupOwners}), ","); got != "sam" {
+		t.Fatalf("#ops @owners from ella = %q, want sam", got)
 	}
 }
 

@@ -214,29 +214,43 @@ type taskListIn struct {
 	TagsAny  []string       `json:"tags_any,omitempty"`
 	Priority string         `json:"priority,omitempty"`
 	Q        string         `json:"q,omitempty" jsonschema:"filter syntax, e.g. priority:P0..P1 model:opus tag:buggy -tag:docs"`
-	Limit    int            `json:"limit,omitempty" jsonschema:"≤200"`
+	Limit    int            `json:"limit,omitempty" jsonschema:"≤100, default 25"`
 }
 
 func (t *tools) taskList(ctx context.Context, req *mcp.CallToolRequest, in taskListIn) (*mcp.CallToolResult, any, error) {
 	if _, e := t.checkAgent(req, in.Agent); e != nil {
 		return e, nil, nil
 	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 25
+	} else if limit > 100 {
+		limit = 100
+	}
 	es, head, err := t.d.Backlog.List(ctx, backlog.ListIn{Project: in.Project, State: in.State, Kind: in.Kind, Assignee: in.Assignee,
-		Enum: in.Enum, TagsAll: in.TagsAll, TagsAny: in.TagsAny, Priority: in.Priority, Q: in.Q, Limit: in.Limit, Me: in.Agent})
+		Enum: in.Enum, TagsAll: in.TagsAll, TagsAny: in.TagsAny, Priority: in.Priority, Q: in.Q, Limit: limit + 1, Me: in.Agent})
 	if err != nil {
 		return bErr(err), nil, nil
+	}
+	more := len(es) > limit
+	if more {
+		es = es[:limit]
 	}
 	rows := make([]map[string]any, 0, len(es))
 	for _, e := range es {
 		rows = append(rows, t.row(e))
 	}
-	return nil, map[string]any{"rows": rows, "head_sha": head}, nil
+	out := map[string]any{"rows": rows, "head_sha": head}
+	if more {
+		out["more"] = true
+	}
+	return nil, out, nil
 }
 
 type taskGetBIn struct {
 	Agent    string `json:"coordinator"`
 	ID       string `json:"id" jsonschema:"CAD-142, or dittocad/KB-27 when the id is in several projects"`
-	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50"`
+	LogLimit int    `json:"log_limit,omitempty" jsonschema:"≤50, default 15"`
 }
 
 func (t *tools) taskGetB(ctx context.Context, req *mcp.CallToolRequest, in taskGetBIn) (*mcp.CallToolResult, any, error) {
@@ -247,7 +261,11 @@ func (t *tools) taskGetB(ctx context.Context, req *mcp.CallToolRequest, in taskG
 	if err != nil {
 		return bErr(err), nil, nil
 	}
-	return nil, t.detail(ctx, e, in.LogLimit), nil
+	logLimit := in.LogLimit
+	if logLimit <= 0 {
+		logLimit = 15
+	}
+	return nil, t.detail(ctx, e, logLimit), nil
 }
 
 // --- writes ---

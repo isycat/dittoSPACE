@@ -9,10 +9,13 @@ import (
 	"google.golang.org/api/iterator"
 )
 
-// ReadIn selects a page of history: the newest page by default, older
-// with BeforeSeq, newer with SinceSeq (exclusive), or one thread.
+// ReadIn selects a page of history: one specific message with Seq (plus
+// optional Context 0..3 neighbors), one thread with ThreadOf, newer with
+// SinceSeq (exclusive), older with BeforeSeq, or the newest page by default.
 type ReadIn struct {
 	Channel   string
+	Seq       int64
+	Context   int
 	BeforeSeq int64
 	SinceSeq  int64
 	ThreadOf  int64
@@ -82,7 +85,7 @@ func (s *Service) Channels(ctx context.Context, a Actor) ([]ChannelInfo, error) 
 		return nil, err
 	}
 	var chans []*Channel
-	open, err := s.listChannels(ctx, s.FS.Collection("channels").Where("kind", "==", ChanChannel))
+	open, err := s.openChannelsCached(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +221,96 @@ func (s *Service) Read(ctx context.Context, a Actor, in ReadIn) (*Page, error) {
 	}
 	var out []Message
 	switch {
+	case in.Seq > 0:
+		cn := c.locate(in.Seq)
+		if cn < 0 {
+			return nil, errf(ErrNotFound, "no message %d", in.Seq)
+		}
+		k, err := s.chunk(ctx, c.ID, cn)
+		if err != nil {
+			return nil, err
+		}
+		idx := k.find(in.Seq)
+		if idx < 0 {
+			return nil, errf(ErrNotFound, "no message %d", in.Seq)
+		}
+		target := k.Msgs[idx]
+		ctxN := in.Context
+		if ctxN < 0 {
+			ctxN = 0
+		}
+		if ctxN > 3 {
+			ctxN = 3
+		}
+		if ctxN == 0 {
+			out = append(out, target)
+		} else if target.ThreadOf > 0 {
+			// Gather surrounding messages in the same thread (plus parent).
+			th, err := s.Read(ctx, a, ReadIn{Channel: in.Channel, ThreadOf: target.ThreadOf, Limit: MaxPage})
+			if err != nil {
+				return nil, err
+			}
+			pos := -1
+			for i, m := range th.Messages {
+				if m.Seq == target.Seq {
+					pos = i
+					break
+				}
+			}
+			if pos < 0 {
+				out = append(out, target)
+			} else {
+				lo := max(0, pos-ctxN)
+				hi := min(len(th.Messages), pos+ctxN+1)
+				if lo > 0 {
+					out = append(out, th.Messages[0]) // keep thread parent for context
+				}
+				out = append(out, th.Messages[lo:hi]...)
+			}
+		} else {
+			// Gather up to ctxN in-channel messages before and after target.
+			var before []Message
+			for cnum := cn; cnum >= c.Chunks[0].N && len(before) < ctxN; cnum-- {
+				ck := k
+				if cnum != cn {
+					if ck, err = s.chunk(ctx, c.ID, cnum); err != nil {
+						return nil, err
+					}
+				}
+				startI := len(ck.Msgs) - 1
+				if cnum == cn {
+					startI = idx - 1
+				}
+				for i := startI; i >= 0 && len(before) < ctxN; i-- {
+					if ck.Msgs[i].InChannel {
+						before = append(before, ck.Msgs[i])
+					}
+				}
+			}
+			for i := len(before) - 1; i >= 0; i-- {
+				out = append(out, before[i])
+			}
+			out = append(out, target)
+			after := 0
+			for cnum := cn; cnum <= c.newest() && after < ctxN; cnum++ {
+				ck := k
+				if cnum != cn {
+					if ck, err = s.chunk(ctx, c.ID, cnum); err != nil {
+						return nil, err
+					}
+				}
+				startI := 0
+				if cnum == cn {
+					startI = idx + 1
+				}
+				for i := startI; i < len(ck.Msgs) && after < ctxN; i++ {
+					if ck.Msgs[i].InChannel {
+						out = append(out, ck.Msgs[i])
+						after++
+					}
+				}
+			}
+		}
 	case in.ThreadOf > 0:
 		pn := c.locate(in.ThreadOf)
 		if pn < 0 {

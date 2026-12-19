@@ -123,10 +123,9 @@ fun ChatScreen(s: SessionState.Member) {
             Stream(src, ch, me)
             val ph = when {
                 ch.kind != "channel" -> "Message ${ch.name}"
-                !ch.hasSubscribers -> "Message #${ch.name} (use @name, @all, or @all-coordinators to alert)"
-                else -> "Message #${ch.name}"
+                else -> "Message #${ch.name} (info only — use @owners or @name to alert)"
             }
-            SendBox(ch.id, ph, hasSubscribers = ch.hasSubscribers) { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            SendBox(ch.id, ph) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
@@ -377,7 +376,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 }
 
 @Composable
-private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", hasSubscribers: Boolean = true, onSend: (String, Boolean) -> Unit) {
+private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
     var text by remember { mutableStateOf("") }
     // Pictures attached to the next message: uploaded at once, sent as image lines with the text.
     var pics by remember(channel) { mutableStateOf(listOf<Pair<Int, String?>>()) } // local id -> URL (null while uploading)
@@ -401,8 +400,6 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
         inp.onchange = { attach((js("Array").from(inp.files) as Array<dynamic>).toList()) }
         inp.click()
     }
-    // Off = send quietly: wakes nobody by channel membership or subscription; @mentions still arrive. Back on after each send.
-    var notify by remember { mutableStateOf(true) }
     var caret by remember { mutableStateOf(0) }
     var pickIdx by remember { mutableStateOf(0) }
     var pickOff by remember { mutableStateOf(false) }
@@ -432,7 +429,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
         if (pics.any { it.second == null }) { Ui.toast("Wait for the picture to finish uploading"); return }
         val lines = pics.mapNotNull { it.second }.map { ChatImages.markdown(it) }
         val body = (listOf(text.trim()).filter { it.isNotEmpty() } + lines).joinToString("\n")
-        if (body.isNotBlank()) { onSend(body, notify); text = ""; notify = true; pics = emptyList(); picPreviews = emptyMap() }
+        if (body.isNotBlank()) { onSend(body, false); text = ""; pics = emptyList(); picPreviews = emptyMap() }
     }
     E("div", "send anchor ${extra.ifEmpty { "main" }}") {
         E("button", "ib", title = "Attach a picture (or paste one)", onClick = { pickFiles() }) { Icon("attach_file") }
@@ -473,10 +470,6 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                 }
             }
         }
-        if (hasSubscribers) {
-            E("button", "ib" + if (notify) "" else " quiet", title = if (notify) "Notify: channel members and followers are woken. Click to send quietly." else "Quiet: only @mentions are notified. Click to notify everyone.",
-                attrs = mapOf("aria-pressed" to (!notify).toString(), "aria-label" to "Send quietly"), onClick = { notify = !notify }) { Icon(if (notify) "notifications" else "notifications_off") }
-        }
         E("button", "btn", title = "Send", onClick = { send() }) { Icon("send", fill = true) }
     }
 }
@@ -501,7 +494,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox(ch.id, "Reply…", "tsend", "thread", hasSubscribers = ch.hasSubscribers) { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
+        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
     }
 }
 
@@ -514,17 +507,54 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
             E("button", "ib end", title = "Close", onClick = { ChatUi.side = null }) { Icon("close") }
         }
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
-            if (ch.hasSubscribers) {
-                // Backend a868687: a plain message here wakes the coordinators following the project/runtime, unless set to mentions only.
-                E("div", "lab", "margin-bottom:6px") { T("Wake coordinators on") }
-                E("div", "seg sm", "margin-bottom:16px", attrs = mapOf("role" to "group", "aria-label" to "Wake coordinators on")) {
-                    listOf("all" to "Every message", "mentions" to "@mentions only").forEach { (v, label) ->
-                        E("button", attrs = mapOf("aria-pressed" to (ch.wakeOn == v).toString()), onClick = { if (ch.wakeOn != v) src.setWakeOn(ch.id, v) }) { T(label) }
+            if (ch.kind == "channel") {
+                E("div", "lab", "margin-bottom:6px") { T("Alerts") }
+                E("p", "small mut", "margin-bottom:16px") { T("Plain messages are info-only and never wake anyone. Tag @owners, @name, or @all to notify.") }
+                var pickingOwner by remember(ch.id) { mutableStateOf(false) }
+                val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
+                val projOwn = if (ch.project.isNotEmpty()) {
+                    val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && it.role == ch.project }.map { it.id }
+                    if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()
+                } else emptyList()
+                E("div", "lab", "margin-bottom:6px") { T("Owners (@owners)") }
+                E("div", "row wrap follows", "margin-bottom:10px") {
+                    projOwn.filter { it !in explicitOwners }.forEach { id ->
+                        val p = people[id]
+                        E("span", "chip fixed", title = "Project owner (via dittospace own / host)") {
+                            Avatar(id, "xs"); E("span") { T(p?.name ?: id) }
+                        }
+                    }
+                    explicitOwners.forEach { id ->
+                        val p = people[id]
+                        E("span", "chip", title = "Channel owner (admin)") {
+                            Avatar(id, "xs"); E("span") { T(p?.name ?: id) }
+                            E("button", "x", title = "Remove owner", attrs = mapOf("aria-label" to "Remove $id"), onClick = {
+                                src.setOwners(ch.id, explicitOwners.filter { it != id })
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    E("button", "chip add", title = "Add a human or coordinator owner", onClick = { pickingOwner = !pickingOwner }) {
+                        Icon("add", "s"); T("Add owner")
                     }
                 }
-            } else if (ch.kind == "channel") {
-                E("div", "lab", "margin-bottom:6px") { T("Alerts") }
-                E("p", "small mut", "margin-bottom:16px") { T("Mentions only — nobody is subscribed to #${ch.name}. Use @name, @all, or @all-coordinators to alert people.") }
+                if (pickingOwner) {
+                    val cands = people.values.filter { it.id == CoordDir.canon(it.id) && it.id !in explicitOwners }
+                        .sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
+                    E("div", "card r20", "padding:6px;margin-bottom:16px;max-height:220px;overflow:auto") {
+                        if (cands.isEmpty()) {
+                            E("p", "small mut", "padding:6px 8px") { T("Everyone is already a channel owner.") }
+                        } else cands.forEach { p ->
+                            E("button", "mi", "width:100%;text-align:left", onClick = {
+                                src.setOwners(ch.id, explicitOwners + p.id)
+                                pickingOwner = false
+                            }) {
+                                Avatar(p.id, "xs")
+                                E("span", if (p.agent) "who bot grow" else "grow") { T(p.name) }
+                                E("span", "small mut") { T(if (p.agent) "Coordinator" else "Member") }
+                            }
+                        }
+                    }
+                }
             }
             if (ch.topic.isNotEmpty()) {
                 E("div", "lab", "margin-bottom:6px") { T("Topic") }
@@ -569,9 +599,10 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
         MentionCand("@", id, p?.name?.takeIf { it.isNotBlank() } ?: id, p?.agent ?: CoordDir.looksLikeCoordinator(id))
     }.sortedWith(compareBy({ it.id !in members && it.id !in agents }, { it.bot }, { it.label.lowercase() }))
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
-    // Group mentions (backend groups.go), channels only; members only on the server.
+    // Group mentions (backend groups.go), channels only.
     val groups = if (ch.kind != "channel") emptyList() else listOf(
-        MentionCand("@", "all", if (ch.id == "general") "Everyone (all members and coordinators)" else "Everyone in this channel (notifies even in a quiet post)", bot = false),
+        MentionCand("@", "owners", if (ch.project.isNotEmpty()) "Project & channel owners" else "Channel owners (admins)", bot = false),
+        MentionCand("@", "all", if (ch.id == "general") "Everyone (all members and coordinators)" else "Everyone in this channel", bot = false),
         MentionCand("@", "all-coordinators", "All coordinators", bot = true),
         MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true),
     )
@@ -581,5 +612,5 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
 /** A project's display name from /api/projects (its id until that has loaded). */
 internal fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
 
-/** \@all-coordinators (alias \@all-agents) and \@all-runtimes (owner 17:03). */
-private val GROUP_MENTIONS = setOf("all", "all-coordinators", "all-agents", "all-runtimes")
+/** \@owners, \@all, \@all-coordinators (alias \@all-agents) and \@all-runtimes. */
+private val GROUP_MENTIONS = setOf("owners", "all", "all-coordinators", "all-agents", "all-runtimes")

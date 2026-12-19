@@ -28,8 +28,8 @@ import (
 const (
 	ChunkMax      = 200     // messages per chunk
 	ChunkMaxBytes = 900_000 // stay well under Firestore's 1 MiB per doc
-	cacheChunks   = 400     // chunks kept in memory (~200 KB each at most typical)
-	cacheTTL      = 10 * time.Minute
+	cacheChunks   = 150     // chunks kept in memory (~30 MiB worst case; fits 256Mi Cloud Run)
+	cacheTTL      = 6 * time.Hour
 )
 
 // ChunkRef locates a chunk from the channel doc.
@@ -113,9 +113,11 @@ type cacheEntry struct {
 }
 
 type cache struct {
-	mu    sync.Mutex
-	ll    *list.List
-	items map[string]*list.Element
+	mu          sync.Mutex
+	ll          *list.List
+	items       map[string]*list.Element
+	openChans   []*Channel
+	openChansAt time.Time
 }
 
 func (k *cache) get(key string) *cacheEntry {
@@ -162,6 +164,7 @@ func (k *cache) put(e *cacheEntry) {
 func (s *Service) ResetCache() {
 	s.cache.mu.Lock()
 	s.cache.items, s.cache.ll = nil, nil
+	s.cache.openChans, s.cache.openChansAt = nil, time.Time{}
 	s.cache.mu.Unlock()
 }
 
@@ -179,13 +182,62 @@ func cloneChannel(c *Channel) *Channel {
 
 func (s *Service) remember(c *Channel, chunks ...*Chunk) {
 	if c != nil {
-		s.cache.put(&cacheEntry{key: "c/" + c.ID, ch: cloneChannel(c)})
+		cp := cloneChannel(c)
+		s.cache.put(&cacheEntry{key: "c/" + c.ID, ch: cp})
+		if c.Kind == ChanChannel {
+			s.cache.mu.Lock()
+			if s.cache.openChans != nil {
+				found := false
+				for i, oc := range s.cache.openChans {
+					if oc.ID == c.ID {
+						s.cache.openChans[i] = cloneChannel(cp)
+						found = true
+						break
+					}
+				}
+				if !found {
+					s.cache.openChans = nil
+					s.cache.openChansAt = time.Time{}
+				}
+			}
+			s.cache.mu.Unlock()
+		}
 	}
 	for _, k := range chunks {
 		if k != nil && c != nil {
 			s.cache.put(&cacheEntry{key: fmt.Sprintf("k/%s/%d", c.ID, k.N), ck: cloneChunk(k)})
 		}
 	}
+}
+
+// openChannelsCached returns all kind=="channel" docs through the in-memory
+// cache (single-instance write-through), avoiding repeated Firestore collection
+// queries on every chat_channels / sidebar refresh.
+func (s *Service) openChannelsCached(ctx context.Context) ([]*Channel, error) {
+	s.cache.mu.Lock()
+	if s.cache.openChans != nil && time.Since(s.cache.openChansAt) <= cacheTTL {
+		out := make([]*Channel, len(s.cache.openChans))
+		for i, c := range s.cache.openChans {
+			out[i] = cloneChannel(c)
+		}
+		s.cache.mu.Unlock()
+		s.Stats.CacheHits.Add(1)
+		return out, nil
+	}
+	s.cache.mu.Unlock()
+	open, err := s.listChannels(ctx, s.FS.Collection("channels").Where("kind", "==", ChanChannel))
+	if err != nil {
+		return nil, err
+	}
+	cp := make([]*Channel, len(open))
+	for i, c := range open {
+		cp[i] = cloneChannel(c)
+	}
+	s.cache.mu.Lock()
+	s.cache.openChans = cp
+	s.cache.openChansAt = time.Now()
+	s.cache.mu.Unlock()
+	return open, nil
 }
 
 // channelCached reads a channel doc through the cache (reads only).
@@ -374,8 +426,8 @@ func (s *Service) changeMessage(ctx context.Context, channel string, seq int64,
 	return outC, outK, nil
 }
 
-// forget drops a channel doc from the cache after a write that did not
-// return the new doc (topic, pins, agents).
+// forget drops a channel doc (and the open-channel list) from the cache after
+// a write that did not return the new doc (topic, pins, agents, create).
 func (s *Service) forget(channel string) {
 	s.cache.mu.Lock()
 	defer s.cache.mu.Unlock()
@@ -383,4 +435,6 @@ func (s *Service) forget(channel string) {
 		s.cache.ll.Remove(el)
 		delete(s.cache.items, "c/"+channel)
 	}
+	s.cache.openChans = nil
+	s.cache.openChansAt = time.Time{}
 }
