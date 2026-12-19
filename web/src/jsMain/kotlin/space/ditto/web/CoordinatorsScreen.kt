@@ -401,7 +401,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
                 MeterN("Writes / day", a.writesD, a.maxWritesD)
             }
         }
-        if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--bd)") {
+        if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {
             E("button", "btn sm out", "color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)", onClick = { onRemove() }) {
                 Icon("delete"); T("Deregister coordinator…")
             }

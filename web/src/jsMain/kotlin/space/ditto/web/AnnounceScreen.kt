@@ -203,7 +203,7 @@ fun AnnounceView(s: SessionState.Member) {
                     if (pickerOpen) {
                         E("div", "scrim-clear", onClick = { pickerOpen = false })
                         E("div", "pop sheet", "left:0;top:40px;width:340px;max-height:420px;overflow:auto") {
-                            E("div", "row wrap", "gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--outv)") {
+                            E("div", "row wrap", "gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--line)") {
                                 allGroupChoices.forEach { g ->
                                     val on = g in selGroups
                                     E("button", "chip" + if (on) " in" else "", attrs = mapOf("aria-pressed" to on.toString()), onClick = {
