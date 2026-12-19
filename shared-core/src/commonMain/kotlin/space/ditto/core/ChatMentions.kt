@@ -1,0 +1,77 @@
+package space.ditto.core
+
+/**
+ * Shared mention parser used identically by backend and Compose HTML frontend.
+ * Skips Markdown inline code (`...`) and fenced code blocks (```...```) so
+ * quoting examples like `@owners` or `@all` never triggers live notifications.
+ */
+object ChatMentions {
+    const val GROUP_OWNERS = "owners"
+    const val GROUP_ALL = "all"
+    const val GROUP_ALL_COORDINATORS = "all-coordinators"
+    const val GROUP_ALL_RUNTIMES = "all-runtimes"
+
+    private val groupWords = mapOf(
+        "owners" to GROUP_OWNERS,
+        "all" to GROUP_ALL,
+        "all-coordinators" to GROUP_ALL_COORDINATORS,
+        "all-agents" to GROUP_ALL_COORDINATORS,
+        "all-runtimes" to GROUP_ALL_RUNTIMES,
+    )
+
+    private fun isIdChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' || c == '.'
+
+    fun parse(text: String, resolve: (String) -> String?): List<String> {
+        val out = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        var i = 0
+        while (i < text.length) {
+            if (text[i] == '`') {
+                // Fenced code block (3+ backticks).
+                if (i + 2 < text.length && text[i + 1] == '`' && text[i + 2] == '`') {
+                    var n = 3
+                    while (i + n < text.length && text[i + n] == '`') n++
+                    val fence = text.substring(i, i + n)
+                    val end = text.indexOf(fence, startIndex = i + n)
+                    if (end >= 0) {
+                        i = end + n
+                        continue
+                    }
+                    break
+                }
+                // Inline code span on the same line.
+                val nl = text.indexOf('\n', startIndex = i + 1)
+                val limit = if (nl >= 0) nl else text.length
+                val end = text.indexOf('`', startIndex = i + 1)
+                if (end in (i + 1) until limit) {
+                    i = end + 1
+                    continue
+                }
+                i++
+                continue
+            }
+            if (text[i] != '@') {
+                i++
+                continue
+            }
+            if (i > 0 && isIdChar(text[i - 1])) {
+                i++ // email like a@b.com
+                continue
+            }
+            var j = i + 1
+            while (j < text.length && isIdChar(text[j])) j++
+            val word = text.substring(i + 1, j).trimEnd('.', '-', '_')
+            if (word.isNotEmpty()) {
+                val id = resolve(word)
+                if (id != null && seen.add(id)) {
+                    out += id
+                }
+            }
+            i = j
+        }
+        return out
+    }
+
+    fun parseGroups(text: String): List<String> = parse(text) { w -> groupWords[w.lowercase()] }
+}

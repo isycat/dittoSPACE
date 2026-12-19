@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-slim
+    runs-on: [self-hosted, linux, x64, gcp-spot]
     defaults:
       run:
         working-directory: tools/literalcheck

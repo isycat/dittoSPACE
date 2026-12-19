@@ -1,2 +1,13 @@
 # Private keys never go in git (owner rule: credentials only in the OS store or Secret Manager)
 *.pem
+
+# Gradle / Kotlin Multiplatform build outputs
+.gradle/
+.kotlin/
+build/
+kotlin-js-store/
+shared-core/build/
+shared-ai/build/
+server-core/build/
+server-ai/build/
+server-app/build/

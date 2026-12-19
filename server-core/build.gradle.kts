@@ -1,0 +1,32 @@
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+kotlin {
+    linuxX64()
+    mingwX64()
+
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":shared-core"))
+            api(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.serialization.json)
+            api(libs.ktor.server.core)
+            api(libs.ktor.server.cio)
+            api(libs.ktor.server.status.pages)
+            api(libs.ktor.client.core)
+        }
+        linuxX64Main.dependencies {
+            implementation(libs.ktor.client.curl)
+        }
+        mingwX64Main.dependencies {
+            implementation(libs.ktor.client.winhttp)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.kotlinx.coroutines.test)
+            implementation(libs.ktor.server.test.host)
+        }
+    }
+}

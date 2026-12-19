@@ -116,9 +116,9 @@ button:disabled { cursor: default; }
 .rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
 .msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
 
-/* Slack-style message toolbar (owner 13:39): compact icon buttons at the message's own top-right, never over the previous message. */
+/* Slack-style message toolbar: floats ABOVE the message's top-right edge so it never covers text when selecting. */
 .msg { position: relative; }
-.msg .msgtools { display: none; position: absolute; top: 4px; right: 8px; z-index: 3; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
+.msg .msgtools { display: none; position: absolute; top: -20px; right: 8px; z-index: 6; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
 .msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
 .msgtools .ib.s { width: 32px; height: 32px; border-radius: 10px; }
 .msgtools .ib.s svg { width: 18px; height: 18px; }
