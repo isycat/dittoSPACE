@@ -6,7 +6,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import space.ditto.core.HealthDto
 
@@ -26,14 +25,14 @@ class CoreServerTest {
         assertEquals("ok", dto.status)
         assertEquals("kotlin-native", dto.engine)
         assertEquals("test-1", dto.version)
-        assertFalse(dto.aiEnabled)
+        assertEquals(emptyList(), dto.plugins)
     }
 
     @Test
     fun pluginAttachesCleanly() = testApplication {
         var installed = false
         val dummy = object : ServerPlugin {
-            override val name = "ai"
+            override val name = "custom-addon"
             override fun install(routing: io.ktor.server.routing.Routing) {
                 installed = true
             }
@@ -44,6 +43,6 @@ class CoreServerTest {
         val json = client.get("/api/health")
         val dto = CoreJson.decodeFromString<HealthDto>(json.bodyAsText())
         assertTrue(installed)
-        assertTrue(dto.aiEnabled)
+        assertEquals(listOf("custom-addon"), dto.plugins)
     }
 }

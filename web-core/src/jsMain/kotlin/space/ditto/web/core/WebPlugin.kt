@@ -1,0 +1,42 @@
+package space.ditto.web.core
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+
+/**
+ * Navigation item contributed by an optional frontend plugin (e.g. :web-ai).
+ * Core UI knows nothing about any specific plugin — it only renders registered hooks.
+ */
+data class WebNavItem(
+    val id: String,
+    val label: String,
+    val route: String,
+    val icon: String,
+    val section: String = "Add-ons",
+    val showInBottomNav: Boolean = false,
+)
+
+/**
+ * Extension point for optional dittoSPACE web modules.
+ * A core-only frontend (:web-app-core) ships with an empty plugin list and never
+ * compiles or bundles any AI/coordinator/MCP/lawbook code.
+ */
+interface WebPlugin {
+    val name: String
+    val navItems: List<WebNavItem> get() = emptyList()
+
+    /** Returns true if this plugin owns [routeId] (e.g. "coordinators", "lawbook", "deliveries"). */
+    fun matchesRoute(routeId: String): Boolean = navItems.any { it.id == routeId }
+
+    /** Renders the screen for [routeId] when [matchesRoute] returned true. */
+    @Composable
+    fun RenderRoute(routeId: String) {}
+}
+
+class WebPluginRegistry(val plugins: List<WebPlugin> = emptyList()) {
+    val navItems: List<WebNavItem> = plugins.flatMap { it.navItems }
+
+    fun findOwner(routeId: String): WebPlugin? = plugins.firstOrNull { it.matchesRoute(routeId) }
+}
+
+val LocalWebPlugins = compositionLocalOf { WebPluginRegistry(emptyList()) }

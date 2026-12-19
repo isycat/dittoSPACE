@@ -1,0 +1,231 @@
+package space.ditto.server.core.backlog
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
+import io.ktor.server.routing.post
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.requireMember
+import space.ditto.server.core.auth.respondJson
+
+@Serializable
+private data class CreateProjectReq(
+    val name: String = "",
+    val key: String = "",
+    val repos: List<String> = emptyList(),
+    val shared: Boolean = false,
+    val icon: String = "",
+)
+
+@Serializable
+private data class CreateItemReq(
+    val project: String = "",
+    val title: String = "",
+    val kind: String = "task",
+    val state: String = "backlog",
+    val priority: String = "p2",
+    val assignees: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    @SerialName("body_md") val bodyMd: String = "",
+)
+
+@Serializable
+private data class PatchItemReq(
+    @SerialName("base_sha") val baseSha: String? = null,
+    val title: String? = null,
+    val state: String? = null,
+    val kind: String? = null,
+    val priority: String? = null,
+    val assignees: List<String>? = null,
+    val tags: List<String>? = null,
+    @SerialName("body_md") val bodyMd: String? = null,
+)
+
+@Serializable
+private data class CommentReq(
+    @SerialName("text_md") val textMd: String = "",
+)
+
+@Serializable
+private data class ItemReactionReq(
+    val part: String = "body",
+    val emoji: String = "",
+    val on: Boolean = true,
+)
+
+class BacklogRoutes(
+    private val verifier: SessionVerifier,
+    private val service: BacklogService,
+) {
+    fun install(routing: Routing) {
+        routing.get("/api/projects") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val projects = service.listProjects()
+                    call.respondJson(HttpStatusCode.OK, """{"projects":${CoreJson.encodeToString(projects)}}""")
+                }
+            }
+        }
+
+        routing.post("/api/projects") {
+            call.requireMember(verifier) { p ->
+                if (p.member.role != "owner") {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                    return@requireMember
+                }
+                runBacklog(call) {
+                    val req = decode<CreateProjectReq>(call)
+                    val proj = service.createProject(req.name, req.key, req.repos, req.shared, req.icon)
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(proj))
+                }
+            }
+        }
+
+        routing.get("/api/tags") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val project = call.request.queryParameters["project"]
+                    val tags = service.listItems(project = project, limit = 200)
+                        .flatMap { it.tags }
+                        .distinct()
+                        .sorted()
+                    call.respondJson(HttpStatusCode.OK, """{"tags":${CoreJson.encodeToString(tags)}}""")
+                }
+            }
+        }
+
+        routing.get("/api/items") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val q = call.request.queryParameters
+                    val items = service.listItems(
+                        project = q["project"],
+                        q = q["q"],
+                        state = q["state"],
+                        kind = q["kind"],
+                        assignee = q["assignee"],
+                        limit = q["limit"]?.toIntOrNull() ?: 50,
+                    )
+                    call.respondJson(HttpStatusCode.OK, """{"items":${CoreJson.encodeToString(items)}}""")
+                }
+            }
+        }
+
+        routing.post("/api/items") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val req = decode<CreateItemReq>(call)
+                    val item = service.createItem(
+                        project = req.project,
+                        title = req.title,
+                        actorId = p.member.id,
+                        kind = req.kind,
+                        state = req.state,
+                        priority = req.priority,
+                        assignees = req.assignees,
+                        tags = req.tags,
+                        bodyMd = req.bodyMd,
+                    )
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.get("/api/items/{project}/{id}") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val item = service.getItem(call.parameters["project"].orEmpty(), call.parameters["id"].orEmpty())
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.patch("/api/items/{project}/{id}") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val req = decode<PatchItemReq>(call)
+                    val item = service.updateItem(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        baseSha = req.baseSha,
+                        title = req.title,
+                        state = req.state,
+                        kind = req.kind,
+                        priority = req.priority,
+                        assignees = req.assignees,
+                        tags = req.tags,
+                        bodyMd = req.bodyMd,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/comments") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val req = decode<CommentReq>(call)
+                    val item = service.addComment(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        textMd = req.textMd,
+                    )
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/reactions") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val req = decode<ItemReactionReq>(call)
+                    val item = service.toggleReaction(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        part = req.part,
+                        emoji = req.emoji,
+                        on = req.on,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+    }
+
+    private suspend inline fun <reified T> decode(call: ApplicationCall): T {
+        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        return runCatching { CoreJson.decodeFromString<T>(raw) }
+            .getOrElse { throw BacklogException("invalid", "bad json") }
+    }
+
+    private suspend fun runBacklog(call: ApplicationCall, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: BacklogException) {
+            val status = when (e.code) {
+                "invalid", "bad_enum" -> HttpStatusCode.BadRequest
+                "not_found" -> HttpStatusCode.NotFound
+                "stale" -> HttpStatusCode.Conflict
+                "too_large" -> HttpStatusCode.PayloadTooLarge
+                else -> HttpStatusCode.InternalServerError
+            }
+            val err = buildJsonObject {
+                put("error", e.code)
+                put("message", e.message)
+            }
+            call.respondJson(status, CoreJson.encodeToString(err))
+        }
+    }
+}

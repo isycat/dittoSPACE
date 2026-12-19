@@ -2,33 +2,35 @@ package space.ditto.server
 
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
-import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.toKString
-import platform.posix.getenv
 import space.ditto.server.ai.AiServerPlugin
-import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.ai.McpAuthenticator
+import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.getEnv
 
-@OptIn(ExperimentalForeignApi::class)
-private fun env(name: String, default: String): String =
-    getenv(name)?.toKString()?.takeIf { it.isNotBlank() } ?: default
-
+/**
+ * Full dittoSPACE binary — mounts the isolated :server-ai plugin onto :server-core.
+ * Hosts that want a core-only deploy without AI build :server-app-core / Dockerfile.core.
+ */
 fun main() {
-    val host = env("HOST", "0.0.0.0")
-    val port = env("PORT", "8080").toIntOrNull() ?: 8080
-    val webDir = env("DS_WEB_DIR", "").ifBlank { null }
-    val aiEnabled = env("DS_ENABLE_AI", "true").lowercase() !in setOf("false", "0", "no", "off")
-    val plugins: List<ServerPlugin> = if (aiEnabled) listOf(AiServerPlugin()) else emptyList()
-
-    val cfg = CoreServerConfig(
-        host = host,
-        port = port,
-        version = env("DS_VERSION", "kotlin-native-dev"),
-        webDir = webDir,
+    val runtime = CoreRuntime.fromEnv(defaultVersion = "kotlin-native-dev")
+    val cfg = runtime.config
+    val staticMcpToken = getEnv("DS_MCP_STATIC_TOKEN")?.takeIf { it.isNotBlank() }
+    val staticMcpCoord = getEnv("DS_MCP_STATIC_COORDINATOR")?.takeIf { it.isNotBlank() } ?: "coordinator"
+    val mcpAuth = McpAuthenticator { token ->
+        if (staticMcpToken != null && token == staticMcpToken) staticMcpCoord else null
+    }
+    val aiPlugin = AiServerPlugin(
+        verifier = runtime.verifier,
+        mcpAuth = mcpAuth,
+        chat = runtime.chat,
+        backlog = runtime.backlog,
     )
-    println("dittoSPACE Kotlin/Native server listening on http://$host:$port (ai=$aiEnabled)")
-    embeddedServer(CIO, host = host, port = port) {
-        configureCoreServer(cfg, plugins)
+    val plugins: List<ServerPlugin> = listOf(aiPlugin)
+
+    println("dittoSPACE Kotlin/Native server listening on http://${cfg.host}:${cfg.port} (plugins=${plugins.map { it.name }})")
+    embeddedServer(CIO, host = cfg.host, port = cfg.port) {
+        configureCoreServer(cfg, plugins = plugins, runtime = runtime)
     }.start(wait = true)
 }

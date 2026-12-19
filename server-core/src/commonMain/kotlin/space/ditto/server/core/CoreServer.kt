@@ -25,6 +25,7 @@ data class CoreServerConfig(
     val port: Int = 8080,
     val version: String = "kotlin-native-dev",
     val webDir: String? = null,
+    val clientConfig: ClientConfig = ClientConfig(),
 )
 
 val CoreJson = Json {
@@ -35,8 +36,9 @@ val CoreJson = Json {
 fun Application.configureCoreServer(
     config: CoreServerConfig = CoreServerConfig(),
     plugins: List<ServerPlugin> = emptyList(),
+    runtime: CoreRuntime? = null,
 ) {
-    val aiEnabled = plugins.any { it.name == "ai" }
+    val pluginNames = plugins.map { it.name }
     routing {
         // Matches Go backend GET /health ("ok\n") for Cloud Run health probes.
         get("/health") {
@@ -48,13 +50,18 @@ fun Application.configureCoreServer(
                     status = "ok",
                     engine = "kotlin-native",
                     version = config.version,
-                    aiEnabled = aiEnabled,
+                    plugins = pluginNames,
                 ),
             )
             call.respondText(payload, ContentType.Application.Json, HttpStatusCode.OK)
         }
+        runtime?.installCoreRoutes(this)
         plugins.forEach { plugin ->
             plugin.install(this)
+        }
+        val webDir = config.webDir
+        if (!webDir.isNullOrBlank()) {
+            installStaticWeb(webDir, config.clientConfig)
         }
     }
 }
