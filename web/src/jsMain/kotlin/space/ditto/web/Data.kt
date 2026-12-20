@@ -118,7 +118,7 @@ object FirestoreData : DataSource {
             json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
         }
         val d = api("POST", "/api/items", payload)
-        return d.front.id as String
+        return (d.front?.id ?: d.id) as String
     }
 
     override suspend fun edit(itemId: String, title: String, bodyMd: String) {

@@ -320,11 +320,11 @@ private fun removeRuntime(r: Rt) = Dlg.confirm("Remove ${r.name}?",
 @Composable
 private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    E("section", "card") {
-        E("div", "ch") { E("h3") { T("Runtimes") } }
+    E("section", "col", "gap:10px") {
+        E("div", "ch", "margin:0;padding:0 4px") { E("h3") { T("Runtimes") } }
         E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px") {
             rts.forEach { r ->
-                E("div", "card flat r20 col rtcard", "gap:10px") {
+                E("div", "card r20 col rtcard", "gap:10px") {
                     E("div", "row") {
                         E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${r.link.first}") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
@@ -422,7 +422,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             }
         }
         if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {
-            E("button", "btn sm out", "color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,transparent)", onClick = { onRemove() }) {
+            E("button", "btn sm dng", onClick = { onRemove() }) {
                 Icon("delete"); T("Deregister coordinator…")
             }
         }

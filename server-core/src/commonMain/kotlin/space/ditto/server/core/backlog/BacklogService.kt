@@ -36,6 +36,8 @@ data class ItemRecord(
     val priority: String = "p2",
     val assignees: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
+    @SerialName("enum_tags") val enumTags: Map<String, String> = emptyMap(),
+    val roadmap: String = "",
     @SerialName("body_md") val bodyMd: String = "",
     val comments: List<ItemComment> = emptyList(),
     val links: List<ItemLink> = emptyList(),
@@ -151,6 +153,46 @@ class BacklogService(
         return store.listProjects().any { it.id.equals(clean, ignoreCase = true) }
     }
 
+    suspend fun listItemsWithTotal(
+        project: String? = null,
+        q: String? = null,
+        state: String? = null,
+        kind: String? = null,
+        assignee: String? = null,
+        limit: Int = 50,
+    ): Pair<List<ItemRecord>, Int> {
+        val rawTokens = q?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        var sortBy = ""
+        val terms = mutableListOf<String>()
+        for (tok in rawTokens) {
+            if (tok.startsWith("sort:", ignoreCase = true)) {
+                sortBy = tok.substring(5).lowercase()
+            } else {
+                terms += tok.lowercase()
+            }
+        }
+        val filtered = store.listItems(project)
+            .asSequence()
+            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
+            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
+            .filter { assignee.isNullOrBlank() || assignee in it.assignees }
+            .filter { item ->
+                terms.all { term ->
+                    item.id.lowercase().contains(term) ||
+                        item.title.lowercase().contains(term) ||
+                        item.bodyMd.lowercase().contains(term) ||
+                        item.tags.any { t -> t.lowercase().contains(term) }
+                }
+            }
+            .toList()
+        val sorted = when (sortBy) {
+            "updated" -> filtered.sortedByDescending { it.updatedAt }
+            "created" -> filtered.sortedByDescending { it.createdAt }
+            else -> filtered
+        }
+        return sorted.take(limit.coerceIn(1, 200)) to sorted.size
+    }
+
     suspend fun listItems(
         project: String? = null,
         q: String? = null,
@@ -158,22 +200,7 @@ class BacklogService(
         kind: String? = null,
         assignee: String? = null,
         limit: Int = 50,
-    ): List<ItemRecord> {
-        val query = q?.trim()?.lowercase().orEmpty()
-        return store.listItems(project)
-            .asSequence()
-            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
-            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
-            .filter { assignee.isNullOrBlank() || assignee in it.assignees }
-            .filter {
-                query.isEmpty() ||
-                    it.id.lowercase().contains(query) ||
-                    it.title.lowercase().contains(query) ||
-                    it.bodyMd.lowercase().contains(query)
-            }
-            .take(limit.coerceIn(1, 200))
-            .toList()
-    }
+    ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit).first
 
     suspend fun getItem(project: String, id: String): ItemRecord =
         store.getItem(project, id) ?: throw BacklogException("not_found", "item $project/$id not found")
@@ -190,8 +217,9 @@ class BacklogService(
         bodyMd: String = "",
         actorRole: String = "owner",
     ): ItemRecord {
+        val proj = store.getProject(project)
         accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE)
-        val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
+        if (proj == null) throw BacklogException("not_found", "project $project not found")
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
@@ -252,7 +280,13 @@ class BacklogService(
         kind: String? = null,
         priority: String? = null,
         assignees: List<String>? = null,
+        assignAdd: List<String>? = null,
+        assignRemove: List<String>? = null,
         tags: List<String>? = null,
+        tagsAdd: List<String>? = null,
+        tagsRemove: List<String>? = null,
+        enumTags: Map<String, String>? = null,
+        roadmap: String? = null,
         bodyMd: String? = null,
         actorRole: String = "owner",
     ): ItemRecord {
@@ -264,14 +298,42 @@ class BacklogService(
         if (state != null && state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
 
+        val nextAssignees = run {
+            val base = (assignees ?: cur.assignees).toMutableList()
+            if (!assignRemove.isNullOrEmpty()) base.removeAll(assignRemove.toSet())
+            if (!assignAdd.isNullOrEmpty()) {
+                for (a in assignAdd) if (a.isNotBlank() && a !in base) base += a
+            }
+            base.distinct()
+        }
+        val nextTags = run {
+            val base = (tags ?: cur.tags).toMutableList()
+            if (!tagsRemove.isNullOrEmpty()) base.removeAll(tagsRemove.toSet())
+            if (!tagsAdd.isNullOrEmpty()) {
+                for (t in tagsAdd) if (t.isNotBlank() && t !in base) base += t
+            }
+            base.distinct()
+        }
+        val nextEnumTags = if (enumTags != null) {
+            cur.enumTags.toMutableMap().apply {
+                for ((k, v) in enumTags) {
+                    if (v.isBlank()) remove(k) else put(k, v)
+                }
+            }
+        } else {
+            cur.enumTags
+        }
+
         val now = nowMillis().toString()
         val next = cur.copy(
             title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
             state = state ?: cur.state,
             kind = kind ?: cur.kind,
             priority = priority?.lowercase() ?: cur.priority,
-            assignees = assignees?.distinct() ?: cur.assignees,
-            tags = tags?.distinct() ?: cur.tags,
+            assignees = nextAssignees,
+            tags = nextTags,
+            enumTags = nextEnumTags,
+            roadmap = roadmap?.trim() ?: cur.roadmap,
             bodyMd = bodyMd ?: cur.bodyMd,
             sha = "v-${now}-${cur.comments.size}",
             updatedAt = now,

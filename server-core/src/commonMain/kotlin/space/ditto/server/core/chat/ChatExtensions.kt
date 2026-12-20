@@ -14,6 +14,14 @@ data class ChatSearchHit(
 )
 
 @Serializable
+data class AnnouncementCounts(
+    val sent: Int = 0,
+    val read: Int = 0,
+    val acked: Int = 0,
+    val skipped: Int = 0,
+)
+
+@Serializable
 data class AnnouncementRecord(
     val id: String,
     val author: String,
@@ -25,6 +33,13 @@ data class AnnouncementRecord(
     val readBy: List<String> = emptyList(),
     val ackedBy: List<String> = emptyList(),
     @SerialName("created_at") val createdAt: String = "",
+    val at: String = createdAt,
+    val counts: AnnouncementCounts = AnnouncementCounts(
+        sent = recipients.size,
+        read = readBy.size,
+        acked = ackedBy.size,
+        skipped = 0,
+    ),
 )
 
 /**
@@ -138,7 +153,16 @@ class ChatExtensions(
         val cur = announcements[idx]
         val nextRead = (cur.readBy + actorId).distinct()
         val nextAck = if (ack) (cur.ackedBy + actorId).distinct() else cur.ackedBy
-        val updated = cur.copy(readBy = nextRead, ackedBy = nextAck)
+        val updated = cur.copy(
+            readBy = nextRead,
+            ackedBy = nextAck,
+            counts = AnnouncementCounts(
+                sent = cur.recipients.size,
+                read = nextRead.size,
+                acked = nextAck.size,
+                skipped = 0,
+            ),
+        )
         announcements[idx] = updated
         return updated
     }

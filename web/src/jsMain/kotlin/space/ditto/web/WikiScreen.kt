@@ -49,10 +49,18 @@ data class WPage(
 
 private fun strs(a: dynamic): List<String> = if (a == null || a == undefined) emptyList() else (a as Array<dynamic>).map { it as String }
 
-private fun parseSpace(s: dynamic) = WSpace(
-    s.id as String, (s.name as String?) ?: (s.id as String), (s.icon as String?) ?: "",
-    ((s.icon_image as String?) ?: "").takeIf { it.startsWith("data:image/") } ?: "", s.shared == true, (s.pages as Number?)?.toInt() ?: 0,
-)
+private fun parseSpace(s: dynamic): WSpace {
+    val rawImg = (s.icon_image as String?) ?: ""
+    val img = when {
+        rawImg.startsWith("data:image/") -> rawImg
+        rawImg.startsWith("/api/") -> withBasePath(rawImg)
+        else -> ""
+    }
+    return WSpace(
+        s.id as String, (s.name as String?) ?: (s.id as String), (s.icon as String?) ?: "",
+        img, s.shared == true, (s.pages as Number?)?.toInt() ?: 0,
+    )
+}
 
 private fun parseEntry(e: dynamic) = WEntry(
     e.path as String, (e.title as String?) ?: (e.path as String), (e.kind as String?) ?: "", e.folder == true,
@@ -161,7 +169,7 @@ private fun WikiHome() {
         is Load.Ready -> if (recent.value.isEmpty()) E("div", "card empty") {
             E("span", "kind spec big-kind") { Icon("menu_book", "l") }
             E("p", "mut") { T("No wiki pages yet. Open a space and write its first page.") }
-        } else E("div", "card wlist") {
+        } else E("div", "wlist") {
             recent.value.forEach { h ->
                 val sp = h.space as String
                 E("a", "wrow", href = wikiUrl(sp, h.path as String)) {
@@ -212,7 +220,7 @@ private fun WikiSearchResults(q: String, space: String?) {
     err?.let { E("div", "banner err") { Icon("error", fill = true); E("span") { T(it) } }; return }
     val hs = hits ?: run { E("div", "mut small") { T("Searching…") }; return }
     if (hs.isEmpty()) { E("div", "card empty") { E("p", "mut") { T("No page matches “${q.trim()}”.") } }; return }
-    E("div", "card wlist") {
+    E("div", "wlist") {
         hs.forEach { h ->
             val sp = h.space as String
             E("a", "wrow col", href = wikiUrl(sp, h.path as String), style = "align-items:stretch;gap:2px") {

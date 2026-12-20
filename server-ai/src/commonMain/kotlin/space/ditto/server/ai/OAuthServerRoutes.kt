@@ -78,6 +78,7 @@ class OAuthServer(
     private val firestore: FirestoreClient? = null,
     signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val legacyStateLoader: (suspend () -> String?)? = null,
 ) : McpAuthenticator {
     private val es256PublicKey: Es256Verifier.P256PublicKey? =
         signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
@@ -86,6 +87,7 @@ class OAuthServer(
     private val codes = mutableMapOf<String, AuthCodeGrant>()
     private val tokens = mutableMapOf<String, IssuedToken>()
     private val refreshIndex = mutableMapOf<String, String>()
+    private val consumedLegacyHashes = mutableSetOf<String>()
     private var seq = 0
 
     override suspend fun authenticate(bearerToken: String): String? {
@@ -193,13 +195,19 @@ class OAuthServer(
                 "refresh_token" -> {
                     val rt = params["refresh_token"].orEmpty()
                     val old = loadTokenByRefresh(rt)
-                    if (old == null) {
-                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                    if (old != null) {
+                        removeToken(old)
+                        val issued = issueToken(old.coordinatorId, old.clientId)
+                        call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
                         return@post
                     }
-                    removeToken(old)
-                    val issued = issueToken(old.coordinatorId, old.clientId)
-                    call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
+                    val migrated = matchLegacyRefreshGrant(rt)
+                    if (migrated != null) {
+                        val issued = issueToken(migrated.first, migrated.second)
+                        call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
+                        return@post
+                    }
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                 }
                 else -> call.respondJson(HttpStatusCode.BadRequest, """{"error":"unsupported_grant_type"}""")
             }
@@ -271,6 +279,84 @@ class OAuthServer(
             }
         }
         return found
+    }
+
+    private suspend fun matchLegacyRefreshGrant(refreshToken: String): Pair<String, String>? {
+        val loader = legacyStateLoader ?: return null
+        if (refreshToken.isBlank()) return null
+        val hash = sha256Hex(refreshToken)
+        if (hash in consumedLegacyHashes) return null
+        val yaml = runCatching { loader() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val grant = findLegacyGrantByRefreshHash(yaml, hash) ?: return null
+        consumedLegacyHashes += hash
+        return grant
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = Rs256Verifier.sha256(input.encodeToByteArray())
+        val hex = "0123456789abcdef"
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            val v = b.toInt() and 0xff
+            sb.append(hex[v ushr 4]).append(hex[v and 0x0f])
+        }
+        return sb.toString()
+    }
+
+    private fun findLegacyGrantByRefreshHash(yaml: String, targetHash: String): Pair<String, String>? {
+        var inGrants = false
+        var currentRuntime = ""
+        var currentClientId = ""
+        var currentHash = ""
+        var currentRevoked = false
+
+        fun flush(): Pair<String, String>? {
+            if (currentHash.equals(targetHash, ignoreCase = true) && !currentRevoked && currentRuntime.isNotBlank()) {
+                return currentRuntime to currentClientId.ifBlank { "legacy-oauth" }
+            }
+            return null
+        }
+
+        for (rawLine in yaml.lineSequence()) {
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank() || line.trimStart().startsWith("#")) continue
+            val indent = line.indexOfFirst { it != ' ' }.let { if (it < 0) line.length else it }
+            val trimmed = line.trim()
+            if (indent == 0) {
+                if (inGrants) {
+                    flush()?.let { return it }
+                }
+                inGrants = trimmed == "grants:"
+                currentRuntime = ""
+                currentClientId = ""
+                currentHash = ""
+                currentRevoked = false
+                continue
+            }
+            if (!inGrants) continue
+            if (indent in 1..4 && trimmed.endsWith(":")) {
+                flush()?.let { return it }
+                currentRuntime = ""
+                currentClientId = ""
+                currentHash = ""
+                currentRevoked = false
+                continue
+            }
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) continue
+            val key = trimmed.substring(0, colon).trim()
+            val value = trimmed.substring(colon + 1).trim().trim('"', '\'')
+            when (key) {
+                "runtime" -> currentRuntime = value
+                "client_id" -> currentClientId = value
+                "refresh_hash" -> currentHash = value
+                "revoked" -> currentRevoked = value.equals("true", ignoreCase = true)
+            }
+        }
+        if (inGrants) {
+            flush()?.let { return it }
+        }
+        return null
     }
 
     private fun cacheToken(tok: IssuedToken) {

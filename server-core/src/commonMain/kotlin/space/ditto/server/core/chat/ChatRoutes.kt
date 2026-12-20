@@ -243,6 +243,62 @@ class ChatRoutes(
                 }
             }
 
+            routing.get("/api/chat/mentions") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
+                        val hits = extensions.search("@${p.member.id}", limit)
+                        val arr = kotlinx.serialization.json.buildJsonArray {
+                            for (h in hits) {
+                                add(buildJsonObject {
+                                    put("channel", h.channel)
+                                    put("seq", h.message.seq)
+                                    put("thread_of", h.message.threadOf ?: 0L)
+                                    put("author", h.message.author)
+                                    put("at", h.message.at)
+                                    put("snippet", h.message.text.take(200))
+                                })
+                            }
+                        }
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("hits", arr) }))
+                    }
+                }
+            }
+
+            routing.get("/api/chat/threads") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
+                        val channels = service.listChannels(p.member.id)
+                        val threads = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (ch in channels) {
+                            val msgs = service.readMessages(ch.id, p.member.id, limit = 200, markRead = false).messages
+                            val byRoot = msgs.filter { it.threadOf != null }.groupBy { it.threadOf!! }
+                            val bySeq = msgs.associateBy { it.seq }
+                            for ((rootSeq, replies) in byRoot) {
+                                val root = bySeq[rootSeq] ?: continue
+                                val last = replies.last()
+                                threads += buildJsonObject {
+                                    put("channel", ch.id)
+                                    put("seq", root.seq)
+                                    put("replies", replies.size)
+                                    put("author", root.author)
+                                    put("last_reply_at", last.at)
+                                    put("last_author", last.author)
+                                    put("snippet", root.text.take(200))
+                                }
+                            }
+                        }
+                        val out = buildJsonObject {
+                            put("threads", kotlinx.serialization.json.JsonArray(threads.take(limit.coerceIn(1, 100))))
+                        }
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                    }
+                }
+            }
+
             routing.get("/api/announcements") {
                 call.requireMember(verifier) {
                     runChat(call) {

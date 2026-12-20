@@ -19,6 +19,11 @@ data class WikiPage(
     val sha: String,
     @SerialName("updated_by") val updatedBy: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
+    val kind: String = "",
+    val status: String = "",
+    val tags: List<String> = emptyList(),
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("moved_to") val movedTo: String = "",
 )
 
 class WikiException(val code: String, override val message: String) : RuntimeException(message)
@@ -83,7 +88,17 @@ class WikiService(
         return store.getPage(space, path) ?: throw WikiException("not_found", "page $space/$path not found")
     }
 
-    suspend fun putPage(space: String, rawPath: String, bodyMd: String, actorId: String, baseSha: String? = null): WikiPage {
+    suspend fun putPage(
+        space: String,
+        rawPath: String,
+        bodyMd: String,
+        actorId: String,
+        baseSha: String? = null,
+        title: String? = null,
+        kind: String? = null,
+        status: String? = null,
+        tags: List<String>? = null,
+    ): WikiPage {
         val sp = space.trim()
         if (sp.isEmpty()) throw WikiException("invalid", "space is required")
         val path = normalizePath(rawPath)
@@ -96,14 +111,20 @@ class WikiService(
             throw WikiException("stale", "page does not exist")
         }
         val now = nowMillis().toString()
+        val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: extractTitle(path, bodyMd)
         val page = WikiPage(
             space = sp,
             path = path,
-            title = extractTitle(path, bodyMd),
+            title = resolvedTitle,
             bodyMd = bodyMd,
             sha = "w-$now-${bodyMd.length}",
             updatedBy = actorId,
             updatedAt = now,
+            kind = kind?.trim() ?: existing?.kind.orEmpty(),
+            status = status?.trim() ?: existing?.status.orEmpty(),
+            tags = tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing?.tags.orEmpty(),
+            createdAt = existing?.createdAt?.ifBlank { now } ?: now,
+            movedTo = existing?.movedTo.orEmpty(),
         )
         store.savePage(page)
         return page

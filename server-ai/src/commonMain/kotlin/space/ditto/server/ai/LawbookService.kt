@@ -27,7 +27,9 @@ data class LawbookDocument(
 
 @Serializable
 private data class PutLawbookReq(
-    @SerialName("body_md") val bodyMd: String = "",
+    @SerialName("body_md") val bodyMd: String? = null,
+    val text: String? = null,
+    val version: String? = null,
 )
 
 class LawbookService(
@@ -141,13 +143,28 @@ class LawbookService(
         return doc
     }
 
+    private fun formatLawbookResponse(d: LawbookDocument, canEdit: Boolean): String {
+        val obj = kotlinx.serialization.json.buildJsonObject {
+            put("text", kotlinx.serialization.json.JsonPrimitive(d.bodyMd))
+            put("body_md", kotlinx.serialization.json.JsonPrimitive(d.bodyMd))
+            put("version", kotlinx.serialization.json.JsonPrimitive(d.sha))
+            put("sha", kotlinx.serialization.json.JsonPrimitive(d.sha))
+            put("updated", kotlinx.serialization.json.JsonPrimitive(d.updatedAt))
+            put("updated_at", kotlinx.serialization.json.JsonPrimitive(d.updatedAt))
+            put("updated_by", kotlinx.serialization.json.JsonPrimitive(d.updatedBy))
+            put("can_edit", kotlinx.serialization.json.JsonPrimitive(canEdit))
+            put("rejected", kotlinx.serialization.json.JsonPrimitive(""))
+        }
+        return CoreJson.encodeToString(obj)
+    }
+
     fun install(routing: Routing, verifier: SessionVerifier) {
         routing.get("/api/lawbook") {
             call.requireMember(verifier) { p ->
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(current()))
+                call.respondJson(HttpStatusCode.OK, formatLawbookResponse(current(), p.member.role == "owner"))
             }
         }
         routing.put("/api/lawbook") {
@@ -162,8 +179,9 @@ class LawbookService(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@requireMember
                 }
-                val saved = update(req.bodyMd, p.member.id)
-                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(saved))
+                val body = req.text ?: req.bodyMd.orEmpty()
+                val saved = update(body, p.member.id)
+                call.respondJson(HttpStatusCode.OK, formatLawbookResponse(saved, canEdit = true))
             }
         }
     }

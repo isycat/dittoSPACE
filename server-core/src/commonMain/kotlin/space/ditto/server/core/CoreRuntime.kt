@@ -57,6 +57,7 @@ class CoreRuntime(
     val githubSyncRoutes: GitHubSyncRoutes,
     val overviewRoutes: OverviewRoutes,
     val firestoreClient: FirestoreClient? = null,
+    val gcpTokenProvider: GcpTokenProvider? = null,
     val githubClient: GitHubClient? = null,
     val signingKeyPem: String = "",
     val accessControl: AccessControl = AccessControl(),
@@ -67,8 +68,8 @@ class CoreRuntime(
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
         BacklogRoutes(verifier, backlog, accessControl).install(routing)
-        RoadmapRoutes(verifier, roadmap).install(routing)
-        WikiRoutes(verifier, wiki, accessControl).install(routing)
+        RoadmapRoutes(verifier, roadmap, backlog).install(routing)
+        WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
         imagesRoutes.install(routing)
         githubSyncRoutes.install(routing)
         overviewRoutes.install(routing)
@@ -88,7 +89,8 @@ class CoreRuntime(
             val firebaseApiKey = env("DS_FIREBASE_API_KEY")
             val firebaseAuthDomain = env(
                 "DS_FIREBASE_AUTH_DOMAIN",
-                publicUrl.removePrefix("https://").removePrefix("http://").substringBefore('/'),
+                if (firebaseProject.isNotBlank()) "$firebaseProject.firebaseapp.com"
+                else publicUrl.removePrefix("https://").removePrefix("http://").substringBefore('/'),
             )
             val firestoreDb = env("DS_FIRESTORE_DB", "(default)")
             val gcpTokenOverride = env("DS_GCP_TOKEN").ifBlank { null }
@@ -211,7 +213,7 @@ class CoreRuntime(
             )
 
             val backlogService = BacklogService(backlogStore, accessControl = accessControl)
-            val roadmapService = RoadmapService()
+            val roadmapService = RoadmapService(github = ghClient)
             val imagesBucket = env("DS_IMAGES_BUCKET")
             val imageStore = if (imagesBucket.isNotBlank()) {
                 GcsImageStore(http = http, bucket = imagesBucket, tokenProvider = tokenProvider)
@@ -243,6 +245,7 @@ class CoreRuntime(
                 githubSyncRoutes = githubSyncRoutes,
                 overviewRoutes = overviewRoutes,
                 firestoreClient = fs,
+                gcpTokenProvider = tokenProvider,
                 githubClient = ghClient,
                 signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
                 accessControl = accessControl,

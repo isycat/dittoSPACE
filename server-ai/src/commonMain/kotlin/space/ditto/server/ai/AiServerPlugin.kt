@@ -36,6 +36,7 @@ class AiServerPlugin(
     private val github: GitHubClient? = null,
     private val firestore: FirestoreClient? = null,
     private val signingKeyPem: String = "",
+    private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(github = github),
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore, accessControl = accessControl),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
@@ -78,7 +79,7 @@ class AiServerPlugin(
         OAuthMetadataRoutes(publicOrigin).install(routing)
 
         val oauthServer = if (verifier != null) {
-            OAuthServer(verifier, firestore = firestore, signingKeyPem = signingKeyPem).also { it.install(routing) }
+            OAuthServer(verifier, firestore = firestore, signingKeyPem = signingKeyPem, legacyStateLoader = legacyStateLoader).also { it.install(routing) }
         } else {
             null
         }

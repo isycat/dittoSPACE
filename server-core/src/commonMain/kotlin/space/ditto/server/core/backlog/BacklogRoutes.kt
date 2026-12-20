@@ -23,6 +23,7 @@ import space.ditto.server.core.CoreJson
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.Permission
+import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -56,7 +57,13 @@ private data class PatchItemReq(
     val kind: String? = null,
     val priority: String? = null,
     val assignees: List<String>? = null,
+    @SerialName("assign_add") val assignAdd: List<String>? = null,
+    @SerialName("assign_remove") val assignRemove: List<String>? = null,
     val tags: List<String>? = null,
+    @SerialName("tags_add") val tagsAdd: List<String>? = null,
+    @SerialName("tags_remove") val tagsRemove: List<String>? = null,
+    @SerialName("enum_tags") val enumTags: Map<String, String>? = null,
+    val roadmap: String? = null,
     @SerialName("body_md") val bodyMd: String? = null,
 )
 
@@ -94,8 +101,14 @@ class BacklogRoutes(
                 if (icon == null) {
                     call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 } else {
-                    call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
-                    call.respondBytes(icon.first, ContentType.parse(icon.second), HttpStatusCode.OK)
+                    val etag = "\"${Rs256Verifier.sha256(icon.first).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }.take(16)}\""
+                    call.response.header(HttpHeaders.CacheControl, "private, max-age=86400, immutable")
+                    call.response.header(HttpHeaders.ETag, etag)
+                    if (call.request.headers[HttpHeaders.IfNoneMatch] == etag) {
+                        call.respondText("", status = HttpStatusCode.NotModified)
+                    } else {
+                        call.respondBytes(icon.first, ContentType.parse(icon.second), HttpStatusCode.OK)
+                    }
                 }
             }
         }
@@ -133,7 +146,7 @@ class BacklogRoutes(
                 runBacklog(call) {
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ)
                     val q = call.request.queryParameters
-                    val items = service.listItems(
+                    val (items, total) = service.listItemsWithTotal(
                         project = q["project"],
                         q = q["q"],
                         state = q["state"],
@@ -141,7 +154,8 @@ class BacklogRoutes(
                         assignee = q["assignee"],
                         limit = q["limit"]?.toIntOrNull() ?: 50,
                     )
-                    call.respondJson(HttpStatusCode.OK, """{"items":${CoreJson.encodeToString(items)}}""")
+                    val encoded = CoreJson.encodeToString(items)
+                    call.respondJson(HttpStatusCode.OK, """{"items":$encoded,"rows":$encoded,"total":$total}""")
                 }
             }
         }
@@ -191,7 +205,13 @@ class BacklogRoutes(
                         kind = req.kind,
                         priority = req.priority,
                         assignees = req.assignees,
+                        assignAdd = req.assignAdd,
+                        assignRemove = req.assignRemove,
                         tags = req.tags,
+                        tagsAdd = req.tagsAdd,
+                        tagsRemove = req.tagsRemove,
+                        enumTags = req.enumTags,
+                        roadmap = req.roadmap,
                         bodyMd = req.bodyMd,
                         actorRole = p.member.role,
                     )

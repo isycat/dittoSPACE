@@ -214,19 +214,29 @@ private fun mdHtml(text: String): String =
 
 /** GET /api/items/{project}/{id} (backend/internal/backlog/views.go DetailView). Bodies are markdown, rendered safely here. */
 fun parseApiItem(d: dynamic): Item {
-    val f = d.front
+    val f = d.front ?: d
+    val linksRaw = f.links ?: d.links
     val links = part("links", emptyList()) {
-        if (f.links == null) emptyList() else (f.links as Array<dynamic>)
+        if (linksRaw == null) emptyList() else (linksRaw as Array<dynamic>)
             .filter { it?.url != null || it?.id != null }
             .map { Link(str(it.type), str(it.url), strOrNull(it.label), str(it.id), str(it.status)) }
     }
     val log = part("log", emptyList()) {
-        if (d.log == null) emptyList() else (d.log as Array<dynamic>).mapNotNull { e ->
-            part<LogEntry?>("log entry", null) {
-                val body = e.untrusted?.text as String?
-                val agent = if (e.coordinator == true) e.actor_id else e.agent
-                LogEntry(str(e.id), str(e.at), str(e.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(e.what), body?.let { b -> mdHtml(b) })
+        when {
+            d.log != null -> (d.log as Array<dynamic>).mapNotNull { e ->
+                part<LogEntry?>("log entry", null) {
+                    val body = (e.untrusted?.text as? String) ?: (e.text_md as? String) ?: (e.text as? String)
+                    val agent = if (e.coordinator == true) e.actor_id else e.agent
+                    LogEntry(str(e.id), str(e.at), str(e.actor), if (jsTypeOf(agent) == "string") (agent as String).ifEmpty { null } else null, str(e.what), body?.let { b -> mdHtml(b) })
+                }
             }
+            d.comments != null -> (d.comments as Array<dynamic>).mapNotNull { c ->
+                part<LogEntry?>("comment", null) {
+                    val body = str(c.text_md, str(c.text))
+                    LogEntry(str(c.id), str(c.at), str(c.author), null, "comment", body.takeIf { it.isNotEmpty() }?.let { mdHtml(it) })
+                }
+            }
+            else -> emptyList()
         }
     }
     val rx = mutableMapOf<String, Map<String, List<String>>>()
@@ -238,11 +248,12 @@ fun parseApiItem(d: dynamic): Item {
             if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
         }
     }
-    val rawBody = str(d.body_md?.untrusted?.text)
+    val rawBody = if (jsTypeOf(d.body_md) == "string") d.body_md as String else str(d.body_md?.untrusted?.text)
     return Item(
         id = str(f.id), kind = str(f.kind, "task"), project = str(f.project), title = str(f.title), state = str(f.state, "inbox"),
         priority = part("priority", 2) { parsePriority(f.priority) }, area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
-        assignees = part("assignees", emptyList()) { strList(f.assignees) }, reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
+        assignees = part("assignees", emptyList()) { strList(f.assignees) }, reporter = str(f.reporter, str(f.created_by)), links = links,
+        created = str(f.created, str(f.created_at)), updated = str(f.updated, str(f.updated_at)),
         bodyHtml = mdHtml(rawBody), log = log, reactions = rx,
         enumTags = part("enum_tags", emptyMap()) { parseEnumTags(f.enum_tags) }, tags = part("tags", emptyList()) { strList(f.tags) }, roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
         thread = strOrNull(f.thread)?.ifEmpty { null }, claim = part("claim", null) { parseClaim(d.claim) }, claimUntil = part("claim", null) { parseClaimUntil(d.claim) },

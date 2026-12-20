@@ -213,8 +213,9 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("left", "0"); property("top", "40px"); property("width", "220px") } }) {
                 STATES.keys.filter { it != "dropped" }.forEach { st ->
-                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); onClick { open = false; onPick(st) } }) {
-                        StateIcon(st); Span { Text(stateInfo(st).label) }
+                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (st == state).toString()); onClick { open = false; onPick(st) } }) {
+                        StateIcon(st); Span({ classes("grow") }) { Text(stateInfo(st).label) }
+                        Span({ classes("mchk") }) { if (st == state) Icon("check") }
                     }
                 }
             }

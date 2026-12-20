@@ -132,11 +132,11 @@ fun MenuLayer() {
     E("div", "pickscrim", onClick = { Ui.popMenu = null })
     E("div", "pop popmenu", "left:${left}px;top:${top}px;width:${MENU_W}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu")) {
         p.items.forEach { it ->
-            E("div", "mi" + if (it.danger) " danger" else "", attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
+            E("div", "mi" + (if (it.checked) " on" else "") + (if (it.danger) " danger" else ""), attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
                 val lead = it.lead
                 if (lead != null) lead() else Icon(it.icon)
                 T(it.label)
-                if (it.checked) E("span", "", "margin-left:auto;display:inline-grid") { Icon("check") }
+                if (it.checked) E("span", "mchk", "margin-left:auto") { Icon("check") }
             }
         }
     }

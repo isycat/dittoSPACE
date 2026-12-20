@@ -84,7 +84,7 @@ object DoneItems {
     }
 }
 
-/** Backlog list (state groups as cards) and board (lanes), both from the one board doc. */
+/** Backlog list (M3 expressive segmented list by state) and board (lanes), both from the one board doc. */
 @Composable
 fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     BacklogPrefs.sync()
@@ -101,14 +101,14 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val doneRows = if (DoneItems.project == Config.project) DoneItems.rows else emptyList()
     val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
 
-    Div({ classes("pagehead"); style { property("gap", "10px") } }) {
+    Div({ classes("pagehead", "boardhead"); style { property("gap", "10px") } }) {
         ProjectViews(route)
         FilterInput()
         Span({ classes("grow", "hide-c") })
         data.note?.let { Span({ classes("pill", "ter"); attr("title", "The backend does not serve this project's board yet") }) { Icon("bolt"); Text(it) } }
+        ProjectFollowers(Config.project)
         SortMenu()
     }
-    ProjectFollowers(Config.project)
     if (board is BoardState.Ready) FilterChips(board.board, rows, filter)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
@@ -160,15 +160,15 @@ private fun SortMenu() {
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "40px"); property("width", "220px") } }) {
+            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "44px"); property("width", "220px") } }) {
                 Div({ classes("mh") }) { Text("Sort") }
                 Sort.entries.forEach { o ->
                     Div({
-                        classes("mi"); if (o == BacklogPrefs.sort) classes("on"); attr("role", "menuitemradio")
+                        classes("mi"); if (o == BacklogPrefs.sort) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (o == BacklogPrefs.sort).toString())
                         onClick { BacklogPrefs.setSort(o); open = false }
                     }) {
                         Span({ classes("grow") }) { Text(o.label) }
-                        if (o == BacklogPrefs.sort) Icon("check")
+                        Span({ classes("mchk") }) { if (o == BacklogPrefs.sort) Icon("check") }
                     }
                 }
             }
@@ -229,12 +229,25 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
                 counts.forEach { (v, n) ->
                     val term = "$key:${v.lowercase()}"
                     Div({
-                        classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox")
+                        classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", f.has(term).toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
                         Span({ classes("grow") }) { Text(if (people) names[v]?.name ?: v else v) }
                         Span({ classes("small", "mut", "num") }) { Text(n.toString()) }
-                        if (f.has(term)) Icon("check")
+                        Span({ classes("mchk") }) { if (f.has(term)) Icon("check") }
+                    }
+                }
+                if (active > 0) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear"); attr("role", "menuitem")
+                        onClick {
+                            var t = BacklogPrefs.filter
+                            counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
+                            BacklogPrefs.setFilter(t)
+                        }
+                    }) {
+                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                     }
                 }
             }
@@ -277,6 +290,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, done: Boolean = false
             val shut = !done && st in BacklogPrefs.collapsed
             Section({ classes("igroup"); if (shut) classes("shut") }) {
                 Header({
+                    classes("ghead")
                     attr("role", "button"); attr("tabindex", "0"); attr("aria-expanded", (!shut).toString())
                     attr("title", if (shut) "Show" else "Hide")
                     onClick { BacklogPrefs.toggleGroup(st) }
@@ -368,11 +382,17 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
                         }
                         Div({ classes("ttl") }) { Text(r.title) }
                         r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
-                        if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Div({ classes("tags") }) { Tags(r.enumTags, r.tags) }
-                        Footer {
-                            r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
-                            if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                            Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
+                        Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                            if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                    Tags(r.enumTags, r.tags)
+                                }
+                            }
+                            Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
+                                r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                AssignButton(r.id, r.assignees)
+                            }
                         }
                     }
                 }
@@ -446,17 +466,24 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
             Div({ classes("pop", "sheet", "keymenu"); attr("role", "menu"); attr("aria-label", "Priority"); style { property("left", "0"); property("top", "40px"); property("width", "240px") } }) {
                 (0..4).forEach { p ->
                     val term = "priority:P$p"
+                    val selected = filter.has(term)
                     Div({
-                        classes("mi"); if (filter.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", filter.has(term).toString())
+                        classes("mi"); if (selected) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", selected.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
                         Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
                         Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
-                        Icon(if (filter.has(term)) "check_box" else "check_box_outline_blank")
+                        Span({ classes("mchk") }) { if (selected) Icon("check") }
                     }
                 }
-                if (on.isNotEmpty()) Div({ classes("mi"); onClick { var t = BacklogPrefs.filter; on.forEach { t = Filter(t).toggle("priority:P$it") }; BacklogPrefs.setFilter(t) } }) {
-                    Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                if (on.isNotEmpty()) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear"); attr("role", "menuitem")
+                        onClick { var t = BacklogPrefs.filter; on.forEach { t = Filter(t).toggle("priority:P$it") }; BacklogPrefs.setFilter(t) }
+                    }) {
+                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                    }
                 }
             }
         }

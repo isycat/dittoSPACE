@@ -13,10 +13,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
@@ -24,6 +27,8 @@ import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.FirestoreDocument
 import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Serialized background pusher so GitHub data repo commits never block
@@ -73,6 +78,7 @@ class GitHubWikiStore(
         return when {
             p == "public" -> "$root/public/$sp/home.md"
             p.startsWith("public/") -> "$root/public/$sp/${p.removePrefix("public/")}.md"
+            p.isEmpty() || p == "home" || p == "_home" -> "$root/$sp/_home.md"
             else -> "$root/$sp/$p.md"
         }
     }
@@ -123,7 +129,10 @@ class GitHubWikiStore(
     override suspend fun getPage(space: String, path: String): WikiPage? {
         val key = space to path
         if (key in cache && key !in stubPages) return cache[key]
-        val file = gh.getFile(repoPath(space, path)) ?: return null
+        val primary = repoPath(space, path)
+        val file = gh.getFile(primary)
+            ?: (if (path == "home" || path == "_home" || path.isBlank()) gh.getFile("${rootPrefix.trimEnd('/')}/${space.trim('/')}/home.md") else null)
+            ?: return null
         val title = file.content.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.startsWith("# ") }
@@ -195,11 +204,13 @@ class GitHubBacklogStore(
     private fun itemPath(project: String, id: String): String =
         "${rootPrefix.trimEnd('/')}/$project/$id.md"
 
+    @OptIn(ExperimentalEncodingApi::class)
     private suspend fun ensureProjectsLoaded() {
         if (projectsLoaded) return
         projectsLoaded = true
         val file = runCatching { gh.getFile(PROJECTS_YAML_PATH) }.getOrNull() ?: return
-        for (parsed in parseProjectsYaml(file.content)) {
+        val parsedList = parseProjectsYaml(file.content)
+        for (parsed in parsedList) {
             if (parsed.dto.id !in projects) {
                 projects[parsed.dto.id] = parsed.dto
             }
@@ -208,6 +219,39 @@ class GitHubBacklogStore(
                 projectIconPaths[parsed.dto.id] = parsed.iconRepoPath
             }
         }
+        // Pre-warm small project icons in parallel and inline <= 32KB as data: URLs to avoid N separate fetches.
+        val iconEntries = projectIconPaths.entries.toList()
+        if (iconEntries.isNotEmpty()) {
+            val loaded = coroutineScope {
+                iconEntries.map { (projId, rawPath) ->
+                    async {
+                        val candidates = if (rawPath.startsWith("config/")) listOf(rawPath) else listOf("config/$rawPath", rawPath)
+                        val bytes = candidates.firstNotNullOfOrNull { p -> runCatching { gh.getFileBytes(p) }.getOrNull() }
+                            ?: return@async null
+                        val mime = mimeForIconPath(rawPath)
+                        Triple(projId, bytes, mime)
+                    }
+                }.awaitAll()
+            }
+            for (triple in loaded) {
+                if (triple == null) continue
+                val (projId, bytes, mime) = triple
+                iconCache[projId] = bytes to mime
+                if (bytes.size <= 32 * 1024) {
+                    val dataUrl = "data:$mime;base64,${Base64.encode(bytes)}"
+                    projects[projId]?.let { cur -> projects[projId] = cur.copy(iconImage = dataUrl) }
+                }
+            }
+        }
+    }
+
+    private fun mimeForIconPath(rawPath: String): String = when {
+        rawPath.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+        rawPath.endsWith(".png", ignoreCase = true) -> "image/png"
+        rawPath.endsWith(".webp", ignoreCase = true) -> "image/webp"
+        rawPath.endsWith(".jpg", ignoreCase = true) || rawPath.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+        rawPath.endsWith(".ico", ignoreCase = true) -> "image/x-icon"
+        else -> "application/octet-stream"
     }
 
     private suspend fun ensureTreeLoaded() {
@@ -287,7 +331,10 @@ class GitHubBacklogStore(
             if (fs != null) {
                 if (!project.isNullOrBlank()) {
                     val doc = runCatching { fs.getDocument("boards/$project") }.getOrNull()
-                    if (doc != null && ingestBoardDoc(doc)) return
+                    if (doc != null && ingestBoardDoc(doc)) {
+                        hydrateDoneItemsFromFirestore(fs, project)
+                        return
+                    }
                 } else {
                     val docs = runCatching { fs.listDocuments("boards") }.getOrDefault(emptyList())
                     if (docs.isNotEmpty()) {
@@ -326,6 +373,83 @@ class GitHubBacklogStore(
                 }
             }
             if (project.isNullOrBlank()) allBoardsHydrated = true
+        }
+    }
+
+    private suspend fun hydrateDoneItemsFromFirestore(fs: FirestoreClient, project: String) {
+        val query = buildJsonObject {
+            put("select", buildJsonObject {
+                put("fields", buildJsonArray {
+                    add(buildJsonObject { put("fieldPath", "id") })
+                    add(buildJsonObject { put("fieldPath", "project") })
+                    add(buildJsonObject { put("fieldPath", "front") })
+                })
+            })
+            put("from", buildJsonArray {
+                add(buildJsonObject { put("collectionId", "items") })
+            })
+            put("where", buildJsonObject {
+                put("compositeFilter", buildJsonObject {
+                    put("op", "AND")
+                    put("filters", buildJsonArray {
+                        add(buildJsonObject {
+                            put("fieldFilter", buildJsonObject {
+                                put("field", buildJsonObject { put("fieldPath", "project") })
+                                put("op", "EQUAL")
+                                put("value", buildJsonObject { put("stringValue", project) })
+                            })
+                        })
+                        add(buildJsonObject {
+                            put("fieldFilter", buildJsonObject {
+                                put("field", buildJsonObject { put("fieldPath", "front.state") })
+                                put("op", "EQUAL")
+                                put("value", buildJsonObject { put("stringValue", "done") })
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val docs = runCatching { fs.runQuery("", query) }.getOrDefault(emptyList())
+        fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        for (doc in docs) {
+            val front = doc.fields["front"] as? JsonObject ?: continue
+            val id = doc.fields.str("id") ?: front.str("id") ?: doc.id.substringAfter('~', "")
+            if (id.isBlank()) continue
+            val key = project to id
+            val num = id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[project] ?: 0)) {
+                counters[project] = num
+            }
+            if (key in items && key !in stubItems) continue
+            val tags = (front["tags"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val assignees = (front["assignees"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val enumTags = (front["enum_tags"] as? JsonObject)
+                ?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() }
+                ?.filterValues { it.isNotBlank() }
+                ?: emptyMap()
+            items[key] = ItemRecord(
+                id = id,
+                project = project,
+                title = front.str("title") ?: id,
+                kind = front.str("kind") ?: "task",
+                state = front.str("state") ?: "done",
+                priority = front.str("priority") ?: enumTags["priority"] ?: "P2",
+                assignees = assignees,
+                tags = tags,
+                enumTags = enumTags,
+                roadmap = front.str("roadmap") ?: "",
+                bodyMd = "",
+                createdBy = front.str("reporter") ?: "",
+                createdAt = front.str("created") ?: "",
+                updatedAt = front.str("updated") ?: "",
+                approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
+            )
+            stubItems += key
         }
     }
 

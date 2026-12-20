@@ -282,7 +282,7 @@ class InfraTest {
         assertEquals("", projs[0].iconImage)
         assertTrue(projs[1].shared)
         assertEquals("", projs[1].icon)
-        assertEquals("/api/projects/ditto-cad/icon", projs[1].iconImage)
+        assertEquals("data:image/png;base64,${Base64.encode("PNG_BYTES".encodeToByteArray())}", projs[1].iconImage)
         val iconData = backlogStore.getProjectIcon("ditto-cad")
         assertNotNull(iconData)
         assertEquals("image/png", iconData.second)

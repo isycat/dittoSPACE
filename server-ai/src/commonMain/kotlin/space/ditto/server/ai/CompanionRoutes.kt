@@ -29,6 +29,7 @@ data class RuntimeInfo(
 data class CompanionDevice(
     val id: String,
     val label: String = "",
+    val name: String = label,
     val platform: String = "",
     @SerialName("last_seen") val lastSeen: String = "",
     val online: Boolean = true,

@@ -406,7 +406,50 @@ class CoordinatorRegistry(
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(list())}}""")
+                val coords = list()
+                val arr = kotlinx.serialization.json.buildJsonArray {
+                    for (c in coords) {
+                        val pending = deliveries.filter { it.coordinator == c.id && it.state == "queued" }
+                        val status = when {
+                            !c.enabled -> "disabled"
+                            c.paused -> "paused"
+                            else -> "idle"
+                        }
+                        val rtKind = when {
+                            c.runtime.contains("claude", ignoreCase = true) -> "claude"
+                            c.runtime.contains("codex", ignoreCase = true) -> "codex"
+                            c.runtime.contains("antigravity", ignoreCase = true) || c.runtime.contains("agy", ignoreCase = true) -> "antigravity"
+                            else -> c.runtime
+                        }
+                        val follows = (listOf(c.project) + c.subscriptions).filter { it.isNotBlank() }.distinct()
+                        add(buildJsonObject {
+                            put("id", c.id)
+                            put("project", c.project)
+                            put("runtime", c.runtime)
+                            put("runtime_kind", rtKind)
+                            put("runtime_label", c.runtime)
+                            put("route", c.where)
+                            put("where", c.where)
+                            put("address_kind", c.addressKind)
+                            put("address_id", c.addressId)
+                            put("subscriptions", JsonArray(c.subscriptions.map(::JsonPrimitive)))
+                            put("follows", JsonArray(follows.map(::JsonPrimitive)))
+                            put("enabled", c.enabled)
+                            put("paused", c.paused)
+                            put("status", status)
+                            put("pause_reason", c.pauseReason)
+                            put("inbox_pending", pending.size)
+                            pending.firstOrNull()?.let { put("pending_wake", it.id) }
+                            put("budget", buildJsonObject {
+                                put("wakes_per_hour", 0)
+                                put("wakes_per_day", 0)
+                                put("writes_per_hour", 0)
+                                put("writes_per_day", 0)
+                            })
+                        })
+                    }
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("coordinators", arr) }))
             }
         }
 
@@ -474,7 +517,38 @@ class CoordinatorRegistry(
                 val coord = call.request.queryParameters["coordinator"]
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
                 val list = listDeliveries(coord, limit)
-                call.respondJson(HttpStatusCode.OK, """{"deliveries":${CoreJson.encodeToString(list)}}""")
+                val arr = kotlinx.serialization.json.buildJsonArray {
+                    for (d in list) {
+                        val c = coordinators[d.coordinator]
+                        add(buildJsonObject {
+                            put("id", d.id)
+                            put("wake_id", d.id)
+                            put("coordinator", d.coordinator)
+                            put("runtime", c?.runtime.orEmpty())
+                            put("route", c?.where.orEmpty())
+                            put("channel", d.channel)
+                            put("seq", d.seq)
+                            put("author", d.author)
+                            put("preview", d.preview)
+                            put("state", d.state)
+                            put("attempts", 1)
+                            put("created", d.createdAt)
+                            put("created_at", d.createdAt)
+                            put("acked_at", d.ackedAt)
+                            put("events", kotlinx.serialization.json.buildJsonArray {
+                                add(buildJsonObject {
+                                    put("id", "${d.id}-0")
+                                    put("type", if (d.channel.startsWith("item:")) "item" else "chat")
+                                    put("project", c?.project.orEmpty())
+                                    put("actor", d.author)
+                                    put("title", d.preview)
+                                    put("at", d.createdAt)
+                                })
+                            })
+                        })
+                    }
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("deliveries", arr) }))
             }
         }
     }

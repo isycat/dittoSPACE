@@ -161,10 +161,14 @@ fun KindBadge(kind: String) {
     Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment", fill = kind == "bug" || kind == "feature") }
 }
 
-/** Row kind mark (owner 13:53): only bug, feature and spec get one; a plain task gets an empty slot. */
+/** Row kind mark: consistent 24px leading icon on every row; plain tasks use a subtle neutral tone so bugs/features still stand out. */
 @Composable
 fun RowKind(kind: String) {
-    if (kind == "task") Span({ classes("kind", "none"); attr("aria-hidden", "true") }) else KindBadge(kind)
+    if (kind == "task") {
+        Span({ classes("kind", "task", "subtle"); attr("title", "task") }) { Icon(KIND_ICON["task"] ?: "assignment") }
+    } else {
+        KindBadge(kind)
+    }
 }
 
 @Composable

@@ -1,5 +1,11 @@
 package space.ditto.server
 
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodeURLParameter
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import space.ditto.server.ai.AiServerPlugin
@@ -22,6 +28,28 @@ fun main() {
         if (staticMcpToken != null && token == staticMcpToken) staticMcpCoord else null
     }
     val publicOrigin = getEnv("DS_PUBLIC_URL")?.takeIf { it.isNotBlank() } ?: "https://dittospace.example.com"
+    val stateGcs = getEnv("DS_STATE_GCS")?.trim().orEmpty()
+    val gcpTok = runtime.gcpTokenProvider
+    val legacyStateLoader: (suspend () -> String?)? = if (stateGcs.isNotBlank() && gcpTok != null) {
+        val clean = stateGcs.removePrefix("gs://")
+        val slash = clean.indexOf('/')
+        if (slash > 0 && slash < clean.lastIndex) {
+            val bucket = clean.substring(0, slash)
+            val obj = clean.substring(slash + 1)
+            suspend {
+                val tok = gcpTok.accessToken()
+                val url = "https://storage.googleapis.com/storage/v1/b/$bucket/o/${obj.encodeURLParameter()}?alt=media"
+                val resp = runtime.http.get(url) {
+                    header(HttpHeaders.Authorization, "Bearer $tok")
+                }
+                if (resp.status == HttpStatusCode.OK) resp.bodyAsText() else null
+            }
+        } else {
+            null
+        }
+    } else {
+        null
+    }
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
@@ -33,6 +61,7 @@ fun main() {
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,
         signingKeyPem = runtime.signingKeyPem,
+        legacyStateLoader = legacyStateLoader,
         accessControl = runtime.accessControl,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)

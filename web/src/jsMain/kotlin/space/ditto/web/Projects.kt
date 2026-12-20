@@ -32,8 +32,14 @@ object Projects {
             val d = api("GET", "/api/projects")
             list = (d.projects as Array<dynamic>).map { p ->
                 val id = ((p.id as String?) ?: (p.key as String?) ?: "").lowercase()
+                val rawImg = (p.icon_image as String?) ?: ""
+                val img = when {
+                    rawImg.startsWith("data:image/") -> rawImg
+                    rawImg.startsWith("/api/") -> withBasePath(rawImg)
+                    else -> ""
+                }
                 ProjectInfo(id, (p.name as String?)?.ifBlank { null } ?: id, p.hidden == true || p.test == true, p.shared == true,
-                    (p.icon as String?) ?: "", ((p.icon_image as String?) ?: "").takeIf { it.startsWith("data:image/") } ?: "")
+                    (p.icon as String?) ?: "", img)
             }.filter { it.id.isNotEmpty() }
             list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
         } catch (_: Throwable) {

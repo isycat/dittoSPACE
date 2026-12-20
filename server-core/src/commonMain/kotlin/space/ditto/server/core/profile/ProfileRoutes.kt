@@ -34,6 +34,7 @@ private data class PatchMeRequest(
     val status: String? = null,
     val avatar: String? = null,
     val photoFrom: String? = null,
+    val provider: String? = null,
 )
 
 interface ProfileStore {
@@ -97,7 +98,7 @@ class ProfileRoutes(
                     name = nextName,
                     status = nextStatus,
                     avatar = nextAvatar,
-                    photoFrom = patch.photoFrom ?: cur.photoFrom,
+                    photoFrom = patch.photoFrom ?: patch.provider ?: cur.photoFrom,
                 )
                 store.saveProfile(principal.member.id, updated)
                 val body = buildMeView(principal, updated)
