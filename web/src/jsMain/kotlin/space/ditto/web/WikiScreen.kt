@@ -154,7 +154,7 @@ private fun WikiHome() {
     }
     E("h3", "wsub") { T("Recently changed") }
     when (recent) {
-        Load.Loading -> E("div", "mut small") { T("Loading…") }
+        Load.Loading -> E("div", "card empty") { E("span", "mut") { T("Loading…") } }
         is Load.Failed -> E("div", "banner err") { Icon("error", fill = true); E("span") { T(recent.message) } }
         is Load.Ready -> if (recent.value.isEmpty()) E("div", "card empty") {
             E("span", "kind spec big-kind") { Icon("menu_book", "l") }

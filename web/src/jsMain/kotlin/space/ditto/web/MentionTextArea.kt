@@ -28,7 +28,7 @@ fun MentionTextArea(
     onValue: (String) -> Unit,
     placeholderText: String,
     ariaLabel: String,
-    textareaClass: String = "in",
+    textareaClass: String = "inp",
     rowCount: Int = 4,
     minHeight: String? = null,
     onPasteImage: ((SyntheticEvent<*>) -> Unit)? = null,
@@ -80,14 +80,8 @@ fun MentionTextArea(
             rows(rowCount)
             placeholder(placeholderText)
             attr("aria-label", ariaLabel)
-            if (textareaClass == "in") {
-                style {
-                    property("width", "100%")
-                    property("resize", "vertical")
-                    property("padding", "10px 12px")
-                    property("font-family", "inherit")
-                    if (minHeight != null) property("min-height", minHeight)
-                }
+            if (textareaClass == "inp" && minHeight != null) {
+                style { property("min-height", minHeight) }
             }
             ref { el -> elRef = el; onDispose { elRef = null } }
             onInput {

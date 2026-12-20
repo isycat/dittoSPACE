@@ -114,10 +114,10 @@ private fun ItemDetail(item: Item, me: String?) {
         if (editing) {
             Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
                 Input(InputType.Text) {
-                    classes("in")
+                    classes("inp")
                     placeholder("Title")
                     attr("aria-label", "Edit title")
-                    style { property("width", "100%"); property("font-size", "18px"); property("font-weight", "600"); property("padding", "8px 12px") }
+                    style { property("font-size", "18px"); property("font-weight", "600") }
                     value(editTitle)
                     onInput { editTitle = it.value }
                     onKeyDown { e ->
@@ -128,9 +128,9 @@ private fun ItemDetail(item: Item, me: String?) {
                 MentionTextArea(
                     value = editBody,
                     onValue = { editBody = it },
-                    placeholderText = "Description (Markdown · @mention · Ctrl+B/I/E/K)",
+                    placeholderText = "Description",
                     ariaLabel = "Edit description",
-                    textareaClass = "in",
+                    textareaClass = "inp",
                     rowCount = 8,
                     minHeight = "140px",
                     onSubmit = { saveEdit() },

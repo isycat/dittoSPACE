@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.Es256Verifier
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
@@ -75,8 +76,12 @@ private data class IssuedToken(
 class OAuthServer(
     private val sessionVerifier: SessionVerifier,
     private val firestore: FirestoreClient? = null,
+    signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : McpAuthenticator {
+    private val es256PublicKey: Es256Verifier.P256PublicKey? =
+        signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
+    private val verifiedJwtCache = mutableMapOf<String, Es256Verifier.Es256JwtClaims>()
     private val clients = mutableMapOf<String, OAuthClient>()
     private val codes = mutableMapOf<String, AuthCodeGrant>()
     private val tokens = mutableMapOf<String, IssuedToken>()
@@ -84,6 +89,24 @@ class OAuthServer(
     private var seq = 0
 
     override suspend fun authenticate(bearerToken: String): String? {
+        val pubKey = es256PublicKey
+        if (pubKey != null && bearerToken.indexOf('.') >= 0) {
+            val nowSec = nowMillis() / 1000L
+            verifiedJwtCache[bearerToken]?.let { cached ->
+                if (nowSec < cached.exp) return cached.sub
+                verifiedJwtCache.remove(bearerToken)
+                return null
+            }
+            val claims = Es256Verifier.verifyJwt(
+                token = bearerToken,
+                key = pubKey,
+                nowEpochSeconds = nowSec,
+            )
+            if (claims != null) {
+                verifiedJwtCache[bearerToken] = claims
+                return claims.sub
+            }
+        }
         val tok = loadTokenByAccess(bearerToken) ?: return null
         if (nowMillis() > tok.expiresAtMillis) {
             removeToken(tok)

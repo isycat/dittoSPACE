@@ -149,7 +149,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
         }) { Icon("pause"); T("Pause all") }
     }
     if (newOpen) NewCoordinator { newOpen = false }
-    if (coords is Load.Loading) { E("p", "mut") { T("Loading coordinators…") }; return }
+    if (coords is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading coordinators…") } }; return }
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
         Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
     }

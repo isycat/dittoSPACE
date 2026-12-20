@@ -56,6 +56,7 @@ class CoreRuntime(
     val overviewRoutes: OverviewRoutes,
     val firestoreClient: FirestoreClient? = null,
     val githubClient: GitHubClient? = null,
+    val signingKeyPem: String = "",
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -220,6 +221,7 @@ class CoreRuntime(
                 overviewRoutes = overviewRoutes,
                 firestoreClient = fs,
                 githubClient = ghClient,
+                signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
             )
         }
     }

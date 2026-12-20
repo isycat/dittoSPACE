@@ -28,7 +28,7 @@ fun OverviewScreen() {
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }; return }
     PageHead("Overview", sample = Config.demo)
-    if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
+    if (load is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading…") } }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
     if (load is Load.Failed && load.message != "demo") return
     E("div", "grid cols-2") {

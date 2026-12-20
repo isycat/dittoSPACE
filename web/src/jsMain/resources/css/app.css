@@ -20,9 +20,6 @@ body {
 a { color: var(--pri); text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
 button, input, textarea, select { font: inherit; color: inherit; }
-.in { background: var(--sc); border: 1px solid var(--line); border-radius: 14px; color: var(--on-s); font: inherit; outline: none; transition: border-color .15s, background .15s; }
-.in:focus { border-color: var(--pri); background: var(--sc-lo); }
-.in::placeholder { color: var(--mut); }
 .cmdk-box.newitem { overflow: visible; }
 .newitem .mentionpick { top: calc(100% + 6px); bottom: auto; transform-origin: top; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
@@ -47,6 +44,8 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 .app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0 12px; }
 .mark { width: 44px; height: 44px; border-radius: 22%; background: var(--sc); border: 1px solid var(--line); display: grid; place-items: center; color: var(--pri); flex: none; }
+.mark.pic, .mark.emo { background: transparent; border: 0; border-radius: 0; }
+.mark.pic img { width: 100%; height: 100%; object-fit: contain; }
 .mark svg { width: 62%; height: 62%; }
 .mark.sm { width: 28px; height: 28px; font: 700 12px/1 var(--md-sys-typescale-font); }
 .mark.xs { width: 22px; height: 22px; font: 700 10px/1 var(--md-sys-typescale-font); }
@@ -173,8 +172,10 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .tf { display: flex; flex-direction: column; gap: 6px; }
 .tf > label, .lab { font-size: 12.5px; font-weight: 600; color: var(--mut); }
 .inp { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; border-radius: 16px; background: var(--sc-hh); font-size: 15px; border: 0; width: 100%; outline: 0; }
+textarea.inp { display: block; box-sizing: border-box; resize: vertical; padding: 12px 16px; line-height: 1.45; }
+textarea.inp::placeholder { color: var(--mut); }
 .inp.mono { font: 13px var(--md-sys-typescale-mono); }
-.inp:focus-within, input.inp:focus { box-shadow: inset 0 0 0 2px var(--pri); }
+.inp:focus-within, input.inp:focus, textarea.inp:focus { box-shadow: inset 0 0 0 2px var(--pri); }
 .help { font-size: 12.5px; color: var(--mut); }
 .tg { appearance: none; -webkit-appearance: none; width: 52px; height: 32px; border-radius: 999px; background: var(--sc-hh); border: 2px solid var(--outline); position: relative; cursor: pointer; flex: none; transition: background .2s, border-color .2s; margin: 0; }
 .tg::after { content: ""; position: absolute; top: 50%; left: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--outline); transform: translateY(-50%); transition: all .3s var(--spring); }

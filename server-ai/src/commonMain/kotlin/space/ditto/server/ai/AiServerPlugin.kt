@@ -32,6 +32,7 @@ class AiServerPlugin(
     private val publicOrigin: String = "https://dittospace.example.com",
     private val github: GitHubClient? = null,
     private val firestore: FirestoreClient? = null,
+    private val signingKeyPem: String = "",
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore),
     val lawbook: LawbookService = LawbookService(github = github),
 ) : ServerPlugin {
@@ -55,7 +56,7 @@ class AiServerPlugin(
         OAuthMetadataRoutes(publicOrigin).install(routing)
 
         val oauthServer = if (verifier != null) {
-            OAuthServer(verifier, firestore = firestore).also { it.install(routing) }
+            OAuthServer(verifier, firestore = firestore, signingKeyPem = signingKeyPem).also { it.install(routing) }
         } else {
             null
         }
@@ -77,6 +78,7 @@ class AiServerPlugin(
                 chat = chat,
                 chatExtensions = chatExtensions,
                 backlog = backlog,
+                publicOrigin = publicOrigin,
             ).install(routing)
         }
     }

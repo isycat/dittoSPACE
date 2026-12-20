@@ -63,11 +63,11 @@ fun NewItemDialog(s: SessionState.Member) {
                 MentionTextArea(
                     value = body,
                     onValue = { body = it },
-                    placeholderText = "Description (Markdown, optional · @mention · Ctrl+B/I/E/K)",
+                    placeholderText = "Description",
                     ariaLabel = "Description",
-                    textareaClass = "in",
-                    rowCount = 5,
-                    minHeight = "96px",
+                    textareaClass = "inp",
+                    rowCount = 4,
+                    minHeight = "104px",
                     onSubmit = { create() },
                     onEscape = { Ui.newItem = false },
                 )
@@ -76,12 +76,7 @@ fun NewItemDialog(s: SessionState.Member) {
                         E("button", "chip", attrs = mapOf("aria-pressed" to (kind == k).toString()), onClick = { kind = k }) { KindBadge(k); T(k.replaceFirstChar { it.uppercase() }) }
                     }
                 }
-                E("div", "row wrap", "gap:6px") {
-                    (0..4).forEach { p ->
-                        E("button", "chip", attrs = mapOf("aria-pressed" to (prio == p).toString()), onClick = { prio = p }) { Prio(p) }
-                    }
-                }
-                E("div", "row", "gap:10px;align-items:center") {
+                E("div", "row wrap", "gap:8px;align-items:center") {
                     val chosenName = projectChoices.firstOrNull { it.id == targetProject }?.name ?: targetProject
                     Button({
                         classes("chip")
@@ -97,7 +92,20 @@ fun NewItemDialog(s: SessionState.Member) {
                         T(chosenName)
                         Icon("expand_more", "s")
                     }
-                    E("span", "small mut") { T("goes to Inbox") }
+                    Button({
+                        classes("chip")
+                        attr("aria-label", "Priority")
+                        attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            openMenu(e.nativeEvent, (0..4).map { p ->
+                                MenuItem(if (p == prio) "check" else PRIO_ICON[p], "P$p · ${PRIO_NAME[p]}") { prio = p }
+                            })
+                        }
+                    }) {
+                        Prio(prio)
+                        Icon("expand_more", "s")
+                    }
                     E("button", "btn txt end", onClick = { Ui.newItem = false }) { T("Cancel") }
                     E("button", "btn", attrs = if (title.isBlank() || busy) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }
