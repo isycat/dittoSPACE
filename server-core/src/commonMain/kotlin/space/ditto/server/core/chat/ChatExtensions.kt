@@ -3,6 +3,8 @@ package space.ditto.server.core.chat
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMessageDto
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 
 @Serializable
@@ -32,13 +34,29 @@ class ChatExtensions(
     private val service: ChatService,
     private val store: ChatStore,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     private val announcements = mutableListOf<AnnouncementRecord>()
+    private val robotTargetResolvers = mutableListOf<suspend (String) -> Boolean>()
     private var annSeq = 0
 
-    suspend fun openDm(actorId: String, users: List<String>): ChannelRecord {
+    fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
+        robotTargetResolvers += resolver
+    }
+
+    private suspend fun isRobotTarget(actorId: String): Boolean {
+        if (accessControl.hasRole(actorId, "robot")) return true
+        return robotTargetResolvers.any { it(actorId) }
+    }
+
+    suspend fun openDm(actorId: String, users: List<String>, actorRole: String = "owner"): ChannelRecord {
         val participants = (users + actorId).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (participants.size < 2) throw ChatException("invalid", "DM requires at least 2 participants")
+        for (target in participants) {
+            if (target == actorId) continue
+            val perm = if (isRobotTarget(target)) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
+            accessControl.require(actorId, actorRole, perm)
+        }
         val id = "dm-" + participants.joinToString("-")
         store.getChannel(id)?.let { return it }
         val kind = if (participants.size == 2) "dm" else "group_dm"
@@ -47,6 +65,7 @@ class ChatExtensions(
             name = participants.joinToString(", "),
             kind = kind,
             owners = participants,
+            public = false,
         )
         store.saveChannel(rec)
         return rec

@@ -5,6 +5,7 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.auth.SessionVerifier
@@ -40,10 +41,18 @@ class OverviewRoutes(
                 for (c in contributors) {
                     extra.putAll(c.contribute())
                 }
+                val byProjectObj = buildJsonObject { byProject.forEach { (k, v) -> put(k, v) } }
+                val byStateObj = buildJsonObject { byState.forEach { (k, v) -> put(k, v) } }
                 val payload = buildJsonObject {
                     put("open_total", open.size)
-                    put("by_project", buildJsonObject { byProject.forEach { (k, v) -> put(k, v) } })
-                    put("by_state", buildJsonObject { byState.forEach { (k, v) -> put(k, v) } })
+                    put("by_project", byProjectObj)
+                    put("by_state", byStateObj)
+                    put("items", buildJsonObject {
+                        put("open", open.size)
+                        put("by_project", byProjectObj)
+                        put("by_state", byStateObj)
+                    })
+                    put("recent", buildJsonArray {})
                     extra.forEach { (k, v) -> put(k, v) }
                 }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(payload))

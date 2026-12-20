@@ -21,6 +21,8 @@ import kotlinx.serialization.json.put
 import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -78,6 +80,7 @@ class CoordinatorRegistry(
     private val github: GitHubClient? = null,
     private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) : ChatEventListener, BacklogEventListener {
     private val coordinators = linkedMapOf<String, CoordinatorRecord>()
     private val yamlCoordinatorIds = mutableSetOf<String>()
@@ -252,8 +255,14 @@ class CoordinatorRegistry(
         return companionDevices.values.toList()
     }
 
-    override suspend fun onMessagePosted(channel: ChannelRecord, message: ChatMessageDto, mentions: List<String>) {
+    override suspend fun onMessagePosted(
+        channel: ChannelRecord,
+        message: ChatMessageDto,
+        mentions: List<String>,
+        authorRole: String,
+    ) {
         if (mentions.isEmpty()) return // Plain channel messages NEVER wake anyone.
+        if (!accessControl.can(message.author, authorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
 
         val targets = linkedSetOf<String>()
@@ -296,8 +305,10 @@ class CoordinatorRegistry(
         actorId: String,
         mentions: List<String>,
         preview: String,
+        actorRole: String,
     ) {
         if (mentions.isEmpty()) return
+        if (!accessControl.can(actorId, actorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
 
         val targets = linkedSetOf<String>()

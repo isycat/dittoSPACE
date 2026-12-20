@@ -33,6 +33,7 @@ fun main() {
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,
         signingKeyPem = runtime.signingKeyPem,
+        accessControl = runtime.accessControl,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)
 

@@ -189,9 +189,6 @@ fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean =
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
         Button({ classes("z", "addrx"); attr("title", "Add reaction"); attr("aria-label", "Add reaction"); onClick { e -> openRxPicker(e.nativeEvent) { code -> onToggle(code) } } }) { Icon("add_reaction", "s") }
-        if (compact) return@Span
-        if (off.isNotEmpty()) Span({ classes("sepv") })
-        off.forEach { (code, emoji) -> Button({ classes("z"); attr("title", emoji); onClick { onToggle(code) } }) { Span({ classes("e") }) { Text(emoji) } } }
     }
 }
 

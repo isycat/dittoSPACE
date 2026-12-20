@@ -6,10 +6,13 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import space.ditto.ai.AiStatusDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.OverviewRoutes
 import space.ditto.server.core.ServerPlugin
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.chat.ChatExtensions
@@ -33,7 +36,8 @@ class AiServerPlugin(
     private val github: GitHubClient? = null,
     private val firestore: FirestoreClient? = null,
     private val signingKeyPem: String = "",
-    val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore),
+    private val accessControl: AccessControl = AccessControl(github = github),
+    val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore, accessControl = accessControl),
     val lawbook: LawbookService = LawbookService(github = github),
 ) : ServerPlugin {
     override val name: String = "ai"
@@ -41,10 +45,28 @@ class AiServerPlugin(
     override fun install(routing: Routing) {
         chat?.addListener(coordinators)
         backlog?.addListener(coordinators)
+        chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
         overview?.addContributor {
+            val coords = coordinators.list()
+            val delivs = coordinators.listDeliveries(limit = 50)
+            val byStatus = coords.groupingBy { c ->
+                when {
+                    !c.enabled -> "disabled"
+                    c.paused -> "paused"
+                    else -> "idle"
+                }
+            }.eachCount()
+            val byDelivState = delivs.groupingBy { it.state }.eachCount()
             mapOf(
-                "coordinators_total" to JsonPrimitive(coordinators.list().size),
-                "deliveries_recent" to JsonPrimitive(coordinators.listDeliveries(limit = 50).size),
+                "coordinators_total" to JsonPrimitive(coords.size),
+                "deliveries_recent" to JsonPrimitive(delivs.size),
+                "coordinators" to buildJsonObject {
+                    put("total", coords.size)
+                    put("by_status", buildJsonObject { byStatus.forEach { (k, v) -> put(k, v) } })
+                },
+                "deliveries_last_24h" to buildJsonObject {
+                    byDelivState.forEach { (k, v) -> put(k, v) }
+                },
             )
         }
 

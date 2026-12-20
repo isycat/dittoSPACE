@@ -2,6 +2,7 @@ package space.ditto.server.core
 
 import io.ktor.client.HttpClient
 import io.ktor.server.routing.Routing
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.FirebaseSessionVerifier
 import space.ditto.server.core.auth.Member
@@ -58,9 +59,11 @@ class CoreRuntime(
     val firestoreClient: FirestoreClient? = null,
     val githubClient: GitHubClient? = null,
     val signingKeyPem: String = "",
+    val accessControl: AccessControl = AccessControl(),
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
+        accessControl.install(routing, verifier)
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions).install(routing)
         BacklogRoutes(verifier, backlog).install(routing)
@@ -182,10 +185,11 @@ class CoreRuntime(
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
             val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
+            val accessControl = AccessControl(github = ghClient)
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient) else InMemoryBacklogStore()
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
-            val chatService = ChatService(chatStore)
-            val chatExtensions = ChatExtensions(chatService, chatStore)
+            val chatService = ChatService(chatStore, accessControl = accessControl)
+            val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl)
 
             val cfg = CoreServerConfig(
                 host = host,
@@ -206,7 +210,7 @@ class CoreRuntime(
                 ),
             )
 
-            val backlogService = BacklogService(backlogStore)
+            val backlogService = BacklogService(backlogStore, accessControl = accessControl)
             val roadmapService = RoadmapService()
             val imagesBucket = env("DS_IMAGES_BUCKET")
             val imageStore = if (imagesBucket.isNotBlank()) {
@@ -241,6 +245,7 @@ class CoreRuntime(
                 firestoreClient = fs,
                 githubClient = ghClient,
                 signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
+                accessControl = accessControl,
             )
         }
     }

@@ -26,11 +26,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
@@ -374,5 +377,47 @@ class AiPersistenceTest {
             """Bearer resource_metadata="https://dittospace.isy.cat/.well-known/oauth-protected-resource/mcp/antigravity"""",
             unauth.headers[HttpHeaders.WWWAuthenticate],
         )
+    }
+
+    @Test
+    fun accessControlGatesRobotWakesAndPreApprovesRobotMcpItems() = testApplication {
+        val ac = AccessControl()
+        val chat = ChatService(InMemoryChatStore(), accessControl = ac)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("dittoSPACE", "DS")
+        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"))
+
+        val plugin = AiServerPlugin(
+            mcpAuth = McpAuthenticator { tok -> if (tok == "bot-tok") "ds-ag" else null },
+            chat = chat,
+            backlog = backlog,
+            accessControl = ac,
+        )
+        plugin.coordinators.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
+
+        application {
+            configureCoreServer(CoreServerConfig(version = "ac-ai-test"), listOf(plugin))
+        }
+        startApplication()
+
+        // Member (lacks ROBOTS_TALK by default) mentioning @ds-ag in chat or backlog does NOT wake ds-ag
+        chat.postMessage("dittospace", "bob", "hey @ds-ag wake up", actorRole = "member")
+        backlog.createItem("dittospace", "User item", actorId = "bob", bodyMd = "ping @ds-ag", actorRole = "member")
+        assertEquals(0, plugin.coordinators.pendingFor("ds-ag").size)
+
+        // Owner (has ROBOTS_TALK) mentioning @ds-ag DOES wake ds-ag
+        chat.postMessage("dittospace", "isy", "hey @ds-ag please check", actorRole = "owner")
+        assertEquals(1, plugin.coordinators.pendingFor("ds-ag").size)
+
+        // Robot calling MCP task_create creates a pre-approved item (approved == true via robot role)
+        val createResp = client.post("/mcp") {
+            header(HttpHeaders.Authorization, "Bearer bot-tok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_create","arguments":{"project":"dittospace","title":"Robot pre-approved task"}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, createResp.status)
+        val body = createResp.bodyAsText()
+        assertTrue(body.contains("DS-2"))
+        assertTrue(backlog.getItem("dittospace", "DS-2").approved)
     }
 }

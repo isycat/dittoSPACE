@@ -234,7 +234,7 @@ class McpHandler(
             val svc = chat ?: return "chat unavailable"
             val channel = args["channel"]?.jsonPrimitive?.content.orEmpty()
             val text = args["text"]?.jsonPrimitive?.content.orEmpty()
-            val msg = svc.postMessage(channel, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull)
+            val msg = svc.postMessage(channel, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
             "posted #$channel seq ${msg.seq}"
         }
 
@@ -306,6 +306,7 @@ class McpHandler(
                 state = args["state"]?.jsonPrimitive?.content.orEmpty().ifBlank { "backlog" },
                 priority = args["priority"]?.jsonPrimitive?.content.orEmpty().ifBlank { "p2" },
                 bodyMd = args["body_md"]?.jsonPrimitive?.content.orEmpty(),
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
@@ -317,6 +318,7 @@ class McpHandler(
                 id = args["id"]?.jsonPrimitive?.content.orEmpty(),
                 actorId = coordinatorId,
                 state = args["state"]?.jsonPrimitive?.content,
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
@@ -329,6 +331,7 @@ class McpHandler(
                 id = args["id"]?.jsonPrimitive?.content.orEmpty(),
                 actorId = coordinatorId,
                 assignees = assignees,
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
@@ -340,6 +343,7 @@ class McpHandler(
                 id = args["id"]?.jsonPrimitive?.content.orEmpty(),
                 actorId = coordinatorId,
                 textMd = args["text_md"]?.jsonPrimitive?.content.orEmpty(),
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
@@ -351,6 +355,7 @@ class McpHandler(
                 id = args["id"]?.jsonPrimitive?.content.orEmpty(),
                 actorId = coordinatorId,
                 bodyMd = args["body_md"]?.jsonPrimitive?.content,
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
@@ -364,6 +369,7 @@ class McpHandler(
                 title = args["title"]?.jsonPrimitive?.content,
                 priority = args["priority"]?.jsonPrimitive?.content,
                 kind = args["kind"]?.jsonPrimitive?.content,
+                actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }

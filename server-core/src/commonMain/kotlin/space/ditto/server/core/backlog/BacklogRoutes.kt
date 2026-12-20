@@ -1,9 +1,12 @@
 package space.ditto.server.core.backlog
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.delete
@@ -17,6 +20,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -80,6 +84,19 @@ class BacklogRoutes(
             }
         }
 
+        routing.get("/api/projects/{id}/icon") {
+            call.requireMember(verifier) {
+                val id = call.parameters["id"].orEmpty()
+                val icon = service.getProjectIcon(id)
+                if (icon == null) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                } else {
+                    call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+                    call.respondBytes(icon.first, ContentType.parse(icon.second), HttpStatusCode.OK)
+                }
+            }
+        }
+
         routing.post("/api/projects") {
             call.requireMember(verifier) { p ->
                 if (p.member.role != "owner") {
@@ -138,6 +155,7 @@ class BacklogRoutes(
                         assignees = req.assignees,
                         tags = req.tags,
                         bodyMd = req.bodyMd,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -169,6 +187,21 @@ class BacklogRoutes(
                         assignees = req.assignees,
                         tags = req.tags,
                         bodyMd = req.bodyMd,
+                        actorRole = p.member.role,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/approve") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val item = service.approveItem(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -184,6 +217,7 @@ class BacklogRoutes(
                         id = call.parameters["id"].orEmpty(),
                         actorId = p.member.id,
                         textMd = req.textMd,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -255,6 +289,13 @@ class BacklogRoutes(
     private suspend fun runBacklog(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: BacklogException) {
             val status = when (e.code) {
                 "invalid", "bad_enum" -> HttpStatusCode.BadRequest

@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 
 @Serializable
@@ -37,6 +39,7 @@ data class ItemRecord(
     val links: List<ItemLink> = emptyList(),
     val reactions: Map<String, Map<String, List<String>>> = emptyMap(),
     val sha: String = "v1",
+    val approved: Boolean = true,
     @SerialName("created_by") val createdBy: String = "",
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
@@ -55,6 +58,7 @@ fun interface BacklogEventListener {
         actorId: String,
         mentions: List<String>,
         preview: String,
+        actorRole: String,
     )
 }
 
@@ -66,6 +70,7 @@ interface BacklogStore {
     suspend fun getItem(project: String, id: String): ItemRecord?
     suspend fun saveItem(item: ItemRecord)
     suspend fun nextSeq(projectId: String): Int
+    suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = null
 }
 
 class InMemoryBacklogStore : BacklogStore {
@@ -99,6 +104,7 @@ class BacklogService(
     private val store: BacklogStore,
     private val listeners: MutableList<BacklogEventListener> = mutableListOf(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
@@ -108,6 +114,8 @@ class BacklogService(
     }
 
     suspend fun listProjects(): List<ProjectDto> = store.listProjects()
+
+    suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = store.getProjectIcon(projectId)
 
     suspend fun createProject(
         name: String,
@@ -166,7 +174,9 @@ class BacklogService(
         assignees: List<String> = emptyList(),
         tags: List<String> = emptyList(),
         bodyMd: String = "",
+        actorRole: String = "owner",
     ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE)
         val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
@@ -176,6 +186,7 @@ class BacklogService(
         val seq = store.nextSeq(proj.id)
         val id = "${proj.key}-$seq"
         val now = nowMillis().toString()
+        val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED)
         val item = ItemRecord(
             id = id,
             project = proj.id,
@@ -187,14 +198,34 @@ class BacklogService(
             tags = tags.distinct(),
             bodyMd = bodyMd,
             sha = "v1-$now",
+            approved = preApproved,
             createdBy = actorId,
             createdAt = now,
             updatedAt = now,
         )
         store.saveItem(item)
         val mentions = extractMentions(item.bodyMd)
-        notify("created", item, actorId, mentions, "${item.id}: ${item.title}")
+        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole)
         return item
+    }
+
+    suspend fun approveItem(
+        project: String,
+        id: String,
+        actorId: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE)
+        val cur = getItem(project, id)
+        if (cur.approved) return cur
+        val now = nowMillis().toString()
+        val next = cur.copy(
+            approved = true,
+            sha = "v-$now-${cur.comments.size}",
+            updatedAt = now,
+        )
+        store.saveItem(next)
+        return next
     }
 
     suspend fun updateItem(
@@ -209,7 +240,9 @@ class BacklogService(
         assignees: List<String>? = null,
         tags: List<String>? = null,
         bodyMd: String? = null,
+        actorRole: String = "owner",
     ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE)
         val cur = getItem(project, id)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
             throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
@@ -236,11 +269,18 @@ class BacklogService(
         } else {
             emptyList()
         }
-        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}")
+        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole)
         return next
     }
 
-    suspend fun addComment(project: String, id: String, actorId: String, textMd: String): ItemRecord {
+    suspend fun addComment(
+        project: String,
+        id: String,
+        actorId: String,
+        textMd: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE)
         val cur = getItem(project, id)
         val clean = textMd.trim()
         if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")
@@ -253,7 +293,7 @@ class BacklogService(
         )
         store.saveItem(next)
         val mentions = extractMentions(clean)
-        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}")
+        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}", actorRole)
         return next
     }
 
@@ -301,8 +341,9 @@ class BacklogService(
         actorId: String,
         mentions: List<String> = emptyList(),
         preview: String = "${item.id}: ${item.title}",
+        actorRole: String = "owner",
     ) {
-        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview)
+        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview, actorRole)
     }
 
     companion object {

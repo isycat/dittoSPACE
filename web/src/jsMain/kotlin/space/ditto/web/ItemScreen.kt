@@ -146,7 +146,20 @@ private fun ItemDetail(item: Item, me: String?) {
                 }
             }
         } else {
-            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "flex-start"); property("margin-bottom", "12px") } }) {
+            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "center"); property("margin-bottom", "12px") } }) {
+                Button({
+                    classes("ib", "s")
+                    style { property("padding", "0"); property("width", "auto"); property("height", "auto") }
+                    attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                            space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
+                                write { data.patch(item.id, json("kind" to k)); Ui.toast("Kind updated") }
+                            }
+                        })
+                    }
+                }) { KindBadge(item.kind) }
                 H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
                 Button({
                     classes("btn", "sm", "tonal")
@@ -155,9 +168,8 @@ private fun ItemDetail(item: Item, me: String?) {
                 }) { Icon("edit", "s"); Text("Edit") }
             }
         }
-        Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
+        Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
             StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
-            KindBadge(item.kind)
             Span({ classes("mut") }) {
                 Text("opened by ")
                 B({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Text(people[item.reporter]?.name ?: item.reporter) }
@@ -169,10 +181,19 @@ private fun ItemDetail(item: Item, me: String?) {
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
-                Comment(item.reporter, "${shortDate(item.created)} · ${clock(item.created)}", item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
+                fun stamp(iso: String): String {
+                    val c = clock(iso)
+                    return if (c.contains(' ')) c else "${shortDate(iso)} $c"
+                }
+                Comment(
+                    item.reporter, stamp(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
+                    isAuthor = true,
+                    onEdit = { editTitle = item.title; editBody = item.bodyMd; editing = true },
+                    onReact = react("body"),
+                )
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, "${shortDate(e.at)} · ${clock(e.at)}", e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
+                    if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
@@ -204,7 +225,7 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
 @Composable
 private fun Comment(
     author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
-    isAuthor: Boolean = false, onReact: (String) -> Unit,
+    isAuthor: Boolean = false, onEdit: (() -> Unit)? = null, onReact: (String) -> Unit,
 ) {
     val people = LocalPeople.current
     // A thumbs-up from a member (not an agent) is approval (spec §2.7).
@@ -214,23 +235,20 @@ private fun Comment(
         Header {
             Who(author, avatar = false)
             if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
-            A("#$cid", {
-                classes("time")
-                attr("title", "Copy link to comment")
-                style { property("text-decoration", "none"); property("color", "inherit") }
-                onClick { e ->
-                    val url = "${kotlinx.browser.window.location.origin}${kotlinx.browser.window.location.pathname}#$cid"
-                    kotlinx.browser.window.history.replaceState(null, "", "#$cid")
-                    kotlinx.browser.window.navigator.asDynamic().clipboard?.writeText(url)
-                    Ui.toast("Comment link copied")
-                    e.preventDefault()
-                }
-            }) { Text(whenText) }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
             if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
                 Icon("check_circle", fill = true)
                 Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
             }
+            A("#$cid", {
+                classes("time", "cmtlink", "end")
+                attr("title", "Link to comment")
+            }) { Text(whenText) }
+            if (onEdit != null) Button({
+                classes("ib", "s")
+                attr("title", "Edit description"); attr("aria-label", "Edit description")
+                onClick { onEdit() }
+            }) { Icon("edit", "s") }
         }
         Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
@@ -310,8 +328,8 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
                     }
                     inp.click()
                 }
-            }) { Icon("image") }
-            Span({ classes("small", "faint", "hide-c") }) { Text(if (uploading) "Uploading image…" else "Markdown · paste/drop image · Ctrl+Enter") }
+            }) { Icon("add_photo_alternate") }
+            if (uploading) Span({ classes("small", "faint") }) { Text("Uploading image…") }
             Span({ classes("end", "row") }) {
                 Button({
                     classes("btn", "sm"); if (text.isBlank() || uploading) attr("disabled", "")

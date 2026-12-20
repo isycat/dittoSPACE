@@ -40,7 +40,7 @@ class ChatRoutesTest {
         }
         val receivedMentions = mutableListOf<List<String>>()
         val service = ChatService(InMemoryChatStore()).apply {
-            addListener { _, _, mentions -> receivedMentions += mentions }
+            addListener { _, _, mentions, _ -> receivedMentions += mentions }
         }
         val routes = ChatRoutes(verifier, service)
         application { routing { routes.install(this) } }

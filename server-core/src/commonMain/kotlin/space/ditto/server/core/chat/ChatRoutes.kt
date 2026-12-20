@@ -14,6 +14,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -24,6 +25,7 @@ private data class CreateChannelReq(
     val project: String = "",
     val topic: String = "",
     val owners: List<String> = emptyList(),
+    val public: Boolean = true,
 )
 
 @Serializable
@@ -94,10 +96,18 @@ class ChatRoutes(
         }
 
         routing.post("/api/chat/channels") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runChat(call) {
                     val req = decode<CreateChannelReq>(call)
-                    val ch = service.createChannel(req.name, req.project, req.topic, req.owners)
+                    val ch = service.createChannel(
+                        name = req.name,
+                        project = req.project,
+                        topic = req.topic,
+                        owners = req.owners,
+                        public = req.public,
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                    )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(ch))
                 }
             }
@@ -164,7 +174,7 @@ class ChatRoutes(
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val req = decode<PostMessageReq>(call)
-                    val msg = service.postMessage(c, p.member.id, req.text, req.threadOf)
+                    val msg = service.postMessage(c, p.member.id, req.text, req.threadOf, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(msg))
                 }
             }
@@ -210,7 +220,7 @@ class ChatRoutes(
                 call.requireMember(verifier) { p ->
                     runChat(call) {
                         val req = decode<OpenDmReq>(call)
-                        val dm = extensions.openDm(p.member.id, req.users)
+                        val dm = extensions.openDm(p.member.id, req.users, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(dm))
                     }
                 }
@@ -286,6 +296,13 @@ class ChatRoutes(
     private suspend fun runChat(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: ChatException) {
             val status = when (e.code) {
                 "not_found" -> HttpStatusCode.NotFound

@@ -3,7 +3,10 @@ package space.ditto.server.core.git
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
@@ -142,6 +145,8 @@ class GitHubBacklogStore(
 ) : BacklogStore {
     private val projects = linkedMapOf<String, ProjectDto>()
     private val projectPrefixes = mutableMapOf<String, List<String>>()
+    private val projectIconPaths = mutableMapOf<String, String>()
+    private val iconCache = mutableMapOf<String, Pair<ByteArray, String>>()
     private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
     private val knownItemPaths = linkedMapOf<Pair<String, String>, String>()
     private val hydratedProjects = mutableSetOf<String>()
@@ -162,6 +167,9 @@ class GitHubBacklogStore(
                 projects[parsed.dto.id] = parsed.dto
             }
             projectPrefixes[parsed.dto.id] = parsed.prefixes
+            if (parsed.iconRepoPath.isNotBlank()) {
+                projectIconPaths[parsed.dto.id] = parsed.iconRepoPath
+            }
         }
     }
 
@@ -196,11 +204,19 @@ class GitHubBacklogStore(
         for (proj in targetProjects) {
             if (proj in hydratedProjects) continue
             hydratedProjects += proj
-            val paths = knownItemPaths.entries.filter { it.key.first == proj }
-            for ((key, repoPath) in paths) {
-                if (key in items) continue
-                val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: continue
-                items[key] = parseItemMarkdown(key.first, key.second, file.sha, file.content)
+            val paths = knownItemPaths.entries.filter { it.key.first == proj && it.key !in items }
+            for (batch in paths.chunked(20)) {
+                val fetched = coroutineScope {
+                    batch.map { (key, repoPath) ->
+                        async {
+                            val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
+                            key to parseItemMarkdown(key.first, key.second, file.sha, file.content)
+                        }
+                    }.awaitAll()
+                }
+                for (pair in fetched) {
+                    if (pair != null) items[pair.first] = pair.second
+                }
             }
         }
     }
@@ -285,10 +301,31 @@ class GitHubBacklogStore(
         return next
     }
 
+    override suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? {
+        iconCache[projectId]?.let { return it }
+        ensureProjectsLoaded()
+        val rawPath = projectIconPaths[projectId]?.takeIf { it.isNotBlank() } ?: return null
+        val candidates = if (rawPath.startsWith("config/")) listOf(rawPath) else listOf("config/$rawPath", rawPath)
+        val bytes = candidates.firstNotNullOfOrNull { p -> runCatching { gh.getFileBytes(p) }.getOrNull() }
+            ?: return null
+        val mime = when {
+            rawPath.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+            rawPath.endsWith(".png", ignoreCase = true) -> "image/png"
+            rawPath.endsWith(".webp", ignoreCase = true) -> "image/webp"
+            rawPath.endsWith(".jpg", ignoreCase = true) || rawPath.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+            rawPath.endsWith(".ico", ignoreCase = true) -> "image/x-icon"
+            else -> "application/octet-stream"
+        }
+        val pair = bytes to mime
+        iconCache[projectId] = pair
+        return pair
+    }
+
     data class ParsedProject(
         val dto: ProjectDto,
         val prefixes: List<String>,
         val hidden: Boolean = false,
+        val iconRepoPath: String = "",
     )
 
     companion object {
@@ -319,7 +356,18 @@ class GitHubBacklogStore(
                     val inlineRepos = m["repos"]?.let(::parseInlineList).orEmpty()
                     val allRepos = (inlineRepos + repos).distinct()
                     val allPrefixes = (prefixes + key).map { it.uppercase() }.distinct()
-                    val icon = m["icon"].orEmpty().trim()
+                    val rawIcon = m["icon"].orEmpty().trim()
+                    val isImageIcon = rawIcon.isNotEmpty() && (
+                        '/' in rawIcon ||
+                            rawIcon.endsWith(".png", ignoreCase = true) ||
+                            rawIcon.endsWith(".svg", ignoreCase = true) ||
+                            rawIcon.endsWith(".webp", ignoreCase = true) ||
+                            rawIcon.endsWith(".jpg", ignoreCase = true) ||
+                            rawIcon.endsWith(".jpeg", ignoreCase = true) ||
+                            rawIcon.endsWith(".ico", ignoreCase = true)
+                        )
+                    val icon = if (isImageIcon) "" else rawIcon
+                    val iconImage = if (isImageIcon) "/api/projects/$id/icon" else ""
                     val iconUrl = m["icon_url"].orEmpty().trim()
                     val iconEmoji = m["icon_emoji"].orEmpty().trim()
                     out += ParsedProject(
@@ -330,11 +378,13 @@ class GitHubBacklogStore(
                             repos = allRepos,
                             shared = m["shared"]?.trim()?.equals("true", ignoreCase = true) ?: false,
                             icon = icon,
+                            iconImage = iconImage,
                             iconUrl = iconUrl,
                             iconEmoji = iconEmoji,
                         ),
                         prefixes = allPrefixes,
                         hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                        iconRepoPath = if (isImageIcon) rawIcon else "",
                     )
                 }
                 current = null
@@ -447,6 +497,7 @@ class GitHubBacklogStore(
             appendLine("kind: ${item.kind}")
             appendLine("state: ${item.state}")
             appendLine("priority: ${item.priority}")
+            if (!item.approved) appendLine("approved: false")
             if (item.assignees.isNotEmpty()) appendLine("assignees: [${item.assignees.joinToString(", ")}]")
             if (item.tags.isNotEmpty()) appendLine("tags: [${item.tags.joinToString(", ")}]")
             appendLine("---")
@@ -489,6 +540,7 @@ class GitHubBacklogStore(
                 tags = parseList(meta["tags"]),
                 bodyMd = body,
                 sha = sha,
+                approved = meta["approved"]?.trim()?.lowercase()?.let { it != "false" } ?: true,
             )
         }
     }

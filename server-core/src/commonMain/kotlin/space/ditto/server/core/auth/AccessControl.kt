@@ -1,0 +1,375 @@
+package space.ditto.server.core.auth
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
+import io.ktor.server.routing.put
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.git.GitHubClient
+
+enum class Permission {
+    PROJECTS_READ,
+    CHANNELS_READ_PUBLIC,
+    CHANNELS_POST_PUBLIC,
+    CHANNELS_CREATE_PRIVATE,
+    CHAT_DM_HUMAN,
+    CHAT_DM_ROBOT,
+    ROBOTS_TALK,
+    ITEMS_CREATE,
+    ITEMS_CREATE_APPROVED,
+    ITEMS_APPROVE,
+    ITEMS_WRITE,
+    WIKI_WRITE,
+    ROADMAP_WRITE,
+    ADMIN,
+}
+
+class AccessDeniedException(
+    val permission: Permission,
+    override val message: String = "missing permission: ${permission.name}",
+) : RuntimeException(message)
+
+@Serializable
+data class RolePolicy(
+    val name: String,
+    val permissions: Set<Permission>,
+)
+
+@Serializable
+data class AccessConfig(
+    val roles: Map<String, Set<Permission>>,
+    val actors: Map<String, List<String>> = emptyMap(),
+) {
+    companion object {
+        val DEFAULT = AccessConfig(
+            roles = mapOf(
+                "default" to setOf(
+                    Permission.PROJECTS_READ,
+                    Permission.CHANNELS_READ_PUBLIC,
+                    Permission.ITEMS_CREATE,
+                ),
+                "member" to setOf(
+                    Permission.PROJECTS_READ,
+                    Permission.CHANNELS_READ_PUBLIC,
+                    Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHAT_DM_HUMAN,
+                    Permission.ITEMS_CREATE,
+                    Permission.ITEMS_WRITE,
+                    Permission.WIKI_WRITE,
+                ),
+                "robot" to setOf(
+                    Permission.PROJECTS_READ,
+                    Permission.CHANNELS_READ_PUBLIC,
+                    Permission.CHANNELS_POST_PUBLIC,
+                    Permission.ITEMS_CREATE,
+                    Permission.ITEMS_CREATE_APPROVED,
+                    Permission.ITEMS_WRITE,
+                    Permission.WIKI_WRITE,
+                    Permission.ROADMAP_WRITE,
+                ),
+                "owner" to Permission.entries.toSet(),
+            ),
+            actors = emptyMap(),
+        )
+    }
+}
+
+@Serializable
+private data class PutAccessReq(
+    val roles: Map<String, List<String>>? = null,
+    val actors: Map<String, List<String>>? = null,
+    val yaml: String? = null,
+)
+
+/**
+ * Unified permission-driven access control for humans and robots (DS-30 / DS-29 / DS-20).
+ * Zero special-casing by actor kind: every check evaluates `can(actorId, role, permission)`
+ * against `config/access.yaml` (60s TTL cache, falling back to [AccessConfig.DEFAULT]).
+ */
+class AccessControl(
+    private val github: GitHubClient? = null,
+    initialConfig: AccessConfig = AccessConfig.DEFAULT,
+    private val cacheTtlMillis: Long = 60_000L,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) {
+    private var cachedConfig: AccessConfig = initialConfig
+    private var cachedSha: String? = null
+    private var loadedFromGit: Boolean = false
+    private var cachedAtMillis: Long = 0L
+
+    suspend fun config(): AccessConfig {
+        val gh = github ?: return cachedConfig
+        val now = nowMillis()
+        if (loadedFromGit && (now - cachedAtMillis) < cacheTtlMillis) {
+            return cachedConfig
+        }
+        val file = runCatching { gh.getFile(ACCESS_YAML_PATH) }.getOrElse { return cachedConfig }
+        loadedFromGit = true
+        cachedAtMillis = now
+        if (file != null) {
+            cachedSha = file.sha
+            val parsed = parseAccessYaml(file.content)
+            if (parsed.roles.isNotEmpty()) {
+                cachedConfig = parsed
+            }
+        }
+        return cachedConfig
+    }
+
+    suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig {
+        val mergedRoles = if (newConfig.roles.isEmpty()) AccessConfig.DEFAULT.roles else newConfig.roles
+        val normalized = AccessConfig(
+            roles = mergedRoles,
+            actors = newConfig.actors.mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() },
+        )
+        val gh = github
+        if (gh != null) {
+            val sha = cachedSha ?: runCatching { gh.getFile(ACCESS_YAML_PATH)?.sha }.getOrNull()
+            val rendered = renderAccessYaml(normalized)
+            val newSha = gh.putFile(
+                path = ACCESS_YAML_PATH,
+                content = rendered,
+                message = "access: update config/access.yaml by $authorId",
+                sha = sha,
+            )
+            if (newSha.isNotBlank()) cachedSha = newSha
+        }
+        cachedConfig = normalized
+        loadedFromGit = true
+        cachedAtMillis = nowMillis()
+        return normalized
+    }
+
+    suspend fun hasRole(actorId: String, roleName: String): Boolean {
+        val cfg = config()
+        return cfg.actors[actorId]?.any { it.equals(roleName, ignoreCase = true) } == true
+    }
+
+    suspend fun effectivePermissions(actorId: String, role: String = "default"): Set<Permission> {
+        val cfg = config()
+        val assigned = cfg.actors[actorId].orEmpty()
+        val roleNames = if (assigned.isNotEmpty()) {
+            assigned
+        } else {
+            listOf(role.trim().ifEmpty { "default" })
+        }
+        val out = linkedSetOf<Permission>()
+        for (r in roleNames) {
+            val perms = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+            out += perms
+        }
+        return out
+    }
+
+    suspend fun can(actorId: String, role: String = "default", permission: Permission): Boolean {
+        val perms = effectivePermissions(actorId, role)
+        return permission in perms || Permission.ADMIN in perms
+    }
+
+    suspend fun require(actorId: String, role: String = "default", permission: Permission) {
+        if (!can(actorId, role, permission)) {
+            throw AccessDeniedException(permission, "actor '$actorId' lacks permission ${permission.name}")
+        }
+    }
+
+    fun install(routing: Routing, verifier: SessionVerifier) {
+        routing.get("/api/access") {
+            call.requireMember(verifier) { p ->
+                val perms = effectivePermissions(p.member.id, p.member.role)
+                val isAdmin = Permission.ADMIN in perms
+                val cfg = if (isAdmin) config() else null
+                val out = buildJsonObject {
+                    put("actor", p.member.id)
+                    put("role", p.member.role)
+                    put("permissions", buildJsonArray { perms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
+                    if (cfg != null) {
+                        put("config", encodeConfigJson(cfg))
+                    }
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+            }
+        }
+
+        routing.put("/api/access") {
+            call.requireMember(verifier) { p ->
+                if (!can(p.member.id, p.member.role, Permission.ADMIN)) {
+                    call.respondJson(
+                        HttpStatusCode.Forbidden,
+                        """{"error":"forbidden","permission":"ADMIN","message":"ADMIN permission required"}""",
+                    )
+                    return@requireMember
+                }
+                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val req = runCatching { CoreJson.decodeFromString<PutAccessReq>(raw) }.getOrNull()
+                if (req == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+                    return@requireMember
+                }
+                val nextConfig = when {
+                    !req.yaml.isNullOrBlank() -> parseAccessYaml(req.yaml)
+                    req.roles != null -> {
+                        val parsedRoles = linkedMapOf<String, Set<Permission>>()
+                        for ((roleName, permNames) in req.roles) {
+                            val set = linkedSetOf<Permission>()
+                            for (pn in permNames) {
+                                val perm = parsePermission(pn)
+                                if (perm == null) {
+                                    call.respondJson(
+                                        HttpStatusCode.BadRequest,
+                                        """{"error":"invalid_permission","message":"unknown permission: $pn"}""",
+                                    )
+                                    return@requireMember
+                                }
+                                set += perm
+                            }
+                            parsedRoles[roleName.trim()] = set
+                        }
+                        AccessConfig(
+                            roles = parsedRoles,
+                            actors = req.actors ?: config().actors,
+                        )
+                    }
+                    else -> {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles or yaml required"}""")
+                        return@requireMember
+                    }
+                }
+                val saved = saveConfig(nextConfig, p.member.id)
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
+            }
+        }
+    }
+
+    companion object {
+        const val ACCESS_YAML_PATH = "config/access.yaml"
+
+        fun parsePermission(name: String): Permission? {
+            val clean = name.trim().uppercase()
+            return Permission.entries.firstOrNull { it.name == clean }
+        }
+
+        fun encodeConfigJson(cfg: AccessConfig) = buildJsonObject {
+            put("roles", buildJsonObject {
+                for ((roleName, perms) in cfg.roles) {
+                    put(roleName, buildJsonArray { perms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
+                }
+            })
+            put("actors", buildJsonObject {
+                for ((actorId, roles) in cfg.actors) {
+                    put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
+                }
+            })
+        }
+
+        fun renderAccessYaml(cfg: AccessConfig): String = buildString {
+            appendLine("roles:")
+            for ((roleName, perms) in cfg.roles) {
+                val sorted = perms.map { it.name }.sorted()
+                appendLine("  $roleName: [${sorted.joinToString(", ")}]")
+            }
+            if (cfg.actors.isNotEmpty()) {
+                appendLine("actors:")
+                for ((actorId, roles) in cfg.actors) {
+                    appendLine("  $actorId: [${roles.joinToString(", ")}]")
+                }
+            }
+        }
+
+        /**
+         * Parses `config/access.yaml` into an [AccessConfig] without a JVM YAML library.
+         * Supports both inline `[A, B]` and block `- A` sequences under `roles:` and `actors:`.
+         */
+        fun parseAccessYaml(yaml: String): AccessConfig {
+            val roles = linkedMapOf<String, MutableSet<Permission>>()
+            val actors = linkedMapOf<String, MutableList<String>>()
+            var section = "" // "roles" | "actors"
+            var currentKey = ""
+
+            for (rawLine in yaml.lineSequence()) {
+                val noComment = stripYamlComment(rawLine)
+                val trimmed = noComment.trim()
+                if (trimmed.isEmpty()) continue
+
+                val indent = rawLine.takeWhile { it == ' ' }.length
+                if (indent == 0) {
+                    when {
+                        trimmed == "roles:" -> { section = "roles"; currentKey = ""; continue }
+                        trimmed == "actors:" -> { section = "actors"; currentKey = ""; continue }
+                        else -> { section = ""; currentKey = ""; continue }
+                    }
+                }
+
+                if (trimmed.startsWith("- ")) {
+                    val item = unquote(trimmed.removePrefix("- ").trim())
+                    if (item.isEmpty() || currentKey.isEmpty()) continue
+                    when (section) {
+                        "roles" -> parsePermission(item)?.let { roles.getOrPut(currentKey) { linkedSetOf() }.add(it) }
+                        "actors" -> actors.getOrPut(currentKey) { mutableListOf() }.add(item)
+                    }
+                    continue
+                }
+
+                val colon = trimmed.indexOf(':')
+                if (colon > 0) {
+                    val k = unquote(trimmed.substring(0, colon).trim())
+                    val v = trimmed.substring(colon + 1).trim()
+                    currentKey = k
+                    when (section) {
+                        "roles" -> {
+                            val set = roles.getOrPut(k) { linkedSetOf() }
+                            for (tok in parseInlineList(v)) {
+                                parsePermission(tok)?.let { set += it }
+                            }
+                        }
+                        "actors" -> {
+                            val list = actors.getOrPut(k) { mutableListOf() }
+                            list += parseInlineList(v)
+                        }
+                    }
+                }
+            }
+            return AccessConfig(
+                roles = roles.mapValues { it.value.toSet() },
+                actors = actors.mapValues { it.value.distinct() },
+            )
+        }
+
+        private fun stripYamlComment(line: String): String {
+            var inSingle = false
+            var inDouble = false
+            for (i in line.indices) {
+                val c = line[i]
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    c == '#' && !inSingle && !inDouble && (i == 0 || line[i - 1].isWhitespace()) ->
+                        return line.substring(0, i)
+                }
+            }
+            return line
+        }
+
+        private fun unquote(raw: String): String = when {
+            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') -> raw.substring(1, raw.length - 1)
+            raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'') -> raw.substring(1, raw.length - 1)
+            else -> raw
+        }
+
+        private fun parseInlineList(raw: String): List<String> {
+            val t = raw.trim()
+            if (!t.startsWith('[') || !t.endsWith(']')) return emptyList()
+            return t.substring(1, t.length - 1)
+                .split(',')
+                .map { unquote(it.trim()) }
+                .filter { it.isNotEmpty() }
+        }
+    }
+}
