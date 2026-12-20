@@ -33,7 +33,7 @@ RUN printf '%s\n' \
     'dependencyResolutionManagement { repositories { mavenCentral(); google() } }' \
     'include(":shared-core", ":server-core", ":server-app-core")' \
     > settings.gradle.kts \
-    && chmod +x ./gradlew
+    && sed -i 's/\r$//' ./gradlew && chmod +x ./gradlew
 
 COPY shared-core/src ./shared-core/src
 COPY server-core/src ./server-core/src

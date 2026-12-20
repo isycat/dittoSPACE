@@ -33,7 +33,23 @@ interface WebPlugin {
     fun RenderRoute(routeId: String) {}
 }
 
-class WebPluginRegistry(val plugins: List<WebPlugin> = emptyList()) {
+/**
+ * Optional directory canonicalizer / actor-type hook. Core defaults to identity
+ * (human-only); optional plugins (e.g. :web-ai) can register alias/brand resolution.
+ */
+interface DirectoryHook {
+    fun canon(id: String): String = id
+    fun canonText(text: String): String = text
+    fun isExternalActor(id: String): Boolean = false
+    fun brandKey(id: String): String? = null
+}
+
+object DefaultDirectoryHook : DirectoryHook
+
+class WebPluginRegistry(
+    val plugins: List<WebPlugin> = emptyList(),
+    val directory: DirectoryHook = DefaultDirectoryHook,
+) {
     val navItems: List<WebNavItem> = plugins.flatMap { it.navItems }
 
     fun findOwner(routeId: String): WebPlugin? = plugins.firstOrNull { it.matchesRoute(routeId) }
