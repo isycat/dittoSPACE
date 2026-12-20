@@ -41,6 +41,7 @@ data class ItemRecord(
     val tags: List<String> = emptyList(),
     @SerialName("enum_tags") val enumTags: Map<String, String> = emptyMap(),
     val roadmap: String = "",
+    val aliases: List<String> = emptyList(),
     @SerialName("body_md") val bodyMd: String = "",
     val comments: List<ItemComment> = emptyList(),
     val links: List<ItemLink> = emptyList(),
@@ -75,8 +76,38 @@ interface BacklogStore {
     suspend fun saveProject(project: ProjectDto)
     suspend fun listItems(project: String? = null): List<ItemRecord>
     suspend fun getItem(project: String, id: String): ItemRecord?
+    suspend fun findItem(id: String): ItemRecord? =
+        listItems(null).firstOrNull { item ->
+            item.id.equals(id, ignoreCase = true) ||
+                item.aliases.any { a -> a.equals(id, ignoreCase = true) }
+        }
     suspend fun saveItem(item: ItemRecord)
     suspend fun nextSeq(projectId: String): Int
+    suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
+        val upperPrefix = prefix.trim().uppercase()
+        val re = Regex("^${Regex.escape(upperPrefix)}-(\\d+)$", RegexOption.IGNORE_CASE)
+        var maxSeq = 0
+        for (item in listItems(project)) {
+            re.matchEntire(item.id)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                if (n > maxSeq) maxSeq = n
+            }
+            for (alias in item.aliases) {
+                re.matchEntire(alias)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                    if (n > maxSeq) maxSeq = n
+                }
+            }
+        }
+        return maxSeq + 1
+    }
+    suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
+        val mergedAliases = (updated.aliases + oldId)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(updated.id, ignoreCase = true) }
+            .distinctBy { it.uppercase() }
+        val finalItem = updated.copy(aliases = mergedAliases)
+        saveItem(finalItem)
+        return finalItem
+    }
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = null
 }
 
@@ -95,7 +126,22 @@ class InMemoryBacklogStore : BacklogStore {
         if (project.isNullOrBlank()) items.values.toList()
         else items.values.filter { it.project == project }
 
-    override suspend fun getItem(project: String, id: String): ItemRecord? = items[project to id]
+    override suspend fun getItem(project: String, id: String): ItemRecord? {
+        items[project to id]?.let { return it }
+        return items.values.firstOrNull { item ->
+            item.project.equals(project, ignoreCase = true) && (
+                item.id.equals(id, ignoreCase = true) ||
+                    item.aliases.any { a -> a.equals(id, ignoreCase = true) }
+                )
+        }
+    }
+
+    override suspend fun findItem(id: String): ItemRecord? =
+        items.values.firstOrNull { item ->
+            item.id.equals(id, ignoreCase = true) ||
+                item.aliases.any { a -> a.equals(id, ignoreCase = true) }
+        }
+
     override suspend fun saveItem(item: ItemRecord) {
         items[item.project to item.id] = item
     }
@@ -105,6 +151,41 @@ class InMemoryBacklogStore : BacklogStore {
         counters[projectId] = next
         return next
     }
+
+    override suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
+        val upperPrefix = prefix.trim().uppercase()
+        val re = Regex("^${Regex.escape(upperPrefix)}-(\\d+)$", RegexOption.IGNORE_CASE)
+        var maxSeq = 0
+        for (item in items.values) {
+            if (!item.project.equals(project, ignoreCase = true)) continue
+            re.matchEntire(item.id)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                if (n > maxSeq) maxSeq = n
+            }
+            for (alias in item.aliases) {
+                re.matchEntire(alias)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                    if (n > maxSeq) maxSeq = n
+                }
+            }
+        }
+        val counterKey = "${project.lowercase()}:$upperPrefix"
+        val next = maxOf(maxSeq, counters[counterKey] ?: 0) + 1
+        counters[counterKey] = next
+        return next
+    }
+
+    override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
+        val mergedAliases = (updated.aliases + oldId)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(updated.id, ignoreCase = true) }
+            .distinctBy { it.uppercase() }
+        val finalItem = updated.copy(aliases = mergedAliases)
+        val oldKey = items.keys.firstOrNull { (p, id) ->
+            p.equals(project, ignoreCase = true) && id.equals(oldId, ignoreCase = true)
+        }
+        if (oldKey != null) items.remove(oldKey)
+        items[finalItem.project to finalItem.id] = finalItem
+        return finalItem
+    }
 }
 
 class BacklogService(
@@ -112,9 +193,14 @@ class BacklogService(
     private val listeners: MutableList<BacklogEventListener> = mutableListOf(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
+    private var roadmapSubPrefixResolver: (suspend (project: String, slug: String) -> String?)? = null,
 ) {
     private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
+
+    fun setRoadmapSubPrefixResolver(resolver: suspend (project: String, slug: String) -> String?) {
+        roadmapSubPrefixResolver = resolver
+    }
 
     fun addListener(listener: BacklogEventListener) {
         listeners += listener
@@ -212,6 +298,7 @@ class BacklogService(
             .filter { item ->
                 terms.all { term ->
                     item.id.lowercase().contains(term) ||
+                        item.aliases.any { a -> a.lowercase().contains(term) } ||
                         item.title.lowercase().contains(term) ||
                         item.bodyMd.lowercase().contains(term) ||
                         item.tags.any { t -> t.lowercase().contains(term) }
@@ -250,6 +337,7 @@ class BacklogService(
         tags: List<String> = emptyList(),
         bodyMd: String = "",
         actorRole: String = "owner",
+        roadmap: String = "",
     ): ItemRecord {
         val proj = store.getProject(project)
         val projectKey = proj?.id ?: project.trim().lowercase()
@@ -260,8 +348,15 @@ class BacklogService(
         if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
 
-        val seq = store.nextSeq(proj.id)
-        val id = "${proj.key}-$seq"
+        val cleanRoadmap = roadmap.trim()
+        val subPrefix = if (cleanRoadmap.isNotEmpty() && !cleanRoadmap.startsWith("ditto/", ignoreCase = true)) {
+            roadmapSubPrefixResolver?.invoke(proj.id, cleanRoadmap)?.trim()?.uppercase().orEmpty()
+        } else {
+            ""
+        }
+        val prefix = if (subPrefix.isNotEmpty()) "${proj.key}-$subPrefix" else proj.key
+        val seq = store.nextSeqForPrefix(proj.id, prefix)
+        val id = "$prefix-$seq"
         val now = formatEpochMillisIso(nowMillis())
         val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = proj.id)
         val item = ItemRecord(
@@ -273,6 +368,7 @@ class BacklogService(
             priority = priority.lowercase(),
             assignees = assignees.distinct(),
             tags = tags.distinct(),
+            roadmap = cleanRoadmap,
             bodyMd = bodyMd,
             sha = "v1-$now",
             approved = preApproved,
@@ -284,6 +380,65 @@ class BacklogService(
         val mentions = extractMentions(item.bodyMd)
         notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole)
         return item
+    }
+
+    /**
+     * Migrates an item's canonical ID to a new target prefix (either from a roadmap epic's `subPrefix`
+     * or an owner/admin-only `explicitPrefix`), recording the previous canonical ID in `aliases` so
+     * all historical links and API/MCP calls keep resolving seamlessly.
+     */
+    suspend fun migrateItemId(
+        project: String,
+        id: String,
+        roadmap: String? = null,
+        explicitPrefix: String? = null,
+        actorId: String,
+        actorRole: String = "owner",
+    ): Pair<String, ItemRecord> {
+        val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
+        val cleanExplicit = explicitPrefix?.trim().orEmpty()
+        val cleanRoadmap = roadmap?.trim()
+        val targetPrefix = when {
+            cleanExplicit.isNotEmpty() -> {
+                accessControl.require(actorId, actorRole, Permission.ADMIN, project = proj.id)
+                validateMigrationPrefix(cleanExplicit)
+            }
+            cleanRoadmap != null -> {
+                accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = proj.id)
+                val sub = if (cleanRoadmap.isNotEmpty() && !cleanRoadmap.startsWith("ditto/", ignoreCase = true)) {
+                    roadmapSubPrefixResolver?.invoke(proj.id, cleanRoadmap)?.trim()?.uppercase().orEmpty()
+                } else {
+                    ""
+                }
+                if (sub.isNotEmpty()) "${proj.key}-$sub" else proj.key
+            }
+            else -> throw BacklogException("invalid", "roadmap or prefix is required")
+        }
+
+        val cur = getItem(proj.id, id)
+        val alreadyMatches = Regex("^${Regex.escape(targetPrefix)}-\\d+$", RegexOption.IGNORE_CASE).matches(cur.id)
+        if (alreadyMatches) {
+            return cur.id to cur
+        }
+
+        val newSeq = store.nextSeqForPrefix(proj.id, targetPrefix)
+        val newId = "$targetPrefix-$newSeq"
+        val now = formatEpochMillisIso(nowMillis())
+        val nextAliases = (cur.aliases + cur.id)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(newId, ignoreCase = true) }
+            .distinctBy { it.uppercase() }
+        val nextRoadmap = if (!cleanRoadmap.isNullOrEmpty() && cur.roadmap.isBlank()) cleanRoadmap else cur.roadmap
+        val updated = cur.copy(
+            id = newId,
+            aliases = nextAliases,
+            roadmap = nextRoadmap,
+            sha = "v-$now-${cur.comments.size}",
+            updatedAt = now,
+        )
+        val migrated = store.migrateItem(proj.id, cur.id, updated)
+        notify("updated", migrated, actorId, emptyList(), "${cur.id} -> ${migrated.id}: ${migrated.title}", actorRole)
+        return cur.id to migrated
     }
 
     suspend fun approveItem(
@@ -474,7 +629,7 @@ class BacklogService(
     }
 
     suspend fun findItemById(id: String): ItemRecord? =
-        store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }?.let(::normalizeItem)
+        store.findItem(id)?.let(::normalizeItem)
 
     private suspend fun notify(
         event: String,
@@ -489,7 +644,8 @@ class BacklogService(
 
     companion object {
         private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
-        private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,5}$")
+        private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}$")
+        private val MIGRATION_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}(-[A-Z][A-Z0-9]{1,7})?$")
 
         /** Generic words banned as project item-ID prefixes (DS-31). */
         val BANNED_PROJECT_PREFIXES: Set<String> = setOf(
@@ -498,8 +654,8 @@ class BacklogService(
         )
 
         /**
-         * Validates and normalizes a project item-ID prefix (DS-31):
-         * - 2..6 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
+         * Validates and normalizes a project item-ID prefix (DS-31 / DS-41):
+         * - 2..12 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
          * - Must not be a generic banned word (TEST, UX, UI, DEV, APP, WEB, API, DOC, DOCS, MISC, SHARED, PUBLIC)
          */
         fun validateProjectPrefix(raw: String): String {
@@ -509,11 +665,26 @@ class BacklogService(
                 throw BacklogException("invalid", "project prefix must be a single alphanumeric word without hyphens or spaces: $trimmed")
             }
             val upper = trimmed.uppercase()
-            if (upper.length !in 2..6 || !PROJECT_PREFIX_RE.matches(upper)) {
-                throw BacklogException("invalid", "project prefix must be 2 to 6 uppercase alphanumeric characters starting with a letter: $upper")
+            if (upper.length !in 2..12 || !PROJECT_PREFIX_RE.matches(upper)) {
+                throw BacklogException("invalid", "project prefix must be 2 to 12 uppercase alphanumeric characters starting with a letter: $upper")
             }
             if (upper in BANNED_PROJECT_PREFIXES) {
                 throw BacklogException("invalid", "project prefix '$upper' is too generic and not allowed")
+            }
+            return upper
+        }
+
+        /** Validates an owner/admin direct migration prefix (`PROJ` or `PROJ-SUB`). */
+        fun validateMigrationPrefix(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) throw BacklogException("invalid", "prefix is required")
+            val upper = trimmed.uppercase()
+            if (!MIGRATION_PREFIX_RE.matches(upper)) {
+                throw BacklogException("invalid", "invalid migration prefix: $trimmed")
+            }
+            val base = upper.substringBefore('-')
+            if (base in BANNED_PROJECT_PREFIXES) {
+                throw BacklogException("invalid", "project prefix '$base' is too generic and not allowed")
             }
             return upper
         }

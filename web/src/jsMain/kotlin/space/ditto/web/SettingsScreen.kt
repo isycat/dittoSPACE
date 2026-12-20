@@ -354,7 +354,7 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                     E("div", "row") {
                         E("div", "grow") {
                             ProjectWordmark(p.name, "17px")
-                            E("div", "small mut mono") { T(p.id) }
+                            E("div", "small mut mono") { T(if (p.key.isNotEmpty()) "${p.id} · ${p.key}" else p.id) }
                         }
                         if (isPrivate) {
                             E("span", "pill warn") { Icon("lock"); T("Private") }

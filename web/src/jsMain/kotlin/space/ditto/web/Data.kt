@@ -34,7 +34,17 @@ interface DataSource {
     /** Adds and removes assignees (members or coordinators) in one write. */
     suspend fun assign(itemId: String, add: List<String>, remove: List<String>)
     /** Creates an item and returns its id. */
-    suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String = "", project: String = Config.project): String
+    suspend fun create(
+        kind: String,
+        title: String,
+        priority: Int,
+        me: String,
+        bodyMd: String = "",
+        project: String = Config.project,
+        roadmap: String = "",
+    ): String
+    /** Migrates an item ID to its epic sub-prefix and returns the new canonical ID. */
+    suspend fun migrateItem(id: String, roadmap: String): String
     /** Updates an item's title and markdown description. */
     suspend fun edit(itemId: String, title: String, bodyMd: String)
     /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). */
@@ -86,6 +96,9 @@ object FirestoreData : DataSource {
     private suspend fun refresh(id: String) {
         val i = parseApiItem(api("GET", path(id)))
         itemListeners[id].orEmpty().forEach { it(i) }
+        if (i.id.isNotBlank() && i.id != id) {
+            itemListeners[i.id].orEmpty().forEach { it(i) }
+        }
     }
 
     override suspend fun react(itemId: String, target: String, code: String, me: String) {
@@ -110,15 +123,34 @@ object FirestoreData : DataSource {
         refresh(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String, project: String): String {
+    override suspend fun create(
+        kind: String,
+        title: String,
+        priority: Int,
+        me: String,
+        bodyMd: String,
+        project: String,
+        roadmap: String,
+    ): String {
         val targetProject = project.trim().lowercase().ifBlank { Config.project }
-        val payload = if (bodyMd.isNotBlank()) {
-            json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority", "body_md" to bodyMd)
-        } else {
-            json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
-        }
+        val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
+        if (bodyMd.isNotBlank()) payload["body_md"] = bodyMd
+        if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
         val d = api("POST", "/api/items", payload)
         return (d.front?.id ?: d.id) as String
+    }
+
+    override suspend fun migrateItem(id: String, roadmap: String): String {
+        val d = api("POST", "${path(id)}/migrate", json("roadmap" to roadmap.trim()))
+        val newId = (d.id as? String)?.ifBlank { null } ?: id
+        val parsed = d.item?.let(::parseApiItem)
+        if (parsed != null) {
+            itemListeners[id].orEmpty().forEach { it(parsed) }
+            if (newId != id) itemListeners[newId].orEmpty().forEach { it(parsed) }
+        } else {
+            refresh(newId)
+        }
+        return newId
     }
 
     override suspend fun edit(itemId: String, title: String, bodyMd: String) {

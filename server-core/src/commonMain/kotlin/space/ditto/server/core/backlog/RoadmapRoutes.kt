@@ -29,6 +29,7 @@ import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 
 @Serializable
@@ -41,6 +42,7 @@ data class RoadmapEntry(
     val rank: Int = 0,
     val target: String = "",
     val parent: String = "",
+    @SerialName("sub_prefix") val subPrefix: String = "",
     @SerialName("body_md") val bodyMd: String = "",
     val sha: String = "r1",
     @SerialName("created") val created: String = "",
@@ -56,6 +58,7 @@ private data class CreateRoadmapReq(
     val section: String = "Planned",
     val target: String = "",
     val parent: String = "",
+    @SerialName("sub_prefix") val subPrefix: String = "",
     @SerialName("body_md") val bodyMd: String = "",
 )
 
@@ -67,6 +70,7 @@ private data class PatchRoadmapReq(
     val state: String? = null,
     val target: String? = null,
     val parent: String? = null,
+    @SerialName("sub_prefix") val subPrefix: String? = null,
     val rank: Int? = null,
     @SerialName("body_md") val bodyMd: String? = null,
     val note: String? = null,
@@ -120,57 +124,19 @@ class RoadmapService(
         }
     }
 
-    private fun parseRoadmapMarkdown(project: String, slug: String, sha: String, content: String): RoadmapEntry {
-        var title = slug
-        var section = "Planned"
-        var state = "planned"
-        var rank = 0
-        var target = ""
-        var parent = ""
-        var created = ""
-        var updated = ""
-        var doneAt = ""
-        var bodyMd = content.trim()
-        val lines = content.replace("\r\n", "\n").lines()
-        if (lines.firstOrNull()?.trim() == "---") {
-            val end = lines.drop(1).indexOfFirst { it.trim() == "---" }
-            if (end >= 0) {
-                val fm = lines.subList(1, end + 1)
-                for (raw in fm) {
-                    val colon = raw.indexOf(':')
-                    if (colon <= 0) continue
-                    val k = raw.substring(0, colon).trim()
-                    val v = raw.substring(colon + 1).trim().trim('"', '\'')
-                    when (k) {
-                        "title" -> if (v.isNotBlank()) title = v
-                        "section" -> if (v.isNotBlank()) section = v
-                        "state" -> if (v.isNotBlank()) state = v
-                        "rank" -> rank = v.toIntOrNull() ?: v.firstOrNull()?.code ?: 0
-                        "target" -> target = v
-                        "parent" -> parent = v
-                        "created" -> created = normalizeTimestamp(v)
-                        "updated" -> updated = normalizeTimestamp(v)
-                        "done_at" -> doneAt = normalizeTimestamp(v)
-                    }
-                }
-                bodyMd = lines.drop(end + 2).joinToString("\n").trim()
-            }
-        }
-        return RoadmapEntry(
-            slug = slug,
-            project = project,
-            title = title,
-            section = section,
-            state = state,
-            rank = rank,
-            target = target,
-            parent = parent,
-            bodyMd = bodyMd,
-            sha = sha,
-            created = created,
-            updated = updated,
-            doneAt = doneAt,
-        )
+    private fun parseRoadmapMarkdown(project: String, slug: String, sha: String, content: String): RoadmapEntry =
+        Companion.parseRoadmapMarkdown(project, slug, sha, content)
+
+    suspend fun subPrefixFor(project: String, slug: String): String? {
+        val cleanSlug = slug.trim()
+        if (cleanSlug.isEmpty()) return null
+        ensureHydrated(project)
+        val entry = entries[project to cleanSlug]
+            ?: entries.entries.firstOrNull { (k, _) ->
+                k.first.equals(project, ignoreCase = true) && k.second.equals(cleanSlug, ignoreCase = true)
+            }?.value
+            ?: return null
+        return entry.subPrefix.takeIf { it.isNotBlank() }
     }
 
     suspend fun list(project: String, stateFilter: String? = null): List<RoadmapEntry> {
@@ -201,6 +167,7 @@ class RoadmapService(
         parent: String,
         bodyMd: String,
         actorId: String,
+        subPrefix: String = "",
     ): RoadmapEntry {
         ensureHydrated(project)
         val cleanTitle = title.trim()
@@ -212,8 +179,9 @@ class RoadmapService(
             .trim('-')
         if (derivedSlug.isEmpty()) throw BacklogException("invalid", "invalid slug")
         if ((project to derivedSlug) in entries) throw BacklogException("invalid", "entry $derivedSlug already exists")
+        val cleanSubPrefix = validateSubPrefix(subPrefix)
         val now = formatEpochMillisIso(nowMillis())
-        val entry = RoadmapEntry(
+        var entry = RoadmapEntry(
             slug = derivedSlug,
             project = project,
             title = cleanTitle,
@@ -222,12 +190,27 @@ class RoadmapService(
             rank = entries.values.count { it.project == project } + 1,
             target = target.trim(),
             parent = parent.trim(),
+            subPrefix = cleanSubPrefix,
             bodyMd = bodyMd,
             sha = "rm-$now-1",
             created = now,
             updated = now,
             log = listOf("$now $actorId created"),
         )
+        github?.let { gh ->
+            val repoPath = "roadmap/$project/$derivedSlug.md"
+            val newSha = runCatching {
+                gh.putFile(
+                    path = repoPath,
+                    content = renderRoadmapMarkdown(entry),
+                    message = "roadmap($project): create $derivedSlug",
+                )
+            }.getOrNull().orEmpty()
+            if (newSha.isNotBlank()) {
+                entry = entry.copy(sha = newSha)
+            }
+            knownPaths[project to derivedSlug] = repoPath
+        }
         entries[project to derivedSlug] = entry
         return entry
     }
@@ -256,6 +239,7 @@ class RoadmapService(
         rank: Int?,
         bodyMd: String?,
         note: String?,
+        subPrefix: String? = null,
     ): RoadmapEntry {
         val cur = get(project, slug)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
@@ -264,16 +248,18 @@ class RoadmapService(
         if (state != null && state !in allowedStates) {
             throw BacklogException("bad_enum", "invalid roadmap state: $state")
         }
+        val nextSubPrefix = if (subPrefix != null) validateSubPrefix(subPrefix) else cur.subPrefix
         val now = formatEpochMillisIso(nowMillis())
         val nextState = state ?: cur.state
         val nextDoneAt = if (nextState == "done" && cur.doneAt.isBlank()) now else cur.doneAt
         val logEntry = "$now $actorId updated" + (note?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
-        val next = cur.copy(
+        var next = cur.copy(
             title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
             section = section?.trim()?.ifEmpty { cur.section } ?: cur.section,
             state = nextState,
             target = target?.trim() ?: cur.target,
             parent = parent?.trim() ?: cur.parent,
+            subPrefix = nextSubPrefix,
             rank = rank ?: cur.rank,
             bodyMd = bodyMd ?: cur.bodyMd,
             doneAt = nextDoneAt,
@@ -281,8 +267,119 @@ class RoadmapService(
             updated = now,
             log = (cur.log + logEntry).takeLast(50),
         )
+        github?.let { gh ->
+            val repoPath = knownPaths[project to slug] ?: "roadmap/$project/$slug.md"
+            val ghSha = cur.sha.takeIf { !it.startsWith("rm-") }
+            val newSha = runCatching {
+                gh.putFile(
+                    path = repoPath,
+                    content = renderRoadmapMarkdown(next),
+                    message = "roadmap($project): update $slug",
+                    sha = ghSha,
+                )
+            }.getOrNull().orEmpty()
+            if (newSha.isNotBlank()) {
+                next = next.copy(sha = newSha)
+            }
+            knownPaths[project to slug] = repoPath
+        }
         entries[project to slug] = next
         return next
+    }
+
+    companion object {
+        private val SUB_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,7}$")
+
+        /**
+         * Validates an optional epic `sub_prefix` (DS-41):
+         * blank (optional) OR 2..8 uppercase alphanumeric characters starting with a letter
+         * (no hyphens, spaces, or underscores).
+         */
+        fun validateSubPrefix(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.any { it.isWhitespace() || it == '-' || it == '_' }) {
+                throw BacklogException("invalid", "roadmap sub_prefix must be a single uppercase alphanumeric token without hyphens or spaces: $trimmed")
+            }
+            val upper = trimmed.uppercase()
+            if (upper.length !in 2..8 || !SUB_PREFIX_RE.matches(upper)) {
+                throw BacklogException("invalid", "roadmap sub_prefix must be 2 to 8 uppercase alphanumeric characters starting with a letter: $upper")
+            }
+            return upper
+        }
+
+        fun renderRoadmapMarkdown(entry: RoadmapEntry): String = buildString {
+            appendLine("---")
+            appendLine("title: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.title)}")
+            appendLine("section: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.section)}")
+            appendLine("state: ${entry.state}")
+            appendLine("rank: ${entry.rank}")
+            if (entry.target.isNotBlank()) appendLine("target: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.target)}")
+            if (entry.parent.isNotBlank()) appendLine("parent: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.parent)}")
+            if (entry.subPrefix.isNotBlank()) appendLine("sub_prefix: ${entry.subPrefix}")
+            if (entry.created.isNotBlank()) appendLine("created: ${GitHubBacklogStore.yamlQuoteIfNeeded(normalizeTimestamp(entry.created))}")
+            if (entry.updated.isNotBlank()) appendLine("updated: ${GitHubBacklogStore.yamlQuoteIfNeeded(normalizeTimestamp(entry.updated))}")
+            if (entry.doneAt.isNotBlank()) appendLine("done_at: ${GitHubBacklogStore.yamlQuoteIfNeeded(normalizeTimestamp(entry.doneAt))}")
+            appendLine("---")
+            appendLine()
+            append(entry.bodyMd)
+        }
+
+        fun parseRoadmapMarkdown(project: String, slug: String, sha: String, content: String): RoadmapEntry {
+            var title = slug
+            var section = "Planned"
+            var state = "planned"
+            var rank = 0
+            var target = ""
+            var parent = ""
+            var subPrefix = ""
+            var created = ""
+            var updated = ""
+            var doneAt = ""
+            var bodyMd = content.trim()
+            val lines = content.replace("\r\n", "\n").lines()
+            if (lines.firstOrNull()?.trim() == "---") {
+                val end = lines.drop(1).indexOfFirst { it.trim() == "---" }
+                if (end >= 0) {
+                    val fm = lines.subList(1, end + 1)
+                    for (raw in fm) {
+                        val colon = raw.indexOf(':')
+                        if (colon <= 0) continue
+                        val k = raw.substring(0, colon).trim()
+                        val v = raw.substring(colon + 1).trim().trim('"', '\'')
+                        when (k) {
+                            "title" -> if (v.isNotBlank()) title = v
+                            "section" -> if (v.isNotBlank()) section = v
+                            "state" -> if (v.isNotBlank()) state = v
+                            "rank" -> rank = v.toIntOrNull() ?: v.firstOrNull()?.code ?: 0
+                            "target" -> target = v
+                            "parent" -> parent = v
+                            "sub_prefix" -> subPrefix = v.trim().uppercase()
+                            "created" -> created = normalizeTimestamp(v)
+                            "updated" -> updated = normalizeTimestamp(v)
+                            "done_at" -> doneAt = normalizeTimestamp(v)
+                        }
+                    }
+                    bodyMd = lines.drop(end + 2).joinToString("\n").trim()
+                }
+            }
+            return RoadmapEntry(
+                slug = slug,
+                project = project,
+                title = title,
+                section = section,
+                state = state,
+                rank = rank,
+                target = target,
+                parent = parent,
+                subPrefix = subPrefix,
+                bodyMd = bodyMd,
+                sha = sha,
+                created = created,
+                updated = updated,
+                doneAt = doneAt,
+            )
+        }
     }
 }
 
@@ -367,6 +464,7 @@ class RoadmapRoutes(
             put("rank", entry.rank)
             put("target", entry.target)
             put("parent", entry.parent)
+            put("sub_prefix", entry.subPrefix)
             put("body_md", entry.bodyMd)
             put("sha", entry.sha)
             put("created", normalizeTimestamp(entry.created))
@@ -481,6 +579,7 @@ class RoadmapRoutes(
                         parent = req.parent,
                         bodyMd = req.bodyMd,
                         actorId = p.member.id,
+                        subPrefix = req.subPrefix,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(created))
                 }
@@ -531,6 +630,7 @@ class RoadmapRoutes(
                         rank = req.rank,
                         bodyMd = req.bodyMd,
                         note = req.note,
+                        subPrefix = req.subPrefix,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(updated))
                 }
