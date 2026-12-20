@@ -245,10 +245,10 @@ func TestUpdateFieldsRankDepsAndState(t *testing.T) {
 	state := "in_progress"
 	thread := "Remove fillet refusals"
 	up := ok(s.Update(ctx, ella, "dittocad/CAD-1", c1.SHA, UpdateIn{State: &state, StateNote: "go", Thread: &thread,
-		EnumTags: map[string]any{"model": "fable", "risk": nil, "delivery": "pushed"}, TagsAdd: []string{"p1-push"}, TagsRemove: []string{"buggy"},
+		EnumTags: map[string]any{"model": "gpt", "risk": nil, "delivery": "pushed"}, TagsAdd: []string{"p1-push"}, TagsRemove: []string{"buggy"},
 		AssignAdd: []string{"code-coord"}, DepsAdd: []string{"KB-1"}}))
 	if up.Meta.State != "in_progress" || up.Meta.Thread != thread || slices.Contains(up.Meta.Tags, "buggy") ||
-		!slices.Equal(up.EnumValues("model"), []string{"fable"}) || up.EnumValues("risk") != nil || up.EnumValues("delivery")[0] != "pushed" {
+		!slices.Equal(up.EnumValues("model"), []string{"gpt"}) || up.EnumValues("risk") != nil || up.EnumValues("delivery")[0] != "pushed" {
 		t.Fatalf("update: %+v", up.Meta)
 	}
 	if w := s.WaitingOn(up); !slices.Equal(w, []string{"KB-1"}) {

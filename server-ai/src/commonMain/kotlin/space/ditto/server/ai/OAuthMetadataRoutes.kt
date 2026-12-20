@@ -19,7 +19,7 @@ import space.ditto.server.core.CoreJson
  * Server Metadata) endpoints for MCP clients. Isolated strictly in :server-ai.
  */
 class OAuthMetadataRoutes(
-    private val publicOrigin: String = "https://dittospace.isy.cat",
+    private val publicOrigin: String = "https://dittospace.example.com",
 ) {
     private val origin = publicOrigin.trimEnd('/')
 

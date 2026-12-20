@@ -27,7 +27,7 @@ class AiServerPlugin(
     private val chatExtensions: ChatExtensions? = null,
     private val backlog: BacklogService? = null,
     private val overview: OverviewRoutes? = null,
-    private val publicOrigin: String = "https://dittospace.isy.cat",
+    private val publicOrigin: String = "https://dittospace.example.com",
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(),
     val lawbook: LawbookService = LawbookService(),
 ) : ServerPlugin {

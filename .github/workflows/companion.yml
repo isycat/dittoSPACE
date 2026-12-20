@@ -13,7 +13,7 @@ jobs:
   test:
     # Spec §6.0: build and unit-test on both OSes from day one, so
     # Windows-only code cannot leak into the core unnoticed.
-    # Windows runner commented out per owner (2026-12-19) to reduce Actions cost.
+    # Windows builds are cross-compiled on Linux below.
     runs-on: [self-hosted, linux, x64, gcp-spot]
     defaults:
       run:
@@ -45,7 +45,7 @@ jobs:
           go-version-file: companion/go.mod
           cache-dependency-path: companion/go.sum
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: "21"}
+        with: {distribution: temurin, java-version: "25"}
       - uses: actions/cache@v4
         with:
           path: ~/.npm

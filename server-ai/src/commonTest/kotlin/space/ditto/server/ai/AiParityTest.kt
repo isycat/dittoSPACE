@@ -32,7 +32,7 @@ class AiParityTest {
         val plugin = AiServerPlugin(
             verifier = verifier,
             companionAuth = CompanionAuthenticator { tok -> if (tok == "comp-secret") "win-pc" else null },
-            publicOrigin = "https://dittospace.isy.cat",
+            publicOrigin = "https://dittospace.example.com",
         )
         plugin.coordinators.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
 
@@ -43,11 +43,11 @@ class AiParityTest {
         // OAuth protected resource & authorization server metadata
         val prm = client.get("/.well-known/oauth-protected-resource/mcp")
         assertEquals(HttpStatusCode.OK, prm.status)
-        assertTrue(prm.bodyAsText().contains("https://dittospace.isy.cat/mcp"))
+        assertTrue(prm.bodyAsText().contains("https://dittospace.example.com/mcp"))
 
         val asMeta = client.get("/.well-known/oauth-authorization-server")
         assertEquals(HttpStatusCode.OK, asMeta.status)
-        assertTrue(asMeta.bodyAsText().contains("https://dittospace.isy.cat/oauth/token"))
+        assertTrue(asMeta.bodyAsText().contains("https://dittospace.example.com/oauth/token"))
 
         // Companion presence & devices
         val pres = client.post("/companion/presence") {

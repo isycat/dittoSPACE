@@ -9,12 +9,12 @@ import (
 func TestProjectDir(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
 	_ = os.WriteFile(p, []byte(`model = "x"
-[projects."D:\\workspace\\dittoCAD"]
+[projects."D:\\projects\\dittoCAD"]
 trust_level = "trusted"
 [projects.'/home/e/ditto3D']
 trust_level = "trusted"
 `), 0o600)
-	for name, want := range map[string]string{"dittocad": `D:\workspace\dittoCAD`, "ditto3D": "/home/e/ditto3D"} {
+	for name, want := range map[string]string{"dittocad": `D:\projects\dittoCAD`, "ditto3D": "/home/e/ditto3D"} {
 		if got, err := ProjectDir(p, name); err != nil || got != want {
 			t.Fatalf("%s: %q %v", name, got, err)
 		}
