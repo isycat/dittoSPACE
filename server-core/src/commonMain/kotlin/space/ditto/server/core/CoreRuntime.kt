@@ -75,9 +75,14 @@ class CoreRuntime(
             val host = env("HOST", "0.0.0.0")
             val port = env("PORT", "8080").toIntOrNull() ?: 8080
             val webDir = env("DS_WEB_DIR").ifBlank { null }
-            val firebaseProject = env("DS_FIREBASE_PROJECT", env("GOOGLE_CLOUD_PROJECT"))
+            val publicUrl = env("DS_PUBLIC_URL").trimEnd('/')
+            val firebaseProject = env("DS_FIREBASE_PROJECT_ID", env("DS_FIREBASE_PROJECT", env("DS_FIRESTORE_PROJECT", env("GOOGLE_CLOUD_PROJECT"))))
+            val firestoreProject = env("DS_FIRESTORE_PROJECT", firebaseProject)
             val firebaseApiKey = env("DS_FIREBASE_API_KEY")
-            val firebaseAuthDomain = env("DS_FIREBASE_AUTH_DOMAIN")
+            val firebaseAuthDomain = env(
+                "DS_FIREBASE_AUTH_DOMAIN",
+                publicUrl.removePrefix("https://").removePrefix("http://").substringBefore('/'),
+            )
             val firestoreDb = env("DS_FIRESTORE_DB", "(default)")
             val gcpTokenOverride = env("DS_GCP_TOKEN").ifBlank { null }
             val membersFile = env("DS_MEMBERS_FILE")
@@ -89,12 +94,13 @@ class CoreRuntime(
 
             val http = createHttpClient()
             val tokenProvider = GcpTokenProvider(http = http, staticToken = gcpTokenOverride)
-            val useFirestore = firebaseProject.isNotBlank() && env("DS_USE_FIRESTORE", "false").equals("true", ignoreCase = true)
+            val useFirestore = firestoreProject.isNotBlank() &&
+                (env("DS_FIRESTORE_PROJECT").isNotBlank() || env("DS_USE_FIRESTORE", "false").equals("true", ignoreCase = true))
             val fs = if (useFirestore) {
                 FirestoreClient(
                     http = http,
                     tokenProvider = tokenProvider,
-                    projectId = firebaseProject,
+                    projectId = firestoreProject,
                     databaseId = firestoreDb,
                 )
             } else {
@@ -169,8 +175,8 @@ class CoreRuntime(
                     apiKey = firebaseApiKey,
                     authDomain = firebaseAuthDomain,
                     database = firestoreDb,
-                    providers = env("DS_AUTH_PROVIDERS", "google.com")
-                        .split(',')
+                    providers = env("DS_AUTH_PROVIDERS", "google")
+                        .split(Regex("[,;\\s]+"))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() },
                     board = env("DS_BOARD", "dittospace"),

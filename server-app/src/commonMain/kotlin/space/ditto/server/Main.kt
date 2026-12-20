@@ -21,6 +21,7 @@ fun main() {
     val mcpAuth = McpAuthenticator { token ->
         if (staticMcpToken != null && token == staticMcpToken) staticMcpCoord else null
     }
+    val publicOrigin = getEnv("DS_PUBLIC_URL")?.takeIf { it.isNotBlank() } ?: "https://dittospace.example.com"
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
@@ -28,6 +29,7 @@ fun main() {
         chatExtensions = runtime.chatExtensions,
         backlog = runtime.backlog,
         overview = runtime.overviewRoutes,
+        publicOrigin = publicOrigin,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)
 

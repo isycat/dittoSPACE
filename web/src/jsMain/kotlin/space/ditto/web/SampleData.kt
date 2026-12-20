@@ -43,7 +43,7 @@ object SampleData : DataSource {
         Seed("TEST-31", "task", "Port boolean regression suite to golden files", "in_progress", 2, 180, t("model" to "sonnet", "difficulty" to "D2", "cheap" to "yes"), listOf("golden"), listOf("erin"), comments = 1),
         Seed("CAD-139", "feature", "Variable-radius fillets", "review", 2, 58, t("model" to "opus", "difficulty" to "D5", "risk" to "kernel", "risk" to "format"), listOf("fillet"), listOf("erin", "cad-coord"), comments = 8, pr = 316),
         Seed("CAD-120", "bug", "Undo after fillet restores the wrong edge selection", "blocked", 0, 1440, t("model" to "sonnet", "difficulty" to "D3", "risk" to "ui", "waiting" to "thread"), listOf("undo", "needs-repro"), listOf("erin", "cad-coord"), comments = 4, issue = 298),
-        Seed("KB-27", "spec", "Constraint solver v2: degrees-of-freedom report", "backlog", 2, 300, t("model" to "fable", "difficulty" to "D5", "risk" to "kernel"), listOf("solver", "design"), comments = 3),
+        Seed("KB-27", "spec", "Constraint solver v2: degrees-of-freedom report", "backlog", 2, 300, t("model" to "gpt", "difficulty" to "D5", "risk" to "kernel"), listOf("solver", "design"), comments = 3),
         Seed("CAD-117", "feature", "Measure tool: distance between two faces", "backlog", 3, 2 * 1440, t("model" to "codex", "difficulty" to "D2", "cheap" to "yes"), listOf("measure")),
     )
 

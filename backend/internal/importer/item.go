@@ -54,7 +54,7 @@ type Link struct {
 // reported.
 var Enums = map[string][]string{
 	"priority":   {"P0", "P1", "P2", "P3", "P4"},
-	"model":      {"haiku", "sonnet", "opus", "fable", "codex", "gemini"},
+	"model":      {"haiku", "sonnet", "opus", "gpt", "codex", "gemini"},
 	"difficulty": {"D1", "D2", "D3", "D4", "D5"},
 	"delivery":   {"pushed", "landed", "built", "installed"},
 	"cheap":      {"yes", "no"},

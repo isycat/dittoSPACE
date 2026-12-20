@@ -32,7 +32,7 @@ type Schema struct {
 // DefaultTagsYAML is the built-in tags.yaml used when the data repo has none.
 const DefaultTagsYAML = `enums:
   priority:   {values: [P0, P1, P2, P3, P4], default: P2}
-  model:      {values: [haiku, sonnet, opus, fable, codex, gemini]}
+  model:      {values: [haiku, sonnet, opus, gpt, codex, gemini]}
   difficulty: {values: [D1, D2, D3, D4, D5]}
   delivery:   {values: [pushed, landed, built, installed]}
   cheap:      {values: ["yes", "no"]}
