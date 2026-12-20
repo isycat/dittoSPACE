@@ -423,8 +423,11 @@ func idleSubscribe(onAway func(away bool)) error {
 
 // ---------------------------------------------------------------- misc
 
-// OpenURL opens a URL in the default browser.
+// OpenURL opens a validated web URL or non-executable local path.
 func openURL(u string) error {
+	if err := ValidateOpenTarget(u); err != nil {
+		return err
+	}
 	verb, _ := windows.UTF16PtrFromString("open")
 	file, err := windows.UTF16PtrFromString(u)
 	if err != nil {

@@ -417,7 +417,7 @@ private fun LiveActivity(events: List<OpsEvent>) {
         E("div", "rows", "margin:0 -12px -8px") {
             events.forEach { ev ->
                 val bot = ev.actor.endsWith("-coord")
-                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link) {
+                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link?.let { Sanitize.safeUrl(it) }) {
                     if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
                     T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
                     ev.item?.let { T(" "); ItemKey(it) }
@@ -451,7 +451,7 @@ private fun LiveToday(o: Overview) {
                 Meter("Spend this month", if (spent == null) "not reported yet / $budget" else "${formatSpend(spent)} / $budget", pct, tone)
                 val guardLine = listOfNotNull(
                     o.softStop?.let { "Traffic stops at ${it.toInt()} $cur, everything stops at $budget." },
-                    o.spentAt?.let { "Updated ${ago(it)}." },
+                    o.spentAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { "Updated $it." },
                 ).joinToString(" ")
                 if (guardLine.isNotEmpty()) E("div", "small mut") { T(guardLine) }
             }

@@ -1,7 +1,8 @@
 package space.ditto.server.core.auth
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import space.ditto.server.core.CoreJson
 import kotlin.io.encoding.Base64
@@ -217,6 +218,7 @@ object Es256Verifier {
      * `exp` (required), optional `nbf`, and non-blank `sub`.
      */
     fun verifyJwt(token: String, key: P256PublicKey, nowEpochSeconds: Long): Es256JwtClaims? {
+        if (token.length > 16_384) return null
         val parts = token.split('.')
         if (parts.size != 3) return null
 
@@ -224,7 +226,7 @@ object Es256Verifier {
         val headerObj = runCatching {
             CoreJson.parseToJsonElement(headerBytes.decodeToString()).jsonObject
         }.getOrNull() ?: return null
-        if (headerObj["alg"]?.jsonPrimitive?.content != "ES256") return null
+        if ((headerObj["alg"] as? JsonPrimitive)?.contentOrNull != "ES256") return null
 
         val sigBytes = decodeBase64Url(parts[2]) ?: return null
         if (sigBytes.size != 64) return null
@@ -236,18 +238,21 @@ object Es256Verifier {
             CoreJson.parseToJsonElement(payloadBytes.decodeToString()).jsonObject
         }.getOrNull() ?: return null
 
-        val exp = payloadObj["exp"]?.jsonPrimitive?.longOrNull ?: return null
+        val exp = (payloadObj["exp"] as? JsonPrimitive)?.longOrNull ?: return null
         if (nowEpochSeconds >= exp) return null
-        val nbf = payloadObj["nbf"]?.jsonPrimitive?.longOrNull
-        if (nbf != null && nowEpochSeconds < nbf) return null
+        val nbfEl = payloadObj["nbf"]
+        if (nbfEl != null) {
+            val nbf = (nbfEl as? JsonPrimitive)?.longOrNull ?: return null
+            if (nowEpochSeconds < nbf) return null
+        }
 
-        val sub = payloadObj["sub"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val sub = (payloadObj["sub"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         if (sub.isEmpty()) return null
 
         return Es256JwtClaims(
             sub = sub,
-            gid = payloadObj["gid"]?.jsonPrimitive?.content.orEmpty(),
-            iss = payloadObj["iss"]?.jsonPrimitive?.content.orEmpty(),
+            gid = (payloadObj["gid"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            iss = (payloadObj["iss"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             exp = exp,
         )
     }

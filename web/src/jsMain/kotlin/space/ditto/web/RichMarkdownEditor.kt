@@ -8,6 +8,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.web.events.SyntheticEvent
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
@@ -122,21 +124,37 @@ object RichMarkdownCodec {
     }
 
     private fun inlineToHtml(s: String): String {
+        val clean = s.replace("\u0000", "").replace("\u0001", "")
         val codes = mutableListOf<String>()
-        var h = CODE.replace(s) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
+        val anchors = mutableListOf<String>()
+        var h = CODE.replace(clean) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
         h = escapeHtml(h)
         h = IMG.replace(h) { m ->
             val alt = m.groupValues[1].ifBlank { "image" }
-            val url = m.groupValues[2]
-            "<img class=\"rme-img\" src=\"$url\" alt=\"$alt\">"
+            val rawUrl = m.groupValues[2].replace("&amp;", "&")
+            val safeImg = Sanitize.safeImageUrl(if (rawUrl.startsWith("/")) withBasePath(rawUrl) else rawUrl)
+            if (safeImg != null) {
+                anchors += "<img class=\"rme-img\" src=\"${Sanitize.escapeAttr(safeImg)}\" alt=\"$alt\">"
+                "\u0001${anchors.size - 1}\u0001"
+            } else {
+                ""
+            }
         }
         h = LINK.replace(h) { m ->
-            "<a href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener noreferrer\">${m.groupValues[1]}</a>"
+            val rawHref = m.groupValues[2].replace("&amp;", "&")
+            val safeHref = Sanitize.safeUrl(rawHref, allowRelative = false, allowFragment = false)
+            if (safeHref != null) {
+                anchors += "<a href=\"${Sanitize.escapeAttr(safeHref)}\" target=\"_blank\" rel=\"noopener noreferrer\">${m.groupValues[1]}</a>"
+                "\u0001${anchors.size - 1}\u0001"
+            } else {
+                m.groupValues[1]
+            }
         }
         h = BOLD.replace(h) { m -> "<strong>${m.groupValues[1]}</strong>" }
         h = STRIKE.replace(h) { m -> "<del>${m.groupValues[1]}</del>" }
         h = EM.replace(h) { m -> "<em>${m.groupValues[1]}</em>" }
-        return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes[m.groupValues[1].toInt()])}</code>" }
+        h = Regex("\u0001(\\d+)\u0001").replace(h) { m -> anchors.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: "" }
+        return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: "")}</code>" }
     }
 
     private data class BlockPiece(val text: String, val softDiv: Boolean = false, val blank: Boolean = false)
@@ -298,7 +316,7 @@ object RichMarkdownCodec {
                 if (inner.isEmpty()) "" else if (inner.contains('`')) "`` $inner ``" else "`$inner`"
             }
             "A" -> {
-                val href = el.getAttribute("href").orEmpty().trim()
+                val href = Sanitize.safeUrl(el.getAttribute("href"), allowRelative = true, allowFragment = false).orEmpty()
                 val label = serializeInlineChildren(el).trim()
                 when {
                     href.isEmpty() -> label
@@ -307,7 +325,7 @@ object RichMarkdownCodec {
                 }
             }
             "IMG" -> {
-                val src = el.getAttribute("src").orEmpty().trim()
+                val src = Sanitize.safeImageUrl(el.getAttribute("src")).orEmpty()
                 if (src.isEmpty()) "" else {
                     val alt = el.getAttribute("alt").orEmpty().ifBlank { "image" }
                     "![$alt]($src)"
@@ -372,8 +390,11 @@ fun RichMarkdownEditor(
 ) {
     var mode by remember { mutableStateOf(RichEditorMode.Rich) }
     var lockedHeight by remember { mutableStateOf<String?>(null) }
+    var rootEl by remember { mutableStateOf<HTMLDivElement?>(null) }
     var bodyHost by remember { mutableStateOf<HTMLElement?>(null) }
     var richEl by remember { mutableStateOf<HTMLDivElement?>(null) }
+    var focused by remember { mutableStateOf(false) }
+    var kbBottom by remember { mutableStateOf(0) }
     val syncState = remember { RichSyncState(lastMd = "\u0000__init__") }
     syncState.currentValue = value
     syncState.onValue = onValue
@@ -391,9 +412,12 @@ fun RichMarkdownEditor(
 
     fun emitFromRich() {
         val el = richEl ?: return
+        if (el.querySelector("script,svg,iframe,object,embed,style,math,form,meta,link,base,template") != null) {
+            Sanitize.sanitizeElementInPlace(el)
+        }
         val md = RichMarkdownCodec.richDomToMarkdown(el)
         if (md.isEmpty() && el.querySelector("img") == null) {
-            if (el.innerHTML.isNotEmpty()) el.innerHTML = ""
+            if (el.firstChild != null) Sanitize.renderSanitizedHtml(el, "")
         }
         syncState.lastMd = md
         if (md != syncState.currentValue) syncState.onValue(md)
@@ -404,13 +428,87 @@ fun RichMarkdownEditor(
         if (mode == RichEditorMode.Rich) {
             val el = richEl
             if (el != null && value != syncState.lastMd) {
-                el.innerHTML = RichMarkdownCodec.markdownToRichHtml(value)
+                Sanitize.renderSanitizedHtml(el, RichMarkdownCodec.markdownToRichHtml(value))
                 syncState.lastMd = value
             }
         } else {
             syncState.lastMd = "\u0000__markdown__"
         }
         onDispose { }
+    }
+
+    // Track focus within this editor (across Live contentEditable, Source textarea, and link bar)
+    // with a short blur grace window so tapping toolbar buttons or switching modes never flickers.
+    DisposableEffect(rootEl) {
+        val el = rootEl ?: return@DisposableEffect onDispose { }
+        var blurTimer: Int? = null
+
+        fun cancelBlur() {
+            blurTimer?.let {
+                window.clearTimeout(it)
+                blurTimer = null
+            }
+        }
+
+        val onFocusIn: (org.w3c.dom.events.Event) -> Unit = {
+            cancelBlur()
+            focused = true
+        }
+        val onFocusOut: (org.w3c.dom.events.Event) -> Unit = {
+            cancelBlur()
+            blurTimer = window.setTimeout({
+                blurTimer = null
+                val active = document.activeElement
+                if (active == null || !el.contains(active)) {
+                    focused = false
+                }
+            }, 120)
+        }
+
+        el.addEventListener("focusin", onFocusIn)
+        el.addEventListener("focusout", onFocusOut)
+        onDispose {
+            cancelBlur()
+            el.removeEventListener("focusin", onFocusIn)
+            el.removeEventListener("focusout", onFocusOut)
+        }
+    }
+
+    // Track visualViewport so the mobile accessory toolbar sits flush above the virtual keyboard.
+    DisposableEffect(focused) {
+        if (!focused) {
+            kbBottom = 0
+            return@DisposableEffect onDispose { }
+        }
+        val vv = window.asDynamic().visualViewport
+        fun updateKbBottom() {
+            if (vv == null) {
+                kbBottom = 0
+                return
+            }
+            val vvHeight = (vv.height as? Number)?.toDouble()
+            val vvTop = (vv.offsetTop as? Number)?.toDouble() ?: 0.0
+            if (vvHeight == null) {
+                kbBottom = 0
+                return
+            }
+            val raw = window.innerHeight.toDouble() - (vvHeight + vvTop)
+            kbBottom = if (raw.isFinite()) max(0, raw.roundToInt()) else 0
+        }
+        updateKbBottom()
+        val listener: (org.w3c.dom.events.Event) -> Unit = { updateKbBottom() }
+        if (vv != null) {
+            vv.addEventListener("resize", listener)
+            vv.addEventListener("scroll", listener)
+        }
+        window.addEventListener("resize", listener)
+        onDispose {
+            if (vv != null) {
+                vv.removeEventListener("resize", listener)
+                vv.removeEventListener("scroll", listener)
+            }
+            window.removeEventListener("resize", listener)
+        }
     }
 
     fun focusRich() {
@@ -517,7 +615,19 @@ fun RichMarkdownEditor(
             focusRich()
             return
         }
-        val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+        val lower = raw.lowercase()
+        val candidate = if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") || raw.contains(':')) {
+            raw
+        } else {
+            "https://$raw"
+        }
+        val url = Sanitize.safeUrl(candidate, allowRelative = false, allowFragment = false)
+        if (url == null) {
+            Ui.toast("Invalid link URL (use https://, http://, or mailto:)")
+            savedRange = null
+            focusRich()
+            return
+        }
         focusRich()
         val sel = window.asDynamic().getSelection()
         val r = savedRange
@@ -556,7 +666,7 @@ fun RichMarkdownEditor(
         for (i in 0 until (files.length as Int)) {
             val f = files[i]
             val mime = (f?.type as? String).orEmpty()
-            if (mime.startsWith("image/")) {
+            if (Sanitize.isAllowedUploadMime(mime)) {
                 imgFile = f
                 break
             }
@@ -587,7 +697,7 @@ fun RichMarkdownEditor(
         if (allowImages && items != null) {
             for (i in 0 until (items.length as Int)) {
                 val it = items[i]
-                if ((it.type as? String)?.startsWith("image/") == true) {
+                if (Sanitize.isAllowedUploadMime(it.type as? String)) {
                     e.preventDefault()
                     uploadImageFiles(arrayOf(it.getAsFile()))
                     return
@@ -595,10 +705,23 @@ fun RichMarkdownEditor(
             }
         }
         if (richMode && cd != null) {
-            val plain = cd.getData("text/plain") as? String
-            if (plain != null) {
-                e.preventDefault()
-                document.asDynamic().execCommand("insertText", false, plain)
+            e.preventDefault()
+            val plain = (cd.getData("text/plain") as? String)?.takeIf { it.isNotEmpty() }
+            val fallbackFromHtml = if (plain == null) {
+                val html = cd.getData("text/html") as? String
+                if (!html.isNullOrEmpty()) {
+                    val tmp = document.createElement("div") as HTMLElement
+                    Sanitize.renderSanitizedHtml(tmp, html)
+                    tmp.textContent.orEmpty()
+                } else {
+                    ""
+                }
+            } else {
+                plain
+            }
+            if (fallbackFromHtml.isNotEmpty()) {
+                document.asDynamic().execCommand("insertText", false, fallbackFromHtml)
+                richEl?.let { Sanitize.sanitizeElementInPlace(it) }
                 emitFromRich()
             }
         }
@@ -619,6 +742,17 @@ fun RichMarkdownEditor(
         classes("rme")
         if (embedded) classes("embedded")
         if (dragging) classes("dragging")
+        if (focused) classes("focused")
+        if (focused && kbBottom > 0) classes("kb-open")
+        if (focused) {
+            style {
+                property("--rme-kb-bottom", "${kbBottom}px")
+            }
+        }
+        ref { el ->
+            rootEl = el
+            onDispose { rootEl = null }
+        }
         onDragOver { e ->
             if (allowImages) {
                 e.preventDefault()
@@ -632,6 +766,13 @@ fun RichMarkdownEditor(
             if (allowImages && dt?.files != null && (dt.files.length as Int) > 0) {
                 e.preventDefault()
                 uploadImageFiles(dt.files)
+            } else if (mode == RichEditorMode.Rich) {
+                window.setTimeout({
+                    richEl?.let {
+                        Sanitize.sanitizeElementInPlace(it)
+                        emitFromRich()
+                    }
+                }, 0)
             }
         }
     }) {
@@ -677,25 +818,37 @@ fun RichMarkdownEditor(
                 Button({
                     type(ButtonType.Button)
                     attr("aria-pressed", (mode == RichEditorMode.Rich).toString())
+                    onMouseDown { e -> e.preventDefault() }
                     onClick {
                         if (mode != RichEditorMode.Rich) {
+                            val wasFocused = focused
                             val h = bodyHost?.offsetHeight ?: 0
                             if (h > 0) lockedHeight = "${h}px"
                             linkOpen = false
                             mode = RichEditorMode.Rich
+                            if (wasFocused) {
+                                window.setTimeout({ richEl?.focus() }, 0)
+                            }
                         }
                     }
                 }) { Text("Live") }
                 Button({
                     type(ButtonType.Button)
                     attr("aria-pressed", (mode == RichEditorMode.Markdown).toString())
+                    onMouseDown { e -> e.preventDefault() }
                     onClick {
                         if (mode != RichEditorMode.Markdown) {
+                            val wasFocused = focused
                             val h = richEl?.offsetHeight ?: bodyHost?.offsetHeight ?: 0
                             if (h > 0) lockedHeight = "${h}px"
                             emitFromRich()
                             linkOpen = false
                             mode = RichEditorMode.Markdown
+                            if (wasFocused) {
+                                window.setTimeout({
+                                    (bodyHost?.querySelector("textarea") as? HTMLElement)?.focus()
+                                }, 0)
+                            }
                         }
                     }
                 }) { Text("Source") }
@@ -716,13 +869,14 @@ fun RichMarkdownEditor(
                     }
                     ref { it.focus(); it.select(); onDispose { } }
                 }
-                Button({ type(ButtonType.Button); classes("btn", "sm"); onClick { insertLink() } }) { Text("Insert") }
-                Button({ type(ButtonType.Button); classes("btn", "sm", "txt"); onClick { linkOpen = false; focusRich() } }) { Text("Cancel") }
+                Button({ type(ButtonType.Button); classes("btn", "sm"); onMouseDown { e -> e.preventDefault() }; onClick { insertLink() } }) { Text("Insert") }
+                Button({ type(ButtonType.Button); classes("btn", "sm", "txt"); onMouseDown { e -> e.preventDefault() }; onClick { linkOpen = false; focusRich() } }) { Text("Cancel") }
             }
         }
 
         val effHeight = lockedHeight ?: minHeight
         Div({
+            classes("rme-body")
             style { property("width", "100%") }
             ref { el -> bodyHost = el; onDispose { bodyHost = null } }
         }) {
@@ -740,7 +894,7 @@ fun RichMarkdownEditor(
                 }
                 ref { el ->
                     richEl = el
-                    el.innerHTML = RichMarkdownCodec.markdownToRichHtml(value)
+                    Sanitize.renderSanitizedHtml(el, RichMarkdownCodec.markdownToRichHtml(value))
                     syncState.lastMd = value
                     val listener: (org.w3c.dom.events.Event) -> Unit = { emitFromRich() }
                     el.addEventListener("input", listener)

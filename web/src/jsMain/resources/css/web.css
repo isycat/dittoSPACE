@@ -107,7 +107,7 @@ textarea.area::placeholder { color: var(--mut); }
 .pop.rxpick { position: fixed; z-index: 201; min-width: 0; padding: 6px; border-radius: 999px; flex-wrap: nowrap; gap: 2px; }
 .pop.rxpick button.z { height: 40px; width: 40px; padding: 0; justify-content: center; opacity: 1; filter: none; }
 .pop.rxpick button .e { font-size: 20px; }
-.msg.hov .hoverbar, .msg:hover .hoverbar { z-index: 3; }
+.msg.hov .hoverbar, .msg:hover .hoverbar { z-index: 6; }
 
 /* Everything clickable shows the pointer (owner 13:36). */
 button:not(:disabled), a[href], [role="button"], [role="menuitem"], [role="option"], [role="tab"], summary, label[for], select,
@@ -120,9 +120,10 @@ button:disabled { cursor: default; }
 .rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
 .msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
 
-/* Slack-style message toolbar: floats ABOVE the message's top-right edge so it never covers text when selecting. */
+/* Slack-style message toolbar: floats COMPLETELY ABOVE the message's top-right edge so it never covers text when selecting. */
 .msg { position: relative; }
-.msg .msgtools { display: none; position: absolute; top: -20px; right: 8px; z-index: 6; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); }
+.msg .msgtools { display: none; position: absolute; top: auto; bottom: calc(100% + 2px); right: 8px; z-index: 6; gap: 0; padding: 2px; border-radius: 12px; background: var(--sc-h); border: 1px solid var(--line); box-shadow: var(--md-sys-elevation-1); transform-origin: bottom right; }
+.msg .msgtools::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 6px; z-index: -1; }
 .msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
 .msgtools .ib.s { width: 32px; height: 32px; border-radius: 10px; }
 .msgtools .ib.s svg { width: 18px; height: 18px; }
@@ -268,12 +269,17 @@ a.at { text-decoration: none; }
   display: flex; flex-direction: column; background: var(--sc); border-radius: 28px; box-shadow: var(--md-sys-elevation-3); overflow: hidden;
   animation: modal-in .45s var(--spring); }
 @keyframes modal-in { from { opacity: 0; transform: translateX(-50%) translateY(24px) scale(.96); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes modal-in-plain { from { opacity: 0; transform: translateY(24px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes fade { from { opacity: 0; } }
 .itemmodal .imbar { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px 24px; }
 .itemmodal .imbar .end { margin-left: auto; }
 .itemmodal .imbody { overflow: auto; padding: 0 24px 24px; }
 .itemmodal .imbody h1 { font-size: 24px; }
 @media (max-width: 1023px) { .itemmodal .detail { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 600px) and (max-width: 720px), (pointer: coarse) and (min-width: 600px) and (max-width: 900px) {
+  /* Keep position: fixed mobile editor accessory bar anchored to the viewport inside medium/tablet modals. */
+  .itemmodal { left: 0; right: 0; margin-inline: auto; transform: none; animation-name: modal-in-plain; }
+}
 @media (max-width: 599px) {
   .itemmodal { inset: 0; left: 0; top: 0; transform: none; width: 100vw; max-height: none; height: 100dvh; border-radius: 0; animation: sheet-in .4s var(--spring); }
   @keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
@@ -587,7 +593,7 @@ a.at { text-decoration: none; }
 .snack { pointer-events: none; }
 .snack.on { pointer-events: auto; }
 @media (pointer: coarse) {
-  .btn.sm, .seg.sm button { min-height: 40px; }
+  .btn.sm, .seg.sm:not(.rme-mode) button { min-height: 40px; }
 }
 /* Lawbook (LawbookScreen.kt): the owner's laws for every robot. Read view is the rendered markdown; edit is one big textarea. */
 .card.lawbook { max-width: 860px; }
@@ -814,6 +820,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .seg.sm > :first-child { border-radius: 16px 8px 8px 16px; }
 .seg.sm > :last-child { border-radius: 8px 16px 16px 8px; }
 .seg.sm > :only-child, .seg.sm > [aria-pressed=true], .seg.sm > [aria-current] { border-radius: 16px; }
+@media (max-width: 720px), (pointer: coarse) and (max-width: 900px) {
+  .seg.sm.rme-mode > :first-child { border-radius: 17px 8px 8px 17px; }
+  .seg.sm.rme-mode > :last-child { border-radius: 8px 17px 17px 8px; }
+  .seg.sm.rme-mode > :only-child, .seg.sm.rme-mode > [aria-pressed=true], .seg.sm.rme-mode > [aria-current] { border-radius: 17px; }
+}
 
 .tabs > * { border-radius: 20px; }
 .chip.in { border-radius: 14px; }

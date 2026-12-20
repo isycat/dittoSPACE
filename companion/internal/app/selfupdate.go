@@ -36,12 +36,22 @@ func (a *App) updateNow(ctx context.Context) {
 }
 
 // updateClient pins the server's release key the first time it sees one.
+// An unpaired companion never fetches or installs updates, so an aborted
+// pairing link cannot trigger code execution.
 func (a *App) updateClient(ctx context.Context) (*update.Client, error) {
 	a.mu.Lock()
 	backend, key := a.cfg.Backend, a.cfg.UpdateKey
+	paired := a.cfg.Device != "" && a.creds.RefreshToken != ""
 	a.mu.Unlock()
-	if backend == "" {
+	if !paired || backend == "" {
 		return nil, errors.New("not paired")
+	}
+	backend, err := pairing.NormalizeBackend(backend)
+	if err != nil {
+		return nil, err
+	}
+	if update.PinnedPublicKey != "" {
+		return update.New(backend, update.PinnedPublicKey)
 	}
 	if key == "" {
 		c, err := pairing.Discover(ctx, nil, backend)

@@ -254,7 +254,10 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                 if (e.state == "active") Span({ classes("pill", "pri") }) { Icon("pending", fill = true); Text("Active") }
                 if (e.state == "dropped") Span({ classes("pill", "line") }) { Icon("cancel"); Text("Dropped") }
                 if (e.target.isNotEmpty()) Span({ classes("pill", "line"); attr("title", "Target") }) { Icon("flag"); Text(e.target) }
-                if (doneView && e.doneAt.isNotEmpty()) Span({ classes("pill", "ok") }) { Icon("check_circle", fill = true); Text("Done " + e.doneAt.take(10)) }
+                if (doneView && e.doneAt.isNotEmpty()) {
+                val doneLabel = shortDate(e.doneAt).ifEmpty { e.doneAt.take(10) }
+                Span({ classes("pill", "ok") }) { Icon("check_circle", fill = true); Text("Done $doneLabel") }
+            }
                 if (e.invalid != null) Span({ classes("pill", "err"); attr("title", e.invalid) }) { Text("Can't read") }
                 if (e.parent.isNotEmpty()) A(Route.DittoRoadmap.path, { classes("pill", "ter"); attr("title", "Part of the ditto roadmap") }) {
                     Icon("hub"); Text(Roadmaps.global?.entries?.firstOrNull { it.slug == e.parent }?.title ?: e.parent)
@@ -273,7 +276,8 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
         }
         if (doneView && e.doneLinks.isNotEmpty()) Div({ classes("row", "wrap"); style { property("gap", "6px"); property("margin-top", "8px") } }) {
             e.doneLinks.take(8).forEach { l ->
-                A(l.url, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener"); attr("title", l.url) }) {
+                val safeHref = Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false) ?: return@forEach
+                A(safeHref, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); attr("title", safeHref) }) {
                     Icon(if (l.type == "pr") "merge" else "commit", "s")
                     Span({ classes("mono") }) { Text(shortLinkLabel(l)) }
                 }
@@ -306,7 +310,8 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                     }
                     Div({ classes("side", "small", "mut", "mono", "row"); style { property("gap", "6px") } }) {
                         it.links.take(3).forEach { l ->
-                            A(l.url, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener"); attr("title", l.url) }) {
+                            val safeHref = Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false) ?: return@forEach
+                            A(safeHref, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); attr("title", safeHref) }) {
                                 Icon(if (l.type == "pr") "merge" else "commit", "s")
                                 Text(shortLinkLabel(l))
                             }

@@ -2,7 +2,6 @@ package space.ditto.server.ai
 
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -10,12 +9,15 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.receiveBoundedText
 
 @Serializable
 data class RuntimeInfo(
@@ -89,14 +91,25 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
                     return@post
                 }
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val safeDevId = SecurityValidators.safePathSegment(devId.trim()) ?: run {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@post
+                }
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@post
+                }
                 val req = runCatching { CoreJson.decodeFromString<PresenceReq>(raw) }.getOrDefault(PresenceReq())
+                if (req.device.isNotBlank() && req.device.trim() != safeDevId) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"device id mismatch"}""")
+                    return@post
+                }
                 val rec = coordinators.upsertCompanionDevice(
                     CompanionDevice(
-                        id = req.device.ifBlank { devId },
-                        label = req.label.ifBlank { devId },
-                        platform = req.platform,
-                        lastSeen = nowMillis().toString(),
+                        id = safeDevId,
+                        label = SecurityValidators.safeHeaderValue(req.label).trim().take(120).ifBlank { safeDevId },
+                        platform = SecurityValidators.safeHeaderValue(req.platform).trim().take(40),
+                        lastSeen = formatEpochMillisIso(nowMillis()),
                         online = true,
                     ),
                 )
@@ -108,7 +121,10 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
                     return@post
                 }
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@post
+                }
                 val req = runCatching { CoreJson.decodeFromString<CompanionAckReq>(raw) }.getOrNull()
                 if (req == null || req.wakeId.isBlank() || req.coordinator.isBlank()) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
@@ -135,7 +151,7 @@ class CompanionRoutes(
     private suspend fun authDevice(header: String?): String? {
         val h = header.orEmpty()
         if (!h.startsWith("Bearer ", ignoreCase = true)) return null
-        val tok = h.removePrefix("Bearer ").trim()
+        val tok = h.substring(7).trim()
         if (tok.isEmpty()) return null
         return companionAuth?.authenticate(tok)
     }

@@ -53,7 +53,13 @@ func TestParseCallback(t *testing.T) {
 }
 
 func TestFinish(t *testing.T) {
-	p, _ := Begin("x", "pc-main", "PC")
+	p, err := Begin("https://h.example", "pc-main", "PC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin("javascript:alert(1)", "pc-main", "PC"); err == nil {
+		t.Fatal("Begin must reject non-https backend")
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&in)

@@ -2,7 +2,6 @@ package space.ditto.server.core.auth
 
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
@@ -14,8 +13,12 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.receiveBoundedText
+
+private const val MAX_ACCESS_BODY_BYTES = 256 * 1024
 
 enum class Permission {
     PROJECTS_READ,
@@ -144,6 +147,7 @@ class AccessControl(
             val parsed = parseAccessYaml(file.content)
             if (parsed.roles.isNotEmpty()) {
                 cachedConfig = parsed
+                privateOverrides.clear()
             }
         }
         return cachedConfig
@@ -290,10 +294,12 @@ class AccessControl(
     ): Boolean {
         if (can(actorId, role, permission, project)) return true
         val scope = project?.takeIf { it.isNotBlank() }?.let { " on project '$it'" }.orEmpty()
-        call.respondJson(
-            HttpStatusCode.Forbidden,
-            """{"error":"forbidden","permission":"${permission.name}","message":"actor '$actorId' lacks permission ${permission.name}$scope"}""",
-        )
+        val err = buildJsonObject {
+            put("error", "forbidden")
+            put("permission", permission.name)
+            put("message", "actor '$actorId' lacks permission ${permission.name}$scope")
+        }
+        call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         return false
     }
 
@@ -302,7 +308,7 @@ class AccessControl(
             call.requireMember(verifier) { p ->
                 val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
                 val perms = effectivePermissions(p.member.id, p.member.role, project)
-                val isAdmin = Permission.ADMIN in perms
+                val isGlobalAdmin = can(p.member.id, p.member.role, Permission.ADMIN, project = null)
                 val fullCfg = config()
                 val out = buildJsonObject {
                     put("actor", p.member.id)
@@ -315,7 +321,7 @@ class AccessControl(
                             put(roleName, buildJsonArray { rolePerms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
                         }
                     })
-                    if (isAdmin) {
+                    if (isGlobalAdmin) {
                         val cfgJson = encodeConfigJson(fullCfg)
                         put("actors", cfgJson["actors"]!!)
                         put("projects", cfgJson["projects"]!!)
@@ -336,7 +342,11 @@ class AccessControl(
                     )
                     return@requireMember
                 }
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val raw = call.receiveBoundedText(MAX_ACCESS_BODY_BYTES)
+                if (raw == null) {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
                 val req = runCatching { CoreJson.decodeFromString<PutAccessReq>(raw) }.getOrNull()
                 if (req == null) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
@@ -353,10 +363,11 @@ class AccessControl(
                                 for (pn in permNames) {
                                     val perm = parsePermission(pn)
                                     if (perm == null) {
-                                        call.respondJson(
-                                            HttpStatusCode.BadRequest,
-                                            """{"error":"invalid_permission","message":"unknown permission: $pn"}""",
-                                        )
+                                        val err = buildJsonObject {
+                                            put("error", "invalid_permission")
+                                            put("message", "unknown permission: $pn")
+                                        }
+                                        call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
                                         return@requireMember
                                     }
                                     set += perm
@@ -419,29 +430,51 @@ class AccessControl(
             })
         }
 
+        private fun safeYamlToken(raw: String): String =
+            SecurityValidators.safeHeaderValue(raw)
+                .replace(":", "")
+                .replace("[", "")
+                .replace("]", "")
+                .replace(",", "")
+                .replace("#", "")
+                .trim()
+
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
             appendLine("roles:")
             for ((roleName, perms) in cfg.roles) {
+                val safeRole = safeYamlToken(roleName)
+                if (safeRole.isEmpty()) continue
                 val sorted = perms.map { it.name }.sorted()
-                appendLine("  $roleName: [${sorted.joinToString(", ")}]")
+                appendLine("  $safeRole: [${sorted.joinToString(", ")}]")
             }
             if (cfg.actors.isNotEmpty()) {
                 appendLine("actors:")
                 for ((actorId, roles) in cfg.actors) {
-                    appendLine("  $actorId: [${roles.joinToString(", ")}]")
+                    val safeActor = safeYamlToken(actorId)
+                    val safeRoles = roles.map(::safeYamlToken).filter { it.isNotEmpty() }
+                    if (safeActor.isEmpty() || safeRoles.isEmpty()) continue
+                    appendLine("  $safeActor: [${safeRoles.joinToString(", ")}]")
                 }
             }
             if (cfg.projects.isNotEmpty()) {
                 appendLine("projects:")
                 for ((projId, actorMap) in cfg.projects) {
-                    appendLine("  $projId:")
+                    val safeProj = safeYamlToken(projId)
+                    if (safeProj.isEmpty()) continue
+                    appendLine("  $safeProj:")
                     for ((actorId, roles) in actorMap) {
-                        appendLine("    $actorId: [${roles.joinToString(", ")}]")
+                        val safeActor = safeYamlToken(actorId)
+                        val safeRoles = roles.map(::safeYamlToken).filter { it.isNotEmpty() }
+                        if (safeActor.isEmpty() || safeRoles.isEmpty()) continue
+                        appendLine("    $safeActor: [${safeRoles.joinToString(", ")}]")
                     }
                 }
             }
             if (cfg.privateProjects.isNotEmpty()) {
-                appendLine("private_projects: [${cfg.privateProjects.sorted().joinToString(", ")}]")
+                val safePrivs = cfg.privateProjects.map(::safeYamlToken).filter { it.isNotEmpty() }.sorted()
+                if (safePrivs.isNotEmpty()) {
+                    appendLine("private_projects: [${safePrivs.joinToString(", ")}]")
+                }
             }
         }
 

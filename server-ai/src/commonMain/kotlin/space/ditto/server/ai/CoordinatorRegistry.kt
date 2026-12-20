@@ -1,7 +1,6 @@
 package space.ditto.server.ai
 
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -21,6 +20,7 @@ import kotlinx.serialization.json.put
 import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
@@ -31,8 +31,11 @@ import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatEventListener
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.receiveBoundedText
 
 @Serializable
 data class CoordinatorRecord(
@@ -141,26 +144,30 @@ class CoordinatorRegistry(
 
     suspend fun register(record: CoordinatorRecord): CoordinatorRecord {
         ensureLoaded()
-        coordinators[record.id] = record
-        persistCoordinator(record)
-        return record
+        val safeId = SecurityValidators.safePathSegment(record.id.trim())
+            ?: throw IllegalArgumentException("invalid coordinator id")
+        val normalized = record.copy(id = safeId)
+        coordinators[safeId] = normalized
+        persistCoordinator(normalized)
+        return normalized
     }
 
     suspend fun deregister(id: String): Boolean {
         ensureLoaded()
-        val removed = coordinators.remove(id) != null
+        val safeId = SecurityValidators.safePathSegment(id.trim()) ?: return false
+        val removed = coordinators.remove(safeId) != null
         if (removed) {
             val fs = firestore
             if (fs != null) {
-                if (id in yamlCoordinatorIds) {
+                if (safeId in yamlCoordinatorIds) {
                     runCatching {
                         fs.patchDocument(
-                            "$COLLECTION_COORDINATORS/$id",
+                            "$COLLECTION_COORDINATORS/$safeId",
                             buildJsonObject { put("deregistered", true) },
                         )
                     }
                 } else {
-                    runCatching { fs.deleteDocument("$COLLECTION_COORDINATORS/$id") }
+                    runCatching { fs.deleteDocument("$COLLECTION_COORDINATORS/$safeId") }
                 }
             }
         }
@@ -208,7 +215,7 @@ class CoordinatorRegistry(
         val idx = deliveries.indexOfFirst { it.id == wakeId && it.coordinator == coordinatorId }
         if (idx < 0) return null
         val cur = deliveries[idx]
-        val acked = cur.copy(state = "acked", ackedAt = nowMillis().toString())
+        val acked = cur.copy(state = "acked", ackedAt = formatEpochMillisIso(nowMillis()))
         deliveries[idx] = acked
         persistDelivery(acked)
         return acked
@@ -235,19 +242,22 @@ class CoordinatorRegistry(
 
     suspend fun upsertCompanionDevice(device: CompanionDevice): CompanionDevice {
         ensureLoaded()
-        companionDevices[device.id] = device
+        val safeId = SecurityValidators.safePathSegment(device.id.trim())
+            ?: throw IllegalArgumentException("invalid device id")
+        val normalized = device.copy(id = safeId)
+        companionDevices[safeId] = normalized
         val fs = firestore
         if (fs != null) {
             val fields = buildJsonObject {
-                put("id", device.id)
-                put("label", device.label)
-                put("platform", device.platform)
-                put("last_seen", device.lastSeen)
-                put("online", device.online)
+                put("id", normalized.id)
+                put("label", normalized.label)
+                put("platform", normalized.platform)
+                put("last_seen", normalized.lastSeen)
+                put("online", normalized.online)
             }
-            runCatching { fs.patchDocument("$COLLECTION_COMPANION_LEASES/${device.id}", fields) }
+            runCatching { fs.patchDocument("$COLLECTION_COMPANION_LEASES/$safeId", fields) }
         }
-        return device
+        return normalized
     }
 
     suspend fun listCompanionDevices(): List<CompanionDevice> {
@@ -346,7 +356,7 @@ class CoordinatorRegistry(
         author: String,
         preview: String,
     ) {
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         for (coordId in targets) {
             val coord = coordinators[coordId] ?: continue
             if (!coord.enabled || coord.paused) continue
@@ -454,9 +464,16 @@ class CoordinatorRegistry(
         }
 
         routing.post("/api/coordinators/{id}/pause") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
                 val id = call.parameters["id"].orEmpty()
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val raw = call.receiveBoundedText(16 * 1024)
+                if (raw == null) {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
                 val req = runCatching { CoreJson.decodeFromString<PauseReq>(raw) }.getOrDefault(PauseReq())
                 val updated = pause(id, req.reason)
                 if (updated == null) {
@@ -468,7 +485,10 @@ class CoordinatorRegistry(
         }
 
         routing.post("/api/coordinators/{id}/resume") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
                 val id = call.parameters["id"].orEmpty()
                 val updated = resume(id)
                 if (updated == null) {
@@ -481,30 +501,36 @@ class CoordinatorRegistry(
 
         routing.post("/api/coordinators/{id}/dismiss") {
             call.requireMember(verifier) { p ->
-                if (p.member.role != "owner") {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()
                 if (!dismiss(id)) {
                     call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 } else {
-                    call.respondJson(HttpStatusCode.OK, """{"dismissed":true,"id":"$id"}""")
+                    val out = buildJsonObject {
+                        put("dismissed", true)
+                        put("id", id)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
             }
         }
 
         routing.delete("/api/coordinators/{id}") {
             call.requireMember(verifier) { p ->
-                if (p.member.role != "owner") {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()
                 if (!deregister(id)) {
                     call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 } else {
-                    call.respondJson(HttpStatusCode.OK, """{"deregistered":true,"id":"$id"}""")
+                    val out = buildJsonObject {
+                        put("deregistered", true)
+                        put("id", id)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
             }
         }
@@ -516,7 +542,28 @@ class CoordinatorRegistry(
                 }
                 val coord = call.request.queryParameters["coordinator"]
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
-                val list = listDeliveries(coord, limit)
+                val isGlobalAdmin = accessControl.can(p.member.id, p.member.role, Permission.ADMIN)
+                val list = listDeliveries(coord, limit).filter { d ->
+                    if (isGlobalAdmin) return@filter true
+                    // Hide private DM wakes if caller is not a DM participant
+                    if (d.channel.startsWith("dm-") || d.channel.startsWith("dm~") || d.channel.startsWith("gdm~")) {
+                        val sep = if ('~' in d.channel) '~' else '-'
+                        val parts = d.channel.split(sep).drop(1)
+                        if (p.member.id !in parts) return@filter false
+                    }
+                    // Hide private-project item or coordinator wakes from non-members
+                    val deliveryProject = when {
+                        d.channel.startsWith("item:") -> d.channel.removePrefix("item:").substringBefore('/').trim()
+                        else -> coordinators[d.coordinator]?.project.orEmpty().trim()
+                    }
+                    if (deliveryProject.isNotEmpty()) {
+                        val isPriv = accessControl.isProjectPrivate(deliveryProject)
+                        if (isPriv && !accessControl.canViewProject(p.member.id, p.member.role, deliveryProject, true)) {
+                            return@filter false
+                        }
+                    }
+                    true
+                }
                 val arr = kotlinx.serialization.json.buildJsonArray {
                     for (d in list) {
                         val c = coordinators[d.coordinator]
@@ -591,8 +638,8 @@ class CoordinatorRegistry(
                 author = f["author"]?.jsonPrimitive?.content.orEmpty(),
                 preview = f["preview"]?.jsonPrimitive?.content.orEmpty(),
                 state = f["state"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "queued",
-                createdAt = f["created_at"]?.jsonPrimitive?.content.orEmpty(),
-                ackedAt = f["acked_at"]?.jsonPrimitive?.content.orEmpty(),
+                createdAt = normalizeTimestamp(f["created_at"]?.jsonPrimitive?.content.orEmpty()),
+                ackedAt = normalizeTimestamp(f["acked_at"]?.jsonPrimitive?.content.orEmpty()),
             )
         }
 
@@ -601,7 +648,7 @@ class CoordinatorRegistry(
                 id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
                 label = f["label"]?.jsonPrimitive?.content.orEmpty(),
                 platform = f["platform"]?.jsonPrimitive?.content.orEmpty(),
-                lastSeen = f["last_seen"]?.jsonPrimitive?.content.orEmpty(),
+                lastSeen = normalizeTimestamp(f["last_seen"]?.jsonPrimitive?.content.orEmpty()),
                 online = f["online"]?.jsonPrimitive?.booleanOrNull ?: true,
             )
 

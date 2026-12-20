@@ -39,10 +39,8 @@ private data class AnnPreview(
 private fun parseAnn(a: dynamic): AnnItem {
     val c = a?.counts
     val rawAt = (a?.at as? String) ?: (a?.created_at as? String) ?: ""
-    val isoAt = if (rawAt.isNotEmpty() && rawAt.all { it.isDigit() }) {
-        val ms = rawAt.toDoubleOrNull()
-        if (ms != null) js("new Date(ms).toISOString()") as String else rawAt
-    } else rawAt
+    val ms = parseTimestampMillis(rawAt)
+    val isoAt = if (!ms.isNaN()) kotlin.js.Date(ms).toISOString() else ""
     return AnnItem(
         id = (a?.id as? String) ?: "",
         author = (a?.author as? String) ?: "",
@@ -366,7 +364,7 @@ fun AnnounceView(s: SessionState.Member) {
                                 if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s", fill = true); T("Alert") }
                                 else E("span", "pill") { Icon("campaign", "s"); T("Message") }
                                 E("span", "small") { E("b") { T(a.author) } }
-                                E("span", "time") { T(ago(a.at)) }
+                                ago(a.at).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T(it) } }
                                 if (a.item.isNotEmpty()) E("button", "key", onClick = { Ui.openItem(a.item) }) { T(a.item) }
                                 E("span", "end small mut") { T(summary) }
                                 Icon(if (isOpen) "keyboard_arrow_up" else "keyboard_arrow_down", "s")

@@ -43,7 +43,7 @@ import (
 // fenced and marked as untrusted data.
 const WakeLine = "new notifications, check dittoSPACE inbox immediately"
 
-var convID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+var convID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
 
 // Sender runs agentapi.
 type Sender struct {
@@ -82,7 +82,7 @@ func (s Sender) Send(ctx context.Context, conversationID, message string) error 
 	if isBatch(exe) {
 		return fmt.Errorf("antigravity: %s is a batch file I couldn't read through; refusing to pass message text through cmd.exe", exe)
 	}
-	cmd := exec.CommandContext(ctx, exe, append(pre, "send-message", conversationID, withDefault(message))...)
+	cmd := exec.CommandContext(ctx, exe, append(pre, "send-message", "--", conversationID, withDefault(message))...)
 	cmd.Env = append(os.Environ(), hub.Env()...) // this process only
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -119,9 +119,9 @@ func (s Sender) NewConversation(ctx context.Context, project, title, prompt stri
 	}
 	args := append(pre, "new-conversation")
 	if title != "" {
-		args = append(args, "--title", title)
+		args = append(args, "--title="+title)
 	}
-	args = append(args, prompt)
+	args = append(args, "--", prompt)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), hub.Env()...)
 	if project != "" {

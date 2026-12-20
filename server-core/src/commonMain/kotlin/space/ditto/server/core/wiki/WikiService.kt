@@ -2,7 +2,10 @@ package space.ditto.server.core.wiki
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.normalizeTimestamp
 
 @Serializable
 data class WikiSpaceInfo(
@@ -55,10 +58,15 @@ class WikiService(
     private val store: WikiStore,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    private fun normalizeSpace(raw: String): String =
+        SecurityValidators.safePathSegment(raw.trim())
+            ?: throw WikiException("invalid", "invalid wiki space")
+
     private fun normalizePath(raw: String): String {
-        val clean = raw.trim().trim('/').replace('\\', '/')
-        if (clean.contains("..")) throw WikiException("invalid", "path cannot contain '..'")
-        return clean.ifEmpty { "home" }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "home"
+        return SecurityValidators.safeWikiPath(trimmed)
+            ?: throw WikiException("invalid", "invalid wiki path")
     }
 
     private fun extractTitle(path: String, bodyMd: String): String {
@@ -69,6 +77,16 @@ class WikiService(
         return path.substringAfterLast('/').replace('-', ' ').replaceFirstChar { it.uppercase() }
     }
 
+    private fun normalizePage(p: WikiPage): WikiPage {
+        val normUpdated = normalizeTimestamp(p.updatedAt)
+        val normCreated = normalizeTimestamp(p.createdAt)
+        return if (normUpdated != p.updatedAt || normCreated != p.createdAt) {
+            p.copy(updatedAt = normUpdated, createdAt = normCreated)
+        } else {
+            p
+        }
+    }
+
     suspend fun listSpaces(): List<WikiSpaceInfo> =
         store.listPages()
             .groupBy { it.space }
@@ -77,15 +95,24 @@ class WikiService(
             .map { (sp, list) -> WikiSpaceInfo(space = sp, pageCount = list.size) }
 
     suspend fun tree(space: String, prefix: String = ""): List<WikiPage> {
-        val cleanPrefix = prefix.trim().trim('/')
-        return store.listPages(space)
+        val sp = normalizeSpace(space)
+        val cleanPrefix = if (prefix.trim().isEmpty()) {
+            ""
+        } else {
+            SecurityValidators.safeWikiPath(prefix.trim())
+                ?: throw WikiException("invalid", "invalid wiki prefix")
+        }
+        return store.listPages(sp)
             .filter { cleanPrefix.isEmpty() || it.path == cleanPrefix || it.path.startsWith("$cleanPrefix/") }
+            .map(::normalizePage)
             .sortedBy { it.path }
     }
 
     suspend fun getPage(space: String, rawPath: String): WikiPage {
+        val sp = normalizeSpace(space)
         val path = normalizePath(rawPath)
-        return store.getPage(space, path) ?: throw WikiException("not_found", "page $space/$path not found")
+        return store.getPage(sp, path)?.let(::normalizePage)
+            ?: throw WikiException("not_found", "page $sp/$path not found")
     }
 
     suspend fun putPage(
@@ -99,8 +126,7 @@ class WikiService(
         status: String? = null,
         tags: List<String>? = null,
     ): WikiPage {
-        val sp = space.trim()
-        if (sp.isEmpty()) throw WikiException("invalid", "space is required")
+        val sp = normalizeSpace(space)
         val path = normalizePath(rawPath)
         val existing = store.getPage(sp, path)
         if (existing != null) {
@@ -110,7 +136,7 @@ class WikiService(
         } else if (!baseSha.isNullOrBlank()) {
             throw WikiException("stale", "page does not exist")
         }
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: extractTitle(path, bodyMd)
         val page = WikiPage(
             space = sp,
@@ -123,7 +149,7 @@ class WikiService(
             kind = kind?.trim() ?: existing?.kind.orEmpty(),
             status = status?.trim() ?: existing?.status.orEmpty(),
             tags = tags?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing?.tags.orEmpty(),
-            createdAt = existing?.createdAt?.ifBlank { now } ?: now,
+            createdAt = existing?.createdAt?.let(::normalizeTimestamp)?.ifBlank { now } ?: now,
             movedTo = existing?.movedTo.orEmpty(),
         )
         store.savePage(page)
@@ -131,27 +157,35 @@ class WikiService(
     }
 
     suspend fun deletePage(space: String, rawPath: String, baseSha: String? = null) {
+        val sp = normalizeSpace(space)
         val path = normalizePath(rawPath)
-        val existing = store.getPage(space, path) ?: throw WikiException("not_found", "page $space/$path not found")
+        val existing = store.getPage(sp, path) ?: throw WikiException("not_found", "page $sp/$path not found")
         if (!baseSha.isNullOrBlank() && baseSha != existing.sha) {
             throw WikiException("stale", "page changed since $baseSha")
         }
-        store.deletePage(space, path)
+        store.deletePage(sp, path)
     }
 
     suspend fun movePage(space: String, fromPath: String, toPath: String, actorId: String, baseSha: String? = null): WikiPage {
+        val sp = normalizeSpace(space)
         val src = normalizePath(fromPath)
         val dst = normalizePath(toPath)
-        val existing = store.getPage(space, src) ?: throw WikiException("not_found", "page $space/$src not found")
+        val existing = store.getPage(sp, src) ?: throw WikiException("not_found", "page $sp/$src not found")
         if (!baseSha.isNullOrBlank() && baseSha != existing.sha) {
             throw WikiException("stale", "page changed since $baseSha")
         }
-        if (store.getPage(space, dst) != null) {
-            throw WikiException("exists", "destination $space/$dst already exists")
+        if (store.getPage(sp, dst) != null) {
+            throw WikiException("exists", "destination $sp/$dst already exists")
         }
-        val now = nowMillis().toString()
-        val moved = existing.copy(path = dst, sha = "w-$now-mv", updatedBy = actorId, updatedAt = now)
-        store.deletePage(space, src)
+        val now = formatEpochMillisIso(nowMillis())
+        val moved = existing.copy(
+            path = dst,
+            sha = "w-$now-mv",
+            updatedBy = actorId,
+            updatedAt = now,
+            createdAt = normalizeTimestamp(existing.createdAt),
+        )
+        store.deletePage(sp, src)
         store.savePage(moved)
         return moved
     }
@@ -159,19 +193,22 @@ class WikiService(
     suspend fun search(query: String, space: String? = null): List<WikiPage> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
-        return store.listPages(space)
+        val sp = if (space.isNullOrBlank()) null else normalizeSpace(space)
+        return store.listPages(sp)
             .filter {
                 it.path.lowercase().contains(q) ||
                     it.title.lowercase().contains(q) ||
                     it.bodyMd.lowercase().contains(q)
             }
+            .map(::normalizePage)
             .sortedBy { it.path }
     }
 
-    suspend fun allPages(): List<WikiPage> = store.listPages()
+    suspend fun allPages(): List<WikiPage> = store.listPages().map(::normalizePage)
 
     suspend fun recent(limit: Int = 12): List<WikiPage> =
         store.listPages()
+            .map(::normalizePage)
             .sortedWith(compareByDescending<WikiPage> { it.updatedAt }.thenBy { it.path })
             .take(limit.coerceIn(1, 50))
 }

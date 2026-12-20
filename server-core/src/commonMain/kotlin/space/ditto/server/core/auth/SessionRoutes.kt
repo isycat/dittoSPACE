@@ -13,10 +13,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLQueryComponent
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -25,6 +25,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.gcp.TokenProvider
+import space.ditto.server.core.receiveBoundedText
 
 private const val SESSION_DAYS = 14
 private const val SESSION_MAX_AGE_SECONDS = SESSION_DAYS * 24 * 3600
@@ -120,12 +121,32 @@ class SessionHandler(
         routing.post("/api/session") {
             handle(call)
         }
+        routing.delete("/api/session") {
+            call.response.cookies.append(
+                Cookie(
+                    name = "__session",
+                    value = "",
+                    path = "/",
+                    httpOnly = true,
+                    secure = true,
+                    maxAge = 0,
+                    extensions = mapOf("SameSite" to "Lax"),
+                ),
+            )
+            call.respondJson(HttpStatusCode.OK, """{"signed_out":true}""")
+        }
     }
 
     private suspend fun handle(call: ApplicationCall) {
-        val body = runCatching { call.receiveText() }.getOrNull().orEmpty()
-        if (body.length > 16 * 1024) {
-            call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+        val rawCt = call.request.headers[HttpHeaders.ContentType].orEmpty()
+        val mime = rawCt.substringBefore(';').trim()
+        if (!mime.equals("application/json", ignoreCase = true)) {
+            call.respondJson(HttpStatusCode.UnsupportedMediaType, """{"error":"json_only"}""")
+            return
+        }
+        val body = call.receiveBoundedText(16 * 1024)
+        if (body == null) {
+            call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
             return
         }
         val req = runCatching { CoreJson.decodeFromString<SessionRequest>(body) }.getOrNull()
@@ -247,7 +268,7 @@ class SessionHandler(
                             if (m.githubId != 0L && p.rawId == m.githubId.toString()) {
                                 return m
                             }
-                            if (account.emailVerified && (m.matchesEmail(p.email) || m.matchesEmail(account.email))) {
+                            if (account.emailVerified && m.matchesEmail(account.email)) {
                                 return m
                             }
                         }

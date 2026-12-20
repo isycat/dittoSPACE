@@ -3,9 +3,10 @@ package space.ditto.server.ai
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
 import io.ktor.http.parseUrlEncodedParameters
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.post
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -18,15 +19,26 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Es256Verifier
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.secureRandomBytes
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+
+private const val MAX_OAUTH_BODY_BYTES = 16 * 1024
+private const val MAX_OAUTH_CLIENTS_CACHE = 500
+private const val MAX_OAUTH_CODES = 500
+private const val MAX_JWT_CACHE = 1000
+private const val MAX_REDIRECT_URIS_PER_CLIENT = 10
 
 @Serializable
 private data class OAuthRegisterReq(
@@ -79,20 +91,24 @@ class OAuthServer(
     signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val legacyStateLoader: (suspend () -> String?)? = null,
+    private val accessControl: AccessControl = AccessControl(),
 ) : McpAuthenticator {
     private val es256PublicKey: Es256Verifier.P256PublicKey? =
         signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
-    private val verifiedJwtCache = mutableMapOf<String, Es256Verifier.Es256JwtClaims>()
-    private val clients = mutableMapOf<String, OAuthClient>()
-    private val codes = mutableMapOf<String, AuthCodeGrant>()
-    private val tokens = mutableMapOf<String, IssuedToken>()
-    private val refreshIndex = mutableMapOf<String, String>()
+    private val mutex = Mutex()
+    private val verifiedJwtCache = linkedMapOf<String, Es256Verifier.Es256JwtClaims>()
+    private val revokedJwtTokens = mutableSetOf<String>()
+    private val clients = linkedMapOf<String, OAuthClient>()
+    private val codes = linkedMapOf<String, AuthCodeGrant>()
+    private val tokens = linkedMapOf<String, IssuedToken>()
+    private val refreshIndex = linkedMapOf<String, String>()
     private val consumedLegacyHashes = mutableSetOf<String>()
-    private var seq = 0
 
     override suspend fun authenticate(bearerToken: String): String? {
+        if (bearerToken.isBlank() || bearerToken.length > 16_384) return null
         val pubKey = es256PublicKey
         if (pubKey != null && bearerToken.indexOf('.') >= 0) {
+            if (bearerToken in revokedJwtTokens) return null
             val nowSec = nowMillis() / 1000L
             verifiedJwtCache[bearerToken]?.let { cached ->
                 if (nowSec < cached.exp) return cached.sub
@@ -105,7 +121,16 @@ class OAuthServer(
                 nowEpochSeconds = nowSec,
             )
             if (claims != null) {
-                verifiedJwtCache[bearerToken] = claims
+                mutex.withLock {
+                    if (verifiedJwtCache.size >= MAX_JWT_CACHE) {
+                        verifiedJwtCache.entries.removeAll { it.value.exp <= nowSec }
+                        while (verifiedJwtCache.size >= MAX_JWT_CACHE) {
+                            val oldest = verifiedJwtCache.keys.firstOrNull() ?: break
+                            verifiedJwtCache.remove(oldest)
+                        }
+                    }
+                    verifiedJwtCache[bearerToken] = claims
+                }
                 return claims.sub
             }
         }
@@ -119,15 +144,35 @@ class OAuthServer(
 
     fun install(routing: Routing) {
         routing.post("/oauth/register") {
-            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
+            if (raw == null) {
+                call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                return@post
+            }
             val req = runCatching { CoreJson.decodeFromString<OAuthRegisterReq>(raw) }.getOrNull()
-            if (req == null || req.redirectUris.isEmpty()) {
+            if (req == null || req.redirectUris.isEmpty() || req.redirectUris.size > MAX_REDIRECT_URIS_PER_CLIENT) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client_metadata"}""")
                 return@post
             }
+            val validatedUris = mutableListOf<String>()
+            for (u in req.redirectUris) {
+                val safe = SecurityValidators.safeOAuthRedirectUri(u)
+                if (safe == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_redirect_uri"}""")
+                    return@post
+                }
+                validatedUris += safe
+            }
             val id = nextSecret("cli")
-            val client = OAuthClient(id, req.clientName.ifBlank { id }, req.redirectUris)
-            clients[id] = client
+            val cleanName = SecurityValidators.safeHeaderValue(req.clientName).trim().take(100).ifBlank { id }
+            val client = OAuthClient(id, cleanName, validatedUris.distinct())
+            mutex.withLock {
+                while (clients.size >= MAX_OAUTH_CLIENTS_CACHE) {
+                    val oldest = clients.keys.firstOrNull() ?: break
+                    clients.remove(oldest)
+                }
+                clients[id] = client
+            }
             persistClient(client)
             val out = buildJsonObject {
                 put("client_id", id)
@@ -138,38 +183,63 @@ class OAuthServer(
         }
 
         routing.post("/oauth/authorize") {
-            call.requireMember(sessionVerifier) {
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            call.requireMember(sessionVerifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
+                val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
+                if (raw == null) {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
                 val req = runCatching { CoreJson.decodeFromString<OAuthAuthorizeReq>(raw) }.getOrNull()
                 if (req == null || req.clientId.isBlank() || req.codeChallenge.isBlank() || req.coordinator.isBlank()) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
                     return@requireMember
                 }
-                val client = loadClient(req.clientId)
-                if (client == null || (req.redirectUri.isNotBlank() && req.redirectUri !in client.redirectUris)) {
+                val safeClientId = SecurityValidators.safePathSegment(req.clientId.trim())
+                val safeCoord = SecurityValidators.safePathSegment(req.coordinator.trim())
+                if (safeClientId == null || safeCoord == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
+                    return@requireMember
+                }
+                val client = loadClient(safeClientId)
+                if (client == null || req.redirectUri.isBlank() || req.redirectUri !in client.redirectUris) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client"}""")
                     return@requireMember
                 }
+                val now = nowMillis()
                 val code = nextSecret("code")
-                codes[code] = AuthCodeGrant(
-                    code = code,
-                    clientId = req.clientId,
-                    redirectUri = req.redirectUri,
-                    codeChallenge = req.codeChallenge,
-                    coordinatorId = req.coordinator,
-                    expiresAtMillis = nowMillis() + 5 * 60 * 1000L,
-                )
-                call.respondJson(HttpStatusCode.OK, """{"code":"$code"}""")
+                mutex.withLock {
+                    codes.entries.removeAll { it.value.expiresAtMillis <= now }
+                    while (codes.size >= MAX_OAUTH_CODES) {
+                        val oldest = codes.keys.firstOrNull() ?: break
+                        codes.remove(oldest)
+                    }
+                    codes[code] = AuthCodeGrant(
+                        code = code,
+                        clientId = safeClientId,
+                        redirectUri = req.redirectUri,
+                        codeChallenge = req.codeChallenge,
+                        coordinatorId = safeCoord,
+                        expiresAtMillis = now + 5 * 60 * 1000L,
+                    )
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("code", code) }))
             }
         }
 
         routing.post("/oauth/token") {
-            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
+            if (raw == null) {
+                call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                return@post
+            }
             val ct = call.request.headers["Content-Type"].orEmpty()
             val params: Map<String, String> = if (ct.contains("application/json", ignoreCase = true)) {
                 runCatching {
                     val obj = CoreJson.parseToJsonElement(raw) as JsonObject
-                    obj.mapValues { it.value.toString().trim('"') }
+                    obj.mapValues { (it.value as? JsonPrimitive)?.content.orEmpty() }
                 }.getOrDefault(emptyMap())
             } else {
                 val parsed: Parameters = raw.parseUrlEncodedParameters()
@@ -180,12 +250,22 @@ class OAuthServer(
                 "authorization_code" -> {
                     val code = params["code"].orEmpty()
                     val verifier = params["code_verifier"].orEmpty()
-                    val grant = codes.remove(code)
+                    val reqClientId = params["client_id"].orEmpty()
+                    val reqRedirectUri = params["redirect_uri"].orEmpty()
+                    val grant = mutex.withLock { codes.remove(code) }
                     if (grant == null || nowMillis() > grant.expiresAtMillis) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
-                    if (s256Challenge(verifier) != grant.codeChallenge) {
+                    if (reqClientId.isNotBlank() && reqClientId != grant.clientId) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                        return@post
+                    }
+                    if (reqRedirectUri.isNotBlank() && reqRedirectUri != grant.redirectUri) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                        return@post
+                    }
+                    if (verifier.isBlank() || !SecurityValidators.constantTimeEquals(s256Challenge(verifier), grant.codeChallenge)) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"pkce mismatch"}""")
                         return@post
                     }
@@ -194,16 +274,23 @@ class OAuthServer(
                 }
                 "refresh_token" -> {
                     val rt = params["refresh_token"].orEmpty()
-                    val old = loadTokenByRefresh(rt)
-                    if (old != null) {
-                        removeToken(old)
-                        val issued = issueToken(old.coordinatorId, old.clientId)
-                        call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
-                        return@post
+                    val reqClientId = params["client_id"].orEmpty()
+                    val issued = mutex.withLock {
+                        val old = loadTokenByRefresh(rt)
+                        if (old != null) {
+                            if (reqClientId.isNotBlank() && reqClientId != old.clientId) {
+                                return@withLock null
+                            }
+                            removeToken(old)
+                            return@withLock issueToken(old.coordinatorId, old.clientId)
+                        }
+                        val migrated = matchLegacyRefreshGrant(rt)
+                        if (migrated != null) {
+                            return@withLock issueToken(migrated.first, migrated.second)
+                        }
+                        null
                     }
-                    val migrated = matchLegacyRefreshGrant(rt)
-                    if (migrated != null) {
-                        val issued = issueToken(migrated.first, migrated.second)
+                    if (issued != null) {
                         call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
                         return@post
                     }
@@ -214,17 +301,29 @@ class OAuthServer(
         }
 
         routing.post("/oauth/revoke") {
-            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
+            if (raw == null) {
+                call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                return@post
+            }
             val params = raw.parseUrlEncodedParameters()
             val tok = params["token"].orEmpty()
             if (tok.isNotBlank()) {
-                val byAccess = loadTokenByAccess(tok)
-                if (byAccess != null) {
-                    removeToken(byAccess)
-                } else {
-                    val byRefresh = loadTokenByRefresh(tok)
-                    if (byRefresh != null) {
-                        removeToken(byRefresh)
+                mutex.withLock {
+                    if (tok.indexOf('.') >= 0) {
+                        verifiedJwtCache.remove(tok)
+                        revokedJwtTokens += tok
+                    }
+                    val byAccess = loadTokenByAccess(tok)
+                    if (byAccess != null) {
+                        removeToken(byAccess)
+                    } else {
+                        val byRefresh = loadTokenByRefresh(tok)
+                        if (byRefresh != null) {
+                            removeToken(byRefresh)
+                        } else if (legacyStateLoader != null) {
+                            consumedLegacyHashes += sha256Hex(tok)
+                        }
                     }
                 }
             }
@@ -233,9 +332,10 @@ class OAuthServer(
     }
 
     private suspend fun loadClient(clientId: String): OAuthClient? {
-        clients[clientId]?.let { return it }
+        val safeId = SecurityValidators.safePathSegment(clientId) ?: return null
+        clients[safeId]?.let { return it }
         val fs = firestore ?: return null
-        val doc = runCatching { fs.getDocument("$COLLECTION_CLIENTS/$clientId") }.getOrNull() ?: return null
+        val doc = runCatching { fs.getDocument("$COLLECTION_CLIENTS/$safeId") }.getOrNull() ?: return null
         val f = doc.fields
         val client = OAuthClient(
             clientId = f["client_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: doc.id,
@@ -248,33 +348,37 @@ class OAuthServer(
 
     private suspend fun persistClient(client: OAuthClient) {
         val fs = firestore ?: return
+        val safeId = SecurityValidators.safePathSegment(client.clientId) ?: return
         val fields = buildJsonObject {
             put("client_id", client.clientId)
             put("client_name", client.clientName)
             put("redirect_uris", JsonArray(client.redirectUris.map(::JsonPrimitive)))
         }
-        runCatching { fs.patchDocument("$COLLECTION_CLIENTS/${client.clientId}", fields) }
+        runCatching { fs.patchDocument("$COLLECTION_CLIENTS/$safeId", fields) }
     }
 
     private suspend fun loadTokenByAccess(accessToken: String): IssuedToken? {
-        tokens[accessToken]?.let { return it }
+        val safeTok = SecurityValidators.safePathSegment(accessToken) ?: return null
+        tokens[safeTok]?.let { return it }
         val fs = firestore ?: return null
-        val doc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$accessToken") }.getOrNull() ?: return null
+        val doc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$safeTok") }.getOrNull() ?: return null
         val tok = decodeToken(doc.id, doc.fields) ?: return null
         cacheToken(tok)
         return tok
     }
 
     private suspend fun loadTokenByRefresh(refreshToken: String): IssuedToken? {
-        if (refreshToken.isBlank()) return null
-        refreshIndex[refreshToken]?.let { access -> tokens[access]?.let { return it } }
+        val safeRt = SecurityValidators.safePathSegment(refreshToken) ?: return null
+        refreshIndex[safeRt]?.let { access -> tokens[access]?.let { return it } }
+        // Only scan Firestore for structurally valid ds_rt_ tokens to prevent unauthenticated scan amplification.
+        if (!safeRt.startsWith("ds_rt_")) return null
         val fs = firestore ?: return null
         val docs = runCatching { fs.listDocuments(COLLECTION_TOKENS) }.getOrDefault(emptyList())
         var found: IssuedToken? = null
         for (doc in docs) {
             val tok = decodeToken(doc.id, doc.fields) ?: continue
             cacheToken(tok)
-            if (tok.refreshToken == refreshToken) {
+            if (SecurityValidators.constantTimeEquals(tok.refreshToken, safeRt)) {
                 found = tok
             }
         }
@@ -311,7 +415,9 @@ class OAuthServer(
         var currentRevoked = false
 
         fun flush(): Pair<String, String>? {
-            if (currentHash.equals(targetHash, ignoreCase = true) && !currentRevoked && currentRuntime.isNotBlank()) {
+            if (SecurityValidators.constantTimeEquals(currentHash.lowercase(), targetHash.lowercase()) &&
+                !currentRevoked && currentRuntime.isNotBlank()
+            ) {
                 return currentRuntime to currentClientId.ifBlank { "legacy-oauth" }
             }
             return null
@@ -420,10 +526,8 @@ class OAuthServer(
     )
 
     private fun nextSecret(prefix: String): String {
-        seq++
-        val seed = "$prefix:${nowMillis()}:$seq".encodeToByteArray()
-        val digest = Rs256Verifier.sha256(seed)
-        return "${prefix}_${Base64.UrlSafe.encode(digest).trimEnd('=').take(24)}"
+        val randomBytes = secureRandomBytes(24)
+        return "${prefix}_${Base64.UrlSafe.encode(randomBytes).trimEnd('=')}"
     }
 
     companion object {

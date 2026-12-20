@@ -241,8 +241,13 @@ func idleSubscribe(onAway func(away bool)) error {
 
 // ---------------------------------------------------------------- misc
 
-// OpenURL opens a URL or file with the desktop's default handler.
-func openURL(u string) error { return exec.Command("xdg-open", u).Start() }
+// OpenURL opens a validated web URL or non-executable local path.
+func openURL(u string) error {
+	if err := ValidateOpenTarget(u); err != nil {
+		return err
+	}
+	return exec.Command("xdg-open", u).Start()
+}
 
 // ComputerName is the host name.
 func computerName() string {

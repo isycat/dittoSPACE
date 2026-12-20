@@ -193,6 +193,7 @@ object Rs256Verifier {
         for (i in 0 until count) {
             len = (len shl 8) or (buf[pos + 2 + i].toInt() and 0xff)
         }
+        if (len < 0) return null
         return len to (pos + 2 + count)
     }
 }

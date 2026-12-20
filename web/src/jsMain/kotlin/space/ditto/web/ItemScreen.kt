@@ -174,7 +174,9 @@ private fun ItemDetail(item: Item, me: String?) {
                 Text("opened by ")
                 B({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Text(people[item.reporter]?.name ?: item.reporter) }
                 val n = item.log.count { it.bodyHtml != null }
-                Text(" on ${shortDate(item.created)} · updated ${ago(item.updated)} · $n comment${if (n == 1) "" else "s"}")
+                val createdPart = shortDate(item.created).takeIf { it.isNotEmpty() }?.let { " on $it" } ?: ""
+                val updatedPart = ago(item.updated).takeIf { it.isNotEmpty() }?.let { " · updated $it" } ?: ""
+                Text("$createdPart$updatedPart · $n comment${if (n == 1) "" else "s"}")
             }
         }
     }
@@ -183,7 +185,10 @@ private fun ItemDetail(item: Item, me: String?) {
             Div({ classes("tl") }) {
                 fun stamp(iso: String): String {
                     val c = clock(iso)
-                    return if (c.contains(' ')) c else "${shortDate(iso)} $c"
+                    if (c.isEmpty()) return ""
+                    if (c.contains(' ')) return c
+                    val sd = shortDate(iso)
+                    return if (sd.isNotEmpty()) "$sd $c" else c
                 }
                 Comment(
                     item.reporter, stamp(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
@@ -483,7 +488,7 @@ private fun Sidebar(item: Item) {
                             }
                         }
                     }
-                    "pr" -> if (l.url.isNotEmpty()) {
+                    "pr" -> Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false)?.let { safeHref ->
                         val prStatus = l.status.trim().lowercase()
                         val (pillLabel, pillTone, iconColor) = when (prStatus) {
                             "open" -> Triple("Open", "ok", "var(--ok)")
@@ -496,11 +501,11 @@ private fun Sidebar(item: Item) {
                             when {
                                 raw.startsWith("#") -> raw
                                 raw.isNotEmpty() -> "#$raw"
-                                else -> Regex("/pull/(\\d+)").find(l.url)?.let { "#${it.groupValues[1]}" }.orEmpty()
+                                else -> Regex("/pull/(\\d+)").find(safeHref)?.let { "#${it.groupValues[1]}" }.orEmpty()
                             }
                         }
-                        val prTitle = l.label?.ifBlank { null } ?: githubShort(l.url)
-                        A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                        val prTitle = l.label?.ifBlank { null } ?: githubShort(safeHref)
+                        A(safeHref, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
                             Span({ style { property("color", iconColor) } }) { Icon("merge") }
                             Div({ classes("grow") }) {
                                 Div({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
@@ -512,18 +517,18 @@ private fun Sidebar(item: Item) {
                                     }) { Text(pillLabel) }
                                 }
                                 Div({ style { property("font-weight", "500") } }) { Text(prTitle) }
-                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
+                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(safeHref)) }
                             }
                         }
                     }
-                    else -> if (l.url.isNotEmpty()) {
-                        A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                    else -> Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false)?.let { safeHref ->
+                        A(safeHref, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
                             Span({ style { property("color", if (l.type == "code" || l.type == "commit") "var(--mut)" else "var(--ok)") } }) {
                                 Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" })
                             }
                             Div({ classes("grow") }) {
-                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: githubShort(l.url)) }
-                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
+                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: githubShort(safeHref)) }
+                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(safeHref)) }
                             }
                         }
                     }
@@ -549,6 +554,9 @@ private fun addItemLink(item: Item) {
     ), "Add link", okIcon = "link") { v ->
         val typ = v["type"].orEmpty()
         val tgt = v["target"].orEmpty().trim()
+        if (typ != "wiki" && Sanitize.safeUrl(tgt, allowRelative = false, allowFragment = false) == null) {
+            error("Use an https://, http://, or mailto: URL")
+        }
         val body = if (typ == "wiki") json("type" to typ, "id" to tgt, "label" to v["label"].orEmpty().trim())
         else json("type" to typ, "url" to tgt, "label" to v["label"].orEmpty().trim())
         api("POST", "/api/items/${Config.project}/${item.id}/links", body)

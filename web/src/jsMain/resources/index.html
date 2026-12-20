@@ -5,42 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <title>dittoSPACE</title>
-<script>
-(function() {
-  if (localStorage.getItem("ds-theme") === "light") document.documentElement.setAttribute("data-theme", "light");
-  var p = window.location.pathname;
-  var base = (p === "/space" || p.indexOf("/space/") === 0) ? "/space" : "";
-  window.__DITTOSPACE_BASE__ = base;
-  function link(rel, href, type) {
-    var el = document.createElement("link");
-    el.rel = rel;
-    if (type) el.type = type;
-    el.href = base + href;
-    document.head.appendChild(el);
-  }
-  link("icon", "/favicon.png", "image/png");
-  link("apple-touch-icon", "/apple-touch-icon.png");
-  link("stylesheet", "/css/font.css");
-  link("stylesheet", "/css/tokens.css");
-  link("stylesheet", "/css/app.css");
-  link("stylesheet", "/css/web.css");
-})();
-</script>
+<script>(function(){if(localStorage.getItem("ds-theme")==="light")document.documentElement.setAttribute("data-theme","light");var p=window.location.pathname,b=(p==="/space"||p.indexOf("/space/")===0)?"/space":"";window.__DITTOSPACE_BASE__=b;function l(r,h,t){var e=document.createElement("link");e.rel=r;if(t)e.type=t;e.href=b+h;document.head.appendChild(e);}l("icon","/favicon.png","image/png");l("apple-touch-icon","/apple-touch-icon.png");l("stylesheet","/css/font.css");l("stylesheet","/css/tokens.css");l("stylesheet","/css/app.css");l("stylesheet","/css/web.css");document.addEventListener("DOMContentLoaded",function(){function s(u){var e=document.createElement("script");e.src=b+u;e.async=false;document.body.appendChild(e);}s("/config.js");s("/app.js");});})();</script>
 </head>
 <body>
 <div id="root"></div>
-<script>
-(function() {
-  var base = window.__DITTOSPACE_BASE__ || "";
-  function load(src) {
-    var s = document.createElement("script");
-    s.src = base + src;
-    s.async = false;
-    document.body.appendChild(s);
-  }
-  load("/config.js");
-  load("/app.js");
-})();
-</script>
 </body>
 </html>

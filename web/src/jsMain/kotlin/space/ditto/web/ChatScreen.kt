@@ -261,7 +261,7 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
         var prev: ChatMessage? = null
         list.forEach { m ->
             val d = dayLabel(m.at)
-            val newDay = d != lastDay
+            val newDay = d.isNotEmpty() && d != lastDay
             if (newDay) lastDay = d
             val cont = !newDay && grouped(prev, m)
             androidx.compose.runtime.key(if (m.local > 0) "l${m.local}" else "s${m.seq}") {
@@ -277,12 +277,14 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
 private fun grouped(prev: ChatMessage?, m: ChatMessage): Boolean {
     if (prev == null || prev.deleted || m.deleted || prev.kind == "system" || m.kind == "system") return false
     if (prev.author != m.author || prev.kind != m.kind || prev.replyCount > 0) return false
-    val gap = Date.parse(m.at) - Date.parse(prev.at)
+    val gap = parseTimestampMillis(m.at) - parseTimestampMillis(prev.at)
     return !gap.isNaN() && gap in 0.0..300_000.0
 }
 
 private fun dayLabel(iso: String): String {
-    val d = Date(iso)
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
     val today = Date()
     if (d.toDateString() == today.toDateString()) return "Today"
     if (d.toDateString() == Date(today.getTime() - 86_400_000.0).toDateString()) return "Yesterday"
@@ -290,7 +292,9 @@ private fun dayLabel(iso: String): String {
 }
 
 private fun hm(iso: String): String {
-    val d = Date(iso)
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
     return "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
 }
 
@@ -302,14 +306,22 @@ private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
-    h = ChatImages.LINE.replace(h) { m -> val u = withBasePath(m.groupValues[1]); "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
+    h = ChatImages.LINE.replace(h) { m ->
+        val safe = Sanitize.safeImageUrl(withBasePath(m.groupValues[1]))
+        if (safe != null) {
+            val u = Sanitize.escapeAttr(safe)
+            "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>"
+        } else {
+            m.value
+        }
+    }
     h = Markdown.linkHashRefs(h, channels)
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
         "<span class=\"$cls\"${if (known(id)) " data-pid=\"$id\"" else ""}>@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
-    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
+    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Sanitize.escapeAttr(Route.Item(m.groupValues[1]).path)}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
     return h
 }
@@ -369,7 +381,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                     val who = src.messages(ch.id, m.seq).filter { it.seq != m.seq }.map { it.author }.distinct()
                     E("span", "avs") { who.forEach { Avatar(it, "xs") } }
                     E("b") { T("${m.replyCount} ${if (m.replyCount == 1) "reply" else "replies"}") }
-                    m.lastReplyAt?.let { E("span", "time") { T("Last reply ${hm(it)}") } }
+                    m.lastReplyAt?.let { t -> hm(t).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T("Last reply $it") } } }
                     Icon("chevron_right", "s")
                 }
             }
@@ -450,7 +462,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
     var nextPic by remember { mutableStateOf(1) }
     val picScope = androidx.compose.runtime.rememberCoroutineScope()
     fun attach(files: List<dynamic>) {
-        files.forEach { f ->
+        files.filter { Sanitize.isAllowedUploadMime(it?.type as? String) }.forEach { f ->
             val k = nextPic++
             pics = pics + (k to null)
             picPreviews = picPreviews + (k to (js("URL").createObjectURL(f) as String))
@@ -511,7 +523,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
             classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
             onInput { text = it.value; caret = (it.target.selectionStart ?: it.value.length); pickOff = false; pickIdx = 0 }
             onPaste { e ->
-                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { (it.type as String).startsWith("image/") }
+                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { Sanitize.isAllowedUploadMime(it?.type as? String) }
                 if (files.isNotEmpty()) { e.preventDefault(); attach(files) }
             }
             onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }

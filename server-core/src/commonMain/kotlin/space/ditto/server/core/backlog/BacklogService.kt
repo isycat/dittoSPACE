@@ -4,9 +4,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.normalizeTimestamp
 
 @Serializable
 data class ItemComment(
@@ -140,8 +143,17 @@ class BacklogService(
         if (store.listProjects().any { it.key.equals(derivedKey, ignoreCase = true) }) {
             throw BacklogException("invalid", "project prefix $derivedKey is already in use")
         }
+        val cleanIcon = icon.trim()
+        val lowerIcon = cleanIcon.lowercase()
+        if (lowerIcon.startsWith("data:") || lowerIcon.startsWith("javascript:") ||
+            lowerIcon.startsWith("vbscript:") || lowerIcon.contains("://") || cleanIcon.startsWith("/")
+        ) {
+            if (SecurityValidators.safeImageUrl(cleanIcon) == null) {
+                throw BacklogException("invalid", "unsafe project icon url")
+            }
+        }
         // Every project reserves `#<projectid>` as its primary channel handle.
-        val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = icon)
+        val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = cleanIcon)
         store.saveProject(dto)
         return dto
     }
@@ -151,6 +163,26 @@ class BacklogService(
         val clean = ref.trim().removePrefix("#").lowercase()
         if (clean.isEmpty()) return false
         return store.listProjects().any { it.id.equals(clean, ignoreCase = true) }
+    }
+
+    private fun normalizeItem(item: ItemRecord): ItemRecord {
+        val normCreated = normalizeTimestamp(item.createdAt)
+        val normUpdated = normalizeTimestamp(item.updatedAt)
+        var commentsChanged = false
+        val normComments = item.comments.map { c ->
+            val na = normalizeTimestamp(c.at)
+            if (na != c.at) {
+                commentsChanged = true
+                c.copy(at = na)
+            } else {
+                c
+            }
+        }
+        return if (normCreated != item.createdAt || normUpdated != item.updatedAt || commentsChanged) {
+            item.copy(createdAt = normCreated, updatedAt = normUpdated, comments = normComments)
+        } else {
+            item
+        }
     }
 
     suspend fun listItemsWithTotal(
@@ -173,6 +205,7 @@ class BacklogService(
         }
         val filtered = store.listItems(project)
             .asSequence()
+            .map(::normalizeItem)
             .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
             .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
             .filter { assignee.isNullOrBlank() || assignee in it.assignees }
@@ -203,7 +236,8 @@ class BacklogService(
     ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit).first
 
     suspend fun getItem(project: String, id: String): ItemRecord =
-        store.getItem(project, id) ?: throw BacklogException("not_found", "item $project/$id not found")
+        store.getItem(project, id)?.let(::normalizeItem)
+            ?: throw BacklogException("not_found", "item $project/$id not found")
 
     suspend fun createItem(
         project: String,
@@ -228,7 +262,7 @@ class BacklogService(
 
         val seq = store.nextSeq(proj.id)
         val id = "${proj.key}-$seq"
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = proj.id)
         val item = ItemRecord(
             id = id,
@@ -261,7 +295,7 @@ class BacklogService(
         accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
         val cur = getItem(project, id)
         if (cur.approved) return cur
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val next = cur.copy(
             approved = true,
             sha = "v-$now-${cur.comments.size}",
@@ -325,9 +359,14 @@ class BacklogService(
             cur.enumTags
         }
 
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
+        val nextTitle = title
+            ?.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ")
+            ?.trim()
+            ?.ifEmpty { cur.title }
+            ?: cur.title
         val next = cur.copy(
-            title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
+            title = nextTitle,
             state = state ?: cur.state,
             kind = kind ?: cur.kind,
             priority = priority?.lowercase() ?: cur.priority,
@@ -361,7 +400,7 @@ class BacklogService(
         val cur = getItem(project, id)
         val clean = textMd.trim()
         if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val c = ItemComment(id = "c-${cur.comments.size + 1}", author = actorId, textMd = clean, at = now)
         val next = cur.copy(
             comments = cur.comments + c,
@@ -396,39 +435,46 @@ class BacklogService(
     suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
         val cur = getItem(project, id)
         if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
-        val existingIdx = if (link.url.isNotBlank()) {
-            cur.links.indexOfFirst { it.url.isNotBlank() && it.url == link.url }
+        val validatedLink = if (link.url.isNotBlank()) {
+            val safe = SecurityValidators.safeUrl(link.url, allowRelative = false)
+                ?: throw BacklogException("invalid", "unsafe link url")
+            link.copy(url = safe)
+        } else {
+            link
+        }
+        val existingIdx = if (validatedLink.url.isNotBlank()) {
+            cur.links.indexOfFirst { it.url.isNotBlank() && it.url == validatedLink.url }
         } else {
             -1
         }
         if (existingIdx >= 0) {
             val prev = cur.links[existingIdx]
             val merged = prev.copy(
-                type = link.type.ifBlank { prev.type },
-                id = link.id.ifBlank { prev.id },
-                label = link.label.ifBlank { prev.label },
-                status = link.status.ifBlank { prev.status },
+                type = validatedLink.type.ifBlank { prev.type },
+                id = validatedLink.id.ifBlank { prev.id },
+                label = validatedLink.label.ifBlank { prev.label },
+                status = validatedLink.status.ifBlank { prev.status },
             )
             if (merged == prev) return cur
             val updatedLinks = cur.links.toMutableList().apply { this[existingIdx] = merged }
-            val next = cur.copy(links = updatedLinks, updatedAt = nowMillis().toString())
+            val next = cur.copy(links = updatedLinks, updatedAt = formatEpochMillisIso(nowMillis()))
             store.saveItem(next)
             return next
         }
-        val next = cur.copy(links = cur.links + link, updatedAt = nowMillis().toString())
+        val next = cur.copy(links = cur.links + validatedLink, updatedAt = formatEpochMillisIso(nowMillis()))
         store.saveItem(next)
         return next
     }
 
     suspend fun removeLink(project: String, id: String, url: String): ItemRecord {
         val cur = getItem(project, id)
-        val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = nowMillis().toString())
+        val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = formatEpochMillisIso(nowMillis()))
         store.saveItem(next)
         return next
     }
 
     suspend fun findItemById(id: String): ItemRecord? =
-        store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }
+        store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }?.let(::normalizeItem)
 
     private suspend fun notify(
         event: String,

@@ -66,7 +66,7 @@ fun InboxView(view: String, chans: List<ChatChannel>) {
                             E("div", "meta small") {
                                 E("b") { T(row.author) }
                                 if (row.channel.isNotEmpty()) E("span", "mut") { T(" in ${where(row.channel)}") }
-                                E("span", "mut") { T(" · ${ago(row.at)}") }
+                                ago(row.at).takeIf { it.isNotEmpty() }?.let { E("span", "mut") { T(" · $it") } }
                             }
                             E("div", "txt") { T(row.text) }
                             if (row.extra.isNotEmpty()) E("div", "small mut") { T(row.extra) }

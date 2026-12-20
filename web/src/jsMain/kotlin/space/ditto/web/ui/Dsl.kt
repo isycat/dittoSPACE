@@ -24,8 +24,25 @@ fun E(
         cls.split(' ').filter { it.isNotEmpty() }.let { if (it.isNotEmpty()) classes(*it.toTypedArray()) }
         style?.let { attr("style", it) }
         title?.let { attr("title", it) }
-        href?.let { attr("href", if (it.startsWith("/")) space.ditto.web.withBasePath(it) else it) }
-        attrs.forEach { (k, v) -> attr(k, v) }
+        href?.let { rawHref ->
+            val safe = space.ditto.web.Sanitize.safeUrl(rawHref, allowRelative = true, allowFragment = true)
+            if (safe != null) {
+                attr("href", if (safe.startsWith("/")) space.ditto.web.withBasePath(safe) else safe)
+            }
+        }
+        attrs.forEach { (k, v) ->
+            val lower = k.lowercase()
+            if (lower.startsWith("on") || lower == "srcdoc") return@forEach
+            if (lower == "href") {
+                val safe = space.ditto.web.Sanitize.safeUrl(v, allowRelative = true, allowFragment = true) ?: return@forEach
+                attr(k, if (safe.startsWith("/")) space.ditto.web.withBasePath(safe) else safe)
+            } else if (lower == "src") {
+                val safe = space.ditto.web.Sanitize.safeImageUrl(v, allowBlob = true) ?: return@forEach
+                attr(k, if (safe.startsWith("/")) space.ditto.web.withBasePath(safe) else safe)
+            } else {
+                attr(k, v)
+            }
+        }
         onClick?.let { f -> onClick { f() } }
     }) { content() }
 }

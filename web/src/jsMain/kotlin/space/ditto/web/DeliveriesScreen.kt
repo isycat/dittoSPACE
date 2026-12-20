@@ -21,7 +21,7 @@ private class Delivery(
 
 private fun secs(a: String?, b: String?): Int? {
     if (a == null || b == null) return null
-    val d = (kotlin.js.Date.parse(b) - kotlin.js.Date.parse(a)) / 1000
+    val d = (parseTimestampMillis(b) - parseTimestampMillis(a)) / 1000.0
     return if (d.isNaN() || d < 0) null else d.toInt()
 }
 
@@ -182,7 +182,7 @@ private fun DeliveryAside(d: Delivery) {
             E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
             E("div", "rows", "margin:0 -12px") {
                 evs.forEach { ev ->
-                    E("a", href = ev.item?.let { Route.Item(it).path } ?: ev.link ?: Route.Later("chat").path) {
+                    E("a", href = ev.item?.let { Route.Item(it).path } ?: ev.link?.let { Sanitize.safeUrl(it) } ?: Route.Later("chat").path) {
                         E("span", "kind spec") { Icon(if (ev.type.contains("mention")) "alternate_email" else "bolt") }
                         E("div", "grow") { E("div", "t") { T(ev.title.ifEmpty { ev.type.replace('_', ' ') }) }; E("div", "sub") { T(listOfNotNull(ev.item, "by ${ev.actor}".takeIf { ev.actor.isNotEmpty() }).joinToString(" · ")) } }
                         E("span", "time") { T(hhmm(ev.at)) }

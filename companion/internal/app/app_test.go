@@ -2,15 +2,20 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
 
 	"github.com/isycat/dittoSPACE/companion/internal/config"
 	"github.com/isycat/dittoSPACE/companion/internal/deliveries"
-	"github.com/isycat/dittoSPACE/companion/internal/platform/fake"
-	"testing"
-
 	"github.com/isycat/dittoSPACE/companion/internal/platform"
+	"github.com/isycat/dittoSPACE/companion/internal/platform/fake"
+	"github.com/isycat/dittoSPACE/companion/internal/update"
 )
 
 func TestWakeMessage(t *testing.T) {
@@ -99,5 +104,94 @@ func TestPairLinkAsksBeforeNewBackend(t *testing.T) {
 	a.pairFromLink(link)
 	if len(fos.Asked) != 1 || a.cfg.Backend != "https://mine.example" {
 		t.Fatalf("paired companion switched backend: %q", a.cfg.Backend)
+	}
+}
+
+func TestPairLinkDoesNotPersistBeforeFinishAndUnpairClearsState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/companion/config" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"project_id":"p1","api_key":"k1","database":"dittospace"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	fos := fake.New(t.TempDir())
+	a, err := Load(fos.Platform(), "test", "/opt/dsc", slog.Default(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.init(ctx)
+	a.ctx = ctx
+
+	// Approving a pair link opens the browser and records in-memory pending
+	// pairing, but must NOT persist Backend or allow self-updates until pairing completes.
+	fos.ConfirmAnswer = true
+	a.pairFromLink("dittospace://pair?backend=" + srv.URL)
+	if a.cfg.Backend != "" {
+		t.Fatalf("pairFromLink must not persist Backend before finishPairing: got %q", a.cfg.Backend)
+	}
+	if loaded, err := config.Load(a.CfgPath); err != nil || loaded.Backend != "" {
+		t.Fatalf("saved companion.yaml must not have uncompleted backend: %+v %v", loaded, err)
+	}
+	if a.pending == nil || a.pending.Backend != srv.URL {
+		t.Fatalf("pending pairing missing backend: %+v", a.pending)
+	}
+	if _, err := a.updateClient(ctx); err == nil {
+		t.Fatal("unpaired companion must refuse self-update")
+	}
+
+	// Simulate paired state, verify PinnedPublicKey overrides TOFU key, then unpair.
+	pub, _, _ := ed25519.GenerateKey(nil)
+	pinned := base64.StdEncoding.EncodeToString(pub)
+	prevPinned := update.PinnedPublicKey
+	update.PinnedPublicKey = pinned
+	defer func() { update.PinnedPublicKey = prevPinned }()
+
+	a.cfg.Backend = srv.URL
+	a.cfg.Device = "pc-test"
+	a.cfg.UpdateKey = "not-used-when-pinned"
+	a.creds = Creds{RefreshToken: "ref-1", Device: "pc-test"}
+	uc, err := a.updateClient(ctx)
+	if err != nil || string(uc.Key) != string(pub) {
+		t.Fatalf("updateClient must honor build-time PinnedPublicKey: uc=%+v err=%v", uc, err)
+	}
+
+	a.unpair()
+	if a.cfg.Device != "" || a.cfg.UpdateKey != "" || a.creds.RefreshToken != "" || a.pending != nil {
+		t.Fatalf("unpair must clear device, update key, creds, and pending: cfg=%+v creds=%+v pending=%+v", a.cfg, a.creds, a.pending)
+	}
+	loaded, err := config.Load(a.CfgPath)
+	if err != nil || loaded.Device != "" || loaded.UpdateKey != "" {
+		t.Fatalf("unpair must persist cleared device/update_key: %+v %v", loaded, err)
+	}
+	if _, err := a.updateClient(ctx); err == nil {
+		t.Fatal("unpaired companion must refuse self-update after unpair")
+	}
+}
+
+func TestOpenWebURLRejectsUnsafeTargets(t *testing.T) {
+	fos := fake.New(t.TempDir())
+	a, err := Load(fos.Platform(), "test", "/opt/dsc", slog.Default(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"file:///C:/Windows/calc.exe", `\\evil\share\x.exe`, "http://evil.example", "ms-msdt:/id X"} {
+		if err := a.openWebURL(bad); err == nil {
+			t.Fatalf("openWebURL must reject %q", bad)
+		}
+	}
+	if len(fos.Opened) != 0 {
+		t.Fatalf("rejected URLs must not reach Desktop.Open: %v", fos.Opened)
+	}
+	if err := a.openWebURL("https://dittospace.example/chat"); err != nil {
+		t.Fatalf("openWebURL must allow https: %v", err)
+	}
+	if len(fos.Opened) != 1 || !strings.HasPrefix(fos.Opened[0], "https://") {
+		t.Fatalf("unexpected opened: %v", fos.Opened)
 	}
 }

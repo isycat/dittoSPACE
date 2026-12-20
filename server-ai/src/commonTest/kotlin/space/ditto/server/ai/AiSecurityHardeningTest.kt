@@ -1,0 +1,367 @@
+package space.ditto.server.ai
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.cookie
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.headersOf
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.auth.AccessConfig
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.backlog.RoadmapService
+import space.ditto.server.core.chat.ChatExtensions
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.InMemoryChatStore
+import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.images.InMemoryImageStore
+import space.ditto.server.core.wiki.InMemoryWikiStore
+import space.ditto.server.core.wiki.WikiService
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalEncodingApi::class)
+class AiSecurityHardeningTest {
+    private val validPng = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    )
+
+    @Test
+    fun oauthHardeningEnforcesAdminAuthzRedirectAllowlistClientBindingAndCsprng() = testApplication {
+        val owner = Member(id = "ella", name = "Ella", role = "owner")
+        val member = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "ella" -> MemberPrincipal(owner)
+                "bob" -> MemberPrincipal(member)
+                else -> null
+            }
+        }
+        val fixedNow = 1_700_000_000_000L
+        val oauth = OAuthServer(
+            sessionVerifier = verifier,
+            nowMillis = { fixedNow },
+            accessControl = AccessControl(),
+        )
+        application {
+            configureCoreServer(CoreServerConfig(version = "oauth-sec"))
+            routing { oauth.install(this) }
+        }
+
+        // 1. Unsafe redirect_uris rejected at /oauth/register
+        for (badUri in listOf("javascript:alert(1)", "data:text/html,xss", "http://evil.example/cb")) {
+            val regBad = client.post("/oauth/register") {
+                contentType(ContentType.Application.Json)
+                setBody("""{"client_name":"evil","redirect_uris":["$badUri"]}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, regBad.status, "Should reject redirect_uri: $badUri")
+        }
+
+        // 2. Valid loopback client registration succeeds
+        val reg1 = client.post("/oauth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_name":"mcp-cli","redirect_uris":["http://127.0.0.1:4321/cb"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, reg1.status)
+        val clientId1 = CoreJson.parseToJsonElement(reg1.bodyAsText()).jsonObject["client_id"]!!.jsonPrimitive.content
+
+        val reg2 = client.post("/oauth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_name":"mcp-cli-2","redirect_uris":["http://127.0.0.1:4321/cb"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, reg2.status)
+        val clientId2 = CoreJson.parseToJsonElement(reg2.bodyAsText()).jsonObject["client_id"]!!.jsonPrimitive.content
+        assertNotEquals(clientId1, clientId2, "CSPRNG client IDs at identical timestamp must be distinct")
+
+        val pkceVerifier = "super-strong-pkce-verifier-string-0123456789abcdef"
+        val challenge = OAuthServer.s256Challenge(pkceVerifier)
+
+        // 3. Non-admin member CANNOT mint OAuth authorization codes
+        val authForbid = client.post("/oauth/authorize") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId1","redirect_uri":"http://127.0.0.1:4321/cb","code_challenge":"$challenge","coordinator":"ds-ag"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, authForbid.status)
+
+        // 4. Traversal coordinator ID rejected
+        val authTrav = client.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId1","redirect_uri":"http://127.0.0.1:4321/cb","code_challenge":"$challenge","coordinator":"../members/ella"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, authTrav.status)
+
+        // 5. Missing redirect_uri rejected
+        val authNoUri = client.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId1","redirect_uri":"","code_challenge":"$challenge","coordinator":"ds-ag"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, authNoUri.status)
+
+        // 6. Valid authorize -> mismatched client_id on /oauth/token rejected
+        val authOk = client.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId1","redirect_uri":"http://127.0.0.1:4321/cb","code_challenge":"$challenge","coordinator":"ds-ag"}""")
+        }
+        assertEquals(HttpStatusCode.OK, authOk.status)
+        val code1 = CoreJson.parseToJsonElement(authOk.bodyAsText()).jsonObject["code"]!!.jsonPrimitive.content
+
+        val wrongClient = client.post("/oauth/token") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("grant_type=authorization_code&code=$code1&code_verifier=$pkceVerifier&client_id=$clientId2")
+        }
+        assertEquals(HttpStatusCode.BadRequest, wrongClient.status)
+    }
+
+    @Test
+    fun mcpBlocksSsrfSvgUploadsPrivateProjectsTraversalAndCrossCoordSpoofing() = testApplication {
+        val owner = Member(id = "ella", name = "Ella", role = "owner")
+        val member = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "ella" -> MemberPrincipal(owner)
+                "bob" -> MemberPrincipal(member)
+                else -> null
+            }
+        }
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(privateProjects = setOf("secret")),
+        )
+        val chatStore = InMemoryChatStore()
+        val chat = ChatService(chatStore, accessControl = ac)
+        val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Public", "PUB")
+        backlog.createProject("Secret", "SEC")
+        backlog.createItem("public", "Public item", "ella")
+        val secItem = backlog.createItem("secret", "Secret item", "ella")
+        val roadmap = RoadmapService()
+        roadmap.create("secret", "secret-plan", "Secret Plan", "Now", "", "", "Classified", "ella")
+        val wiki = WikiService(InMemoryWikiStore())
+        wiki.putPage("secret", "home", "# Secret Wiki", "ella")
+
+        // Create a human DM between ella and bob
+        val dm = chatExt.openDm("ella", listOf("bob"), actorRole = "owner")
+        chat.postMessage(dm.id, "ella", "private human conversation", actorRole = "owner")
+
+        val mockExternalHttp = HttpClient(MockEngine { req ->
+            when (req.url.toString()) {
+                "https://cdn.example.com/redirect-to-meta.png" -> respond(
+                    content = "",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(HttpHeaders.Location, "http://169.254.169.254/computeMetadata/v1/"),
+                )
+                "https://cdn.example.com/evil.svg" -> respond(
+                    content = "<svg onload=alert(1)></svg>",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "image/svg+xml"),
+                )
+                "https://cdn.example.com/ok.png" -> respond(
+                    content = validPng,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                )
+                else -> error("SSRF guard failed! Unexpected outbound fetch to: ${req.url}")
+            }
+        })
+
+        val plugin = AiServerPlugin(
+            verifier = verifier,
+            mcpAuth = McpAuthenticator { tok ->
+                when (tok) {
+                    "tok-bot1" -> "bot-1"
+                    "tok-bot2" -> "bot-2"
+                    else -> null
+                }
+            },
+            companionAuth = CompanionAuthenticator { tok -> if (tok == "comp-1") "dev-1" else null },
+            chat = chat,
+            chatExtensions = chatExt,
+            backlog = backlog,
+            roadmap = roadmap,
+            wiki = wiki,
+            imageStore = InMemoryImageStore(),
+            publicOrigin = "https://dittospace.example",
+            http = mockExternalHttp,
+            accessControl = ac,
+        )
+        plugin.coordinators.register(CoordinatorRecord(id = "bot-1", project = "public", runtime = "antigravity"))
+        plugin.coordinators.register(CoordinatorRecord(id = "bot-2", project = "secret", runtime = "claude"))
+        plugin.coordinators.pause("bot-1", "admin pause")
+
+        application {
+            configureCoreServer(CoreServerConfig(version = "ai-sec"), listOf(plugin))
+        }
+        startApplication()
+
+        // Trigger a wake on secret project for bot-2 after plugin listener is attached
+        chat.createChannel("public", project = "public", owners = listOf("bot-2"))
+        chat.postMessage("public", "ella", "@bot-2 check secret", actorRole = "owner")
+        val bot2WakeId = plugin.coordinators.pendingFor("bot-2").single().id
+
+        suspend fun mcpTool(token: String, tool: String, args: JsonObject): String {
+            val resp = client.post("/mcp") {
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody(
+                    CoreJson.encodeToString(
+                        buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            put("id", 1)
+                            put("method", "tools/call")
+                            put(
+                                "params",
+                                buildJsonObject {
+                                    put("name", tool)
+                                    put("arguments", args)
+                                },
+                            )
+                        },
+                    ),
+                )
+            }
+            assertEquals(HttpStatusCode.OK, resp.status)
+            return CoreJson.parseToJsonElement(resp.bodyAsText())
+                .jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        }
+
+        // 1. SSRF attempts via image_upload_url are blocked BEFORE making outbound requests (and 302 redirects are not followed!)
+        for (ssrfUrl in listOf(
+            "http://169.254.169.254/computeMetadata/v1/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://127.0.0.1/secret.png",
+            "http://cdn.example.com/ok.png",
+            "https://cdn.example.com/redirect-to-meta.png",
+        )) {
+            val res = mcpTool("tok-bot1", "image_upload_url", buildJsonObject { put("url", ssrfUrl) })
+            assertTrue(res.startsWith("error:"), "Expected SSRF rejection for $ssrfUrl, got: $res")
+        }
+
+        // 2. SVG upload via image_upload, image_upload_url, and project_set_icon is strictly rejected
+        val svgB64 = Base64.encode("<svg onload=alert(1)></svg>".encodeToByteArray())
+        val upSvg = mcpTool(
+            "tok-bot1",
+            "image_upload",
+            buildJsonObject { put("data_base64", svgB64); put("content_type", "image/png") },
+        )
+        assertTrue(upSvg.startsWith("error:"), "Fake-PNG SVG upload must be rejected: $upSvg")
+
+        val upSvgUrl = mcpTool("tok-bot1", "image_upload_url", buildJsonObject { put("url", "https://cdn.example.com/evil.svg") })
+        assertTrue(upSvgUrl.startsWith("error:"), "Remote SVG upload must be rejected: $upSvgUrl")
+
+        val badIcon = mcpTool(
+            "tok-bot1",
+            "project_set_icon",
+            buildJsonObject { put("project", "public"); put("icon", "javascript:alert(1)") },
+        )
+        assertTrue(badIcon.startsWith("error:"), "javascript: project icon must be rejected: $badIcon")
+
+        // 3. Private project isolation across MCP project_list, task_list, task_get, roadmap_list, wiki_get
+        val projList = mcpTool("tok-bot1", "project_list", JsonObject(emptyMap()))
+        assertFalse(projList.contains("secret"), "Private project must not appear in MCP project_list: $projList")
+
+        val taskList = mcpTool("tok-bot1", "task_list", JsonObject(emptyMap()))
+        assertFalse(taskList.contains("Secret item"), "Private project items must not appear in MCP task_list: $taskList")
+
+        val taskGetSecret = mcpTool("tok-bot1", "task_get", buildJsonObject { put("project", "secret"); put("id", secItem.id) })
+        assertTrue(taskGetSecret.startsWith("error:"), "bot-1 must not read private project item: $taskGetSecret")
+
+        val rmSecret = mcpTool("tok-bot1", "roadmap_list", buildJsonObject { put("project", "secret") })
+        assertTrue(rmSecret.startsWith("error:"), "bot-1 must not read private roadmap: $rmSecret")
+
+        val wikiSecret = mcpTool("tok-bot1", "wiki_get", buildJsonObject { put("space", "secret"); put("path", "home") })
+        assertTrue(wikiSecret.startsWith("error:"), "bot-1 must not read private wiki: $wikiSecret")
+
+        // 4. Path traversal in task_get and wake_error rejected
+        val travTask = mcpTool("tok-bot1", "task_get", buildJsonObject { put("project", ".."); put("id", "config/members.yaml?x=1") })
+        assertTrue(travTask.startsWith("error:"), "Traversal task_get must fail: $travTask")
+
+        val travWake = mcpTool("tok-bot1", "wake_error", buildJsonObject { put("wake_id", "../oauth_tokens/pwn"); put("error", "boom") })
+        assertTrue(travWake.startsWith("error:"), "Traversal wake_error must fail: $travWake")
+
+        // 5. MCP chat_search must NOT leak human DMs
+        val dmSearch = mcpTool("tok-bot1", "chat_search", buildJsonObject { put("q", "private human") })
+        assertEquals("[]", dmSearch, "MCP chat_search must not expose private human DMs")
+
+        // 6. Cross-coordinator wake ack & status tampering blocked; paused coordinator cannot self-unpause
+        mcpTool("tok-bot1", "wake_error", buildJsonObject { put("wake_id", bot2WakeId); put("coordinator", "bot-2"); put("error", "hijack") })
+        assertEquals(1, plugin.coordinators.pendingFor("bot-2").size, "bot-1 must not ack bot-2's wake")
+
+        mcpTool("tok-bot1", "agent_status", buildJsonObject { put("coordinator", "bot-2"); put("status", "hijacked") })
+        val bot2Status = mcpTool("tok-bot2", "agent_status", JsonObject(emptyMap()))
+        assertFalse(bot2Status.contains("hijacked"), "bot-1 must not overwrite bot-2's status: $bot2Status")
+
+        mcpTool("tok-bot1", "register", buildJsonObject { put("project", "public") })
+        assertTrue(plugin.coordinators.get("bot-1")!!.paused, "Paused coordinator must not self-unpause via register")
+
+        // 7. WWW-Authenticate header strips unsafe {rt} injection
+        val unauthInj = client.post("/mcp/evil%22realm%3D%22pwn") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, unauthInj.status)
+        val wwwAuth = unauthInj.headers[HttpHeaders.WWWAuthenticate].orEmpty()
+        assertFalse(wwwAuth.contains("realm"), "WWW-Authenticate must not reflect injected quotes/params: $wwwAuth")
+
+        // 8. Non-admin member cannot pause/resume coordinators, and GET /api/deliveries hides private-project wakes
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.post("/api/coordinators/bot-1/pause") {
+                cookie("__session", "bob")
+                contentType(ContentType.Application.Json)
+                setBody("""{"reason":"dos"}""")
+            }.status,
+        )
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.post("/api/coordinators/bot-1/resume") {
+                cookie("__session", "bob")
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }.status,
+        )
+        val bobDelivs = client.get("/api/deliveries") { cookie("__session", "bob") }
+        assertEquals(HttpStatusCode.OK, bobDelivs.status)
+        assertFalse(bobDelivs.bodyAsText().contains("check secret"), "Private-project coordinator wake must be hidden from bob")
+
+        // 9. Companion device spoofing rejected
+        val spoofDev = client.post("/companion/presence") {
+            header(HttpHeaders.Authorization, "Bearer comp-1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"device":"other-victim-device","label":"spoof"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, spoofDev.status)
+    }
+}

@@ -102,7 +102,13 @@ class AiServerPlugin(
         OAuthMetadataRoutes(publicOrigin).install(routing)
 
         val oauthServer = if (verifier != null) {
-            OAuthServer(verifier, firestore = firestore, signingKeyPem = signingKeyPem, legacyStateLoader = legacyStateLoader).also { it.install(routing) }
+            OAuthServer(
+                sessionVerifier = verifier,
+                firestore = firestore,
+                signingKeyPem = signingKeyPem,
+                legacyStateLoader = legacyStateLoader,
+                accessControl = accessControl,
+            ).also { it.install(routing) }
         } else {
             null
         }
@@ -130,6 +136,7 @@ class AiServerPlugin(
                 publicOrigin = publicOrigin,
                 http = http,
                 firestore = firestore,
+                accessControl = accessControl,
             ).install(routing)
         }
     }

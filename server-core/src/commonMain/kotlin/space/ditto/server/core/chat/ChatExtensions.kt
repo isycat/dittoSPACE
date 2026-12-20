@@ -3,9 +3,12 @@ package space.ditto.server.core.chat
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMessageDto
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.normalizeTimestamp
 
 @Serializable
 data class ChatSearchHit(
@@ -83,8 +86,12 @@ class ChatExtensions(
     }
 
     suspend fun openDm(actorId: String, users: List<String>, actorRole: String = "owner"): ChannelRecord {
-        val participants = (users + actorId).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-        if (participants.size < 2) throw ChatException("invalid", "DM requires at least 2 participants")
+        val rawParticipants = (users + actorId).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (rawParticipants.size < 2) throw ChatException("invalid", "DM requires at least 2 participants")
+        val participants = rawParticipants.map { u ->
+            SecurityValidators.safePathSegment(u)
+                ?: throw ChatException("invalid", "invalid DM participant")
+        }
         for (target in participants) {
             if (target == actorId) continue
             val perm = if (isRobotTarget(target)) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
@@ -104,7 +111,7 @@ class ChatExtensions(
         return rec
     }
 
-    suspend fun search(query: String, limit: Int = 20): List<ChatSearchHit> {
+    suspend fun search(query: String, limit: Int = 20, actorId: String? = null): List<ChatSearchHit> {
         val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
         var inChannel: String? = null
@@ -118,7 +125,9 @@ class ChatExtensions(
             }
         }
         val hits = mutableListOf<ChatSearchHit>()
-        val channels = store.listChannels().filter { inChannel == null || it.id.equals(inChannel, ignoreCase = true) }
+        val channels = store.listChannels()
+            .filter { ch -> ch.public || (actorId != null && actorId in ch.owners) }
+            .filter { inChannel == null || it.id.equals(inChannel, ignoreCase = true) }
         for (ch in channels) {
             val msgs = store.listMessages(ch.id).asReversed()
             for (m in msgs) {
@@ -126,7 +135,12 @@ class ChatExtensions(
                 if (fromAuthor != null && !m.author.equals(fromAuthor, ignoreCase = true)) continue
                 val hay = m.text.lowercase()
                 if (terms.all { it in hay }) {
-                    hits += ChatSearchHit(channel = ch.id, message = m)
+                    val normMsg = m.copy(
+                        at = normalizeTimestamp(m.at),
+                        editedAt = m.editedAt?.let(::normalizeTimestamp),
+                        lastReplyAt = m.lastReplyAt?.let(::normalizeTimestamp),
+                    )
+                    hits += ChatSearchHit(channel = ch.id, message = normMsg)
                     if (hits.size >= limit.coerceIn(1, 50)) return hits
                 }
             }
@@ -139,6 +153,11 @@ class ChatExtensions(
             .asReversed()
             .filter { author.isNullOrBlank() || it.author.equals(author, ignoreCase = true) }
             .take(limit.coerceIn(1, 100))
+            .map { rec ->
+                val normCreated = normalizeTimestamp(rec.createdAt)
+                val normAt = normalizeTimestamp(rec.at.ifBlank { normCreated })
+                if (normCreated != rec.createdAt || normAt != rec.at) rec.copy(createdAt = normCreated, at = normAt) else rec
+            }
 
     fun createAnnouncement(
         author: String,
@@ -151,6 +170,7 @@ class ChatExtensions(
         val clean = text.trim()
         if (clean.isEmpty()) throw ChatException("invalid", "announcement text is required")
         annSeq++
+        val now = formatEpochMillisIso(nowMillis())
         val rec = AnnouncementRecord(
             id = "an_$annSeq",
             author = author,
@@ -159,7 +179,8 @@ class ChatExtensions(
             item = item.trim(),
             ackRequired = ackRequired,
             recipients = recipients.distinct(),
-            createdAt = nowMillis().toString(),
+            createdAt = now,
+            at = now,
         )
         announcements += rec
         return rec

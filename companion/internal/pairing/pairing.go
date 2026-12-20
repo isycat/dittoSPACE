@@ -38,6 +38,8 @@ const Scheme = "dittospace"
 // Pending is a pairing in progress. It lives only in memory: if the
 // companion restarts mid-pairing, the owner starts again.
 type Pending struct {
+	Backend  string
+	Config   ClientConfig
 	Device   string
 	Verifier string
 	URL      string
@@ -46,6 +48,10 @@ type Pending struct {
 
 // Begin creates a pending pairing for this PC.
 func Begin(backend, device, pcName string) (Pending, error) {
+	backend, err := NormalizeBackend(backend)
+	if err != nil {
+		return Pending{}, err
+	}
 	if device == "" {
 		device = DeviceFromName(pcName)
 	}
@@ -62,6 +68,7 @@ func Begin(backend, device, pcName string) (Pending, error) {
 	}
 	q := url.Values{"device": {device}, "challenge": {Challenge(v)}, "name": {pcName}}
 	return Pending{
+		Backend:  backend,
 		Device:   device,
 		Verifier: v,
 		URL:      strings.TrimRight(backend, "/") + "/pair?" + q.Encode(),

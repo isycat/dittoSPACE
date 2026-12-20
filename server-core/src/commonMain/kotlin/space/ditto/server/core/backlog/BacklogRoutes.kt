@@ -21,6 +21,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.MemberPrincipal
@@ -122,8 +124,8 @@ class BacklogRoutes(
     }
 
     private suspend fun requireProjectAccess(p: MemberPrincipal, projectId: String) {
-        val clean = projectId.trim()
-        if (clean.isEmpty()) return
+        val clean = SecurityValidators.safePathSegment(projectId.trim())
+            ?: throw BacklogException("invalid", "invalid project id")
         val proj = findProject(clean)
         val resolvedId = proj?.id ?: clean
         val isPriv = accessControl.isProjectPrivate(resolvedId, proj?.private ?: false)
@@ -166,6 +168,8 @@ class BacklogRoutes(
                         val etag = "\"${Rs256Verifier.sha256(icon.first).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }.take(16)}\""
                         call.response.header(HttpHeaders.CacheControl, "private, max-age=86400, immutable")
                         call.response.header(HttpHeaders.ETag, etag)
+                        call.response.header("X-Content-Type-Options", "nosniff")
+                        call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
                         if (call.request.headers[HttpHeaders.IfNoneMatch] == etag) {
                             call.respondText("", status = HttpStatusCode.NotModified)
                         } else {
@@ -308,9 +312,12 @@ class BacklogRoutes(
                 runBacklog(call) {
                     val project = call.parameters["project"].orEmpty()
                     val id = call.parameters["id"].orEmpty()
-                    if (project.isNotBlank()) requireProjectAccess(p, project)
-                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
-                    val item = service.getItem(project, id)
+                    if (SecurityValidators.safePathSegment(id.trim()) == null) {
+                        throw BacklogException("invalid", "invalid item id")
+                    }
+                    requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.trim())
+                    val item = service.getItem(project.trim(), id.trim())
                     requireProjectAccess(p, item.project)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -440,10 +447,13 @@ class BacklogRoutes(
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
                     val project = call.parameters["project"].orEmpty()
-                    if (project.isNotBlank()) requireProjectAccess(p, project)
-                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
+                    requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.trim())
                     val rawId = call.parameters["id"].orEmpty().removeSuffix(".md")
-                    val item = service.getItem(project, rawId)
+                    if (SecurityValidators.safePathSegment(rawId.trim()) == null) {
+                        throw BacklogException("invalid", "invalid item id")
+                    }
+                    val item = service.getItem(project.trim(), rawId.trim())
                     requireProjectAccess(p, item.project)
                     call.respondText(GitHubBacklogStore.renderItemMarkdown(item), ContentType.Text.Plain, HttpStatusCode.OK)
                 }
@@ -452,7 +462,8 @@ class BacklogRoutes(
     }
 
     private suspend inline fun <reified T> decode(call: ApplicationCall): T {
-        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        val raw = call.receiveBoundedText(512 * 1024)
+            ?: throw BacklogException("too_large", "request body too large")
         return runCatching { CoreJson.decodeFromString<T>(raw) }
             .getOrElse { throw BacklogException("invalid", "bad json") }
     }

@@ -257,7 +257,7 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
 
 private fun sortRows(rows: List<BoardRow>): List<BoardRow> = when (BacklogPrefs.sort) {
     Sort.Priority -> rows.sortedWith(compareBy<BoardRow>({ it.priority }, { it.rank ?: "￿" }, { it.id }))
-    Sort.Changed -> rows.sortedByDescending { it.updated }
+    Sort.Changed -> rows.sortedByDescending { parseTimestampMillis(it.updated).let { t -> if (t.isNaN()) 0.0 else t } }
 }
 
 private fun order(rows: List<BoardRow>, states: List<String>): List<BoardRow> =
@@ -275,7 +275,7 @@ private fun FocusRows(ids: List<String>) {
 @Composable
 private fun ListView(rows: List<BoardRow>, filter: Filter, done: Boolean = false) {
     // Done items: newest first, one open group.
-    val ordered = if (done) rows.filter { it.state == "done" }.sortedByDescending { it.updated } else order(rows, LIST_ORDER)
+    val ordered = if (done) rows.filter { it.state == "done" }.sortedByDescending { parseTimestampMillis(it.updated).let { t -> if (t.isNaN()) 0.0 else t } } else order(rows, LIST_ORDER)
     FocusRows(ordered.map { it.id })
     if (ordered.isEmpty()) {
         Div({ classes("card", "empty") }) {
@@ -319,7 +319,13 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
             Div({ classes("ttl") }) { Span({ classes("mono") }) { Text(r.path ?: r.id) }; Span({ classes("pill", "err") }) { Text("Can't read") } }
             Div({ classes("meta"); style { property("color", "var(--err)") } }) { Text(r.invalid) }
             Div({ classes("side") }) {
-                r.path?.let { p -> Config.dataRepoUrl?.let { repo -> A("$repo/blob/main/$p", { attr("target", "_blank"); attr("rel", "noopener") }) { Text("Open file") } } }
+                r.path?.let { p ->
+                    Config.dataRepoUrl?.let { repo ->
+                        Sanitize.safeUrl("$repo/blob/main/$p", allowRelative = false, allowFragment = false)?.let { safeHref ->
+                            A(safeHref, { attr("target", "_blank"); attr("rel", "noopener noreferrer") }) { Text("Open file") }
+                        }
+                    }
+                }
             }
         }
         return
@@ -339,7 +345,8 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         Div({ classes("meta") }) {
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
-            Span({ classes("upd") }) { Text("updated ${ago(r.updated)}") }
+            val upd = ago(r.updated)
+            if (upd.isNotEmpty()) Span({ classes("upd") }) { Text("updated $upd") }
         }
         Div({ classes("side") }) {
             if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
@@ -429,7 +436,7 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
                         Div({
                             classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
                             if (ordered.indexOf(r) == Ui.focus) classes("kf")
-                            onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
+                            onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id) }
                             onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
                         }) {
                             Div({ classes("row") }) {

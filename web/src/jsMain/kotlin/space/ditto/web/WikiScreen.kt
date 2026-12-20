@@ -51,10 +51,11 @@ private fun strs(a: dynamic): List<String> = if (a == null || a == undefined) em
 
 private fun parseSpace(s: dynamic): WSpace {
     val rawImg = (s.icon_image as String?) ?: ""
+    val safeImg = Sanitize.safeImageUrl(rawImg)
     val img = when {
-        rawImg.startsWith("data:image/") -> rawImg
-        rawImg.startsWith("/api/") -> withBasePath(rawImg)
-        else -> ""
+        safeImg == null -> ""
+        safeImg.startsWith("/api/") || safeImg.startsWith("/img/") -> withBasePath(safeImg)
+        else -> safeImg
     }
     return WSpace(
         s.id as String, (s.name as String?) ?: (s.id as String), (s.icon as String?) ?: "",
@@ -198,9 +199,10 @@ private fun SpaceName(s: WSpace?, fallback: String = "") {
 
 @Composable
 private fun SpaceMark(s: WSpace?, size: String = "sm") {
+    val safeImg = s?.iconImage?.let { Sanitize.safeImageUrl(it) }
     when {
         s == null -> E("span", "mark $size") { Icon("menu_book", "s") }
-        s.iconImage.isNotEmpty() -> E("span", "mark $size pic") { Img(s.iconImage, alt = "") { attr("draggable", "false") } }
+        safeImg != null -> E("span", "mark $size pic") { Img(safeImg, alt = "") { attr("draggable", "false"); attr("referrerpolicy", "no-referrer") } }
         s.icon.isNotEmpty() -> E("span", "mark $size emo") { T(s.icon) }
         s.id == SHARED -> E("span", "mark $size emo") { T("🌐") }
         else -> E("span", "mark $size") { E("b") { T(s.name.removePrefix("ditto").take(1).uppercase()) } }
@@ -599,7 +601,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
     fun uploadWikiImage(files: dynamic) {
         if (files == null || (files.length as Int) == 0) return
         val f = files[0]
-        if ((f?.type as? String)?.startsWith("image/") != true) return
+        if (!Sanitize.isAllowedUploadMime(f?.type as? String)) return
         if (Config.demo && !Config.demoApi) { notYet("Attach image"); return }
         uploading = true
         scope.launch {
@@ -729,7 +731,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                         if (items != null) {
                             for (i in 0 until (items.length as Int)) {
                                 val it = items[i]
-                                if ((it.type as? String)?.startsWith("image/") == true) {
+                                if (Sanitize.isAllowedUploadMime(it.type as? String)) {
                                     e.preventDefault()
                                     uploadWikiImage(arrayOf(it.getAsFile()))
                                     break

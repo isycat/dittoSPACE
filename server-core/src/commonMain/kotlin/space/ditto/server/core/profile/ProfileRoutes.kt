@@ -12,6 +12,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
@@ -71,7 +73,14 @@ class ProfileRoutes(
 
         routing.patch("/api/me") {
             call.requireMember(verifier) { principal ->
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val raw = call.receiveBoundedText(16 * 1024)
+                if (raw == null) {
+                    call.respondJson(
+                        HttpStatusCode.PayloadTooLarge,
+                        """{"error":{"code":"too_large","message":"request body too large"}}""",
+                    )
+                    return@requireMember
+                }
                 val patch = runCatching { CoreJson.decodeFromString<PatchMeRequest>(raw) }.getOrNull()
                 if (patch == null) {
                     call.respondJson(
@@ -81,8 +90,8 @@ class ProfileRoutes(
                     return@requireMember
                 }
                 val cur = store.getProfile(principal.member.id)
-                val nextName = patch.name?.trim()?.take(80) ?: cur.name
-                val nextStatus = patch.status?.trim()?.take(140) ?: cur.status
+                val nextName = patch.name?.let { SecurityValidators.safeHeaderValue(it).trim().take(80) } ?: cur.name
+                val nextStatus = patch.status?.let { SecurityValidators.safeHeaderValue(it).trim().take(140) } ?: cur.status
                 val nextAvatar = when (val a = patch.avatar?.trim()) {
                     null -> cur.avatar
                     "initial", "provider", "upload" -> a
@@ -94,11 +103,23 @@ class ProfileRoutes(
                         return@requireMember
                     }
                 }
-                val nextPhotoFrom = patch.photoFrom ?: patch.provider ?: cur.photoFrom
+                val rawPhotoFrom = patch.photoFrom ?: patch.provider
+                val nextPhotoFrom = when (val pf = rawPhotoFrom?.trim()) {
+                    null -> cur.photoFrom
+                    "", "google.com", "github.com" -> pf
+                    else -> {
+                        call.respondJson(
+                            HttpStatusCode.BadRequest,
+                            """{"error":{"code":"bad_provider","message":"provider must be google.com or github.com"}}""",
+                        )
+                        return@requireMember
+                    }
+                }
+                val safeGooglePic = safeProviderPhoto(principal.signIn.picture)
                 val nextPhoto = when {
                     nextPhotoFrom == "github.com" && githubPhoto(principal.member).isNotBlank() -> githubPhoto(principal.member)
-                    nextPhotoFrom == "google.com" && principal.signIn.picture.isNotBlank() -> principal.signIn.picture
-                    else -> cur.photo
+                    nextPhotoFrom == "google.com" && safeGooglePic.isNotBlank() -> safeGooglePic
+                    else -> safeProviderPhoto(cur.photo)
                 }
                 val updated = cur.copy(
                     name = nextName,
@@ -128,15 +149,24 @@ class ProfileRoutes(
     }
 
     private fun githubPhoto(m: Member): String =
-        if (m.githubId != 0L) "https://avatars.githubusercontent.com/u/${m.githubId}?v=4" else ""
+        if (m.githubId > 0L) "https://avatars.githubusercontent.com/u/${m.githubId}?v=4" else ""
+
+    private fun safeProviderPhoto(raw: String): String {
+        if (raw.length > 1000) return ""
+        val validated = SecurityValidators.safeImageUrl(raw) ?: return ""
+        return if (validated.startsWith("https://", ignoreCase = true)) validated else ""
+    }
 
     private fun buildMemberView(m: Member, p: MemberProfile): JsonObject {
         val displayName = p.name.ifBlank { m.name.ifBlank { m.id } }
+        val safeMid = SecurityValidators.safePathSegment(m.id)
+        val safeHash = p.avatarHash.take(12).takeIf { Regex("^[0-9a-fA-F]{12}$").matches(it) }
+        val safePhoto = safeProviderPhoto(p.photo)
         var kind = p.avatar
         val url = when {
-            kind == "upload" && p.avatarHash.length >= 12 -> "/api/avatars/${m.id}?v=${p.avatarHash.take(12)}"
+            kind == "upload" && safeMid != null && safeHash != null -> "/api/avatars/$safeMid?v=$safeHash"
             kind == "provider" && p.photoFrom == "github.com" && githubPhoto(m).isNotBlank() -> githubPhoto(m)
-            kind == "provider" && p.photo.isNotBlank() -> p.photo
+            kind == "provider" && safePhoto.isNotBlank() -> safePhoto
             kind == "provider" && githubPhoto(m).isNotBlank() -> githubPhoto(m)
             else -> {
                 kind = "initial"
@@ -161,6 +191,8 @@ class ProfileRoutes(
         val m = principal.member
         val si = principal.signIn
         val base = buildMemberView(m, p)
+        val safeStoredPhoto = safeProviderPhoto(p.photo)
+        val safeGooglePhoto = safeProviderPhoto(si.picture)
         return buildJsonObject {
             for ((k, v) in base) put(k, v)
             put("providers", buildJsonArray {
@@ -172,10 +204,10 @@ class ProfileRoutes(
                     })
                 }
             })
-            put("provider_photo", p.photo)
+            put("provider_photo", safeStoredPhoto)
             put("provider_photos", buildJsonObject {
-                if (si.picture.startsWith("https://") && si.picture.length <= 1000) {
-                    put("google.com", si.picture)
+                if (safeGooglePhoto.isNotBlank()) {
+                    put("google.com", safeGooglePhoto)
                 }
                 val gh = githubPhoto(m)
                 if (gh.isNotBlank()) put("github.com", gh)

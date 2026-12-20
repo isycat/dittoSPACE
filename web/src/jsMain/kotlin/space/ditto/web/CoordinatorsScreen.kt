@@ -55,8 +55,8 @@ private fun Coord.toRow(): AgentRow {
         needsWakeTask -> "Can't be woken yet: no wake routine"
         !note.isNullOrBlank() -> note
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
-        lastRead != null -> "Read ${hhmm(lastRead)}"
-        lastWake != null -> "Last wake ${hhmm(lastWake)}"
+        !hhmm(lastRead).isEmpty() -> "Read ${hhmm(lastRead)}"
+        !hhmm(lastWake).isEmpty() -> "Last wake ${hhmm(lastWake)}"
         else -> "Never woken"
     }
     val (act, actIcon) = when {
@@ -258,7 +258,8 @@ private class Rt(
     /** Green only when it really talked to us lately (owner 14:55: a token alone is not "connected"). */
     val link: Pair<String, String> get() {
         val seen = lastSeen?.takeIf { it.isNotEmpty() }
-        val seenTxt = seen?.let { " · seen ${ago(it)}" } ?: ""
+        val seenAgo = seen?.let { ago(it) }?.takeIf { it.isNotEmpty() }
+        val seenTxt = seenAgo?.let { " · seen $it" } ?: ""
         // The server decides (not_signed_in | never_used | connected = used in the last 10 min | idle); local guess only for old servers.
         when (state) {
             "not_signed_in" -> return "err" to "Not signed in"
@@ -266,12 +267,15 @@ private class Rt(
             "connected" -> return "ok" to "Connected$seenTxt"
             "idle" -> return "" to "Idle$seenTxt"
         }
-        val mins = seen?.let { (kotlin.js.Date.now() - kotlin.js.Date.parse(it)) / 60_000 }
+        val mins = seen?.let {
+            val t = parseTimestampMillis(it)
+            if (t.isNaN()) null else (kotlin.js.Date.now() - t) / 60_000.0
+        }
         return when {
             !connected -> "err" to "Not signed in"
             seen == null || mins == null || mins.isNaN() -> "warn" to "Signed in, never used"
-            mins < 15 -> "ok" to "Connected · seen ${ago(seen)}"
-            else -> "" to "Idle · seen ${ago(seen)}"
+            mins < 15 -> "ok" to "Connected$seenTxt"
+            else -> "" to "Idle$seenTxt"
         }
     }
 }

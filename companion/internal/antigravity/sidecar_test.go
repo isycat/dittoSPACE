@@ -58,10 +58,26 @@ func TestSendRunsAgentAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(log)
-	if string(b) != "send-message\nconv-123\n"+WakeLine+"\n127.0.0.1:7\n" {
+	if string(b) != "send-message\n--\nconv-123\n"+WakeLine+"\n127.0.0.1:7\n" {
 		t.Fatalf("args: %q", b)
 	}
 	if s.Send(context.Background(), "bad id; rm -rf /", "") == nil {
 		t.Fatal("accepted a bad conversation id")
+	}
+	if s.Send(context.Background(), "--as-user", "hi") == nil {
+		t.Fatal("accepted a leading-dash conversation id")
+	}
+}
+
+func TestConvIDRejectsLeadingDash(t *testing.T) {
+	for _, bad := range []string{"", "-", "--as-user", "-f", "bad id"} {
+		if convID.MatchString(bad) {
+			t.Fatalf("convID must reject %q", bad)
+		}
+	}
+	for _, ok := range []string{"conv-123", "0", "e00ad677-034a-4598-94a6-4f023dc3ffef"} {
+		if !convID.MatchString(ok) {
+			t.Fatalf("convID must accept %q", ok)
+		}
 	}
 }

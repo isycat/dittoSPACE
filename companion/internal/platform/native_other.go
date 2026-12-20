@@ -40,6 +40,9 @@ func (otherLauncher) Alive(int) bool                                  { return t
 type otherDesktop struct{}
 
 func (otherDesktop) Open(t string) error {
+	if err := ValidateOpenTarget(t); err != nil {
+		return err
+	}
 	if runtime.GOOS == "darwin" {
 		return exec.Command("open", t).Start()
 	}

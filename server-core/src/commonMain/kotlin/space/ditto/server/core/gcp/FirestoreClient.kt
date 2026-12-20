@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 
 data class FirestoreDocument(
     val name: String,
@@ -51,14 +52,19 @@ class FirestoreClient(
     private val documentsRoot: String
         get() = "${baseUrl.trimEnd('/')}/v1/projects/$projectId/databases/$databaseId/documents"
 
+    private fun requireSafePath(path: String): String =
+        SecurityValidators.safeRelativePath(path)
+            ?: throw IllegalArgumentException("unsafe firestore path")
+
     suspend fun getDocument(path: String): FirestoreDocument? {
+        val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
-        val resp = http.get("$documentsRoot/${path.trimStart('/')}") {
+        val resp = http.get("$documentsRoot/$safePath") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
         if (resp.status == HttpStatusCode.NotFound) return null
         if (resp.status != HttpStatusCode.OK) {
-            error("Firestore getDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+            error("Firestore getDocument($safePath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
         return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
     }
@@ -68,47 +74,50 @@ class FirestoreClient(
         fields: JsonObject,
         updateMask: List<String>? = null,
     ): FirestoreDocument {
+        val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
         val body = buildJsonObject {
             put("fields", encodeFields(fields))
         }
-        val resp = http.patch("$documentsRoot/${path.trimStart('/')}") {
+        val resp = http.patch("$documentsRoot/$safePath") {
             header(HttpHeaders.Authorization, "Bearer $token")
             contentType(ContentType.Application.Json)
             updateMask?.forEach { field -> parameter("updateMask.fieldPaths", field) }
             setBody(body.toString())
         }
         if (resp.status != HttpStatusCode.OK) {
-            error("Firestore patchDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+            error("Firestore patchDocument($safePath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
         return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
     }
 
     suspend fun deleteDocument(path: String): Boolean {
+        val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
-        val resp = http.delete("$documentsRoot/${path.trimStart('/')}") {
+        val resp = http.delete("$documentsRoot/$safePath") {
             header(HttpHeaders.Authorization, "Bearer $token")
         }
         if (resp.status == HttpStatusCode.NotFound) return false
         if (resp.status != HttpStatusCode.OK) {
-            error("Firestore deleteDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+            error("Firestore deleteDocument($safePath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
         return true
     }
 
     suspend fun listDocuments(collectionPath: String, pageSize: Int = 100): List<FirestoreDocument> {
+        val safeCollection = requireSafePath(collectionPath)
         val token = tokenProvider.accessToken()
         val out = mutableListOf<FirestoreDocument>()
         var pageToken: String? = null
         do {
-            val resp = http.get("$documentsRoot/${collectionPath.trimStart('/')}") {
+            val resp = http.get("$documentsRoot/$safeCollection") {
                 header(HttpHeaders.Authorization, "Bearer $token")
                 parameter("pageSize", pageSize)
                 if (!pageToken.isNullOrBlank()) parameter("pageToken", pageToken)
             }
             if (resp.status == HttpStatusCode.NotFound) break
             if (resp.status != HttpStatusCode.OK) {
-                error("Firestore listDocuments($collectionPath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+                error("Firestore listDocuments($safeCollection) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
             }
             val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
             root["documents"]?.jsonArray?.forEach { el ->
@@ -121,7 +130,7 @@ class FirestoreClient(
 
     suspend fun runQuery(parentPath: String, structuredQuery: JsonObject): List<FirestoreDocument> {
         val token = tokenProvider.accessToken()
-        val target = if (parentPath.isBlank()) "$documentsRoot:runQuery" else "$documentsRoot/${parentPath.trimStart('/')}:runQuery"
+        val target = if (parentPath.isBlank()) "$documentsRoot:runQuery" else "$documentsRoot/${requireSafePath(parentPath)}:runQuery"
         val body = buildJsonObject {
             put("structuredQuery", structuredQuery)
         }

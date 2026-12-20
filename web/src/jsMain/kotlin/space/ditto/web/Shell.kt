@@ -223,9 +223,10 @@ fun ProjectWordmark(name: String, size: String = "18px") {
 @Composable
 fun ProjectMark(name: String = Config.projectName, size: String = "sm", project: String = Config.project) {
     val p = Projects.byId(project)
+    val safeImg = p?.iconImage?.let { Sanitize.safeImageUrl(it) }
     when {
-        p != null && p.iconImage.isNotEmpty() -> Span({ classes("mark", size, "pic") }) {
-            Img(p.iconImage, alt = "") { attr("draggable", "false") }
+        safeImg != null -> Span({ classes("mark", size, "pic") }) {
+            Img(safeImg, alt = "") { attr("draggable", "false"); attr("referrerpolicy", "no-referrer") }
         }
         p != null && p.icon.isNotEmpty() -> Span({ classes("mark", size, "emo") }) { Text(p.icon) }
         else -> Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }

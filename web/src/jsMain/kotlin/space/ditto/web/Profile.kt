@@ -29,7 +29,7 @@ data class MeInfo(
     val photos: Map<String, String> = emptyMap(),
 ) {
     /** The avatar picture to show, or null for the initial. */
-    val pictureUrl: String? get() = avatarUrl.takeIf { avatarKind != "initial" && it.isNotBlank() }
+    val pictureUrl: String? get() = avatarUrl.takeIf { avatarKind != "initial" }?.let { Sanitize.safeImageUrl(it) }
 }
 
 private fun parseMe(m: dynamic) = MeInfo(
@@ -73,7 +73,7 @@ object Profile {
 /** GET /api/members: real members from config, with display names and avatars (never sample sys/people entries). */
 suspend fun loadMembers(): Map<String, Person> = try {
     val ms = api("GET", "/api/members").members as Array<dynamic>
-    ms.forEach { m -> MemberAvatars.put(m.id as String, (m.avatar?.url as String?)?.takeIf { (m.avatar?.kind as String?) != "initial" && it.isNotBlank() }) }
+    ms.forEach { m -> MemberAvatars.put(m.id as String, (m.avatar?.url as String?)?.takeIf { (m.avatar?.kind as String?) != "initial" }?.let { Sanitize.safeImageUrl(it) }) }
     ms.associate {
         val id = it.id as String
         val name = (it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: id

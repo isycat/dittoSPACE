@@ -103,7 +103,7 @@ func (a *App) webLink(p string) (string, bool) {
 func (a *App) noticeClick(d deliveries.Delivery, id string) {
 	if id == "" || id == "open" {
 		if link, ok := a.webLink(d.Link); ok {
-			if err := a.os.Desktop.Open(link); err != nil {
+			if err := a.openWebURL(link); err != nil {
 				a.Log.Warn("open link", "err", err)
 			}
 		}

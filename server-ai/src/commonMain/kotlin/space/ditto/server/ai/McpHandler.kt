@@ -2,16 +2,16 @@ package space.ditto.server.ai
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
-import io.ktor.client.statement.readRawBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.post
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -30,6 +30,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.ItemLink
@@ -38,15 +41,18 @@ import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiSpaceInfo
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
+private const val MCP_MAX_REQUEST_BYTES = 16 * 1024 * 1024
 private const val MCP_CHAT_BUDGET_BYTES = 10_000
 private const val MCP_CHAT_DEFAULT_LIMIT = 10
 private const val MCP_CHAT_MAX_LIMIT = 20
@@ -89,6 +95,7 @@ class McpHandler(
     private val http: HttpClient? = null,
     private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     private data class ItemClaim(
         val project: String,
@@ -124,8 +131,12 @@ class McpHandler(
 
     private suspend fun handle(call: ApplicationCall) {
         val authHeader = call.request.headers[HttpHeaders.Authorization].orEmpty()
-        val token = authHeader.removePrefix("Bearer ").trim()
-        val coordinatorId = if (authHeader.startsWith("Bearer ", ignoreCase = true) && token.isNotEmpty()) {
+        val token = if (authHeader.startsWith("Bearer ", ignoreCase = true)) {
+            authHeader.substring(7).trim()
+        } else {
+            ""
+        }
+        val coordinatorId = if (token.isNotEmpty()) {
             auth.authenticate(token)
         } else {
             null
@@ -133,8 +144,9 @@ class McpHandler(
         if (coordinatorId == null) {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             if (publicOrigin.isNotBlank()) {
-                val rt = call.parameters["rt"].orEmpty()
-                val suffix = if (rt.isNotBlank()) "/$rt" else ""
+                val rawRt = call.parameters["rt"].orEmpty().trim()
+                val safeRt = rawRt.takeIf { Regex("^[A-Za-z0-9._-]{1,64}$").matches(it) }
+                val suffix = if (safeRt != null) "/$safeRt" else ""
                 val metaUrl = "${publicOrigin.trimEnd('/')}/.well-known/oauth-protected-resource/mcp$suffix"
                 call.response.header(HttpHeaders.WWWAuthenticate, """Bearer resource_metadata="$metaUrl"""")
             }
@@ -142,7 +154,12 @@ class McpHandler(
             return
         }
 
-        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        val raw = call.receiveBoundedText(MCP_MAX_REQUEST_BYTES)
+        if (raw == null) {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respondText("""{"error":"too_large"}""", ContentType.Application.Json, HttpStatusCode.PayloadTooLarge)
+            return
+        }
         val req = runCatching { CoreJson.decodeFromString<JsonRpcRequest>(raw) }.getOrNull()
         if (req == null) {
             call.respondRpcError(JsonNull, -32700, "parse error")
@@ -326,29 +343,52 @@ class McpHandler(
 
         "task_list" -> {
             val svc = backlog ?: return "backlog unavailable"
-            val items = svc.listItems(
-                project = optStrArg(args, "project"),
-                q = optStrArg(args, "q"),
-                state = optStrArg(args, "state"),
-                kind = optStrArg(args, "kind"),
-                assignee = optStrArg(args, "assignee"),
-                limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 25).coerceIn(1, 100),
-            )
-            CoreJson.encodeToString(items)
+            val reqProj = optStrArg(args, "project")?.trim()?.takeIf { it.isNotEmpty() }
+            if (reqProj != null) {
+                val safeProj = SecurityValidators.safePathSegment(reqProj) ?: error("invalid project")
+                requireProjectAccess(coordinatorId, safeProj)
+                accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = safeProj)
+                val items = svc.listItems(
+                    project = safeProj,
+                    q = optStrArg(args, "q"),
+                    state = optStrArg(args, "state"),
+                    kind = optStrArg(args, "kind"),
+                    assignee = optStrArg(args, "assignee"),
+                    limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 25).coerceIn(1, 100),
+                )
+                CoreJson.encodeToString(items)
+            } else {
+                accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ)
+                val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 25).coerceIn(1, 100)
+                val items = svc.listItems(
+                    project = null,
+                    q = optStrArg(args, "q"),
+                    state = optStrArg(args, "state"),
+                    kind = optStrArg(args, "kind"),
+                    assignee = optStrArg(args, "assignee"),
+                    limit = 200,
+                ).filter { canViewProject(coordinatorId, it.project) }.take(limit)
+                CoreJson.encodeToString(items)
+            }
         }
 
         "task_get" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
-            CoreJson.encodeToString(svc.getItem(project, id))
+            requireProjectAccess(coordinatorId, project)
+            accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = project)
+            val item = svc.getItem(project, id)
+            requireProjectAccess(coordinatorId, item.project)
+            CoreJson.encodeToString(item)
         }
 
         "project_list" -> {
             val svc = backlog ?: return "backlog unavailable"
-            CoreJson.encodeToString(svc.listProjects())
+            val visible = svc.listProjects().filter { canViewProject(coordinatorId, it.id, it.private) }
+            CoreJson.encodeToString(visible)
         }
 
-        "project_set_icon" -> handleProjectSetIcon(args)
+        "project_set_icon" -> handleProjectSetIcon(coordinatorId, args)
 
         "people_list" -> CoreJson.encodeToString(coordinators.list())
 
@@ -356,8 +396,18 @@ class McpHandler(
             val project = strArg(args, "project")
             val runtime = strArg(args, "runtime").ifBlank { "mcp" }
             val where = strArg(args, "where").ifBlank { "local" }
+            val existing = coordinators.get(coordinatorId)
             val rec = coordinators.register(
-                CoordinatorRecord(id = coordinatorId, project = project, runtime = runtime, where = where),
+                CoordinatorRecord(
+                    id = coordinatorId,
+                    project = project,
+                    runtime = runtime,
+                    where = where,
+                    subscriptions = existing?.subscriptions ?: emptyList(),
+                    enabled = existing?.enabled ?: true,
+                    paused = existing?.paused ?: false,
+                    pauseReason = existing?.pauseReason.orEmpty(),
+                ),
             )
             CoreJson.encodeToString(rec)
         }
@@ -366,7 +416,7 @@ class McpHandler(
             val ext = chatExtensions ?: return "chat search unavailable"
             val q = strArg(args, "q")
             val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 15)
-            CoreJson.encodeToString(ext.search(q, limit))
+            CoreJson.encodeToString(ext.search(q, limit, actorId = coordinatorId))
         }
 
         "reaction_add", "reaction_remove" -> {
@@ -374,7 +424,7 @@ class McpHandler(
             val channel = strArg(args, "channel")
             val seq = args["seq"]?.jsonPrimitive?.longOrNull ?: return "missing seq"
             val emoji = strArg(args, "emoji")
-            svc.toggleReaction(channel, seq, coordinatorId, emoji, add = name == "reaction_add")
+            svc.toggleReaction(channel, seq, coordinatorId, emoji, add = name == "reaction_add", actorRole = "robot")
             "ok"
         }
 
@@ -387,8 +437,11 @@ class McpHandler(
 
         "task_create" -> {
             val svc = backlog ?: return "backlog unavailable"
+            val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
+                ?: error("invalid project")
+            requireProjectAccess(coordinatorId, project)
             val item = svc.createItem(
-                project = strArg(args, "project"),
+                project = project,
                 title = strArg(args, "title"),
                 actorId = coordinatorId,
                 kind = strArg(args, "kind").ifBlank { "task" },
@@ -405,6 +458,7 @@ class McpHandler(
         "task_set_state" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
+            requireProjectAccess(coordinatorId, project)
             val item = svc.updateItem(
                 project = project,
                 id = id,
@@ -419,6 +473,7 @@ class McpHandler(
         "task_assign" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
+            requireProjectAccess(coordinatorId, project)
             val assignees = strListArg(args, "assignees")
                 ?: optStrArg(args, "assignee")?.let { listOf(it) }
                 ?: emptyList()
@@ -438,6 +493,7 @@ class McpHandler(
         "task_comment" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
+            requireProjectAccess(coordinatorId, project)
             val item = svc.addComment(
                 project = project,
                 id = id,
@@ -451,6 +507,7 @@ class McpHandler(
         "task_set_body" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
+            requireProjectAccess(coordinatorId, project)
             val item = svc.updateItem(
                 project = project,
                 id = id,
@@ -465,6 +522,7 @@ class McpHandler(
         "task_set_fields" -> {
             val svc = backlog ?: return "backlog unavailable"
             val (project, id) = resolveItemProjectAndId(args)
+            requireProjectAccess(coordinatorId, project)
             val enumTags = (args["enum_tags"] as? JsonObject)?.entries?.associate { (k, v) ->
                 k to (v.jsonPrimitive.contentOrNull.orEmpty())
             }
@@ -487,8 +545,8 @@ class McpHandler(
         }
 
         // --- Links (DS-7) ---
-        "link_add" -> handleLinkAdd(args)
-        "link_remove" -> handleLinkRemove(args)
+        "link_add" -> handleLinkAdd(coordinatorId, args)
+        "link_remove" -> handleLinkRemove(coordinatorId, args)
 
         // --- Agent Status (DS-7) ---
         "agent_status" -> handleAgentStatus(coordinatorId, args)
@@ -499,20 +557,20 @@ class McpHandler(
         "claim_release" -> handleClaimRelease(coordinatorId, args)
 
         // --- Roadmap (DS-9) ---
-        "roadmap_list" -> handleRoadmapList(args)
-        "roadmap_get" -> handleRoadmapGet(args)
+        "roadmap_list" -> handleRoadmapList(coordinatorId, args)
+        "roadmap_get" -> handleRoadmapGet(coordinatorId, args)
         "roadmap_set" -> handleRoadmapSet(coordinatorId, args)
         "roadmap_set_state" -> handleRoadmapSetState(coordinatorId, args)
 
         // --- Wiki (DS-17) ---
-        "wiki_spaces" -> handleWikiSpaces()
-        "wiki_list" -> handleWikiList(args)
-        "wiki_get" -> handleWikiGet(args)
+        "wiki_spaces" -> handleWikiSpaces(coordinatorId)
+        "wiki_list" -> handleWikiList(coordinatorId, args)
+        "wiki_get" -> handleWikiGet(coordinatorId, args)
         "wiki_set" -> handleWikiSet(coordinatorId, args)
         "wiki_move" -> handleWikiMove(coordinatorId, args)
-        "wiki_delete" -> handleWikiDelete(args)
-        "wiki_history" -> handleWikiHistory(args)
-        "wiki_search" -> handleWikiSearch(args)
+        "wiki_delete" -> handleWikiDelete(coordinatorId, args)
+        "wiki_history" -> handleWikiHistory(coordinatorId, args)
+        "wiki_search" -> handleWikiSearch(coordinatorId, args)
 
         // --- Images (DS-14) ---
         "image_get" -> handleImageGet(args)
@@ -534,17 +592,46 @@ class McpHandler(
         else -> "unknown tool: $name"
     }
 
+    // --- Access helpers ---
+
+    private suspend fun canViewProject(
+        coordinatorId: String,
+        projectId: String,
+        dtoPrivate: Boolean? = null,
+    ): Boolean {
+        val norm = projectId.trim().lowercase()
+        if (norm.isEmpty() || norm == "ditto" || norm == "_shared") return true
+        val resolvedDtoPriv = dtoPrivate ?: runCatching {
+            backlog?.listProjects()?.firstOrNull { it.id.equals(norm, ignoreCase = true) }?.private
+        }.getOrNull() ?: false
+        val isPriv = accessControl.isProjectPrivate(norm, resolvedDtoPriv)
+        return accessControl.canViewProject(coordinatorId, "robot", norm, isPriv)
+    }
+
+    private suspend fun requireProjectAccess(coordinatorId: String, projectId: String) {
+        val norm = projectId.trim().lowercase()
+        if (norm.isEmpty() || norm == "ditto" || norm == "_shared") return
+        val resolvedDtoPriv = runCatching {
+            backlog?.listProjects()?.firstOrNull { it.id.equals(norm, ignoreCase = true) }?.private
+        }.getOrNull() ?: false
+        val isPriv = accessControl.isProjectPrivate(norm, resolvedDtoPriv)
+        accessControl.requireProjectView(coordinatorId, "robot", norm, isPriv)
+    }
+
     // --- Roadmap handlers (DS-9) ---
 
-    private suspend fun handleRoadmapList(args: JsonObject): String {
+    private suspend fun handleRoadmapList(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
-        val project = strArg(args, "project").trim()
-        if (project.isEmpty()) error("project is required")
+        val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
+            ?: error("valid project is required")
+        requireProjectAccess(coordinatorId, project)
+        val scope = project.takeUnless { it.equals("ditto", ignoreCase = true) }
+        accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = scope)
         val state = optStrArg(args, "state")
         val includeItems = args["items"]?.jsonPrimitive?.booleanOrNull ?: false
         val list = svc.list(project, state)
         val projectItems = runCatching {
-            if (project == "ditto") backlog?.listItems(limit = 500).orEmpty()
+            if (project == "ditto") backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(coordinatorId, it.project) }
             else backlog?.listItems(project = project, limit = 500).orEmpty()
         }.getOrDefault(emptyList())
         val sections = list.map { it.section }.distinct()
@@ -593,21 +680,28 @@ class McpHandler(
         return CoreJson.encodeToString(out)
     }
 
-    private suspend fun handleRoadmapGet(args: JsonObject): String {
+    private suspend fun handleRoadmapGet(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
-        val project = strArg(args, "project").trim()
-        val slug = strArg(args, "slug").trim()
-        if (project.isEmpty()) error("project is required")
-        if (slug.isEmpty()) error("slug is required")
+        val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
+            ?: error("valid project is required")
+        val slug = SecurityValidators.safePathSegment(strArg(args, "slug").trim())
+            ?: error("valid slug is required")
+        requireProjectAccess(coordinatorId, project)
+        val scope = project.takeUnless { it.equals("ditto", ignoreCase = true) }
+        accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = scope)
         val entry = svc.get(project, slug)
         return CoreJson.encodeToString(entry)
     }
 
     private suspend fun handleRoadmapSet(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
-        val project = strArg(args, "project").trim()
-        if (project.isEmpty()) error("project is required")
+        val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
+            ?: error("valid project is required")
+        requireProjectAccess(coordinatorId, project)
+        val scope = project.takeUnless { it.equals("ditto", ignoreCase = true) }
+        accessControl.require(coordinatorId, "robot", Permission.ROADMAP_WRITE, project = scope)
         val slug = strArg(args, "slug").trim()
+        if (slug.isNotEmpty() && SecurityValidators.safePathSegment(slug) == null) error("invalid slug")
         val baseSha = optStrArg(args, "base_sha")
         val title = optStrArg(args, "title")
         val section = optStrArg(args, "section")
@@ -679,12 +773,15 @@ class McpHandler(
 
     private suspend fun handleRoadmapSetState(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
-        val project = strArg(args, "project").trim()
-        val slug = strArg(args, "slug").trim()
+        val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
+            ?: error("valid project is required")
+        val slug = SecurityValidators.safePathSegment(strArg(args, "slug").trim())
+            ?: error("valid slug is required")
         val state = strArg(args, "state").trim()
-        if (project.isEmpty()) error("project is required")
-        if (slug.isEmpty()) error("slug is required")
         if (state.isEmpty()) error("state is required")
+        requireProjectAccess(coordinatorId, project)
+        val scope = project.takeUnless { it.equals("ditto", ignoreCase = true) }
+        accessControl.require(coordinatorId, "robot", Permission.ROADMAP_WRITE, project = scope)
         val updated = svc.update(
             project = project,
             slug = slug,
@@ -710,15 +807,17 @@ class McpHandler(
         return raw.trim()
     }
 
-    private suspend fun handleWikiSpaces(): String {
+    private suspend fun handleWikiSpaces(coordinatorId: String): String {
         val svc = wiki ?: return "wiki unavailable"
         val bySpace = linkedMapOf<String, Int>()
         for (info in svc.listSpaces()) {
-            bySpace[info.space] = info.pageCount
+            if (canViewProject(coordinatorId, info.space)) {
+                bySpace[info.space] = info.pageCount
+            }
         }
         val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
         for (p in projects) {
-            if (p.id !in bySpace) bySpace[p.id] = 0
+            if (p.id !in bySpace && canViewProject(coordinatorId, p.id, p.private)) bySpace[p.id] = 0
         }
         if ("_shared" !in bySpace) {
             bySpace["_shared"] = 0
@@ -729,14 +828,19 @@ class McpHandler(
         return CoreJson.encodeToString(list)
     }
 
-    private suspend fun handleWikiList(args: JsonObject): String {
+    private suspend fun handleWikiList(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
+        val scope = space.takeUnless { it == "_shared" }
+        val canPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
+        if (!canPrivate) accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         val prefix = strArg(args, "prefix")
         val kind = optStrArg(args, "kind")
         val tag = optStrArg(args, "tag")
         val pages = svc.tree(space, prefix)
+            .filter { canPrivate || it.path == "public" || it.path.startsWith("public/") }
             .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
             .filter { tag.isNullOrBlank() || it.tags.any { t -> t.equals(tag, ignoreCase = true) } }
         val out = buildJsonArray {
@@ -757,11 +861,18 @@ class McpHandler(
         return CoreJson.encodeToString(out)
     }
 
-    private suspend fun handleWikiGet(args: JsonObject): String {
+    private suspend fun handleWikiGet(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
         val path = strArg(args, "path")
+        val scope = space.takeUnless { it == "_shared" }
+        val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
+        if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
+            if (!isPub) error("forbidden: private wiki page requires WIKI_READ_PRIVATE")
+            accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
+        }
         val page = svc.getPage(space, path)
         return CoreJson.encodeToString(page)
     }
@@ -770,6 +881,8 @@ class McpHandler(
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
+        accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
         val existing = runCatching { svc.getPage(space, path) }.getOrNull()
         val bodyMd = optStrArg(args, "body_md") ?: existing?.bodyMd.orEmpty()
@@ -791,6 +904,8 @@ class McpHandler(
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
+        accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val from = optStrArg(args, "from")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "path")
         val to = optStrArg(args, "to")?.takeIf { it.isNotBlank() }
@@ -806,10 +921,12 @@ class McpHandler(
         return CoreJson.encodeToString(moved)
     }
 
-    private suspend fun handleWikiDelete(args: JsonObject): String {
+    private suspend fun handleWikiDelete(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
+        accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
         svc.deletePage(space, path, baseSha = optStrArg(args, "base_sha"))
         return CoreJson.encodeToString(
@@ -821,11 +938,18 @@ class McpHandler(
         )
     }
 
-    private suspend fun handleWikiHistory(args: JsonObject): String {
+    private suspend fun handleWikiHistory(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) error("space is required")
+        requireProjectAccess(coordinatorId, space)
         val path = strArg(args, "path")
+        val scope = space.takeUnless { it == "_shared" }
+        val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
+        if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
+            if (!isPub) error("forbidden: private wiki page requires WIKI_READ_PRIVATE")
+            accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
+        }
         val page = svc.getPage(space, path)
         val out = buildJsonObject {
             put("space", page.space)
@@ -842,12 +966,21 @@ class McpHandler(
         return CoreJson.encodeToString(out)
     }
 
-    private suspend fun handleWikiSearch(args: JsonObject): String {
+    private suspend fun handleWikiSearch(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val q = strArg(args, "q")
         val space = wikiSpaceArg(args).takeIf { it.isNotBlank() }
+        if (space != null) requireProjectAccess(coordinatorId, space)
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
-        val hits = svc.search(q, space).take(limit)
+        val hits = svc.search(q, space)
+            .filter { page ->
+                if (!canViewProject(coordinatorId, page.space)) return@filter false
+                val scope = page.space.takeUnless { it == "_shared" }
+                if (accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) return@filter true
+                val isPub = page.path == "public" || page.path.startsWith("public/")
+                isPub && accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
+            }
+            .take(limit)
         val out = buildJsonArray {
             for (p in hits) {
                 add(buildJsonObject {
@@ -865,9 +998,11 @@ class McpHandler(
 
     // --- Links & Agent Status handlers (DS-7) ---
 
-    private suspend fun handleLinkAdd(args: JsonObject): String {
+    private suspend fun handleLinkAdd(coordinatorId: String, args: JsonObject): String {
         val svc = backlog ?: return "backlog unavailable"
         val (project, id) = resolveItemProjectAndId(args)
+        requireProjectAccess(coordinatorId, project)
+        accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = project)
         val type = strArg(args, "type").ifBlank { "url" }
         val rawUrl = strArg(args, "url")
         val rawTarget = strArg(args, "target")
@@ -891,9 +1026,11 @@ class McpHandler(
         return CoreJson.encodeToString(item)
     }
 
-    private suspend fun handleLinkRemove(args: JsonObject): String {
+    private suspend fun handleLinkRemove(coordinatorId: String, args: JsonObject): String {
         val svc = backlog ?: return "backlog unavailable"
         val (project, id) = resolveItemProjectAndId(args)
+        requireProjectAccess(coordinatorId, project)
+        accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = project)
         val rawUrl = strArg(args, "url")
         val index = args["index"]?.jsonPrimitive?.intOrNull
         val targetUrl = when {
@@ -911,7 +1048,7 @@ class McpHandler(
 
     private suspend fun handleAgentStatus(coordinatorId: String, args: JsonObject): String {
         pruneExpiredClaims()
-        val targetCoord = optStrArg(args, "coordinator")?.takeIf { it.isNotBlank() } ?: coordinatorId
+        val requestedCoord = optStrArg(args, "coordinator")?.takeIf { it.isNotBlank() } ?: coordinatorId
         val statusArg = optStrArg(args, "status") ?: optStrArg(args, "state")
         val taskArg = optStrArg(args, "task") ?: optStrArg(args, "item")
         val hasNote = "note" in args && args["note"] !is JsonNull
@@ -919,17 +1056,20 @@ class McpHandler(
         val isUpdate = statusArg != null || taskArg != null || hasNote
 
         if (isUpdate) {
-            val prev = agentStatuses[targetCoord] ?: AgentStatusOverlay()
-            agentStatuses[targetCoord] = prev.copy(
+            // Coordinators may only update their own status overlay (prevents cross-coordinator spoofing).
+            val prev = agentStatuses[coordinatorId] ?: AgentStatusOverlay()
+            agentStatuses[coordinatorId] = prev.copy(
                 status = statusArg?.trim() ?: prev.status,
                 task = taskArg?.trim() ?: prev.task,
                 note = noteArg ?: prev.note,
-                updatedAt = nowMillis().toString(),
+                updatedAt = formatEpochMillisIso(nowMillis()),
             )
+            val rec = coordinators.get(coordinatorId)
+            return CoreJson.encodeToString(buildCoordinatorStatusJson(coordinatorId, rec))
         }
 
         val projectFilter = optStrArg(args, "project")?.takeIf { it.isNotBlank() }
-        if (!isUpdate && projectFilter != null) {
+        if (projectFilter != null) {
             val all = coordinators.list()
             val matched = if (projectFilter == "*" || projectFilter.equals("all", ignoreCase = true)) {
                 all
@@ -947,8 +1087,8 @@ class McpHandler(
             return CoreJson.encodeToString(out)
         }
 
-        val rec = coordinators.get(targetCoord)
-        return CoreJson.encodeToString(buildCoordinatorStatusJson(targetCoord, rec))
+        val rec = coordinators.get(requestedCoord)
+        return CoreJson.encodeToString(buildCoordinatorStatusJson(requestedCoord, rec))
     }
 
     private suspend fun buildCoordinatorStatusJson(id: String, rec: CoordinatorRecord?): JsonObject {
@@ -1113,9 +1253,8 @@ class McpHandler(
             .removePrefix("/img/")
             .removePrefix("/api/chat/images/")
             .trimStart('/')
-        val objectPath = resolveImageObjectPath(cleanId)
-        val found = store.get(objectPath)
-            ?: store.get(cleanId)
+        val candidates = resolveImageObjectPaths(cleanId)
+        val found = candidates.firstNotNullOfOrNull { path -> store.get(path) }
             ?: error("image $cleanId not found")
         val (mime, data) = found
         return CoreJson.encodeToString(
@@ -1134,10 +1273,9 @@ class McpHandler(
         val rawB64 = optStrArg(args, "data_base64")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "base64")
         if (rawB64.isBlank()) error("data_base64 is required")
-        val bytes = decodeBase64Payload(rawB64)
-        val contentTypeHint = optStrArg(args, "content_type")
+        val bytes = decodeBase64Payload(rawB64, MCP_MAX_IMAGE_BYTES)
         val filename = strArg(args, "filename")
-        return storeUploadedImage(store, bytes, contentTypeHint, filename)
+        return storeUploadedImage(store, bytes, filename)
     }
 
     private suspend fun handleImageUploadUrl(args: JsonObject): String {
@@ -1154,43 +1292,79 @@ class McpHandler(
             )
         }
         val store = imageStore ?: return "image store unavailable"
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            error("url must start with http:// or https://")
-        }
+        val safeUrl = SecurityValidators.safePublicFetchUrl(url)
+            ?: error("url must be a public https:// URL (private/internal/loopback/metadata hosts are forbidden)")
         val ownedClient = if (http == null) createHttpClient() else null
-        val client = http ?: ownedClient!!
-        val (contentTypeHint, bytes) = try {
-            val resp = client.get(url)
+        val baseClient = http ?: ownedClient!!
+        val noRedirectClient = baseClient.config { followRedirects = false }
+        val bytes = try {
+            val resp = noRedirectClient.get(safeUrl)
             if (resp.status != HttpStatusCode.OK) {
                 error("failed to fetch image URL: HTTP ${resp.status.value}")
             }
-            resp.headers[HttpHeaders.ContentType] to resp.readRawBytes()
+            val declaredLen = resp.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull()
+            if (declaredLen != null && declaredLen > MCP_MAX_IMAGE_BYTES.toLong()) {
+                error("image exceeds 10 MB limit")
+            }
+            val ch = resp.bodyAsChannel()
+            val chunks = mutableListOf<ByteArray>()
+            var total = 0
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = ch.readAvailable(buf, 0, buf.size)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
+                chunks += buf.copyOf(n)
+            }
+            if (chunks.isEmpty()) ByteArray(0)
+            else if (chunks.size == 1) chunks[0]
+            else {
+                val out = ByteArray(total)
+                var pos = 0
+                for (c in chunks) {
+                    c.copyInto(out, destinationOffset = pos)
+                    pos += c.size
+                }
+                out
+            }
         } finally {
+            noRedirectClient.close()
             ownedClient?.close()
         }
         val filename = strArg(args, "filename").ifBlank {
-            url.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }.orEmpty()
+            safeUrl.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }.orEmpty()
         }
-        return storeUploadedImage(store, bytes, contentTypeHint, filename, sourceUrl = url)
+        return storeUploadedImage(store, bytes, filename, sourceUrl = safeUrl)
     }
 
     private suspend fun storeUploadedImage(
         store: ImageStore,
         bytes: ByteArray,
-        contentTypeHint: String?,
         filename: String,
         sourceUrl: String? = null,
     ): String {
         if (bytes.isEmpty()) error("empty image")
         if (bytes.size > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
-        val (ext, mime) = ImagesRoutes.sniffImage(bytes)
-            ?: sniffFallbackImage(bytes, contentTypeHint)
-            ?: error("unsupported image format")
+        val sniffed = ImagesRoutes.sniffImage(bytes)
+        if (sniffed == null || !SecurityValidators.isAllowedImageMime(sniffed.second)) {
+            error("unsupported image format (only png, jpeg, webp, and gif are allowed)")
+        }
+        val (ext, mime) = sniffed
         val hashHex = sha256Hex16(bytes)
-        val id = "2026-$hashHex.$ext"
-        store.put("img/2026/$hashHex.$ext", mime, bytes)
+        val year = formatEpochMillisIso(nowMillis()).substring(0, 4)
+        val id = "$year-$hashHex.$ext"
+        store.put("img/$id", mime, bytes)
         val url = "/img/$id"
-        val alt = filename.ifBlank { "image" }
+        val alt = SecurityValidators.safeHeaderValue(filename)
+            .replace("[", "")
+            .replace("]", "")
+            .replace("(", "")
+            .replace(")", "")
+            .trim()
+            .take(80)
+            .ifBlank { "image" }
         return CoreJson.encodeToString(
             buildJsonObject {
                 put("id", id)
@@ -1205,7 +1379,7 @@ class McpHandler(
 
     // --- Project Icon & Wake Error ---
 
-    private suspend fun handleProjectSetIcon(args: JsonObject): String {
+    private suspend fun handleProjectSetIcon(coordinatorId: String, args: JsonObject): String {
         val svc = backlog ?: return "backlog unavailable"
         val projRef = strArg(args, "project").trim()
         if (projRef.isEmpty()) error("project is required")
@@ -1214,6 +1388,8 @@ class McpHandler(
                 it.key.equals(projRef, ignoreCase = true) ||
                 it.name.equals(projRef, ignoreCase = true)
         } ?: error("project $projRef not found")
+        requireProjectAccess(coordinatorId, proj.id)
+        accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = proj.id)
 
         val clear = args["clear"]?.jsonPrimitive?.booleanOrNull ?: false
         val imageB64 = optStrArg(args, "image_base64")?.takeIf { it.isNotBlank() }
@@ -1223,17 +1399,29 @@ class McpHandler(
         val resolvedIcon: String = when {
             clear -> ""
             imageB64 != null -> {
-                val bytes = decodeBase64Payload(imageB64)
+                val bytes = decodeBase64Payload(imageB64, MCP_MAX_ICON_BYTES)
                 if (bytes.isEmpty()) error("empty icon image")
                 if (bytes.size > MCP_MAX_ICON_BYTES) error("icon image exceeds 32 KB limit")
-                val (ext, mime) = ImagesRoutes.sniffImage(bytes)
-                    ?: sniffFallbackImage(bytes, "image/svg+xml")
-                    ?: error("unsupported icon image format")
+                val sniffed = ImagesRoutes.sniffImage(bytes)
+                if (sniffed == null || !SecurityValidators.isAllowedImageMime(sniffed.second)) {
+                    error("unsupported icon image format (only png, jpeg, webp, and gif are allowed)")
+                }
+                val (ext, mime) = sniffed
                 val path = "img/project-icons/${proj.id}.$ext"
                 imageStore?.put(path, mime, bytes)
                 "icons/${proj.id}.$ext"
             }
-            iconStr != null -> iconStr.trim()
+            iconStr != null -> {
+                val cleanIcon = SecurityValidators.safeHeaderValue(iconStr).trim()
+                val lowerIcon = cleanIcon.lowercase()
+                if (lowerIcon.startsWith("data:") || lowerIcon.startsWith("javascript:") ||
+                    lowerIcon.startsWith("vbscript:") || lowerIcon.contains("://") || cleanIcon.startsWith("/")
+                ) {
+                    SecurityValidators.safeImageUrl(cleanIcon) ?: error("unsafe project icon url")
+                } else {
+                    cleanIcon.take(64)
+                }
+            }
             else -> error("provide icon, emoji, image_base64, or clear=true")
         }
 
@@ -1245,7 +1433,7 @@ class McpHandler(
                     buildJsonObject {
                         put("project", proj.id)
                         put("icon", resolvedIcon)
-                        put("updated_at", nowMillis().toString())
+                        put("updated_at", formatEpochMillisIso(nowMillis()))
                     },
                 )
             }
@@ -1261,27 +1449,34 @@ class McpHandler(
     }
 
     private suspend fun handleWakeError(coordinatorId: String, args: JsonObject): String {
-        val wakeId = strArg(args, "wake_id").trim()
-        val targetCoord = optStrArg(args, "coordinator")?.takeIf { it.isNotBlank() } ?: coordinatorId
+        val rawWakeId = strArg(args, "wake_id").trim()
+        val wakeId = if (rawWakeId.isEmpty()) {
+            ""
+        } else {
+            SecurityValidators.safePathSegment(rawWakeId) ?: error("invalid wake_id")
+        }
+        // Always bind wake_error and wake acknowledgment strictly to the authenticated coordinatorId.
+        val targetCoord = coordinatorId
         val errMsg = optStrArg(args, "error")?.takeIf { it.isNotBlank() }
             ?: optStrArg(args, "message")?.takeIf { it.isNotBlank() }
             ?: optStrArg(args, "reason")?.takeIf { it.isNotBlank() }
             ?: error("error or message is required")
-        val at = nowMillis().toString()
-        val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg, at = at)
+        val at = formatEpochMillisIso(nowMillis())
+        val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg.take(500), at = at)
+        if (wakeErrors.size >= 500) wakeErrors.removeAt(0)
         wakeErrors += record
         if (wakeId.isNotBlank()) {
             coordinators.ackWake(wakeId, targetCoord)
         }
         firestore?.let { fs ->
-            val docId = wakeId.ifBlank { "err_$at" }
+            val docId = wakeId.ifBlank { "err_${nowMillis()}" }
             runCatching {
                 fs.patchDocument(
                     "wake_errors/$docId",
                     buildJsonObject {
                         put("wake_id", wakeId)
                         put("coordinator", targetCoord)
-                        put("error", errMsg)
+                        put("error", record.error)
                         put("at", at)
                     },
                 )
@@ -1292,7 +1487,7 @@ class McpHandler(
                 put("recorded", true)
                 put("wake_id", wakeId)
                 put("coordinator", targetCoord)
-                put("error", errMsg)
+                put("error", record.error)
                 put("at", at)
             },
         )
@@ -1308,11 +1503,18 @@ class McpHandler(
             id = id.substringAfter('/').trim()
         }
         if (project.isEmpty() && id.isNotEmpty()) {
-            val found = backlog?.findItemById(id)
+            val safeLookupId = SecurityValidators.safePathSegment(id) ?: error("invalid item id")
+            val found = backlog?.findItemById(safeLookupId)
             if (found != null) {
                 project = found.project
                 id = found.id
             }
+        }
+        if (project.isNotEmpty() && SecurityValidators.safePathSegment(project) == null) {
+            error("invalid project")
+        }
+        if (id.isNotEmpty() && SecurityValidators.safePathSegment(id) == null) {
+            error("invalid item id")
         }
         return project to id
     }
@@ -1333,37 +1535,38 @@ class McpHandler(
         return arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
     }
 
-    private fun decodeBase64Payload(raw: String): ByteArray {
+    private fun decodeBase64Payload(raw: String, maxBytes: Int): ByteArray {
+        val maxB64Chars = (maxBytes.toLong() * 4L / 3L) + 4096L
+        if (raw.length > maxB64Chars) error("base64 payload exceeds limit")
         val stripped = raw.trim().substringAfter(";base64,").replace(Regex("\\s+"), "")
+        if (stripped.length > maxB64Chars) error("base64 payload exceeds limit")
         return Base64.decode(stripped)
     }
 
-    private fun resolveImageObjectPath(cleanId: String): String {
-        val match = IMAGE_ID_RE.matchEntire(cleanId)
-        if (match != null) {
-            val year = cleanId.substring(0, 4)
-            val rest = cleanId.substring(5)
-            return "img/$year/$rest"
+    private fun resolveImageObjectPaths(cleanId: String): List<String> {
+        val out = linkedSetOf<String>()
+        val slash = cleanId.indexOf('/')
+        if (slash > 0 && cleanId.indexOf('/', slash + 1) < 0) {
+            val seg1 = SecurityValidators.safePathSegment(cleanId.substring(0, slash))
+            val seg2 = SecurityValidators.safePathSegment(cleanId.substring(slash + 1))
+            if (seg1 != null && seg2 != null) {
+                out += "img/$seg1/$seg2"
+                out += "img/$seg1-$seg2"
+                out += "images/$seg1/$seg2"
+                out += "images/$seg1-$seg2"
+            }
+        } else {
+            val safe = SecurityValidators.safePathSegment(cleanId)
+            if (safe != null) {
+                out += "img/$safe"
+                out += "images/$safe"
+                val m = YEAR_PREFIX_RE.matchEntire(safe)
+                if (m != null) {
+                    out += "img/${m.groupValues[1]}/${m.groupValues[2]}"
+                }
+            }
         }
-        return cleanId
-    }
-
-    private fun sniffFallbackImage(bytes: ByteArray, contentTypeHint: String?): Pair<String, String>? {
-        val head = bytes.decodeToString(0, minOf(bytes.size, 256)).trimStart()
-        if (head.startsWith("<svg", ignoreCase = true) ||
-            (head.startsWith("<?xml", ignoreCase = true) && head.contains("<svg", ignoreCase = true))
-        ) {
-            return "svg" to "image/svg+xml"
-        }
-        val cleanHint = contentTypeHint?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        return when (cleanHint) {
-            "image/png" -> "png" to "image/png"
-            "image/jpeg", "image/jpg" -> "jpg" to "image/jpeg"
-            "image/webp" -> "webp" to "image/webp"
-            "image/gif" -> "gif" to "image/gif"
-            "image/svg+xml" -> "svg" to "image/svg+xml"
-            else -> null
-        }
+        return out.toList()
     }
 
     private fun sha256Hex16(bytes: ByteArray): String =
@@ -1424,7 +1627,7 @@ class McpHandler(
 
     companion object {
         private const val HEX_CHARS = "0123456789abcdef"
-        private val IMAGE_ID_RE = Regex("""^\d{4}-[0-9a-f]{32}\.(png|jpg|webp|gif|svg)$""")
+        private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
 
         val ALL_TOOL_NAMES: List<String> = listOf(
             // Identity, lawbook, wakes, agent status

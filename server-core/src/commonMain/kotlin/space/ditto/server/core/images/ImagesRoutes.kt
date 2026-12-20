@@ -23,9 +23,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.receiveBoundedBytes
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.TokenProvider
 
 private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
@@ -87,13 +91,14 @@ class GcsImageStore(
 }
 
 /**
- * Private image upload & serving (`POST /api/images`, `GET /img/{id}`,
+ * Private image upload & serving (`POST /api/images`, `GET /img/{id}`, `GET /img/{year}/{name}`,
  * `POST /api/chat/channels/{c}/images`, `GET /api/chat/images/{id}`).
  * Sniffs PNG, JPEG, WebP, and GIF magic bytes and enforces 10 MB limit.
  */
 class ImagesRoutes(
     private val verifier: SessionVerifier,
     private val store: ImageStore,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
@@ -114,10 +119,28 @@ class ImagesRoutes(
             handleServe(call, call.parameters["id"].orEmpty())
         }
 
+        routing.get("/img/{year}/{name}") {
+            val cookie = call.request.cookies["__session"]
+            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+                call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+                return@get
+            }
+            handleServeTwoSegment(
+                call,
+                call.parameters["year"].orEmpty(),
+                call.parameters["name"].orEmpty(),
+            )
+        }
+
         routing.post("/api/chat/channels/{c}/images") {
             val cookie = call.request.cookies["__session"]
             if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+                return@post
+            }
+            val channel = call.parameters["c"].orEmpty()
+            if (SecurityValidators.safePathSegment(channel) == null) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid channel id"}""")
                 return@post
             }
             handleUpload(call, prefix = "/api/chat/images/")
@@ -131,20 +154,48 @@ class ImagesRoutes(
             }
             handleServe(call, call.parameters["id"].orEmpty())
         }
+
+        routing.get("/api/chat/images/{year}/{name}") {
+            val cookie = call.request.cookies["__session"]
+            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+                call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+                return@get
+            }
+            handleServeTwoSegment(
+                call,
+                call.parameters["year"].orEmpty(),
+                call.parameters["name"].orEmpty(),
+            )
+        }
     }
 
     private suspend fun handleUpload(call: io.ktor.server.application.ApplicationCall, prefix: String) {
-        val bytes = call.receiveChannel().toByteArray()
+        val declaredCt = call.request.headers[HttpHeaders.ContentType]
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+        if (declaredCt.isNotEmpty() &&
+            declaredCt != "application/octet-stream" &&
+            !SecurityValidators.isAllowedImageMime(declaredCt)
+        ) {
+            call.respondJson(
+                HttpStatusCode.UnsupportedMediaType,
+                """{"error":"unsupported_media_type","message":"only png, jpeg, webp, and gif images are allowed"}""",
+            )
+            return
+        }
+        val bytes = call.receiveBoundedBytes(MAX_IMAGE_BYTES)
+        if (bytes == null) {
+            call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"max 10 MB"}""")
+            return
+        }
         if (bytes.isEmpty()) {
             call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"empty image"}""")
             return
         }
-        if (bytes.size > MAX_IMAGE_BYTES) {
-            call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"max 10 MB"}""")
-            return
-        }
         val sniffed = sniffImage(bytes)
-        if (sniffed == null) {
+        if (sniffed == null || !SecurityValidators.isAllowedImageMime(sniffed.second)) {
             call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unsupported image format"}""")
             return
         }
@@ -153,40 +204,98 @@ class ImagesRoutes(
             val v = b.toInt() and 0xff
             "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
         }
-        val id = "2026-$hashHex.$ext"
-        store.put("img/2026/$hashHex.$ext", mime, bytes)
+        val year = formatEpochMillisIso(nowMillis()).substring(0, 4)
+        val id = "$year-$hashHex.$ext"
+        store.put("img/$id", mime, bytes)
         val meta = ImageMeta(id = id, url = "$prefix$id", contentType = mime, bytes = bytes.size)
         call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(meta))
     }
 
     private suspend fun handleServe(call: io.ktor.server.application.ApplicationCall, id: String) {
-        if (!Regex("""^\d{4}-[0-9a-f]{32}\.(png|jpg|webp|gif)$""").matches(id)) {
+        val safeId = SecurityValidators.safePathSegment(id)
+        if (safeId == null || !SAFE_IMAGE_FILENAME_RE.matches(safeId)) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
             return
         }
-        val year = id.substring(0, 4)
-        val rest = id.substring(5)
-        val found = store.get("img/$year/$rest")
+        val candidates = buildList {
+            add("img/$safeId")
+            add("images/$safeId")
+            val match = YEAR_PREFIX_RE.matchEntire(safeId)
+            if (match != null) {
+                add("img/${match.groupValues[1]}/${match.groupValues[2]}")
+            }
+        }
+        serveFromCandidates(call, candidates)
+    }
+
+    private suspend fun handleServeTwoSegment(
+        call: io.ktor.server.application.ApplicationCall,
+        year: String,
+        name: String,
+    ) {
+        val safeYear = SecurityValidators.safePathSegment(year)
+        val safeName = SecurityValidators.safePathSegment(name)
+        if (safeYear == null || safeName == null ||
+            !YEAR_SEGMENT_RE.matches(safeYear) ||
+            !SAFE_IMAGE_FILENAME_RE.matches(safeName)
+        ) {
+            call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+            return
+        }
+        val candidates = listOf(
+            "img/$safeYear/$safeName",
+            "img/$safeYear-$safeName",
+            "images/$safeYear/$safeName",
+            "images/$safeYear-$safeName",
+        )
+        serveFromCandidates(call, candidates)
+    }
+
+    private suspend fun serveFromCandidates(
+        call: io.ktor.server.application.ApplicationCall,
+        candidates: List<String>,
+    ) {
+        val found = candidates.firstNotNullOfOrNull { path -> store.get(path) }
         if (found == null) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
             return
         }
-        val (mime, data) = found
+        val (rawMime, data) = found
+        val safeMime = if (SecurityValidators.isAllowedImageMime(rawMime)) {
+            rawMime.substringBefore(';').trim().lowercase()
+        } else {
+            sniffImage(data)?.second
+        }
+        if (safeMime == null || !SecurityValidators.isAllowedImageMime(safeMime)) {
+            call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+            return
+        }
         call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
-        call.respondBytes(data, ContentType.parse(mime), HttpStatusCode.OK)
+        call.response.header("X-Content-Type-Options", "nosniff")
+        call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
+        call.response.header("X-Frame-Options", "DENY")
+        call.response.header("Referrer-Policy", "no-referrer")
+        call.respondBytes(data, ContentType.parse(safeMime), HttpStatusCode.OK)
     }
 
     companion object {
+        private val YEAR_SEGMENT_RE = Regex("""^\d{4}$""")
+        private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
+        private val SAFE_IMAGE_FILENAME_RE = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|jpeg|webp|gif)$""", RegexOption.IGNORE_CASE)
         fun sniffImage(data: ByteArray): Pair<String, String>? {
             if (data.size >= 8 &&
                 data[0] == 0x89.toByte() && data[1] == 0x50.toByte() &&
-                data[2] == 0x4E.toByte() && data[3] == 0x47.toByte()
+                data[2] == 0x4E.toByte() && data[3] == 0x47.toByte() &&
+                data[4] == 0x0D.toByte() && data[5] == 0x0A.toByte() &&
+                data[6] == 0x1A.toByte() && data[7] == 0x0A.toByte()
             ) return "png" to "image/png"
             if (data.size >= 3 &&
                 data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte()
             ) return "jpg" to "image/jpeg"
             if (data.size >= 6 &&
-                data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte()
+                data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() &&
+                data[3] == '8'.code.toByte() && (data[4] == '7'.code.toByte() || data[4] == '9'.code.toByte()) &&
+                data[5] == 'a'.code.toByte()
             ) return "gif" to "image/gif"
             if (data.size >= 12 &&
                 data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte() &&

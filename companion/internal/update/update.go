@@ -36,6 +36,11 @@ import (
 // with -ldflags "-X …/update.Build=…"; empty for a dev build.
 var Build string
 
+// PinnedPublicKey is an optional build-time base64 Ed25519 public key set via
+// -ldflags "-X …/update.PinnedPublicKey=…". When non-empty it overrides TOFU
+// key pinning from /companion/config.
+var PinnedPublicKey string
+
 // FeedPath is the manifest's path on the backend; its signature is at
 // FeedPath + ".sig".
 const FeedPath = "/companion/update/latest.json"

@@ -112,11 +112,14 @@ fun statusTone(st: String): Pair<String, String> = when (st) {
     else -> "" to st.replaceFirstChar { it.uppercase() }.replace('_', ' ')
 }
 
-/** "10:47" today, "3 Dec 10:47" otherwise; "" for null. */
-fun hhmm(iso: String?): String = if (iso.isNullOrEmpty()) "" else clock(iso)
+/** "10:47" today, "3 Dec 10:47" otherwise; "" for null or invalid. */
+fun hhmm(iso: String?): String = if (iso.isNullOrBlank()) "" else clock(iso)
 
 /** Minutes since [iso], or null. */
-fun minsAgo(iso: String?): Int? = iso?.let { val t = Date.parse(it); if (t.isNaN()) null else ((Date.now() - t) / 60000).toInt() }
+fun minsAgo(iso: String?): Int? = iso?.let {
+    val t = parseTimestampMillis(it)
+    if (t.isNaN()) null else ((Date.now() - t) / 60_000.0).toInt()
+}
 
 /** A Claude coordinator is woken through its claude.ai routine; without one it can't be woken at all. */
 val Coord.needsWakeTask: Boolean get() = runtimeKind == "claude" && !wakeTaskSet && enabled && runtime !in WakeFallback.ready

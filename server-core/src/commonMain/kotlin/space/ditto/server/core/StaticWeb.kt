@@ -3,6 +3,7 @@ package space.ditto.server.core
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
@@ -48,13 +49,17 @@ data class ClientConfig(
 }
 
 private val JsContentType = ContentType("text", "javascript").withParameter("charset", "utf-8")
+private val STATIC_ENCODED_TRAVERSAL_RE = Regex("%(?:2e|2f|5c|00)", RegexOption.IGNORE_CASE)
 
 internal fun sanitizeStaticRelativePath(rawPath: String): String? {
+    if (rawPath.any { it.code < 0x20 || it.code == 0x7F }) return null
+    if (rawPath.contains('\\') || rawPath.contains('\u0000') || rawPath.contains(':')) return null
+    if (STATIC_ENCODED_TRAVERSAL_RE.containsMatchIn(rawPath)) return null
+    if (rawPath.startsWith("//")) return null
     val clean = rawPath.trimStart('/')
     if (clean.isEmpty()) return "index.html"
-    if (clean.contains('\\') || clean.contains('\u0000')) return null
     val parts = clean.split('/')
-    if (parts.any { it.isEmpty() || it == "." || it == ".." }) return null
+    if (parts.any { it.isEmpty() || it == "." || it == ".." || it.contains("..") }) return null
     return parts.joinToString("/")
 }
 
@@ -93,6 +98,17 @@ fun Routing.installStaticWeb(
     }
 
     get("/{path...}") {
+        // Inspect the raw undecoded request path first to reject %2e%2e, %2f, %5c, %00, \ and ..
+        val rawRequestPath = call.request.uri.substringBefore('?')
+        if (STATIC_ENCODED_TRAVERSAL_RE.containsMatchIn(rawRequestPath) ||
+            rawRequestPath.contains("..") ||
+            rawRequestPath.contains('\\') ||
+            rawRequestPath.contains('\u0000') ||
+            rawRequestPath.any { it.code < 0x20 || it.code == 0x7F }
+        ) {
+            call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.BadRequest)
+            return@get
+        }
         val rawPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
         if (rawPath == "api" || rawPath.startsWith("api/") || rawPath == "mcp" || rawPath.startsWith("mcp/")) {
             call.respondBytes(
@@ -128,6 +144,9 @@ fun Routing.installStaticWeb(
         val filePath = "$root/$rel"
         val directBytes = if (exists(filePath)) readBytes(filePath) else null
         if (directBytes != null) {
+            if (rel.endsWith(".svg", ignoreCase = true)) {
+                call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
+            }
             call.respondBytes(directBytes, guessContentType(rel), HttpStatusCode.OK)
             return@get
         }

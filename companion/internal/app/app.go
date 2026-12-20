@@ -196,7 +196,7 @@ func (a *App) actions() tray.Actions {
 		Pair:         a.beginPairing,
 		ConnectApps:  func() { go a.connectApps(false) },
 		Opened:       func() { a.fetchCoordinators(a.ctx) },
-		OpenWeb:      func() { _ = a.os.Desktop.Open(a.cfg.Backend) },
+		OpenWeb:      func() { _ = a.openWebURL(a.cfg.Backend) },
 		OpenLogs:     func() { _ = a.os.Desktop.Open(a.LogDir) },
 		EditGames:    func() { _ = a.os.Desktop.Open(a.CfgPath) },
 		Unpair:       a.unpair,
@@ -260,32 +260,52 @@ func (a *App) handleLine(line string) {
 // ---------------------------------------------------------------- pairing
 
 func (a *App) beginPairing() {
-	if a.cfg.Backend == "" {
+	a.mu.Lock()
+	backend := a.cfg.Backend
+	a.mu.Unlock()
+	a.beginPairingFor(backend)
+}
+
+func (a *App) beginPairingFor(backend string) {
+	if backend == "" {
 		// Nothing about a deployment is built in: the web app's "Connect this
 		// PC" button sends a dittospace://pair link that names the backend.
 		a.toast("dittoSPACE", "Open your dittoSPACE in the browser and press \"Connect this PC\".")
+		return
+	}
+	backend, err := pairing.NormalizeBackend(backend)
+	if err != nil {
+		a.setErr(err.Error())
 		return
 	}
 	if err := a.os.Secrets.Available(); err != nil {
 		a.setErr("cannot pair: " + err.Error())
 		return
 	}
-	if err := a.discover(); errors.Is(err, pairing.ErrNotReady) {
+	cfg, err := a.discoverFor(backend)
+	if errors.Is(err, pairing.ErrNotReady) {
 		a.toast("dittoSPACE", err.Error()) // not this PC's fault: no error icon
 		return
 	} else if err != nil {
 		a.setErr("backend not reachable: " + err.Error())
 		return
 	}
-	p, err := pairing.Begin(a.cfg.Backend, a.cfg.Device, a.os.Desktop.ComputerName())
+	a.mu.Lock()
+	device := ""
+	if backend == a.cfg.Backend {
+		device = a.cfg.Device
+	}
+	a.mu.Unlock()
+	p, err := pairing.Begin(backend, device, a.os.Desktop.ComputerName())
 	if err != nil {
 		a.setErr(err.Error())
 		return
 	}
+	p.Config = cfg
 	a.mu.Lock()
 	a.pending = &p
 	a.mu.Unlock()
-	if err := a.os.Desktop.Open(p.URL); err != nil {
+	if err := a.openWebURL(p.URL); err != nil {
 		a.setErr("open browser: " + err.Error())
 	}
 }
@@ -293,7 +313,9 @@ func (a *App) beginPairing() {
 // pairFromLink handles dittospace://pair?backend=... from the web app. A web
 // page can open that link, so a backend the companion is not already using
 // is confirmed in a native dialog first, and a paired companion never
-// switches backend from a link (Unpair first).
+// switches backend from a link (Unpair first). The candidate backend is kept
+// only in memory until finishPairing succeeds, so an abandoned link never
+// persists a backend or enables self-updates from it.
 func (a *App) pairFromLink(uri string) {
 	backend, err := pairing.ParsePairLink(uri)
 	if err != nil {
@@ -301,7 +323,7 @@ func (a *App) pairFromLink(uri string) {
 		return
 	}
 	a.mu.Lock()
-	cur, paired := a.cfg.Backend, a.cfg.Device != ""
+	cur, paired := a.cfg.Backend, a.cfg.Device != "" || a.creds.RefreshToken != ""
 	a.mu.Unlock()
 	if backend != cur {
 		if paired {
@@ -313,20 +335,13 @@ func (a *App) pairFromLink(uri string) {
 			host = u.Host
 		}
 		if !a.os.Desktop.Confirm("dittoSPACE", "Connect this PC to the dittoSPACE at "+host+"?\n\n"+
+			"This server will be trusted to wake local agents and deliver companion updates.\n"+
 			"Only say yes if you just pressed \"Connect this PC\" on your own dittoSPACE.") {
 			a.Log.Info("pair link declined", "backend", backend)
 			return
 		}
-		a.mu.Lock()
-		a.cfg.Backend = backend
-		a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey, a.cfg.Firebase.Database = "", "", ""
-		a.mu.Unlock()
-		if err := config.Save(a.CfgPath, a.cfg); err != nil {
-			a.setErr(err.Error())
-			return
-		}
 	}
-	a.beginPairing()
+	a.beginPairingFor(backend)
 }
 
 // firestoreDB falls back to the standard dittoSPACE database id for configs
@@ -351,14 +366,24 @@ func (a *App) finishPairing(uri string) {
 		a.setErr(err.Error())
 		return
 	}
+	backend := p.Backend
+	if backend == "" {
+		a.mu.Lock()
+		backend = a.cfg.Backend
+		a.mu.Unlock()
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 	defer cancel()
-	res, err := pairing.Finish(ctx, nil, a.cfg.Backend, *p, code)
+	res, err := pairing.Finish(ctx, nil, backend, *p, code)
 	if err != nil {
 		a.setErr(err.Error())
 		return
 	}
-	tok, err := a.authClient().SignInWithCustomToken(ctx, res.CustomToken)
+	authCli := a.authClient()
+	if p.Config.APIKey != "" {
+		authCli = &fbauth.Client{APIKey: p.Config.APIKey, Emulator: a.cfg.Firebase.AuthEmulator}
+	}
+	tok, err := authCli.SignInWithCustomToken(ctx, res.CustomToken)
 	if err != nil {
 		a.setErr("sign-in: " + err.Error())
 		return
@@ -368,11 +393,21 @@ func (a *App) finishPairing(uri string) {
 		a.setErr(err.Error())
 		return
 	}
-	a.cfg.Device = res.Device
-	_ = config.Save(a.CfgPath, a.cfg)
 	a.mu.Lock()
+	if a.cfg.Backend != backend {
+		a.cfg.Backend = backend
+		a.cfg.UpdateKey = ""
+	}
+	if p.Config.ProjectID != "" && p.Config.APIKey != "" {
+		a.cfg.Firebase.ProjectID = p.Config.ProjectID
+		a.cfg.Firebase.APIKey = p.Config.APIKey
+		a.cfg.Firebase.Database = p.Config.Database
+	}
+	a.cfg.Device = res.Device
 	a.pending = nil
+	cfgCopy := a.cfg
 	a.mu.Unlock()
+	_ = config.Save(a.CfgPath, cfgCopy)
 	a.connect(c)
 	a.toast("dittoSPACE", "This PC is paired as "+res.Device+". Connecting your apps…")
 	go a.connectApps(false)
@@ -420,7 +455,7 @@ func (a *App) connectApps(quiet bool) {
 	if quiet {
 		env.Background = nil
 	} else {
-		env.OpenURL = a.os.Desktop.Open
+		env.OpenURL = a.openWebURL
 		env.AGSignIn = func(server string) (string, error) {
 			daemon, _ := antigravity.Dirs(home)
 			hub, err := antigravity.FindHub(daemon, a.os.Launcher.Alive)
@@ -521,6 +556,13 @@ func (a *App) background(c *exec.Cmd) error {
 	return nil
 }
 
+func (a *App) openWebURL(raw string) error {
+	if err := platform.ValidateWebURL(raw); err != nil {
+		return err
+	}
+	return a.os.Desktop.Open(raw)
+}
+
 func firstNonEmpty(v ...string) string {
 	for _, s := range v {
 		if s != "" {
@@ -539,25 +581,49 @@ func (a *App) unpair() {
 	}
 	a.mu.Lock()
 	a.creds = Creds{}
+	a.pending = nil
+	a.cfg.Device = ""
+	a.cfg.UpdateKey = ""
+	cfgCopy := a.cfg
 	a.mu.Unlock()
+	_ = config.Save(a.CfgPath, cfgCopy)
 	a.refresh()
 	a.toast("dittoSPACE", "This PC is unpaired. Revoke it in Settings → Devices to drop its tokens on the server.")
+}
+
+// discoverFor fetches the Firebase web config for backend without mutating
+// companion.yaml. Reuses the cached config when backend matches a.cfg.Backend.
+func (a *App) discoverFor(backend string) (pairing.ClientConfig, error) {
+	a.mu.Lock()
+	cur, fb := a.cfg.Backend, a.cfg.Firebase
+	a.mu.Unlock()
+	if backend == cur && fb.ProjectID != "" && fb.APIKey != "" {
+		return pairing.ClientConfig{ProjectID: fb.ProjectID, APIKey: fb.APIKey, Database: firestoreDB(fb.Database)}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return pairing.Discover(ctx, nil, backend)
 }
 
 // discover fills the Firebase web config from the backend if it is not set
 // yet, and saves it, so the owner never edits companion.yaml.
 func (a *App) discover() error {
-	if a.cfg.Firebase.ProjectID != "" && a.cfg.Firebase.APIKey != "" {
+	a.mu.Lock()
+	backend := a.cfg.Backend
+	hasFB := a.cfg.Firebase.ProjectID != "" && a.cfg.Firebase.APIKey != ""
+	a.mu.Unlock()
+	if hasFB {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	c, err := pairing.Discover(ctx, nil, a.cfg.Backend)
+	c, err := a.discoverFor(backend)
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
 	a.cfg.Firebase.ProjectID, a.cfg.Firebase.APIKey, a.cfg.Firebase.Database = c.ProjectID, c.APIKey, c.Database
-	return config.Save(a.CfgPath, a.cfg)
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+	return config.Save(a.CfgPath, cfgCopy)
 }
 
 // ---------------------------------------------------------------- connection

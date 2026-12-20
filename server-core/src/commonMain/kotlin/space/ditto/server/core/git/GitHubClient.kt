@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -56,8 +57,12 @@ class GitHubClient(
     private val tokenProvider: suspend () -> String,
     private val apiBase: String = "https://api.github.com",
 ) {
+    private fun requireSafeRepoPath(path: String): String =
+        SecurityValidators.safeRelativePath(path)
+            ?: throw IllegalArgumentException("unsafe github repo path")
+
     suspend fun getFile(path: String): GitHubFile? {
-        val clean = path.trimStart('/')
+        val clean = requireSafeRepoPath(path)
         val tok = tokenProvider()
         val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/contents/$clean") {
             header(HttpHeaders.Authorization, "Bearer $tok")
@@ -83,7 +88,7 @@ class GitHubClient(
      * Fetches raw binary bytes for a file in the data repo (e.g. `config/icons/<project>.png`).
      */
     suspend fun getFileBytes(path: String): ByteArray? {
-        val clean = path.trimStart('/')
+        val clean = requireSafeRepoPath(path)
         val tok = tokenProvider()
         val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/contents/$clean") {
             header(HttpHeaders.Authorization, "Bearer $tok")
@@ -110,7 +115,7 @@ class GitHubClient(
         message: String,
         sha: String? = null,
     ): String {
-        val clean = path.trimStart('/')
+        val clean = requireSafeRepoPath(path)
         val tok = tokenProvider()
         val encoded = Base64.encode(content.encodeToByteArray())
         val body = buildJsonObject {

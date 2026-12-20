@@ -18,6 +18,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.MemberPrincipal
@@ -26,6 +27,8 @@ import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.git.GitHubClient
 
 @Serializable
@@ -145,9 +148,9 @@ class RoadmapService(
                         "rank" -> rank = v.toIntOrNull() ?: v.firstOrNull()?.code ?: 0
                         "target" -> target = v
                         "parent" -> parent = v
-                        "created" -> created = v
-                        "updated" -> updated = v
-                        "done_at" -> doneAt = v
+                        "created" -> created = normalizeTimestamp(v)
+                        "updated" -> updated = normalizeTimestamp(v)
+                        "done_at" -> doneAt = normalizeTimestamp(v)
                     }
                 }
                 bodyMd = lines.drop(end + 2).joinToString("\n").trim()
@@ -209,7 +212,7 @@ class RoadmapService(
             .trim('-')
         if (derivedSlug.isEmpty()) throw BacklogException("invalid", "invalid slug")
         if ((project to derivedSlug) in entries) throw BacklogException("invalid", "entry $derivedSlug already exists")
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val entry = RoadmapEntry(
             slug = derivedSlug,
             project = project,
@@ -261,7 +264,7 @@ class RoadmapService(
         if (state != null && state !in allowedStates) {
             throw BacklogException("bad_enum", "invalid roadmap state: $state")
         }
-        val now = nowMillis().toString()
+        val now = formatEpochMillisIso(nowMillis())
         val nextState = state ?: cur.state
         val nextDoneAt = if (nextState == "done" && cur.doneAt.isBlank()) now else cur.doneAt
         val logEntry = "$now $actorId updated" + (note?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
@@ -366,9 +369,9 @@ class RoadmapRoutes(
             put("parent", entry.parent)
             put("body_md", entry.bodyMd)
             put("sha", entry.sha)
-            put("created", entry.created)
-            put("updated", entry.updated)
-            put("done_at", entry.doneAt)
+            put("created", normalizeTimestamp(entry.created))
+            put("updated", normalizeTimestamp(entry.updated))
+            put("done_at", normalizeTimestamp(entry.doneAt))
             put("log", kotlinx.serialization.json.JsonArray(entry.log.map { kotlinx.serialization.json.JsonPrimitive(it) }))
             put("progress", buildJsonObject {
                 put("done", doneCount)
@@ -536,7 +539,8 @@ class RoadmapRoutes(
     }
 
     private suspend inline fun <reified T> decode(call: ApplicationCall): T {
-        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        val raw = call.receiveBoundedText(512 * 1024)
+            ?: throw BacklogException("too_large", "request body too large")
         return runCatching { CoreJson.decodeFromString<T>(raw) }
             .getOrElse { throw BacklogException("invalid", "bad json") }
     }
@@ -556,6 +560,7 @@ class RoadmapRoutes(
                 "invalid", "bad_enum" -> HttpStatusCode.BadRequest
                 "not_found" -> HttpStatusCode.NotFound
                 "stale" -> HttpStatusCode.Conflict
+                "too_large" -> HttpStatusCode.PayloadTooLarge
                 else -> HttpStatusCode.InternalServerError
             }
             val err = buildJsonObject {

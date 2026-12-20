@@ -549,7 +549,7 @@ private fun GitHub() {
                     E("b") { T("dittospace-data") }
                     E("div", "mono small") {
                         T(g.dataRepo.ifBlank { "No data repo configured" } + if (g.dataRepo.isNotBlank()) " (${g.dataBranch})" else "")
-                        g.lastDataPushAt?.let { T(" · last push ${ago(it)}") }
+                        g.lastDataPushAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last push $it") }
                     }
                 }
                 E("span", "pill " + if (g.dataApp) "ok" else "err") { T(if (g.dataApp) "App connected" else "Not configured") }
@@ -561,8 +561,8 @@ private fun GitHub() {
                     E("b") { T("dittospace-events") }
                     E("div", "small mut") {
                         T("Project repos: auto-link commits & PRs, route issue/PR events")
-                        g.lastEventAt?.let { T(" · last event ${ago(it)}") }
-                        g.lastResyncAt?.let { T(" · resynced ${ago(it)}") }
+                        g.lastEventAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last event $it") }
+                        g.lastResyncAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · resynced $it") }
                     }
                 }
                 E("span", "pill " + if (g.eventsApp) "ok" else "warn") { T(if (g.eventsApp) "App connected" else "Not configured yet") }
@@ -634,7 +634,7 @@ private fun Billing() {
             }
             E("div", style = "padding:8px 0 16px") {
                 E("div", "row sp small", "margin-bottom:8px") {
-                    E("span") { T(o.spent?.let { "${formatSpend(it)} $cur spent" + (o.spentAt?.let { t -> " · updated ${ago(t)}" } ?: "") } ?: "Spend not reported yet") }
+                    E("span") { T(o.spent?.let { "${formatSpend(it)} $cur spent" + (o.spentAt?.let { t -> ago(t) }?.takeIf { it.isNotEmpty() }?.let { t -> " · updated $t" } ?: "") } ?: "Spend not reported yet") }
                     E("span", "mut") { T(listOfNotNull(o.softStop?.let { "Traffic stops at ${it.toInt()} $cur" }, "dittoSPACE shuts down at ${budget.toInt()} $cur").joinToString(" · ")) }
                 }
                 if (o.spent != null) E("div", "bar") { E("i", style = "width:${(o.spent * 100 / budget).toInt().coerceIn(0, 100)}%"); E("i", "rest") }
@@ -685,8 +685,8 @@ private fun Apps() {
         if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return@Sec }
         list.forEach { r ->
             val (tone, label) = when (r.state) {
-                "connected" -> "ok" to "Connected" + (r.lastSeen?.let { " · seen ${ago(it)}" } ?: "")
-                "idle" -> "" to "Idle" + (r.lastSeen?.let { " · seen ${ago(it)}" } ?: "")
+                "connected" -> "ok" to "Connected" + (r.lastSeen?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { " · seen $it" } ?: "")
+                "idle" -> "" to "Idle" + (r.lastSeen?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { " · seen $it" } ?: "")
                 "never_used" -> "warn" to "Signed in, never used"
                 else -> if (r.connected) "warn" to "Signed in" else "err" to "Not signed in"
             }

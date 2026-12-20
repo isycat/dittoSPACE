@@ -4,7 +4,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
@@ -18,6 +17,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.MemberPrincipal
@@ -30,12 +30,15 @@ import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.secureRandomBytes
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlin.random.Random
 
 private const val MAX_STAGE_BODY_BYTES = 16 * 1024 * 1024
+private const val MAX_SUBMIT_BODY_BYTES = 256 * 1024
 private const val MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024
+private const val MAX_TOTAL_STAGED_SCREENSHOT_BYTES = 32 * 1024 * 1024
 private const val MAX_ATTACHMENTS = 10
 private const val MAX_ATTACHMENT_TEXT_CHARS = 128 * 1024
 private const val MAX_STAGED_REPORTS = 200
@@ -50,7 +53,6 @@ private const val MAX_MARKS = 100
 private const val MAX_MARK_TEXT_CHARS = 500
 private const val MAX_ATTACHMENT_NAME_CHARS = 120
 private val TOKEN_RE = Regex("^[0-9a-f]{32}$")
-private val SAFE_HOST_RE = Regex("^[A-Za-z0-9._:-]{1,255}$")
 private val SAFE_MARK_KIND_RE = Regex("^[a-z0-9_-]{1,32}$")
 
 @Serializable
@@ -153,8 +155,8 @@ class BugReportRoutes(
     @OptIn(ExperimentalEncodingApi::class)
     fun install(routing: Routing) {
         routing.post("/api/reports/stage") {
-            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
-            if (raw.length > MAX_STAGE_BODY_BYTES) {
+            val raw = call.receiveBoundedText(MAX_STAGE_BODY_BYTES)
+            if (raw == null) {
                 call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"report payload too large"}""")
                 return@post
             }
@@ -228,7 +230,10 @@ class BugReportRoutes(
 
             val now = nowMillis()
             evictExpired(now)
-            while (staged.size >= MAX_STAGED_REPORTS) {
+            val incomingShotSize = screenshotBytes?.size ?: 0
+            while (staged.size >= MAX_STAGED_REPORTS ||
+                (staged.isNotEmpty() && totalStagedScreenshotBytes() + incomingShotSize > MAX_TOTAL_STAGED_SCREENSHOT_BYTES)
+            ) {
                 val oldest = staged.keys.firstOrNull() ?: break
                 staged.remove(oldest)
             }
@@ -351,14 +356,15 @@ class BugReportRoutes(
             val report = findReport(token)
             val bytes = report?.screenshotBytes
             val mime = report?.screenshotMime
-            if (bytes == null || mime == null) {
+            if (bytes == null || mime == null || !SecurityValidators.isAllowedImageMime(mime)) {
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 return@get
             }
             val ext = report.screenshotExt ?: "png"
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.response.header("X-Content-Type-Options", "nosniff")
-            call.response.header("Content-Security-Policy", "default-src 'none'; sandbox")
+            call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
+            call.response.header("X-Frame-Options", "DENY")
             call.response.header(HttpHeaders.ContentDisposition, "inline; filename=\"screenshot.$ext\"")
             call.respondBytes(bytes, ContentType.parse(mime), HttpStatusCode.OK)
         }
@@ -382,7 +388,11 @@ class BugReportRoutes(
                 return@post
             }
 
-            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val raw = call.receiveBoundedText(MAX_SUBMIT_BODY_BYTES)
+            if (raw == null) {
+                call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large","message":"submit payload too large"}""")
+                return@post
+            }
             val req = if (raw.isBlank()) {
                 SubmitStagedReportReq()
             } else {
@@ -400,7 +410,9 @@ class BugReportRoutes(
             val projects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
             val requestedProject = req.project?.let { sanitizeSingleLine(it, 64) }?.takeIf { it.isNotEmpty() } ?: report.project
             val targetProject = resolveProjectId(requestedProject, projects)
-            if (projects.isNotEmpty() && projects.none { it.id == targetProject }) {
+            if (SecurityValidators.safePathSegment(targetProject) == null ||
+                (projects.isNotEmpty() && projects.none { it.id == targetProject })
+            ) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unknown project"}""")
                 return@post
             }
@@ -425,7 +437,7 @@ class BugReportRoutes(
                         "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
                     }
                     val imgId = "2026-$hashHex.$ext"
-                    imageStore.put("img/2026/$hashHex.$ext", imgMime, bytes)
+                    imageStore.put("img/$imgId", imgMime, bytes)
                     "/img/$imgId"
                 }
 
@@ -483,9 +495,10 @@ class BugReportRoutes(
     }
 
     private fun findReport(token: String): StagedReport? {
-        if (!TOKEN_RE.matches(token)) return null
+        val safeToken = SecurityValidators.safePathSegment(token) ?: return null
+        if (!TOKEN_RE.matches(safeToken)) return null
         evictExpired(nowMillis())
-        return staged[token]
+        return staged[safeToken]
     }
 
     private fun evictExpired(now: Long) {
@@ -493,9 +506,11 @@ class BugReportRoutes(
         for (k in expired) staged.remove(k)
     }
 
+    private fun totalStagedScreenshotBytes(): Long =
+        staged.values.sumOf { (it.screenshotBytes?.size ?: 0).toLong() }
+
     private fun newToken(now: Long): String {
-        val seed = ByteArray(40)
-        Random.nextBytes(seed)
+        val seed = secureRandomBytes(32)
         val ts = now.toString().encodeToByteArray()
         val combined = seed + ts
         return Rs256Verifier.sha256(combined).take(16).joinToString("") { b ->
@@ -505,18 +520,12 @@ class BugReportRoutes(
     }
 
     private fun reviewUrlFor(call: ApplicationCall, token: String): String {
-        val configured = publicOrigin.trim().trimEnd('/')
-        if (configured.isNotEmpty() && (configured.startsWith("https://") || configured.startsWith("http://"))) {
-            return "$configured/report/$token"
-        }
-        val host = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
-        if (host.isNotEmpty() && SAFE_HOST_RE.matches(host)) {
-            val rawProto = call.request.headers["X-Forwarded-Proto"]?.trim()?.lowercase()
-            val proto = when {
-                rawProto == "http" || rawProto == "https" -> rawProto
-                host.startsWith("localhost") || host.startsWith("127.0.0.1") -> "http"
-                else -> "https"
-            }
+        val configured = SecurityValidators.safeUrl(publicOrigin.trim().trimEnd('/'), allowRelative = false)
+        if (configured != null) return "$configured/report/$token"
+        val host = SecurityValidators.safeHostHeader(call.request.headers[HttpHeaders.Host])
+        if (host != null) {
+            val proto = SecurityValidators.safeForwardedProto(call.request.headers["X-Forwarded-Proto"])
+                ?: if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) "http" else "https"
             return "$proto://$host/report/$token"
         }
         return "/report/$token"
@@ -543,6 +552,9 @@ class BugReportRoutes(
         put("url", s.url)
     }
 
+    private fun safeInlineMeta(raw: String): String =
+        SecurityValidators.safeHeaderValue(raw).trim()
+
     private fun buildItemMarkdown(
         report: StagedReport,
         description: String,
@@ -555,8 +567,11 @@ class BugReportRoutes(
             appendLine()
         }
         if (screenshotUrl != null) {
-            appendLine("![Bug report screenshot]($screenshotUrl)")
-            appendLine()
+            val safeShot = SecurityValidators.safeImageUrl(screenshotUrl)
+            if (safeShot != null) {
+                appendLine("![Bug report screenshot]($safeShot)")
+                appendLine()
+            }
         }
         appendLine("## Report details")
         appendLine()
@@ -573,8 +588,8 @@ class BugReportRoutes(
         }
         if (report.marks.isNotEmpty()) {
             val summary = report.marks.joinToString("; ") { m ->
-                val textPart = m.text?.takeIf { it.isNotBlank() }?.let { " \"$it\"" }.orEmpty()
-                "${m.kind} ${m.width}x${m.height} at (${m.x}, ${m.y})$textPart"
+                val textPart = m.text?.let(::safeInlineMeta)?.takeIf { it.isNotBlank() }?.let { " \"$it\"" }.orEmpty()
+                "${safeInlineMeta(m.kind)} ${m.width}x${m.height} at (${m.x}, ${m.y})$textPart"
             }
             appendLine("- **Annotations:** ${inlineCode(summary)}")
         }

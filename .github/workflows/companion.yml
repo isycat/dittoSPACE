@@ -14,7 +14,7 @@ jobs:
     # Spec §6.0: build and unit-test on both OSes from day one, so
     # Windows-only code cannot leak into the core unnoticed.
     # Windows builds are cross-compiled on Linux below.
-    runs-on: [self-hosted, linux, x64, gcp-spot]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "x64", "gcp-spot"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: companion
@@ -34,7 +34,7 @@ jobs:
 
   emulator:
     # Proof 3 rules side on the Auth + Firestore emulators.
-    runs-on: [self-hosted, linux, x64, gcp-spot]
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "linux", "x64", "gcp-spot"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: companion
