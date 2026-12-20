@@ -999,7 +999,7 @@ func openDataRepo(remote *gitstore.GitHub, fs *firestore.Client, log *slog.Logge
 	if remote == nil {
 		return nil, nil
 	}
-	w := &gitstore.Writer{Remote: remote}
+	w := &gitstore.Writer{Remote: gitstore.NewAsyncRemote(remote, log)}
 	if fs != nil {
 		sy := &indexsync.Sync{Remote: remote, Store: &indexsync.FirestoreStore{Client: fs}, Branch: remote.Branch}
 		w.Index = sy

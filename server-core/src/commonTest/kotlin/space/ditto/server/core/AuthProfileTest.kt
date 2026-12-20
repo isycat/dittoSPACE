@@ -16,9 +16,13 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionHandler
@@ -26,8 +30,11 @@ import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.SignInInfo
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.gcp.TokenProvider
+import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.ProfileRoutes
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -171,5 +178,104 @@ class AuthProfileTest {
         val arr = CoreJson.parseToJsonElement(members.bodyAsText()).jsonObject["members"]!!.jsonArray
         assertEquals(1, arr.size)
         assertEquals("Remy Cat", arr[0].jsonObject["name"]?.jsonPrimitive?.content)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun membersLoadLazilyFromGitHubWithCacheAndAuthenticateSession() = testApplication {
+        val membersYaml = """
+            members:
+              - id: remy
+                name: Remy
+                role: owner
+                emails: [remy@example.com, remy.alt@example.com]
+                firebase_uid: uid-remy-1
+              - id: bob
+                name: Bob
+                role: member
+                email: bob@example.com
+        """.trimIndent()
+        val parsed = parseMembersYaml(membersYaml)
+        assertEquals(2, parsed.size)
+        assertEquals(listOf("remy@example.com", "remy.alt@example.com"), parsed[0].emails)
+        assertEquals("uid-remy-1", parsed[0].firebaseUid)
+        assertTrue(parsed[0].matchesEmail("REMY.ALT@example.com"))
+        assertEquals("bob@example.com", parsed[1].google)
+
+        var ghCalls = 0
+        var now = 10_000L
+        val mockGhHttp = HttpClient(MockEngine { req ->
+            ghCalls++
+            if (ghCalls == 1) {
+                // Transient GitHub error on first attempt -> must NOT cache empty list!
+                respond("server error", HttpStatusCode.InternalServerError)
+            } else {
+                val b64 = Base64.encode(membersYaml.encodeToByteArray())
+                val body = buildJsonObject {
+                    put("path", "config/members.yaml")
+                    put("sha", "sha-m1")
+                    put("encoding", "base64")
+                    put("content", b64)
+                }
+                respond(
+                    content = CoreJson.encodeToString(body),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            }
+        })
+        val gh = GitHubClient(http = mockGhHttp, owner = "org", repo = "data", tokenProvider = { "gh-tok" })
+        val cachedMembers = CachedMembersProvider(
+            loader = { gh.getFile("config/members.yaml")?.content?.let(::parseMembersYaml) },
+            cacheTtlMillis = 60_000L,
+            nowMillis = { now },
+        )
+
+        // Attempt 1 fails transiently -> empty, NOT cached
+        assertEquals(0, cachedMembers.getMembers().size)
+        // Attempt 2 succeeds -> populated & cached
+        assertEquals(2, cachedMembers.getMembers().size)
+        assertEquals(2, ghCalls)
+        // Attempt 3 within 60s hits cache
+        now += 30_000L
+        assertEquals(2, cachedMembers.getMembers().size)
+        assertEquals(2, ghCalls)
+
+        // SessionHandler authenticates using lazy GitHub-loaded members (via emails list)
+        val mockAuthHttp = HttpClient(MockEngine { req ->
+            val path = req.url.encodedPath
+            when {
+                path.endsWith("/v1/accounts:lookup") ->
+                    respond(
+                        """{"users":[{"localId":"other-uid","email":"remy.alt@example.com","emailVerified":true,"providerUserInfo":[{"providerId":"google.com","email":"remy.alt@example.com"}]}]}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                path.endsWith("/accounts:update") ->
+                    respond("""{"localId":"other-uid"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                path.endsWith(":createSessionCookie") ->
+                    respond("""{"sessionCookie":"gh-member-cookie"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        })
+        val handler = SessionHandler(
+            http = mockAuthHttp,
+            projectId = "example-project",
+            apiKey = "pk-test",
+            membersProvider = { cachedMembers.getMembers() },
+            tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
+        )
+        application {
+            routing { handler.install(this) }
+        }
+
+        val ok = client.post("/api/session") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"idToken":"remy-token"}""")
+        }
+        assertEquals(HttpStatusCode.OK, ok.status)
+        val okJson = CoreJson.parseToJsonElement(ok.bodyAsText()).jsonObject
+        assertEquals("remy", okJson["id"]?.jsonPrimitive?.content)
+        assertEquals("owner", okJson["role"]?.jsonPrimitive?.content)
     }
 }

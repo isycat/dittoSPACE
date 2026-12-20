@@ -12,6 +12,7 @@ object Markdown {
     private val ITEM = Regex("(?<![\\w/#-])([A-Z]{2,6}-\\d+)\\b")
     private val CODE = Regex("`([^`\\n]+)`")
     private val BOLD = Regex("\\*\\*([^*\\n]+)\\*\\*")
+    private val STRIKE = Regex("~~([^~\\n]+)~~")
     private val EM = Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])")
     // Every literal ] is escaped: Kotlin/JS compiles Regex with the "u" flag, where a lone ] is a syntax error
     // (that broke the whole Markdown object, so every item failed to open with "reading 'yb'").
@@ -82,6 +83,7 @@ object Markdown {
         h = IMG.replace(h) { m -> "<a class=\"imglink\" href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener\"><img class=\"mdimg\" src=\"${m.groupValues[2]}\" alt=\"${m.groupValues[1]}\" loading=\"lazy\"></a>" }
         h = LINK.replace(h) { m -> "<a href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener nofollow\">${m.groupValues[1]}</a>" }
         h = BOLD.replace(h) { m -> "<b>${m.groupValues[1]}</b>" }
+        h = STRIKE.replace(h) { m -> "<del>${m.groupValues[1]}</del>" }
         h = EM.replace(h) { m -> "<i>${m.groupValues[1]}</i>" }
         h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
         return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes[m.groupValues[1].toInt()])}</code>" }

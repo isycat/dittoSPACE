@@ -28,7 +28,7 @@ fun OverviewScreen() {
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }; return }
     PageHead("Overview", sample = Config.demo)
-    if (load is Load.Loading) { E("p", "mut") { T("Loading…") }; return }
+    if (load is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading…") } }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
     if (load is Load.Failed && load.message != "demo") return
     E("div", "grid cols-2") {
@@ -258,9 +258,24 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
     val scope = rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") || it.needsWakeTask }
+    val dismissible = trouble.filter { it.status == "not_picked_up" || it.status == "stale" }
     val failed = o.deliveries24h["failed"] ?: 0
     E("section", "card") {
-        E("div", "ch") { E("h3") { T("Needs you") }; if (trouble.size + (if (failed > 0) 1 else 0) > 0) E("span", "bdg") { T("${trouble.size + if (failed > 0) 1 else 0}") } }
+        E("div", "ch") {
+            E("div", "row", "gap:8px") {
+                E("h3") { T("Needs you") }
+                if (trouble.size + (if (failed > 0) 1 else 0) > 0) E("span", "bdg") { T("${trouble.size + if (failed > 0) 1 else 0}") }
+            }
+            if (owner && dismissible.size >= 2) E("button", "btn sm txt", onClick = {
+                scope.launch {
+                    var ok = 0
+                    for (c in dismissible) {
+                        try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); ok++ } catch (_: Throwable) {}
+                    }
+                    if (ok > 0) { Ui.toast("Dismissed $ok alert${if (ok == 1) "" else "s"}"); onReload() }
+                }
+            }) { Icon("close", "s"); T("Dismiss all") }
+        }
         if (trouble.isEmpty() && failed == 0) { E("p", "mut", "margin:0") { T("Nothing right now.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
             trouble.forEach { c ->
@@ -284,12 +299,26 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                         c.needsWakeTask -> E("button", "btn sm tonal", onClick = {
                             WakeSetup.forCoordinator(c.id, Follows.projectName(c.project), c.wakeTrigger)
                         }) { Icon("alarm", "s"); T("Paste token") }
-                        owner && c.status == "not_picked_up" -> E("button", "btn sm tonal", onClick = {
+                        owner && c.status == "not_picked_up" -> {
+                            E("button", "btn sm tonal", onClick = {
+                                scope.launch {
+                                    try { api("POST", "/api/coordinators/${c.id}/resend", json()); Ui.toast("Wake re-sent to ${c.id}"); onReload() }
+                                    catch (e: Throwable) { Ui.toast("Resend failed: ${e.message}") }
+                                }
+                            }) { Icon("refresh", "s"); T("Resend") }
+                            E("button", "btn sm txt", title = "Dismiss alert", onClick = {
+                                scope.launch {
+                                    try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
+                                    catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
+                                }
+                            }) { Icon("close", "s"); T("Dismiss") }
+                        }
+                        owner && c.status == "stale" -> E("button", "btn sm txt", title = "Dismiss alert", onClick = {
                             scope.launch {
-                                try { api("POST", "/api/coordinators/${c.id}/resend", json()); Ui.toast("Wake re-sent to ${c.id}"); onReload() }
-                                catch (e: Throwable) { Ui.toast("Resend failed: ${e.message}") }
+                                try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
+                                catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
                             }
-                        }) { Icon("refresh", "s"); T("Resend") }
+                        }) { Icon("close", "s"); T("Dismiss") }
                     }
                 }
             }

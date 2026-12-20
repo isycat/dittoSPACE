@@ -223,6 +223,11 @@ internal class UnsignedBigInt private constructor(private val limbs: UIntArray) 
         return 0
     }
 
+    override fun equals(other: Any?): Boolean =
+        other is UnsignedBigInt && compareTo(other) == 0
+
+    override fun hashCode(): Int = limbs.contentHashCode()
+
     operator fun times(other: UnsignedBigInt): UnsignedBigInt {
         if (limbs.isEmpty() || other.limbs.isEmpty()) return ZERO
         val out = UIntArray(limbs.size + other.limbs.size)
@@ -236,6 +241,21 @@ internal class UnsignedBigInt private constructor(private val limbs: UIntArray) 
             }
             out[i + other.limbs.size] = (out[i + other.limbs.size].toULong() + carry).toUInt()
         }
+        return normalized(out)
+    }
+
+    operator fun plus(other: UnsignedBigInt): UnsignedBigInt {
+        val maxLen = maxOf(limbs.size, other.limbs.size)
+        val out = UIntArray(maxLen + 1)
+        var carry = 0uL
+        for (i in 0 until maxLen) {
+            val a = if (i < limbs.size) limbs[i].toULong() else 0uL
+            val b = if (i < other.limbs.size) other.limbs[i].toULong() else 0uL
+            val sum = a + b + carry
+            out[i] = sum.toUInt()
+            carry = sum shr 32
+        }
+        out[maxLen] = carry.toUInt()
         return normalized(out)
     }
 

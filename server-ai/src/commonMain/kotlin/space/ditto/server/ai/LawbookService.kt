@@ -13,6 +13,7 @@ import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.git.GitHubClient
 
 @Serializable
 data class LawbookDocument(
@@ -28,19 +29,111 @@ private data class PutLawbookReq(
 )
 
 class LawbookService(
+    private val github: GitHubClient? = null,
+    private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    companion object {
+        /** AI-specific data lives under ai/ in the data repo, isolated from core data. */
+        const val LAWBOOK_PATH = "ai/lawbook.md"
+        const val LEGACY_LAWBOOK_PATH = "lawbook.md"
+
+        /**
+         * Strips optional YAML frontmatter (`---\n...\n---\n`) from a lawbook markdown file
+         * and extracts `(bodyMd, updatedBy, updatedAt)`.
+         */
+        fun parseFrontmatter(raw: String): Triple<String, String, String> {
+            val normalized = raw.replace("\r\n", "\n").trimStart()
+            if (!normalized.startsWith("---\n")) {
+                return Triple(raw.trim(), "", "")
+            }
+            val lines = normalized.lines()
+            val endIdx = lines.drop(1).indexOfFirst { it.trim() == "---" }
+            if (endIdx < 0) {
+                return Triple(raw.trim(), "", "")
+            }
+            var updatedBy = ""
+            var updatedAt = ""
+            for (line in lines.subList(1, endIdx + 1)) {
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val key = line.substring(0, colon).trim().lowercase()
+                val value = line.substring(colon + 1).trim().trim('"', '\'')
+                when (key) {
+                    "updated_by" -> updatedBy = value
+                    "updated", "updated_at" -> updatedAt = value
+                }
+            }
+            val body = lines.drop(endIdx + 2).joinToString("\n").trim()
+            return Triple(body, updatedBy, updatedAt)
+        }
+    }
+
     private var doc: LawbookDocument = LawbookDocument()
+    private var loadedFromGit: Boolean = false
+    private var loadedPath: String = ""
+    private var cachedAtMillis: Long = 0L
 
-    fun current(): LawbookDocument = doc
+    suspend fun current(): LawbookDocument {
+        val gh = github ?: return doc
+        val now = nowMillis()
+        if (loadedFromGit && (now - cachedAtMillis) < cacheTtlMillis) {
+            return doc
+        }
+        val fetched = runCatching {
+            gh.getFile(LAWBOOK_PATH) ?: gh.getFile(LEGACY_LAWBOOK_PATH)
+        }.getOrElse {
+            return doc
+        }
+        loadedFromGit = true
+        cachedAtMillis = now
+        if (fetched != null) {
+            loadedPath = fetched.path
+            val (cleanBody, fmUpdatedBy, fmUpdatedAt) = parseFrontmatter(fetched.content)
+            doc = doc.copy(
+                bodyMd = cleanBody,
+                sha = fetched.sha,
+                updatedBy = fmUpdatedBy.ifBlank { doc.updatedBy },
+                updatedAt = fmUpdatedAt.ifBlank { doc.updatedAt },
+            )
+        } else {
+            loadedPath = ""
+            doc = LawbookDocument()
+        }
+        return doc
+    }
 
-    fun update(bodyMd: String, authorId: String): LawbookDocument {
-        val now = nowMillis().toString()
+    suspend fun update(bodyMd: String, authorId: String): LawbookDocument {
+        val trimmed = bodyMd.trim()
+        val now = nowMillis()
+        val gh = github
+        if (gh != null) {
+            val existingSha = when {
+                loadedPath == LAWBOOK_PATH && doc.sha.isNotBlank() -> doc.sha
+                else -> runCatching { gh.getFile(LAWBOOK_PATH)?.sha }.getOrNull()
+            }
+            val newSha = gh.putFile(
+                path = LAWBOOK_PATH,
+                content = trimmed,
+                message = "lawbook: update by $authorId",
+                sha = existingSha,
+            )
+            doc = LawbookDocument(
+                bodyMd = trimmed,
+                sha = newSha.ifBlank { "law-$now-${trimmed.length}" },
+                updatedBy = authorId,
+                updatedAt = now.toString(),
+            )
+            loadedFromGit = true
+            loadedPath = LAWBOOK_PATH
+            cachedAtMillis = now
+            return doc
+        }
         doc = LawbookDocument(
-            bodyMd = bodyMd.trim(),
-            sha = "law-$now-${bodyMd.length}",
+            bodyMd = trimmed,
+            sha = "law-$now-${trimmed.length}",
             updatedBy = authorId,
-            updatedAt = now,
+            updatedAt = now.toString(),
         )
         return doc
     }

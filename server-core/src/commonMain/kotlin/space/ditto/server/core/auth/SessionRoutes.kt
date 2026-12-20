@@ -112,7 +112,7 @@ class SessionHandler(
     private val http: HttpClient,
     private val projectId: String,
     private val apiKey: String,
-    private val membersProvider: () -> List<Member>,
+    private val membersProvider: suspend () -> List<Member>,
     private val tokenProvider: TokenProvider,
     private val identityToolkitBase: String = "https://identitytoolkit.googleapis.com",
 ) {
@@ -232,11 +232,14 @@ class SessionHandler(
 
     companion object {
         private fun matchMember(members: List<Member>, account: IdentityAccount): Member? {
+            if (account.localId.isNotBlank()) {
+                members.firstOrNull { it.firebaseUid.isNotBlank() && it.firebaseUid == account.localId }?.let { return it }
+            }
             for (p in account.providers) {
                 for (m in members) {
                     when (p.providerId) {
                         "google.com" -> {
-                            if (m.google.isNotBlank() && account.emailVerified && m.google.equals(p.email, ignoreCase = true)) {
+                            if (account.emailVerified && (m.matchesEmail(p.email) || m.matchesEmail(account.email))) {
                                 return m
                             }
                         }
@@ -244,12 +247,15 @@ class SessionHandler(
                             if (m.githubId != 0L && p.rawId == m.githubId.toString()) {
                                 return m
                             }
-                            if (m.google.isNotBlank() && account.emailVerified && m.google.equals(p.email, ignoreCase = true)) {
+                            if (account.emailVerified && (m.matchesEmail(p.email) || m.matchesEmail(account.email))) {
                                 return m
                             }
                         }
                     }
                 }
+            }
+            if (account.emailVerified && account.email.isNotBlank()) {
+                members.firstOrNull { it.matchesEmail(account.email) }?.let { return it }
             }
             return null
         }

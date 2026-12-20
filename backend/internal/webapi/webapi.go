@@ -81,6 +81,7 @@ func (a *API) Register(mux *http.ServeMux, wrap func(http.Handler) http.Handler)
 	h("POST /api/coordinators/{id}/pause", a.pause)
 	h("POST /api/coordinators/{id}/resume", a.resume)
 	h("POST /api/coordinators/{id}/resend", a.resendCoordinator)
+	h("POST /api/coordinators/{id}/dismiss", a.dismissCoordinator)
 	h("DELETE /api/coordinators/{id}", a.deleteCoordinator)
 	h("GET /api/runtimes", a.runtimes)
 	h("PUT /api/runtimes/{id}/wake-task", a.runtimeWakeTask)
@@ -338,6 +339,48 @@ func (a *API) resendCoordinator(w http.ResponseWriter, r *http.Request) {
 	default:
 		send(w, 200, map[string]any{"delivery": out})
 	}
+}
+
+// dismissCoordinator clears a coordinator's not_picked_up / stale attention
+// state and marks its unread/failed wakes as skipped so it drops off "Needs you".
+func (a *API) dismissCoordinator(w http.ResponseWriter, r *http.Request) {
+	m, ok := webapp.MemberFrom(r.Context())
+	if !ok || m.Role != "owner" {
+		fail(w, 403, "owner_only", "only the owner can dismiss coordinator alerts")
+		return
+	}
+	if !sameSite(r) {
+		fail(w, 403, "cross_site", "cross-site request")
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := a.Config.Agent(id); !ok {
+		fail(w, 404, "not_found", "no coordinator "+id)
+		return
+	}
+	if err := a.Store.Update(func(st *store.State) error {
+		if as := st.Agents[id]; as != nil {
+			if as.Status == "not_picked_up" || as.Status == "stale" {
+				as.Status = "idle"
+			}
+			if as.PendingWake != "" {
+				if dl := st.Deliveries[as.PendingWake]; dl != nil && dl.State != "acked" {
+					dl.State = "skipped"
+				}
+				as.PendingWake = ""
+			}
+		}
+		for _, dl := range st.Deliveries {
+			if dl.Agent == id && (dl.State == "unread" || dl.State == "failed") {
+				dl.State = "skipped"
+			}
+		}
+		return nil
+	}); err != nil {
+		fail(w, 500, "store_error", err.Error())
+		return
+	}
+	send(w, 200, map[string]any{"dismissed": true, "id": id})
 }
 
 // deleteCoordinator deregisters a coordinator (owner only): removes it from

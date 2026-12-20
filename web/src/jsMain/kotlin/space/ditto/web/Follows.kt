@@ -93,13 +93,41 @@ fun ProjectFollowers(project: String) {
     if (!Follows.loaded) return
     val owners = Follows.owners(project)
     val fans = Follows.followers(project)
+    val isOwner = (Session.state as? SessionState.Member)?.role == "owner"
     fun change(c: String, on: Boolean) = scope.launch {
         try { Follows.set(c, project, on); Ui.toast(if (on) "$c joined ${Follows.projectName(project)}" else "$c left ${Follows.projectName(project)}") }
         catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
     }
+    fun removeOwner(c: String) {
+        Dlg.form(
+            "Deregister $c?",
+            listOf(
+                Dlg.Field(
+                    "confirm",
+                    "Type $c to confirm",
+                    placeholder = c,
+                    mono = true,
+                    hint = "Stops wakes for $c, releases its active claims, leaves joined channels, and removes it from coordinators.yaml.",
+                ),
+            ),
+            "Deregister",
+            danger = true,
+        ) { v ->
+            if (v["confirm"].orEmpty().trim() != c) error("Type $c exactly to confirm")
+            api("DELETE", "/api/coordinators/$c")
+            Ui.toast("Deregistered $c")
+            RuntimeRefresh.now()
+            Follows.refresh()
+        }
+    }
     E("div", "projfollow row wrap", attrs = mapOf("aria-label" to "Coordinators and followers")) {
         if (owners.isEmpty()) E("span", "chip fixed", title = "No coordinator owns this project") { T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared, no owner" else "No coordinator") }
-        owners.forEach { c -> E("span", "chip fixed", title = "${c.id} coordinates this project") { Avatar(c.id, "xs"); T(c.id) } }
+        owners.forEach { c ->
+            E("span", "chip fixed", title = "${c.id} coordinates this project") {
+                Avatar(c.id, "xs"); T(c.id)
+                if (isOwner) Button({ classes("x"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}"); onClick { removeOwner(c.id) } }) { Icon("close", "s") }
+            }
+        }
         fans.forEach { c ->
             E("span", "chip", title = "${c.id} joined this project") {
                 Avatar(c.id, "xs"); T(c.id)

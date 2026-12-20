@@ -34,8 +34,20 @@ interface DataSource {
     /** Adds and removes assignees (members or coordinators) in one write. */
     suspend fun assign(itemId: String, add: List<String>, remove: List<String>)
     /** Creates an item and returns its id. */
-    suspend fun create(kind: String, title: String, priority: Int, me: String): String
+    suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String = "", project: String = Config.project): String
+    /** Updates an item's title and markdown description. */
+    suspend fun edit(itemId: String, title: String, bodyMd: String)
+    /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). */
+    suspend fun patch(itemId: String, body: dynamic)
 }
+
+/** Core item enum-tag definitions (AI-specific tags like "model" are supplied by :web-ai). */
+val CORE_ENUM_TAGS = listOf(
+    space.ditto.web.core.EnumTagSpec("difficulty", "Difficulty", listOf("D1", "D2", "D3", "D4", "D5")),
+    space.ditto.web.core.EnumTagSpec("risk", "Risk", listOf("none", "low", "med", "high")),
+    space.ditto.web.core.EnumTagSpec("waiting", "Waiting", listOf("none", "review", "human", "external")),
+    space.ditto.web.core.EnumTagSpec("delivery", "Delivery", listOf("local", "pushed", "deployed")),
+)
 
 
 object FirestoreData : DataSource {
@@ -98,8 +110,24 @@ object FirestoreData : DataSource {
         refresh(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
-        val d = api("POST", "/api/items", json("project" to Config.project, "kind" to kind, "title" to title, "priority" to "P$priority"))
+    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String, project: String): String {
+        val targetProject = project.trim().lowercase().ifBlank { Config.project }
+        val payload = if (bodyMd.isNotBlank()) {
+            json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority", "body_md" to bodyMd)
+        } else {
+            json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
+        }
+        val d = api("POST", "/api/items", payload)
         return d.front.id as String
+    }
+
+    override suspend fun edit(itemId: String, title: String, bodyMd: String) {
+        api("PATCH", path(itemId), json("title" to title, "body_md" to bodyMd))
+        refresh(itemId)
+    }
+
+    override suspend fun patch(itemId: String, body: dynamic) {
+        api("PATCH", path(itemId), body)
+        refresh(itemId)
     }
 }

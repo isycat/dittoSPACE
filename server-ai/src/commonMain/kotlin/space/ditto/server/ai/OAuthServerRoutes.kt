@@ -1,6 +1,5 @@
 package space.ditto.server.ai
 
-import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
 import io.ktor.http.parseUrlEncodedParameters
@@ -10,14 +9,22 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.Es256Verifier
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.gcp.FirestoreClient
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -61,12 +68,20 @@ private data class IssuedToken(
 /**
  * Full OAuth 2.1 + PKCE S256 authorization server for MCP clients, isolated
  * strictly inside :server-ai. Implements [McpAuthenticator] directly.
+ *
+ * When [firestore] is provided, persists OAuth clients (`oauth_clients`) and issued
+ * tokens (`oauth_tokens`) so MCP sessions survive Cloud Run cold starts.
  */
 @OptIn(ExperimentalEncodingApi::class)
 class OAuthServer(
     private val sessionVerifier: SessionVerifier,
+    private val firestore: FirestoreClient? = null,
+    signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : McpAuthenticator {
+    private val es256PublicKey: Es256Verifier.P256PublicKey? =
+        signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
+    private val verifiedJwtCache = mutableMapOf<String, Es256Verifier.Es256JwtClaims>()
     private val clients = mutableMapOf<String, OAuthClient>()
     private val codes = mutableMapOf<String, AuthCodeGrant>()
     private val tokens = mutableMapOf<String, IssuedToken>()
@@ -74,9 +89,27 @@ class OAuthServer(
     private var seq = 0
 
     override suspend fun authenticate(bearerToken: String): String? {
-        val tok = tokens[bearerToken] ?: return null
+        val pubKey = es256PublicKey
+        if (pubKey != null && bearerToken.indexOf('.') >= 0) {
+            val nowSec = nowMillis() / 1000L
+            verifiedJwtCache[bearerToken]?.let { cached ->
+                if (nowSec < cached.exp) return cached.sub
+                verifiedJwtCache.remove(bearerToken)
+                return null
+            }
+            val claims = Es256Verifier.verifyJwt(
+                token = bearerToken,
+                key = pubKey,
+                nowEpochSeconds = nowSec,
+            )
+            if (claims != null) {
+                verifiedJwtCache[bearerToken] = claims
+                return claims.sub
+            }
+        }
+        val tok = loadTokenByAccess(bearerToken) ?: return null
         if (nowMillis() > tok.expiresAtMillis) {
-            tokens.remove(bearerToken)
+            removeToken(tok)
             return null
         }
         return tok.coordinatorId
@@ -91,10 +124,12 @@ class OAuthServer(
                 return@post
             }
             val id = nextSecret("cli")
-            clients[id] = OAuthClient(id, req.clientName.ifBlank { id }, req.redirectUris)
+            val client = OAuthClient(id, req.clientName.ifBlank { id }, req.redirectUris)
+            clients[id] = client
+            persistClient(client)
             val out = buildJsonObject {
                 put("client_id", id)
-                put("client_name", req.clientName.ifBlank { id })
+                put("client_name", client.clientName)
                 put("token_endpoint_auth_method", "none")
             }
             call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(out))
@@ -108,7 +143,7 @@ class OAuthServer(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
                     return@requireMember
                 }
-                val client = clients[req.clientId]
+                val client = loadClient(req.clientId)
                 if (client == null || (req.redirectUri.isNotBlank() && req.redirectUri !in client.redirectUris)) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client"}""")
                     return@requireMember
@@ -131,7 +166,7 @@ class OAuthServer(
             val ct = call.request.headers["Content-Type"].orEmpty()
             val params: Map<String, String> = if (ct.contains("application/json", ignoreCase = true)) {
                 runCatching {
-                    val obj = CoreJson.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+                    val obj = CoreJson.parseToJsonElement(raw) as JsonObject
                     obj.mapValues { it.value.toString().trim('"') }
                 }.getOrDefault(emptyMap())
             } else {
@@ -157,12 +192,12 @@ class OAuthServer(
                 }
                 "refresh_token" -> {
                     val rt = params["refresh_token"].orEmpty()
-                    val oldAccess = refreshIndex.remove(rt)
-                    val old = oldAccess?.let { tokens.remove(it) }
+                    val old = loadTokenByRefresh(rt)
                     if (old == null) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
+                    removeToken(old)
                     val issued = issueToken(old.coordinatorId, old.clientId)
                     call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
                 }
@@ -174,13 +209,85 @@ class OAuthServer(
             val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
             val params = raw.parseUrlEncodedParameters()
             val tok = params["token"].orEmpty()
-            tokens.remove(tok)?.let { refreshIndex.remove(it.refreshToken) }
-            refreshIndex.remove(tok)?.let { tokens.remove(it) }
+            if (tok.isNotBlank()) {
+                val byAccess = loadTokenByAccess(tok)
+                if (byAccess != null) {
+                    removeToken(byAccess)
+                } else {
+                    val byRefresh = loadTokenByRefresh(tok)
+                    if (byRefresh != null) {
+                        removeToken(byRefresh)
+                    }
+                }
+            }
             call.respondJson(HttpStatusCode.OK, """{"revoked":true}""")
         }
     }
 
-    private fun issueToken(coordinatorId: String, clientId: String): IssuedToken {
+    private suspend fun loadClient(clientId: String): OAuthClient? {
+        clients[clientId]?.let { return it }
+        val fs = firestore ?: return null
+        val doc = runCatching { fs.getDocument("$COLLECTION_CLIENTS/$clientId") }.getOrNull() ?: return null
+        val f = doc.fields
+        val client = OAuthClient(
+            clientId = f["client_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: doc.id,
+            clientName = f["client_name"]?.jsonPrimitive?.content.orEmpty().ifBlank { doc.id },
+            redirectUris = f["redirect_uris"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
+        )
+        clients[client.clientId] = client
+        return client
+    }
+
+    private suspend fun persistClient(client: OAuthClient) {
+        val fs = firestore ?: return
+        val fields = buildJsonObject {
+            put("client_id", client.clientId)
+            put("client_name", client.clientName)
+            put("redirect_uris", JsonArray(client.redirectUris.map(::JsonPrimitive)))
+        }
+        runCatching { fs.patchDocument("$COLLECTION_CLIENTS/${client.clientId}", fields) }
+    }
+
+    private suspend fun loadTokenByAccess(accessToken: String): IssuedToken? {
+        tokens[accessToken]?.let { return it }
+        val fs = firestore ?: return null
+        val doc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$accessToken") }.getOrNull() ?: return null
+        val tok = decodeToken(doc.id, doc.fields) ?: return null
+        cacheToken(tok)
+        return tok
+    }
+
+    private suspend fun loadTokenByRefresh(refreshToken: String): IssuedToken? {
+        if (refreshToken.isBlank()) return null
+        refreshIndex[refreshToken]?.let { access -> tokens[access]?.let { return it } }
+        val fs = firestore ?: return null
+        val docs = runCatching { fs.listDocuments(COLLECTION_TOKENS) }.getOrDefault(emptyList())
+        var found: IssuedToken? = null
+        for (doc in docs) {
+            val tok = decodeToken(doc.id, doc.fields) ?: continue
+            cacheToken(tok)
+            if (tok.refreshToken == refreshToken) {
+                found = tok
+            }
+        }
+        return found
+    }
+
+    private fun cacheToken(tok: IssuedToken) {
+        tokens[tok.accessToken] = tok
+        if (tok.refreshToken.isNotBlank()) {
+            refreshIndex[tok.refreshToken] = tok.accessToken
+        }
+    }
+
+    private suspend fun removeToken(tok: IssuedToken) {
+        tokens.remove(tok.accessToken)
+        refreshIndex.remove(tok.refreshToken)
+        val fs = firestore ?: return
+        runCatching { fs.deleteDocument("$COLLECTION_TOKENS/${tok.accessToken}") }
+    }
+
+    private suspend fun issueToken(coordinatorId: String, clientId: String): IssuedToken {
         val access = nextSecret("ds_at")
         val refresh = nextSecret("ds_rt")
         val tok = IssuedToken(
@@ -190,9 +297,31 @@ class OAuthServer(
             clientId = clientId,
             expiresAtMillis = nowMillis() + 3600_000L,
         )
-        tokens[access] = tok
-        refreshIndex[refresh] = access
+        cacheToken(tok)
+        val fs = firestore
+        if (fs != null) {
+            val fields = buildJsonObject {
+                put("access_token", tok.accessToken)
+                put("refresh_token", tok.refreshToken)
+                put("coordinator_id", tok.coordinatorId)
+                put("client_id", tok.clientId)
+                put("expires_at_millis", tok.expiresAtMillis)
+            }
+            runCatching { fs.patchDocument("$COLLECTION_TOKENS/${tok.accessToken}", fields) }
+        }
         return tok
+    }
+
+    private fun decodeToken(docId: String, f: JsonObject): IssuedToken? {
+        val coordinatorId = f["coordinator_id"]?.jsonPrimitive?.content.orEmpty()
+        if (coordinatorId.isBlank()) return null
+        return IssuedToken(
+            accessToken = f["access_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: docId,
+            refreshToken = f["refresh_token"]?.jsonPrimitive?.content.orEmpty(),
+            coordinatorId = coordinatorId,
+            clientId = f["client_id"]?.jsonPrimitive?.content.orEmpty(),
+            expiresAtMillis = f["expires_at_millis"]?.jsonPrimitive?.longOrNull ?: 0L,
+        )
     }
 
     private fun tokenResponseJson(tok: IssuedToken): String = CoreJson.encodeToString(
@@ -212,6 +341,9 @@ class OAuthServer(
     }
 
     companion object {
+        const val COLLECTION_CLIENTS = "oauth_clients"
+        const val COLLECTION_TOKENS = "oauth_tokens"
+
         fun s256Challenge(verifier: String): String =
             Base64.UrlSafe.encode(Rs256Verifier.sha256(verifier.encodeToByteArray())).trimEnd('=')
     }

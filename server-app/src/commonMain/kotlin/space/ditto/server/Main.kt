@@ -30,6 +30,9 @@ fun main() {
         backlog = runtime.backlog,
         overview = runtime.overviewRoutes,
         publicOrigin = publicOrigin,
+        github = runtime.githubClient,
+        firestore = runtime.firestoreClient,
+        signingKeyPem = runtime.signingKeyPem,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)
 

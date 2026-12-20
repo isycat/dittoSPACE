@@ -83,30 +83,34 @@ fun DeliveriesScreen() {
     val live = load is Load.Ready
     val DELIVERIES = if (load is Load.Ready) load.value else if (Config.demo && !Config.demoApi) SAMPLE else emptyList()
     PageHead("Deliveries", sample = Config.demo && !live)
-    if (load is Load.Loading) { E("p", "mut") { T("Loading deliveries…") }; return }
+    if (load is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading deliveries…") } }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load deliveries (${load.message}).") } }
     E("div", "grid statgrid", "grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px") {
         if (live) {
             val picks = DELIVERIES.mapNotNull { it.pickupSecs }.sorted()
-            Stat(DELIVERIES.size.toString(), "Recent wakes"); Stat(if (picks.isEmpty()) "—" else dur(picks[picks.size / 2]), "Median pickup")
-            Stat(DELIVERIES.count { it.cat == "waiting" }.toString(), "Waiting", "var(--warn)")
-            Stat(DELIVERIES.count { it.cat == "skipped" }.toString(), "Skipped"); Stat(DELIVERIES.count { it.cat == "failed" }.toString(), "Failed", "var(--err)")
-        } else {
-            Stat("47", "Wakes today"); Stat("21 s", "Median pickup"); Stat("6", "Merged into one wake")
-            Stat("3", "Skipped by loop guard", "var(--warn)"); Stat("1", "Failed", "var(--err)")
-        }
-    }
-    E("div", "row wrap chips-x", "gap:6px;margin:0 4px 12px") {
-        listOf("all" to "All", "waiting" to "Waiting", "failed" to "Failed", "skipped" to "Skipped", "announcement" to "Announcements", "control" to "Control").forEach { (k, l) ->
-            val n = DELIVERIES.count { it.cat == k }
-            E("button", "chip", attrs = mapOf("aria-pressed" to (filter == k).toString()), onClick = { filter = k }) {
-                T(l); if (k in setOf("waiting", "failed", "skipped") && n > 0) E("b") { T(" $n") }
+            Stat(DELIVERIES.count { it.cat == "waiting" }.toString(), "Waiting", "var(--warn)", active = filter == "waiting") {
+                filter = if (filter == "waiting") "all" else "waiting"
             }
+            Stat(DELIVERIES.count { it.cat == "skipped" }.toString(), "Skipped", active = filter == "skipped") {
+                filter = if (filter == "skipped") "all" else "skipped"
+            }
+            Stat(DELIVERIES.count { it.cat == "failed" }.toString(), "Failed", "var(--err)", active = filter == "failed") {
+                filter = if (filter == "failed") "all" else "failed"
+            }
+            Stat(DELIVERIES.size.toString(), "Recent wakes", active = false) { filter = "all" }
+            Stat(if (picks.isEmpty()) "—" else dur(picks[picks.size / 2]), "Median pickup")
+        } else {
+            Stat("0", "Waiting", "var(--warn)", active = filter == "waiting") { filter = if (filter == "waiting") "all" else "waiting" }
+            Stat("3", "Skipped", active = filter == "skipped") { filter = if (filter == "skipped") "all" else "skipped" }
+            Stat("1", "Failed", "var(--err)", active = filter == "failed") { filter = if (filter == "failed") "all" else "failed" }
+            Stat("47", "Recent wakes") { filter = "all" }
+            Stat("21 s", "Median pickup")
         }
     }
     val rows = DELIVERIES.filter { filter == "all" || it.cat == filter }
     if (DELIVERIES.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No wakes yet.") } }; return }
-    val d = DELIVERIES.firstOrNull { it.id == sel } ?: DELIVERIES.first()
+    if (rows.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No $filter wakes.") } }; return }
+    val d = rows.firstOrNull { it.id == sel } ?: rows.first()
     E("div", "detail dl", "--side:340px") {
         E("section", "card tight") {
             E("div", "dg dlg", "grid-template-columns:max-content minmax(130px,auto) minmax(160px,1fr) max-content max-content max-content max-content") {
@@ -132,8 +136,14 @@ fun DeliveriesScreen() {
 }
 
 @Composable
-private fun Stat(n: String, label: String, color: String? = null) {
-    E("div", "card r20 stat") { E("b", "num", color?.let { "color:$it" }) { T(n) }; E("span") { T(label) } }
+private fun Stat(n: String, label: String, color: String? = null, active: Boolean = false, onClick: (() -> Unit)? = null) {
+    if (onClick != null) {
+        E("button", "card r20 stat tog", attrs = mapOf("aria-pressed" to active.toString()), onClick = onClick) {
+            E("b", "num", color?.let { "color:$it" }) { T(n) }; E("span") { T(label) }
+        }
+    } else {
+        E("div", "card r20 stat") { E("b", "num", color?.let { "color:$it" }) { T(n) }; E("span") { T(label) } }
+    }
 }
 
 @Composable

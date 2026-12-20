@@ -11,6 +11,7 @@ data class CoreSecrets(
     val eventsAppId: Long = 0L,
     val eventsAppKeyPem: String = "",
     val eventsWebhookSecret: String = "",
+    val signingKeyPem: String = "",
 )
 
 /**
@@ -71,5 +72,6 @@ fun parseCoreSecretsYaml(yaml: String): CoreSecrets {
         eventsAppId = map["events_app_id"]?.toLongOrNull() ?: 0L,
         eventsAppKeyPem = map["events_app_key_pem"].orEmpty(),
         eventsWebhookSecret = map["events_webhook_secret"].orEmpty(),
+        signingKeyPem = map["signing_key_pem"].orEmpty(),
     )
 }

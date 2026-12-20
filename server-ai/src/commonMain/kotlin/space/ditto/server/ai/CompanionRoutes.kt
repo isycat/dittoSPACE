@@ -59,8 +59,6 @@ class CompanionRoutes(
     private val runtimesProvider: () -> List<RuntimeInfo> = { emptyList() },
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
-    private val devices = linkedMapOf<String, CompanionDevice>()
-
     fun install(routing: Routing) {
         routing.get("/api/runtimes") {
             call.requireMember(verifier) {
@@ -70,7 +68,8 @@ class CompanionRoutes(
 
         routing.get("/api/devices") {
             call.requireMember(verifier) {
-                call.respondJson(HttpStatusCode.OK, """{"devices":${CoreJson.encodeToString(devices.values.toList())}}""")
+                val devs = coordinators.listCompanionDevices()
+                call.respondJson(HttpStatusCode.OK, """{"devices":${CoreJson.encodeToString(devs)}}""")
             }
         }
 
@@ -82,14 +81,15 @@ class CompanionRoutes(
                 }
                 val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
                 val req = runCatching { CoreJson.decodeFromString<PresenceReq>(raw) }.getOrDefault(PresenceReq())
-                val rec = CompanionDevice(
-                    id = req.device.ifBlank { devId },
-                    label = req.label.ifBlank { devId },
-                    platform = req.platform,
-                    lastSeen = nowMillis().toString(),
-                    online = true,
+                val rec = coordinators.upsertCompanionDevice(
+                    CompanionDevice(
+                        id = req.device.ifBlank { devId },
+                        label = req.label.ifBlank { devId },
+                        platform = req.platform,
+                        lastSeen = nowMillis().toString(),
+                        online = true,
+                    ),
                 )
-                devices[rec.id] = rec
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
             }
 

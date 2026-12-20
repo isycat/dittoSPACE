@@ -42,8 +42,11 @@ import (
 	"github.com/isycat/dittoSPACE/backend/internal/webapp"
 )
 
-// Path is the lawbook's file in the data repo.
-const Path = "lawbook.md"
+// Path is the lawbook's file in the data repo (under ai/ so AI-specific data stays isolated).
+const Path = "ai/lawbook.md"
+
+// LegacyPath is the pre-migration root path, read as fallback until the first save moves it to Path.
+const LegacyPath = "lawbook.md"
 
 // MaxBytes caps the laws: they ride along with every wake, so they stay short.
 const MaxBytes = 16 << 10
@@ -145,6 +148,9 @@ func (b *Book) read(ctx context.Context) (Laws, error) {
 		return Laws{}, err
 	}
 	raw, blob, err := b.Remote.ReadFile(ctx, head, Path)
+	if errors.Is(err, gitstore.ErrNotFound) {
+		raw, blob, err = b.Remote.ReadFile(ctx, head, LegacyPath)
+	}
 	if err != nil && !errors.Is(err, gitstore.ErrNotFound) {
 		return Laws{}, err
 	}
@@ -182,18 +188,20 @@ func (b *Book) scan(ctx context.Context) {
 		b.scanned = true
 		return
 	}
-	cs, err := h.FileLog(ctx, Path, 50)
-	if err != nil {
-		slog.Warn("lawbook: history", "err", err)
-		return // try again on the next read
-	}
-	for _, c := range cs {
-		raw, _, err := b.Remote.ReadFile(ctx, c.SHA, Path)
+	for _, p := range []string{Path, LegacyPath} {
+		cs, err := h.FileLog(ctx, p, 50)
 		if err != nil {
+			slog.Warn("lawbook: history", "path", p, "err", err)
 			continue
 		}
-		if l := Parse(raw); b.Verify(l) && l.Updated.After(b.newest.Updated) {
-			b.newest = l
+		for _, c := range cs {
+			raw, _, err := b.Remote.ReadFile(ctx, c.SHA, p)
+			if err != nil {
+				continue
+			}
+			if l := Parse(raw); b.Verify(l) && l.Updated.After(b.newest.Updated) {
+				b.newest = l
+			}
 		}
 	}
 	b.scanned = true
@@ -207,6 +215,11 @@ func (b *Book) history(ctx context.Context, n int) []gitstore.CommitInfo {
 	cs, err := h.FileLog(ctx, Path, n)
 	if err != nil {
 		slog.Warn("lawbook: history", "err", err)
+	}
+	if len(cs) == 0 {
+		if legacy, lerr := h.FileLog(ctx, LegacyPath, n); lerr == nil {
+			cs = legacy
+		}
 	}
 	return cs
 }
@@ -312,8 +325,12 @@ func (b *Book) Save(ctx context.Context, m config.Member, text, base string) (La
 			return Laws{}, err
 		}
 		_, blob, err := b.Remote.ReadFile(ctx, head, Path)
+		baseBlob := blob
 		if errors.Is(err, gitstore.ErrNotFound) {
-			blob, err = "", nil
+			blob, baseBlob, err = "", "", nil
+			if _, lblob, lerr := b.Remote.ReadFile(ctx, head, LegacyPath); lerr == nil {
+				blob = lblob
+			}
 		}
 		if err != nil {
 			return Laws{}, err
@@ -331,7 +348,7 @@ func (b *Book) Save(ctx context.Context, m config.Member, text, base string) (La
 		}
 		res, err := b.Remote.Commit(ctx, gitstore.CommitRequest{Parent: head, Message: "lawbook: updated by @" + m.ID + " from the web",
 			AuthorName: name, AuthorEmail: m.ID + "@members.dittospace",
-			Files: []gitstore.FileChange{{Path: Path, Content: Render(l), BaseBlob: blob}}})
+			Files: []gitstore.FileChange{{Path: Path, Content: Render(l), BaseBlob: baseBlob}}})
 		if errors.Is(err, gitstore.ErrConflict) {
 			continue
 		}

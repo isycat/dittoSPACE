@@ -17,7 +17,7 @@ sealed interface Route {
     data object DittoRoadmap : Route { override val path get() = "/roadmap" }
     data class Item(val id: String) : Route { override val path get() = "/p/${Config.project}/items/$id" }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
-    data class Later(val name: String) : Route { override val path get() = "/$name" }
+    data class Later(val name: String) : Route { override val path get() = if (name == "overview") "/" else "/$name" }
     /** The global wiki: /wiki, /wiki/{space}, /wiki/{space}/{a}/{b} (page a/b). Space "shared" is the cross-project one. */
     data class Wiki(val space: String? = null, val page: String = "") : Route {
         override val path get() = if (space == null) "/wiki" else "/wiki/$space" + (if (page.isEmpty()) "" else "/$page")
@@ -50,7 +50,7 @@ fun parseRoute(path: String): Route {
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
-        else -> Route.Backlog
+        else -> Route.Later("overview")
     }
 }
 

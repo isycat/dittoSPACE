@@ -55,7 +55,7 @@ class InMemoryProfileStore : ProfileStore {
  */
 class ProfileRoutes(
     private val verifier: SessionVerifier,
-    private val membersProvider: () -> List<Member>,
+    private val membersProvider: suspend () -> List<Member>,
     private val store: ProfileStore,
     private val uploadsEnabled: Boolean = false,
 ) {

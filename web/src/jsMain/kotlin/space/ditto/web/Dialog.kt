@@ -39,8 +39,8 @@ object Dlg {
         cur = Spec(title, body, emptyList(), ok, if (danger) "delete" else null, danger) { run() }
     }
 
-    fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = "check", run: suspend (Map<String, String>) -> Unit) {
-        cur = Spec(title, body, fields, ok, okIcon, false, run)
+    fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = "check", danger: Boolean = false, run: suspend (Map<String, String>) -> Unit) {
+        cur = Spec(title, body, fields, ok, okIcon, danger, run)
     }
 
     fun close(): Boolean { if (cur == null) return false; cur = null; return true }

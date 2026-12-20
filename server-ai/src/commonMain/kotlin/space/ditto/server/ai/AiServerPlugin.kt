@@ -14,6 +14,8 @@ import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.git.GitHubClient
 
 /**
  * Isolated AI add-on module for dittoSPACE (MCP, coordinators, wakes, lawbook, OAuth).
@@ -28,13 +30,17 @@ class AiServerPlugin(
     private val backlog: BacklogService? = null,
     private val overview: OverviewRoutes? = null,
     private val publicOrigin: String = "https://dittospace.example.com",
-    val coordinators: CoordinatorRegistry = CoordinatorRegistry(),
-    val lawbook: LawbookService = LawbookService(),
+    private val github: GitHubClient? = null,
+    private val firestore: FirestoreClient? = null,
+    private val signingKeyPem: String = "",
+    val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore),
+    val lawbook: LawbookService = LawbookService(github = github),
 ) : ServerPlugin {
     override val name: String = "ai"
 
     override fun install(routing: Routing) {
         chat?.addListener(coordinators)
+        backlog?.addListener(coordinators)
         overview?.addContributor {
             mapOf(
                 "coordinators_total" to JsonPrimitive(coordinators.list().size),
@@ -50,7 +56,7 @@ class AiServerPlugin(
         OAuthMetadataRoutes(publicOrigin).install(routing)
 
         val oauthServer = if (verifier != null) {
-            OAuthServer(verifier).also { it.install(routing) }
+            OAuthServer(verifier, firestore = firestore, signingKeyPem = signingKeyPem).also { it.install(routing) }
         } else {
             null
         }
@@ -72,6 +78,7 @@ class AiServerPlugin(
                 chat = chat,
                 chatExtensions = chatExtensions,
                 backlog = backlog,
+                publicOrigin = publicOrigin,
             ).install(routing)
         }
     }

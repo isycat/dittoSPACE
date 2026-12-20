@@ -20,6 +20,8 @@ body {
 a { color: var(--pri); text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
 button, input, textarea, select { font: inherit; color: inherit; }
+.cmdk-box.newitem { overflow: visible; }
+.newitem .mentionpick { top: calc(100% + 6px); bottom: auto; transform-origin: top; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
 :focus-visible { outline: 3px solid var(--pri); outline-offset: 2px; }
 h1, h2, h3, h4 { margin: 0; font-weight: 600; font-variation-settings: "wdth" 110; line-height: 1.2; }
@@ -42,6 +44,8 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 .app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0 12px; }
 .mark { width: 44px; height: 44px; border-radius: 22%; background: var(--sc); border: 1px solid var(--line); display: grid; place-items: center; color: var(--pri); flex: none; }
+.mark.pic, .mark.emo { background: transparent; border: 0; border-radius: 0; }
+.mark.pic img { width: 100%; height: 100%; object-fit: contain; }
 .mark svg { width: 62%; height: 62%; }
 .mark.sm { width: 28px; height: 28px; font: 700 12px/1 var(--md-sys-typescale-font); }
 .mark.xs { width: 22px; height: 22px; font: 700 10px/1 var(--md-sys-typescale-font); }
@@ -126,8 +130,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .bdg { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--err); color: var(--md-sys-color-on-error); font: 700 11px/18px var(--md-sys-typescale-font); text-align: center; display: inline-block; }
 .bdg.q { background: var(--sc-hh); color: var(--mut); }
 .key { font: 500 12.5px/1 var(--md-sys-typescale-mono); color: var(--mut); white-space: nowrap; }
-.prio { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; color: var(--mut); white-space: nowrap; }
-.prio .i { width: 18px; height: 18px; }
+.prio { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 600; line-height: 1; vertical-align: middle; color: var(--mut); white-space: nowrap; }
+.prio .i { width: 16px; height: 16px; font-size: 16px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .prio.p0 { color: var(--err); } .prio.p1 { color: var(--warn); } .prio.p3, .prio.p4 { color: var(--ter); }
 .kind { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; flex: none; }
 .kind .i { width: 16px; height: 16px; } .kind .i.l { width: 24px; height: 24px; }
@@ -168,8 +172,10 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .tf { display: flex; flex-direction: column; gap: 6px; }
 .tf > label, .lab { font-size: 12.5px; font-weight: 600; color: var(--mut); }
 .inp { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; border-radius: 16px; background: var(--sc-hh); font-size: 15px; border: 0; width: 100%; outline: 0; }
+textarea.inp { display: block; box-sizing: border-box; resize: vertical; padding: 12px 16px; line-height: 1.45; }
+textarea.inp::placeholder { color: var(--mut); }
 .inp.mono { font: 13px var(--md-sys-typescale-mono); }
-.inp:focus-within, input.inp:focus { box-shadow: inset 0 0 0 2px var(--pri); }
+.inp:focus-within, input.inp:focus, textarea.inp:focus { box-shadow: inset 0 0 0 2px var(--pri); }
 .help { font-size: 12.5px; color: var(--mut); }
 .tg { appearance: none; -webkit-appearance: none; width: 52px; height: 32px; border-radius: 999px; background: var(--sc-hh); border: 2px solid var(--outline); position: relative; cursor: pointer; flex: none; transition: background .2s, border-color .2s; margin: 0; }
 .tg::after { content: ""; position: absolute; top: 50%; left: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--outline); transform: translateY(-50%); transition: all .3s var(--spring); }
@@ -251,7 +257,10 @@ pre { margin: 0; background: var(--sc-lo); padding: 12px 14px; border-radius: 16
 .tl { position: relative; padding-left: 44px; display: flex; flex-direction: column; gap: 14px; }
 .tl::before { content: ""; position: absolute; left: 15px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--line); }
 .tl > * { position: relative; }
-.tl .tav { position: absolute; left: -44px; top: 6px; box-shadow: 0 0 0 4px var(--bg); }
+.tl .tav { position: absolute; left: -44px; top: 6px; display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 4px var(--bg); z-index: 2; }
+.tl > .composer::before { content: ""; position: absolute; left: -36px; top: 34px; bottom: -16px; width: 16px; background: var(--bg); z-index: 1; pointer-events: none; }
+.itemmodal .tl .tav, .itemmodal .tl .ev .evi { box-shadow: 0 0 0 4px var(--sc-low); }
+.itemmodal .tl > .composer::before { background: var(--sc-low); }
 .tl .ev { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; color: var(--mut); min-height: 28px; }
 .tl .ev .evi { position: absolute; left: -43px; top: 0; width: 30px; height: 28px; border-radius: 999px; background: var(--sc-h); color: var(--mut); display: grid; place-items: center; box-shadow: 0 0 0 4px var(--bg); }
 .tl .ev .evi .i { width: 16px; height: 16px; }
@@ -271,7 +280,7 @@ pre { margin: 0; background: var(--sc-lo); padding: 12px 14px; border-radius: 16
 .snip .code { overflow-x: auto; padding: 8px 0; }
 .kw { color: #c59bff; } .fn { color: #8ab4ff; } .ty { color: #6fd0c5; } .cm { color: #7d8494; font-style: italic; } .st { color: #a8d88a; }
 .composer { background: var(--sc-l); border-radius: 24px; padding: 8px; }
-.composer .area { min-height: 72px; padding: 10px 12px; color: var(--mut); font-size: 15px; }
+.composer .area { min-height: 72px; padding: 10px 12px; color: var(--ink); font-size: 15px; }
 .composer .tools { display: flex; align-items: center; gap: 2px; padding: 0 4px 2px; }
 
 /* ---------- Chat ---------- */

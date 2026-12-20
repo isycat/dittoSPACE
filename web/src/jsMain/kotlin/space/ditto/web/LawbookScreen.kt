@@ -79,7 +79,7 @@ fun LawbookScreen() {
         if (loadErr != null) E("div", "banner err", attrs = mapOf("role" to "alert")) {
             Icon("error", fill = true); E("div", "grow") { T("Could not load the lawbook ($loadErr).") }
             E("button", "btn sm", onClick = { loadErr = null; reload++ }) { T("Retry") }
-        } else E("p", "mut") { T("Loading the lawbook…") }
+        } else E("div", "card empty") { E("span", "mut") { T("Loading the lawbook…") } }
         return
     }
     // lawbook.md was changed outside the website: the server refuses it and keeps serving the last version saved here.
@@ -94,6 +94,7 @@ fun LawbookScreen() {
                 placeholder("1. The first law.\n2. The second law.")
                 onInput { draft = it.value }
                 onKeyDown { e ->
+                    if (MarkdownShortcuts.handle(e, draft) { draft = it }) return@onKeyDown
                     if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save() }
                     if (e.key == "Escape" && !saving) { e.preventDefault(); editing = false }
                 }

@@ -35,7 +35,7 @@ button.mark.logo svg { width: 76%; height: 76%; }
 button.mark.logo:hover { color: var(--on-pri-c); }
 button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 .top .brand { font-size: 22px; margin-right: 8px; text-decoration: none; }
-.top .projpill { gap: 10px; padding: 4px 14px 4px 4px; border-radius: 999px; background: var(--sc-h); min-height: 44px; color: inherit; text-decoration: none; }
+.top .projpill { gap: 10px; padding: 4px 14px 4px 10px; border-radius: 999px; background: var(--sc-h); min-height: 44px; color: inherit; text-decoration: none; }
 /* bracket bounce on the fixed mark: wide when the sidebar is open, narrow when it is hidden */
 .toggled:not(.rail-closed) .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
 .toggled:not(.rail-closed) .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
@@ -152,13 +152,17 @@ button:disabled { cursor: default; }
    below the table before the table gets too narrow, and the table scrolls sideways as a last resort. */
 .dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
 .dg .pill { max-width: none; overflow: visible; }
-.dg > .r > * { min-width: 0; }
+.dg > .r > * { min-width: 0; overflow: hidden; }
+.dg.dlg { grid-template-columns: max-content max-content minmax(160px, 1fr) max-content max-content max-content max-content !important; }
 .card.tight:has(> .dg) { overflow-x: auto; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
 /* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends. */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
+.page[data-screen="board"] { display: flex; flex-direction: column; height: calc(100dvh - 68px); overflow: hidden; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
 .board .tc { cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 
@@ -524,7 +528,7 @@ a.at { text-decoration: none; }
 /* Phone top bar: the project pill shrinks so the bar never pushes the page sideways (was 6px wider than a 360px screen). */
 @media (max-width: 599px) {
   .top { padding-right: 10px; }
-  .top .projpill { gap: 6px; padding: 4px 8px 4px 4px; min-width: 0; flex: 0 1 auto; }
+  .top .projpill { gap: 6px; padding: 4px 10px 4px 8px; min-width: 0; flex: 0 1 auto; }
   .top .projpill > * { min-width: 0; }
   /* Filter chips scroll sideways: fade the right edge so it reads as scrollable, not cut off. */
   .chips-x { padding-right: 32px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
@@ -601,6 +605,10 @@ a.at { text-decoration: none; }
 .wnode.on { background: var(--sec-c, var(--pri-c)); color: var(--on-pri-c); }
 .wnode a { text-align: left !important; color: inherit; font-weight: inherit; text-decoration: none; padding: 8px 0; }
 .wnode.folder a { font-style: italic; }
+.whead .wsearch { margin: 0; }
+.stat.tog { text-align: left; cursor: pointer; border: 0; transition: background .15s, box-shadow .15s; }
+.stat.tog:hover { background: var(--sc-h); }
+.stat.tog[aria-pressed="true"] { background: var(--sc-h); box-shadow: inset 0 0 0 2px var(--pri); }
 a.wnode { padding-left: 12px; gap: 10px; }
 .wtw { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 8px; color: inherit; flex: none; cursor: pointer; transition: transform .35s var(--spring); }
 .wtw.open { transform: rotate(90deg); }

@@ -2,6 +2,7 @@ package space.ditto.server.core
 
 import io.ktor.client.HttpClient
 import io.ktor.server.routing.Routing
+import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.FirebaseSessionVerifier
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.SessionHandler
@@ -54,6 +55,9 @@ class CoreRuntime(
     val imagesRoutes: ImagesRoutes,
     val githubSyncRoutes: GitHubSyncRoutes,
     val overviewRoutes: OverviewRoutes,
+    val firestoreClient: FirestoreClient? = null,
+    val githubClient: GitHubClient? = null,
+    val signingKeyPem: String = "",
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -86,11 +90,8 @@ class CoreRuntime(
             val firestoreDb = env("DS_FIRESTORE_DB", "(default)")
             val gcpTokenOverride = env("DS_GCP_TOKEN").ifBlank { null }
             val membersFile = env("DS_MEMBERS_FILE")
-            val members = if (membersFile.isNotBlank()) {
-                readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml) ?: emptyList()
-            } else {
-                emptyList()
-            }
+            val ownerGoogle = env("DS_OWNER_GOOGLE")
+            val ownerGithubId = env("DS_OWNER_GITHUB_ID").toLongOrNull() ?: 0L
 
             val http = createHttpClient()
             val tokenProvider = GcpTokenProvider(http = http, staticToken = gcpTokenOverride)
@@ -107,30 +108,6 @@ class CoreRuntime(
                 null
             }
 
-            val verifier: SessionVerifier = if (firebaseProject.isNotBlank()) {
-                FirebaseSessionVerifier(
-                    http = http,
-                    projectId = firebaseProject,
-                    membersProvider = { members },
-                )
-            } else {
-                SessionVerifier { null }
-            }
-
-            val sessionHandler = if (firebaseProject.isNotBlank() && firebaseApiKey.isNotBlank()) {
-                SessionHandler(
-                    http = http,
-                    projectId = firebaseProject,
-                    apiKey = firebaseApiKey,
-                    membersProvider = { members },
-                    tokenProvider = tokenProvider,
-                )
-            } else {
-                null
-            }
-
-            val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
-            val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
             val ghRepo = env("DS_DATA_REPO")
             val ghBranch = env("DS_DATA_BRANCH", "main")
             val secretsFile = env("DS_SECRETS_FILE")
@@ -160,6 +137,51 @@ class CoreRuntime(
             } else {
                 null
             }
+
+            val staticMembers = if (membersFile.isNotBlank()) {
+                readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml) ?: emptyList()
+            } else {
+                emptyList()
+            }
+            val cachedMembers = CachedMembersProvider(
+                loader = {
+                    when {
+                        membersFile.isNotBlank() ->
+                            readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml)
+                        ghClient != null ->
+                            ghClient.getFile("config/members.yaml")?.content?.let(::parseMembersYaml)
+                        else -> staticMembers
+                    }
+                },
+                ownerGoogle = ownerGoogle,
+                ownerGithubId = ownerGithubId,
+            )
+            val membersProvider: suspend () -> List<Member> = { cachedMembers.getMembers() }
+
+            val verifier: SessionVerifier = if (firebaseProject.isNotBlank()) {
+                FirebaseSessionVerifier(
+                    http = http,
+                    projectId = firebaseProject,
+                    membersProvider = membersProvider,
+                )
+            } else {
+                SessionVerifier { null }
+            }
+
+            val sessionHandler = if (firebaseProject.isNotBlank() && firebaseApiKey.isNotBlank()) {
+                SessionHandler(
+                    http = http,
+                    projectId = firebaseProject,
+                    apiKey = firebaseApiKey,
+                    membersProvider = membersProvider,
+                    tokenProvider = tokenProvider,
+                )
+            } else {
+                null
+            }
+
+            val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
+            val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient) else InMemoryBacklogStore()
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
             val chatService = ChatService(chatStore)
@@ -204,10 +226,10 @@ class CoreRuntime(
             return CoreRuntime(
                 config = cfg,
                 http = http,
-                members = members,
+                members = staticMembers,
                 verifier = verifier,
                 sessionHandler = sessionHandler,
-                profileRoutes = ProfileRoutes(verifier, { members }, profileStore),
+                profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore),
                 chat = chatService,
                 chatExtensions = chatExtensions,
                 backlog = backlogService,
@@ -216,6 +238,9 @@ class CoreRuntime(
                 imagesRoutes = imagesRoutes,
                 githubSyncRoutes = githubSyncRoutes,
                 overviewRoutes = overviewRoutes,
+                firestoreClient = fs,
+                githubClient = ghClient,
+                signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
             )
         }
     }

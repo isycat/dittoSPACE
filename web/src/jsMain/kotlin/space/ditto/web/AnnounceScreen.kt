@@ -288,14 +288,13 @@ fun AnnounceView(s: SessionState.Member) {
                 preview?.let { p ->
                     val parts = buildList {
                         add("${p.recipients.size} recipient${if (p.recipients.size == 1) "" else "s"}")
-                        if (p.coordinators > 0) add("wakes ${p.coordinators} coordinator${if (p.coordinators == 1) "" else "s"}")
-                        if (p.paused.isNotEmpty()) add("${p.paused.size} paused (skipped)")
+                        if (kind == "alert" && p.coordinators > 0) add("wakes ${p.coordinators} coordinator${if (p.coordinators == 1) "" else "s"}")
+                        if (kind == "alert" && p.paused.isNotEmpty()) add("${p.paused.size} paused (skipped)")
                     }
                     E("span", "small " + if (p.tooMany) "errt" else "mut") { T(parts.joinToString(" · ")) }
                 }
                 val canSend = !sending && text.isNotBlank() && (selUsers.isNotEmpty() || selGroups.isNotEmpty()) && (preview?.tooMany != true)
-                E("button", "btn",
-                    style = if (kind == "alert") "background:var(--err);color:var(--md-sys-color-on-error)" else null,
+                E("button", if (kind == "alert") "btn danger" else "btn",
                     attrs = if (!canSend) mapOf("disabled" to "true") else emptyMap(),
                     onClick = {
                         if (!canSend) return@E
@@ -305,6 +304,7 @@ fun AnnounceView(s: SessionState.Member) {
                             try {
                                 val res = api("POST", "/api/announcements", json(
                                     "kind" to kind,
+                                    "wake" to (kind == "alert"),
                                     "text" to text.trim(),
                                     "item" to itemId.trim(),
                                     "ack_required" to ackReq,

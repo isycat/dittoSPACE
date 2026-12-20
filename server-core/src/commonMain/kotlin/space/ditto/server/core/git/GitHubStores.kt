@@ -1,5 +1,10 @@
 package space.ditto.server.core.git
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
@@ -7,24 +12,81 @@ import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
 
 /**
+ * Serialized background pusher so GitHub data repo commits never block
+ * HTTP/MCP interactions (DS-23).
+ */
+private class AsyncGitPusher {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for (job in queue) {
+                runCatching { job() }
+            }
+        }
+    }
+
+    fun enqueue(job: suspend () -> Unit) {
+        queue.trySend(job)
+    }
+}
+
+/**
  * GitHub data-repo backed [WikiStore] (`wiki/{space}/{path}.md`) with
- * write-through in-memory caching so reads avoid burning GitHub API quota.
+ * cold-start tree hydration, write-through in-memory caching, and
+ * non-blocking background GitHub pushes (DS-23).
  */
 class GitHubWikiStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "wiki",
 ) : WikiStore {
     private val cache = linkedMapOf<Pair<String, String>, WikiPage>()
+    private val stubPages = mutableSetOf<Pair<String, String>>()
+    private val pusher = AsyncGitPusher()
+    private var treeLoaded = false
 
     private fun repoPath(space: String, path: String): String =
         "${rootPrefix.trimEnd('/')}/${space.trim('/')}/${path.trim('/')}.md"
 
-    override suspend fun listPages(space: String?): List<WikiPage> =
-        if (space.isNullOrBlank()) cache.values.toList()
+    private suspend fun ensureTreeLoaded() {
+        if (treeLoaded) return
+        treeLoaded = true
+        val prefix = "${rootPrefix.trimEnd('/')}/"
+        val entries = runCatching { gh.listTree(prefix) }.getOrDefault(emptyList())
+        for (entry in entries) {
+            if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
+            val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
+            val slash = rel.indexOf('/')
+            if (slash <= 0 || slash >= rel.lastIndex) continue
+            val space = rel.substring(0, slash)
+            val path = rel.substring(slash + 1)
+            val key = space to path
+            if (key !in cache) {
+                val title = path.substringAfterLast('/')
+                    .replace('-', ' ')
+                    .replaceFirstChar { it.uppercase() }
+                cache[key] = WikiPage(
+                    space = space,
+                    path = path,
+                    title = title,
+                    bodyMd = "",
+                    sha = entry.sha,
+                )
+                stubPages += key
+            }
+        }
+    }
+
+    override suspend fun listPages(space: String?): List<WikiPage> {
+        ensureTreeLoaded()
+        return if (space.isNullOrBlank()) cache.values.toList()
         else cache.values.filter { it.space == space }
+    }
 
     override suspend fun getPage(space: String, path: String): WikiPage? {
-        cache[space to path]?.let { return it }
+        val key = space to path
+        if (key in cache && key !in stubPages) return cache[key]
         val file = gh.getFile(repoPath(space, path)) ?: return null
         val title = file.content.lineSequence()
             .map { it.trim() }
@@ -39,78 +101,344 @@ class GitHubWikiStore(
             bodyMd = file.content,
             sha = file.sha,
         )
-        cache[space to path] = page
+        cache[key] = page
+        stubPages.remove(key)
         return page
     }
 
     override suspend fun savePage(page: WikiPage) {
-        val existingSha = cache[page.space to page.path]?.sha
-        val newSha = gh.putFile(
-            path = repoPath(page.space, page.path),
-            content = page.bodyMd,
-            message = "wiki(${page.space}): update ${page.path}",
-            sha = existingSha,
-        )
-        cache[page.space to page.path] = page.copy(sha = newSha.ifBlank { page.sha })
+        val key = page.space to page.path
+        val existingSha = cache[key]?.sha
+        cache[key] = page
+        stubPages.remove(key)
+        pusher.enqueue {
+            val newSha = gh.putFile(
+                path = repoPath(page.space, page.path),
+                content = page.bodyMd,
+                message = "wiki(${page.space}): update ${page.path}",
+                sha = existingSha,
+            )
+            if (newSha.isNotBlank()) {
+                cache[key] = page.copy(sha = newSha)
+            }
+        }
     }
 
     override suspend fun deletePage(space: String, path: String): Boolean {
-        return cache.remove(space to path) != null
+        val key = space to path
+        stubPages.remove(key)
+        return cache.remove(key) != null
     }
 }
 
 /**
- * GitHub data-repo backed [BacklogStore] (`items/{project}/{id}.md`) with
- * YAML frontmatter rendering and write-through caching.
+ * GitHub data-repo backed [BacklogStore] (`config/projects.yaml` + `items/{project}/{id}.md`)
+ * with cold-start lazy hydration, prefix-based project resolution, YAML frontmatter rendering,
+ * and write-through caching.
  */
 class GitHubBacklogStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "items",
 ) : BacklogStore {
     private val projects = linkedMapOf<String, ProjectDto>()
+    private val projectPrefixes = mutableMapOf<String, List<String>>()
     private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+    private val knownItemPaths = linkedMapOf<Pair<String, String>, String>()
+    private val hydratedProjects = mutableSetOf<String>()
     private val counters = mutableMapOf<String, Int>()
+    private val pusher = AsyncGitPusher()
+    private var projectsLoaded = false
+    private var treeLoaded = false
 
     private fun itemPath(project: String, id: String): String =
         "${rootPrefix.trimEnd('/')}/$project/$id.md"
 
-    override suspend fun listProjects(): List<ProjectDto> = projects.values.toList()
-    override suspend fun getProject(id: String): ProjectDto? = projects[id]
-    override suspend fun saveProject(project: ProjectDto) {
-        projects[project.id] = project
+    private suspend fun ensureProjectsLoaded() {
+        if (projectsLoaded) return
+        projectsLoaded = true
+        val file = runCatching { gh.getFile(PROJECTS_YAML_PATH) }.getOrNull() ?: return
+        for (parsed in parseProjectsYaml(file.content)) {
+            if (parsed.dto.id !in projects) {
+                projects[parsed.dto.id] = parsed.dto
+            }
+            projectPrefixes[parsed.dto.id] = parsed.prefixes
+        }
     }
 
-    override suspend fun listItems(project: String?): List<ItemRecord> =
-        if (project.isNullOrBlank()) items.values.toList()
+    private suspend fun ensureTreeLoaded() {
+        if (treeLoaded) return
+        treeLoaded = true
+        val prefix = "${rootPrefix.trimEnd('/')}/"
+        val entries = runCatching { gh.listTree(prefix) }.getOrDefault(emptyList())
+        for (entry in entries) {
+            if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
+            val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
+            val slash = rel.indexOf('/')
+            if (slash <= 0 || slash >= rel.lastIndex) continue
+            val proj = rel.substring(0, slash)
+            val id = rel.substring(slash + 1)
+            if ('/' in id) continue
+            knownItemPaths[proj to id] = entry.path
+            val num = id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[proj] ?: 0)) {
+                counters[proj] = num
+            }
+        }
+    }
+
+    private suspend fun ensureItemsHydrated(project: String?) {
+        ensureTreeLoaded()
+        val targetProjects = if (project.isNullOrBlank()) {
+            knownItemPaths.keys.map { it.first }.distinct()
+        } else {
+            listOf(project)
+        }
+        for (proj in targetProjects) {
+            if (proj in hydratedProjects) continue
+            hydratedProjects += proj
+            val paths = knownItemPaths.entries.filter { it.key.first == proj }
+            for ((key, repoPath) in paths) {
+                if (key in items) continue
+                val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: continue
+                items[key] = parseItemMarkdown(key.first, key.second, file.sha, file.content)
+            }
+        }
+    }
+
+    private suspend fun resolveProjectByItemId(id: String): String? {
+        ensureProjectsLoaded()
+        val dash = id.lastIndexOf('-')
+        if (dash <= 0) return null
+        val prefix = id.substring(0, dash).uppercase()
+        for (proj in projects.values) {
+            if (proj.key.equals(prefix, ignoreCase = true)) return proj.id
+            val extra = projectPrefixes[proj.id].orEmpty()
+            if (extra.any { it.equals(prefix, ignoreCase = true) }) return proj.id
+        }
+        return null
+    }
+
+    override suspend fun listProjects(): List<ProjectDto> {
+        ensureProjectsLoaded()
+        return projects.values.toList()
+    }
+
+    override suspend fun getProject(id: String): ProjectDto? {
+        ensureProjectsLoaded()
+        return projects[id]
+            ?: projects.values.firstOrNull { it.id.equals(id, ignoreCase = true) || it.key.equals(id, ignoreCase = true) }
+    }
+
+    override suspend fun saveProject(project: ProjectDto) {
+        ensureProjectsLoaded()
+        projects[project.id] = project
+        projectPrefixes.putIfAbsentCompat(project.id, listOf(project.key))
+    }
+
+    override suspend fun listItems(project: String?): List<ItemRecord> {
+        ensureProjectsLoaded()
+        ensureItemsHydrated(project)
+        return if (project.isNullOrBlank()) items.values.toList()
         else items.values.filter { it.project == project }
+    }
 
     override suspend fun getItem(project: String, id: String): ItemRecord? {
-        items[project to id]?.let { return it }
-        val file = gh.getFile(itemPath(project, id)) ?: return null
-        val parsed = parseItemMarkdown(project, id, file.sha, file.content)
-        items[project to id] = parsed
+        val resolvedProject = if (project.isBlank()) {
+            resolveProjectByItemId(id)
+                ?: items.values.firstOrNull { it.id.equals(id, ignoreCase = true) }?.project
+                ?: run {
+                    ensureTreeLoaded()
+                    knownItemPaths.keys.firstOrNull { it.second.equals(id, ignoreCase = true) }?.first
+                }
+                ?: return null
+        } else {
+            project
+        }
+        items[resolvedProject to id]?.let { return it }
+        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return null
+        val parsed = parseItemMarkdown(resolvedProject, id, file.sha, file.content)
+        items[resolvedProject to id] = parsed
         return parsed
     }
 
     override suspend fun saveItem(item: ItemRecord) {
         val existingSha = items[item.project to item.id]?.sha
         val rendered = renderItemMarkdown(item)
-        val newSha = gh.putFile(
-            path = itemPath(item.project, item.id),
-            content = rendered,
-            message = "backlog(${item.project}): update ${item.id}",
-            sha = existingSha,
-        )
-        items[item.project to item.id] = item.copy(sha = newSha.ifBlank { item.sha })
+        items[item.project to item.id] = item
+        pusher.enqueue {
+            val newSha = gh.putFile(
+                path = itemPath(item.project, item.id),
+                content = rendered,
+                message = "backlog(${item.project}): update ${item.id}",
+                sha = existingSha,
+            )
+            if (newSha.isNotBlank()) {
+                items[item.project to item.id] = item.copy(sha = newSha)
+            }
+        }
     }
 
     override suspend fun nextSeq(projectId: String): Int {
+        ensureTreeLoaded()
         val next = (counters[projectId] ?: 0) + 1
         counters[projectId] = next
         return next
     }
 
+    data class ParsedProject(
+        val dto: ProjectDto,
+        val prefixes: List<String>,
+        val hidden: Boolean = false,
+    )
+
     companion object {
+        const val PROJECTS_YAML_PATH = "config/projects.yaml"
+
+        private fun <K, V> MutableMap<K, V>.putIfAbsentCompat(key: K, value: V) {
+            if (key !in this) this[key] = value
+        }
+
+        /**
+         * Parses `config/projects.yaml` into [ParsedProject] entries without a JVM YAML library.
+         */
+        fun parseProjectsYaml(yaml: String): List<ParsedProject> {
+            val out = mutableListOf<ParsedProject>()
+            var current: MutableMap<String, String>? = null
+            var repos = mutableListOf<String>()
+            var prefixes = mutableListOf<String>()
+            var listMode = "" // "" | "repos" | "id_prefixes"
+            var listKeyIndent = 0
+
+            fun flush() {
+                val m = current ?: return
+                val id = m["id"].orEmpty().trim()
+                if (id.isNotEmpty()) {
+                    val key = m["key"].orEmpty().trim().ifEmpty {
+                        id.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
+                    }
+                    val inlineRepos = m["repos"]?.let(::parseInlineList).orEmpty()
+                    val allRepos = (inlineRepos + repos).distinct()
+                    val allPrefixes = (prefixes + key).map { it.uppercase() }.distinct()
+                    val icon = m["icon"].orEmpty().trim()
+                    val iconUrl = m["icon_url"].orEmpty().trim()
+                    val iconEmoji = m["icon_emoji"].orEmpty().trim()
+                    out += ParsedProject(
+                        dto = ProjectDto(
+                            id = id,
+                            key = key,
+                            name = m["name"].orEmpty().trim().ifEmpty { id },
+                            repos = allRepos,
+                            shared = m["shared"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                            icon = icon,
+                            iconUrl = iconUrl,
+                            iconEmoji = iconEmoji,
+                        ),
+                        prefixes = allPrefixes,
+                        hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                    )
+                }
+                current = null
+                repos = mutableListOf()
+                prefixes = mutableListOf()
+                listMode = ""
+                listKeyIndent = 0
+            }
+
+            for (rawLine in yaml.lineSequence()) {
+                val noComment = stripYamlComment(rawLine)
+                val trimmed = noComment.trim()
+                if (trimmed.isEmpty() || trimmed == "projects:" || trimmed == "projects: []") continue
+
+                val indent = rawLine.takeWhile { it == ' ' }.length
+                val inNestedList = listMode.isNotEmpty() &&
+                    (indent > listKeyIndent || (indent == listKeyIndent && trimmed.startsWith("- ")))
+                if (inNestedList) {
+                    if (listMode == "repos" && trimmed.startsWith("- ")) {
+                        val item = unquote(trimmed.removePrefix("- ").trim())
+                        if (item.isNotEmpty()) repos += item
+                        continue
+                    }
+                    if (listMode == "id_prefixes") {
+                        val rest = if (trimmed.startsWith("- ")) trimmed.removePrefix("- ").trim() else trimmed
+                        val kv = parseKeyValue(rest)
+                        if (kv != null && kv.first == "prefix" && kv.second.isNotEmpty()) {
+                            prefixes += kv.second
+                        } else if (kv == null && trimmed.startsWith("- ") && rest.isNotEmpty()) {
+                            prefixes += unquote(rest)
+                        }
+                        continue
+                    }
+                } else if (listMode.isNotEmpty()) {
+                    listMode = ""
+                }
+
+                if (trimmed.startsWith("- ") && indent <= 2) {
+                    flush()
+                    current = mutableMapOf()
+                    val rest = trimmed.removePrefix("- ").trim()
+                    parseKeyValue(rest)?.let { (k, v) ->
+                        current!![k] = v
+                        if (v.isEmpty() && (k == "repos" || k == "id_prefixes")) {
+                            listMode = k
+                            listKeyIndent = indent + 2
+                        }
+                    }
+                } else if (trimmed == "-" && indent <= 2) {
+                    flush()
+                    current = mutableMapOf()
+                } else {
+                    val map = current ?: continue
+                    val kv = parseKeyValue(trimmed) ?: continue
+                    val (k, v) = kv
+                    map[k] = v
+                    if (v.isEmpty() && (k == "repos" || k == "id_prefixes")) {
+                        listMode = k
+                        listKeyIndent = indent
+                    }
+                }
+            }
+            flush()
+            return out
+        }
+
+        private fun stripYamlComment(line: String): String {
+            var inSingle = false
+            var inDouble = false
+            for (i in line.indices) {
+                val c = line[i]
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    c == '#' && !inSingle && !inDouble && (i == 0 || line[i - 1].isWhitespace()) ->
+                        return line.substring(0, i)
+                }
+            }
+            return line
+        }
+
+        private fun unquote(raw: String): String = when {
+            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') -> raw.substring(1, raw.length - 1)
+            raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'') -> raw.substring(1, raw.length - 1)
+            else -> raw
+        }
+
+        private fun parseKeyValue(line: String): Pair<String, String>? {
+            val colon = line.indexOf(':')
+            if (colon <= 0) return null
+            val key = line.substring(0, colon).trim()
+            val value = unquote(line.substring(colon + 1).trim())
+            return key to value
+        }
+
+        private fun parseInlineList(raw: String): List<String> {
+            val t = raw.trim()
+            if (!t.startsWith('[') || !t.endsWith(']')) return emptyList()
+            return t.substring(1, t.length - 1)
+                .split(',')
+                .map { unquote(it.trim()) }
+                .filter { it.isNotEmpty() }
+        }
+
         fun renderItemMarkdown(item: ItemRecord): String = buildString {
             appendLine("---")
             appendLine("id: ${item.id}")

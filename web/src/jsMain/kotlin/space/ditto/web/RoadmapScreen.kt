@@ -212,7 +212,7 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean, global: Boolean) {
                     else -> "${Config.projectName} has no roadmap entries yet."
                 })
             }
-            if (!doneView) Button({ classes("btn", "tonal"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            if (!doneView) Button({ classes("btn", "tonal"); style { property("margin-top", "14px") }; onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
         return
     }

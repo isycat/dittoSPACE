@@ -210,12 +210,12 @@ fun EnumTag(key: String, value: String) {
     }
 }
 
-/** Order the enum chips are shown in, then the free tags. `cheap: no` is the default and not shown. */
-val ENUM_ORDER = listOf("model", "difficulty", "cheap", "risk", "waiting", "delivery")
+/** Order the enum chips are shown in, then the free tags. Legacy `cheap` is hidden. */
+val ENUM_ORDER = listOf("model", "difficulty", "risk", "waiting", "delivery")
 
 @Composable
 fun Tags(enumTags: Map<String, List<String>>, tags: List<String>) {
-    val keys = ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }
-    keys.forEach { k -> enumTags[k].orEmpty().forEach { v -> if (!(k == "cheap" && v == "no")) EnumTag(k, v) } }
+    val keys = (ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }).filter { it != "cheap" }
+    keys.forEach { k -> enumTags[k].orEmpty().forEach { v -> EnumTag(k, v) } }
     tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } }
 }

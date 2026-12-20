@@ -1,0 +1,379 @@
+package space.ditto.server.ai
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.client.request.cookie
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.headersOf
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.TokenProvider
+import space.ditto.server.core.git.GitHubClient
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalEncodingApi::class)
+class AiPersistenceTest {
+    private class InMemoryGitHubMock(initial: Map<String, String> = emptyMap()) {
+        val files = linkedMapOf<String, Pair<String, String>>() // path -> (sha, content)
+        var getCalls = 0
+        var putCalls = 0
+        private var shaSeq = 1
+
+        init {
+            for ((k, v) in initial) {
+                files[k] = "sha-${shaSeq++}" to v
+            }
+        }
+
+        fun client(): GitHubClient {
+            val http = HttpClient(MockEngine { req ->
+                val prefix = "/repos/org/data/contents/"
+                val path = req.url.encodedPath.removePrefix(prefix)
+                when (req.method) {
+                    HttpMethod.Get -> {
+                        getCalls++
+                        val entry = files[path]
+                        if (entry == null) {
+                            respond("{}", HttpStatusCode.NotFound)
+                        } else {
+                            val b64 = Base64.encode(entry.second.encodeToByteArray())
+                            val body = buildJsonObject {
+                                put("path", path)
+                                put("sha", entry.first)
+                                put("encoding", "base64")
+                                put("content", b64)
+                            }
+                            respond(
+                                content = CoreJson.encodeToString(body),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                    HttpMethod.Put -> {
+                        putCalls++
+                        val bodyText = req.body.toByteArray().decodeToString()
+                        val obj = CoreJson.parseToJsonElement(bodyText).jsonObject
+                        val contentB64 = obj["content"]!!.jsonPrimitive.content
+                        val decoded = Base64.decode(contentB64).decodeToString()
+                        val newSha = "sha-${shaSeq++}"
+                        files[path] = newSha to decoded
+                        respond(
+                            content = """{"content":{"sha":"$newSha"}}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.MethodNotAllowed)
+                }
+            })
+            return GitHubClient(http = http, owner = "org", repo = "data", tokenProvider = { "gh-tok" })
+        }
+    }
+
+    private class InMemoryFirestoreMock {
+        val docs = linkedMapOf<String, JsonObject>() // docPath -> raw Firestore fields JSON
+
+        fun client(): FirestoreClient {
+            val rootPrefix = "/v1/projects/proj/databases/(default)/documents/"
+            val http = HttpClient(MockEngine { req ->
+                val rel = req.url.encodedPath.removePrefix(rootPrefix).trim('/')
+                when (req.method) {
+                    HttpMethod.Get -> {
+                        val exact = docs[rel]
+                        if (exact != null) {
+                            val body = buildJsonObject {
+                                put("name", "projects/proj/databases/(default)/documents/$rel")
+                                put("fields", exact)
+                            }
+                            respond(
+                                content = CoreJson.encodeToString(body),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        } else {
+                            // Treat as collection listing if rel has no slash (single collection segment)
+                            val prefix = "$rel/"
+                            val matches = docs.entries.filter { (k, _) ->
+                                k.startsWith(prefix) && '/' !in k.removePrefix(prefix)
+                            }
+                            if (matches.isNotEmpty() || '/' !in rel) {
+                                val body = buildJsonObject {
+                                    put("documents", buildJsonArray {
+                                        for ((k, fields) in matches) {
+                                            add(buildJsonObject {
+                                                put("name", "projects/proj/databases/(default)/documents/$k")
+                                                put("fields", fields)
+                                            })
+                                        }
+                                    })
+                                }
+                                respond(
+                                    content = CoreJson.encodeToString(body),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                respond("{}", HttpStatusCode.NotFound)
+                            }
+                        }
+                    }
+                    HttpMethod.Patch -> {
+                        val bodyText = req.body.toByteArray().decodeToString()
+                        val rawFields = CoreJson.parseToJsonElement(bodyText).jsonObject["fields"]!!.jsonObject
+                        docs[rel] = rawFields
+                        val body = buildJsonObject {
+                            put("name", "projects/proj/databases/(default)/documents/$rel")
+                            put("fields", rawFields)
+                        }
+                        respond(
+                            content = CoreJson.encodeToString(body),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                    HttpMethod.Delete -> {
+                        val existed = docs.remove(rel) != null
+                        if (existed) respond("{}", HttpStatusCode.OK) else respond("{}", HttpStatusCode.NotFound)
+                    }
+                    else -> respond("", HttpStatusCode.MethodNotAllowed)
+                }
+            })
+            return FirestoreClient(
+                http = http,
+                tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
+                projectId = "proj",
+            )
+        }
+    }
+
+    @Test
+    fun lawbookFallsBackToLegacyCaches60sAndWritesAiPath() = runTest {
+        var now = 10_000L
+        val legacyWithFrontmatter = """
+            ---
+            updated: 2026-04-18T10:00:00Z
+            updated_by: remy
+            signature: sig-abc
+            ---
+
+            Legacy law #1
+        """.trimIndent()
+        val ghMock = InMemoryGitHubMock(mapOf("lawbook.md" to legacyWithFrontmatter))
+        val svc = LawbookService(github = ghMock.client(), cacheTtlMillis = 60_000L, nowMillis = { now })
+
+        // First read falls back to legacy lawbook.md, strips YAML frontmatter, and populates metadata
+        val first = svc.current()
+        assertEquals("Legacy law #1", first.bodyMd)
+        assertEquals("remy", first.updatedBy)
+        assertEquals("2026-04-18T10:00:00Z", first.updatedAt)
+        val callsAfterFirst = ghMock.getCalls
+
+        // Second read within 60s uses cache
+        now += 30_000L
+        assertEquals("Legacy law #1", svc.current().bodyMd)
+        assertEquals(callsAfterFirst, ghMock.getCalls)
+
+        // Update writes to ai/lawbook.md
+        val updated = svc.update("New law #1", "remy")
+        assertEquals("New law #1", updated.bodyMd)
+        assertEquals(1, ghMock.putCalls)
+        assertEquals("New law #1", ghMock.files["ai/lawbook.md"]?.second)
+
+        // Cold start: brand new LawbookService reads ai/lawbook.md
+        val coldSvc = LawbookService(github = ghMock.client(), nowMillis = { now })
+        assertEquals("New law #1", coldSvc.current().bodyMd)
+    }
+
+    @Test
+    fun coordinatorRegistrySeedsYamlAndSurvivesColdStartViaFirestore() = runTest {
+        val yaml = """
+            coordinators:
+              - id: ds-ag
+                project: dittospace
+                runtime: antigravity
+                enabled: true
+        """.trimIndent()
+        val ghMock = InMemoryGitHubMock(mapOf("config/coordinators.yaml" to yaml))
+        val fsMock = InMemoryFirestoreMock()
+
+        val reg1 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        assertNotNull(reg1.get("ds-ag"))
+        reg1.pause("ds-ag", "maintenance")
+        reg1.register(CoordinatorRecord(id = "ds-codex", project = "dittospace", runtime = "codex"))
+        reg1.upsertCompanionDevice(CompanionDevice(id = "win-pc", label = "Remy PC", platform = "windows", lastSeen = "100"))
+
+        // Cold start into a fresh CoordinatorRegistry
+        val reg2 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        val ag = reg2.get("ds-ag")
+        assertNotNull(ag)
+        assertTrue(ag.paused)
+        assertEquals("maintenance", ag.pauseReason)
+        assertNotNull(reg2.get("ds-codex"))
+        assertEquals(1, reg2.listCompanionDevices().size)
+        assertEquals("win-pc", reg2.listCompanionDevices()[0].id)
+    }
+
+    @Test
+    fun oauthClientsAndTokensSurviveColdStartViaFirestore() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
+        val fsMock = InMemoryFirestoreMock()
+
+        val oauth1 = OAuthServer(verifier, firestore = fsMock.client())
+        application {
+            configureCoreServer(
+                CoreServerConfig(version = "oauth-cold"),
+                listOf(AiServerPlugin(verifier = verifier, firestore = fsMock.client())),
+            )
+        }
+
+        val reg = client.post("/oauth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_name":"claude","redirect_uris":["http://127.0.0.1/cb"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, reg.status)
+        val clientId = CoreJson.parseToJsonElement(reg.bodyAsText()).jsonObject["client_id"]!!.jsonPrimitive.content
+
+        val pkceVerifier = "cold-start-pkce-verifier-1234567890"
+        val challenge = OAuthServer.s256Challenge(pkceVerifier)
+        val auth = client.post("/oauth/authorize") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId","redirect_uri":"http://127.0.0.1/cb","code_challenge":"$challenge","coordinator":"ds-claude"}""")
+        }
+        assertEquals(HttpStatusCode.OK, auth.status)
+        val code = CoreJson.parseToJsonElement(auth.bodyAsText()).jsonObject["code"]!!.jsonPrimitive.content
+
+        val tokResp = client.post("/oauth/token") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("grant_type=authorization_code&code=$code&code_verifier=$pkceVerifier")
+        }
+        assertEquals(HttpStatusCode.OK, tokResp.status)
+        val accessToken = CoreJson.parseToJsonElement(tokResp.bodyAsText()).jsonObject["access_token"]!!.jsonPrimitive.content
+
+        // Brand new OAuthServer instance (simulating Cloud Run cold start) authenticates the persisted token!
+        assertEquals("ds-claude", oauth1.authenticate(accessToken))
+
+        // Revoke removes it from Firestore too
+        val rev = client.post("/oauth/revoke") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("token=$accessToken")
+        }
+        assertEquals(HttpStatusCode.OK, rev.status)
+        val oauth2 = OAuthServer(verifier, firestore = fsMock.client())
+        assertNull(oauth2.authenticate(accessToken))
+    }
+
+    @Test
+    fun backlogMentionsEmitWakeDeliveriesForCreateUpdateAndComment() = runTest {
+        val backlog = BacklogService(InMemoryBacklogStore())
+        backlog.createProject("dittoSPACE", "DS")
+        val registry = CoordinatorRegistry()
+        registry.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
+        registry.register(CoordinatorRecord(id = "ds-claude", project = "dittospace", runtime = "claude"))
+        backlog.addListener(registry)
+
+        // Create with @ds-ag mention (and backticked `@ds-claude` which must be ignored)
+        val item = backlog.createItem(
+            project = "dittospace",
+            title = "Wire persistence",
+            actorId = "remy",
+            bodyMd = "Hey @ds-ag please check this, ignore `@ds-claude`.",
+        )
+        assertEquals(1, registry.pendingFor("ds-ag").size)
+        assertEquals(0, registry.pendingFor("ds-claude").size)
+
+        // Update adding @ds-claude should wake only ds-claude (not re-wake ds-ag)
+        backlog.updateItem(
+            project = "dittospace",
+            id = item.id,
+            actorId = "remy",
+            bodyMd = "Hey @ds-ag please check this, also @ds-claude.",
+        )
+        assertEquals(1, registry.pendingFor("ds-ag").size)
+        assertEquals(1, registry.pendingFor("ds-claude").size)
+
+        // Comment mentioning @ds-ag wakes ds-ag again; self-mention by ds-ag does not wake ds-ag
+        backlog.addComment("dittospace", item.id, "remy", "Ping @ds-ag on this")
+        backlog.addComment("dittospace", item.id, "ds-ag", "Self note @ds-ag")
+        assertEquals(2, registry.pendingFor("ds-ag").size)
+    }
+
+    @Test
+    fun mcpEndpointAcceptsEs256JwtAndEmitsWwwAuthenticateOn401() = testApplication {
+        // Made for this test, used nowhere else.
+        val pem = """
+            -----BEGIN PRIVATE KEY-----
+            MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKk6qNS+RwtkGqWpB
+            0brfuvbjBmb8tlErf57DdxNewmyhRANCAASu1VGZvW+XxJGHZ/8Isd4+LJ5r0hFL
+            aZpGa2NWAVChroBtvfCTM7sUeEYiCs6XHeltgybDFzleaP8huUhy3mn9
+            -----END PRIVATE KEY-----
+        """.trimIndent()
+        val validJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vZGl0dG9zcGFjZS5leGFtcGxlLmNvbS9tY3AiXSwiZXhwIjo0MTAyNDQ0ODAwfQ.y7KKmxQ0K3z5yUw9nq5LLjyzqv0UpV4VuJHuOHcO6aFxBpMLNm41qVRSzxggIiN-42t07SLmw9f9aRoEQ5rBsQ"
+        val expiredJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiZXhwIjoxMDAwMDAwMDAwfQ.vJH0ZjC0nScSsmgpe3c3IEVuVRSmOPILkKL9XDOttZ3u4huzZG1QeCzb1EBWvZRNIz1zqL1DfXyq45D5v2FwEw"
+
+        val verifier = SessionVerifier { null }
+        val plugin = AiServerPlugin(
+            verifier = verifier,
+            publicOrigin = "https://dittospace.example.com",
+            signingKeyPem = pem,
+        )
+        application {
+            configureCoreServer(CoreServerConfig(version = "es256-test"), listOf(plugin))
+        }
+
+        // Valid ES256 JWT authenticates POST /mcp/antigravity and returns sub="antigravity"
+        val ok = client.post("/mcp/antigravity") {
+            header(HttpHeaders.Authorization, "Bearer $validJwt")
+            contentType(ContentType.Application.Json)
+            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, ok.status)
+        assertTrue(ok.bodyAsText().contains("antigravity"))
+
+        // Expired ES256 JWT returns 401 with WWW-Authenticate resource_metadata for /mcp/antigravity
+        val unauth = client.post("/mcp/antigravity") {
+            header(HttpHeaders.Authorization, "Bearer $expiredJwt")
+            contentType(ContentType.Application.Json)
+            setBody("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, unauth.status)
+        assertEquals(
+            """Bearer resource_metadata="https://dittospace.example.com/.well-known/oauth-protected-resource/mcp/antigravity"""",
+            unauth.headers[HttpHeaders.WWWAuthenticate],
+        )
+    }
+}

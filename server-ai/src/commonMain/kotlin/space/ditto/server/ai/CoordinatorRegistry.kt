@@ -9,15 +9,28 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.backlog.BacklogEventListener
+import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatEventListener
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.git.GitHubClient
 
 @Serializable
 data class CoordinatorRecord(
@@ -53,61 +66,195 @@ private data class PauseReq(
 
 /**
  * Isolated coordinator registry and wake queue in :server-ai.
- * Hooks into core [ChatService] via [ChatEventListener] — never leaks into :server-core.
+ * Hooks into core [ChatService] via [ChatEventListener] and [BacklogService] via
+ * [BacklogEventListener] — never leaks into :server-core.
  * Plain channel posts NEVER wake anyone; only explicit @mentions or @owners/@all groups do.
+ *
+ * When [github] is provided, seeds static coordinators from `config/coordinators.yaml` on first access.
+ * When [firestore] is provided, persists coordinator runtime state, wake deliveries, and companion
+ * device leases across Cloud Run cold starts.
  */
 class CoordinatorRegistry(
+    private val github: GitHubClient? = null,
+    private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
-) : ChatEventListener {
+) : ChatEventListener, BacklogEventListener {
     private val coordinators = linkedMapOf<String, CoordinatorRecord>()
+    private val yamlCoordinatorIds = mutableSetOf<String>()
     private val deliveries = mutableListOf<WakeDelivery>()
+    private val companionDevices = linkedMapOf<String, CompanionDevice>()
     private var wakeSeq = 0
+    private var loaded = false
 
-    fun register(record: CoordinatorRecord): CoordinatorRecord {
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
+
+        val gh = github
+        if (gh != null) {
+            val file = runCatching { gh.getFile(COORDINATORS_YAML_PATH) }.getOrNull()
+            if (file != null) {
+                for (rec in parseCoordinatorsYaml(file.content)) {
+                    yamlCoordinatorIds += rec.id
+                    coordinators.putIfAbsentCompat(rec.id, rec)
+                }
+            }
+        }
+
+        val fs = firestore
+        if (fs != null) {
+            val coordDocs = runCatching { fs.listDocuments(COLLECTION_COORDINATORS) }.getOrDefault(emptyList())
+            for (doc in coordDocs) {
+                val f = doc.fields
+                if (f["deregistered"]?.jsonPrimitive?.booleanOrNull == true) {
+                    coordinators.remove(doc.id)
+                    continue
+                }
+                val base = coordinators[doc.id]
+                val rec = decodeCoordinator(doc.id, f, base)
+                coordinators[rec.id] = rec
+            }
+
+            val delivDocs = runCatching { fs.listDocuments(COLLECTION_DELIVERIES) }.getOrDefault(emptyList())
+            val loadedDeliveries = delivDocs.mapNotNull { doc -> decodeDelivery(doc.id, doc.fields) }
+                .sortedWith(compareBy<WakeDelivery>({ wakeNumericId(it.id) ?: Long.MAX_VALUE }, { it.createdAt }))
+            for (d in loadedDeliveries) {
+                if (deliveries.none { it.id == d.id }) {
+                    deliveries += d
+                }
+                val num = wakeNumericId(d.id)?.toInt()
+                if (num != null && num > wakeSeq) {
+                    wakeSeq = num
+                }
+            }
+
+            val leaseDocs = runCatching { fs.listDocuments(COLLECTION_COMPANION_LEASES) }.getOrDefault(emptyList())
+            for (doc in leaseDocs) {
+                val dev = decodeCompanionDevice(doc.id, doc.fields)
+                companionDevices.putIfAbsentCompat(dev.id, dev)
+            }
+        }
+    }
+
+    suspend fun register(record: CoordinatorRecord): CoordinatorRecord {
+        ensureLoaded()
         coordinators[record.id] = record
+        persistCoordinator(record)
         return record
     }
 
-    fun deregister(id: String): Boolean = coordinators.remove(id) != null
+    suspend fun deregister(id: String): Boolean {
+        ensureLoaded()
+        val removed = coordinators.remove(id) != null
+        if (removed) {
+            val fs = firestore
+            if (fs != null) {
+                if (id in yamlCoordinatorIds) {
+                    runCatching {
+                        fs.patchDocument(
+                            "$COLLECTION_COORDINATORS/$id",
+                            buildJsonObject { put("deregistered", true) },
+                        )
+                    }
+                } else {
+                    runCatching { fs.deleteDocument("$COLLECTION_COORDINATORS/$id") }
+                }
+            }
+        }
+        return removed
+    }
 
-    fun list(): List<CoordinatorRecord> = coordinators.values.toList()
+    suspend fun list(): List<CoordinatorRecord> {
+        ensureLoaded()
+        return coordinators.values.toList()
+    }
 
-    fun get(id: String): CoordinatorRecord? = coordinators[id]
+    suspend fun get(id: String): CoordinatorRecord? {
+        ensureLoaded()
+        return coordinators[id]
+    }
 
-    fun pause(id: String, reason: String): CoordinatorRecord? {
+    suspend fun pause(id: String, reason: String): CoordinatorRecord? {
+        ensureLoaded()
         val cur = coordinators[id] ?: return null
         val updated = cur.copy(paused = true, pauseReason = reason.trim())
         coordinators[id] = updated
+        persistCoordinator(updated)
         return updated
     }
 
-    fun resume(id: String): CoordinatorRecord? {
+    suspend fun resume(id: String): CoordinatorRecord? {
+        ensureLoaded()
         val cur = coordinators[id] ?: return null
         val updated = cur.copy(paused = false, pauseReason = "")
         coordinators[id] = updated
+        persistCoordinator(updated)
         return updated
     }
 
-    fun listDeliveries(coordinatorId: String? = null, limit: Int = 50): List<WakeDelivery> =
-        deliveries
+    suspend fun listDeliveries(coordinatorId: String? = null, limit: Int = 50): List<WakeDelivery> {
+        ensureLoaded()
+        return deliveries
             .asReversed()
             .filter { coordinatorId.isNullOrBlank() || it.coordinator == coordinatorId }
             .take(limit.coerceIn(1, 200))
+    }
 
-    fun ackWake(wakeId: String, coordinatorId: String): WakeDelivery? {
+    suspend fun ackWake(wakeId: String, coordinatorId: String): WakeDelivery? {
+        ensureLoaded()
         val idx = deliveries.indexOfFirst { it.id == wakeId && it.coordinator == coordinatorId }
         if (idx < 0) return null
         val cur = deliveries[idx]
         val acked = cur.copy(state = "acked", ackedAt = nowMillis().toString())
         deliveries[idx] = acked
+        persistDelivery(acked)
         return acked
     }
 
-    fun pendingFor(coordinatorId: String): List<WakeDelivery> =
-        deliveries.filter { it.coordinator == coordinatorId && it.state == "queued" }
+    suspend fun dismiss(id: String): Boolean {
+        ensureLoaded()
+        if (id !in coordinators) return false
+        for (i in deliveries.indices) {
+            val d = deliveries[i]
+            if (d.coordinator == id && d.state in setOf("unread", "failed", "queued")) {
+                val updated = d.copy(state = "skipped")
+                deliveries[i] = updated
+                persistDelivery(updated)
+            }
+        }
+        return true
+    }
+
+    suspend fun pendingFor(coordinatorId: String): List<WakeDelivery> {
+        ensureLoaded()
+        return deliveries.filter { it.coordinator == coordinatorId && it.state == "queued" }
+    }
+
+    suspend fun upsertCompanionDevice(device: CompanionDevice): CompanionDevice {
+        ensureLoaded()
+        companionDevices[device.id] = device
+        val fs = firestore
+        if (fs != null) {
+            val fields = buildJsonObject {
+                put("id", device.id)
+                put("label", device.label)
+                put("platform", device.platform)
+                put("last_seen", device.lastSeen)
+                put("online", device.online)
+            }
+            runCatching { fs.patchDocument("$COLLECTION_COMPANION_LEASES/${device.id}", fields) }
+        }
+        return device
+    }
+
+    suspend fun listCompanionDevices(): List<CompanionDevice> {
+        ensureLoaded()
+        return companionDevices.values.toList()
+    }
 
     override suspend fun onMessagePosted(channel: ChannelRecord, message: ChatMessageDto, mentions: List<String>) {
         if (mentions.isEmpty()) return // Plain channel messages NEVER wake anyone.
+        ensureLoaded()
 
         val targets = linkedSetOf<String>()
         for (m in mentions) {
@@ -134,23 +281,112 @@ class CoordinatorRegistry(
             }
         }
         targets.remove(message.author)
+        enqueueDeliveries(
+            targets = targets,
+            channel = channel.id,
+            seq = message.seq,
+            author = message.author,
+            preview = message.text.take(240),
+        )
+    }
 
+    override suspend fun onItemChanged(
+        event: String,
+        item: ItemRecord,
+        actorId: String,
+        mentions: List<String>,
+        preview: String,
+    ) {
+        if (mentions.isEmpty()) return
+        ensureLoaded()
+
+        val targets = linkedSetOf<String>()
+        for (m in mentions) {
+            when (m) {
+                ChatMentions.GROUP_OWNERS -> {
+                    for (c in coordinators.values) {
+                        if (item.project.isNotEmpty() && c.project == item.project) {
+                            targets += c.id
+                        }
+                    }
+                }
+                ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS -> {
+                    targets += coordinators.keys
+                }
+                else -> {
+                    if (m in coordinators) targets += m
+                }
+            }
+        }
+        targets.remove(actorId)
+        enqueueDeliveries(
+            targets = targets,
+            channel = "item:${item.project}/${item.id}",
+            seq = item.comments.size.toLong(),
+            author = actorId,
+            preview = preview.take(240),
+        )
+    }
+
+    private suspend fun enqueueDeliveries(
+        targets: Set<String>,
+        channel: String,
+        seq: Long,
+        author: String,
+        preview: String,
+    ) {
         val now = nowMillis().toString()
         for (coordId in targets) {
             val coord = coordinators[coordId] ?: continue
             if (!coord.enabled || coord.paused) continue
             wakeSeq++
-            deliveries += WakeDelivery(
+            val delivery = WakeDelivery(
                 id = "w_$wakeSeq",
                 coordinator = coordId,
-                channel = channel.id,
-                seq = message.seq,
-                author = message.author,
-                preview = message.text.take(240),
+                channel = channel,
+                seq = seq,
+                author = author,
+                preview = preview,
                 state = "queued",
                 createdAt = now,
             )
+            deliveries += delivery
+            persistDelivery(delivery)
         }
+    }
+
+    private suspend fun persistCoordinator(rec: CoordinatorRecord) {
+        val fs = firestore ?: return
+        val fields = buildJsonObject {
+            put("id", rec.id)
+            put("project", rec.project)
+            put("runtime", rec.runtime)
+            put("where", rec.where)
+            put("address_kind", rec.addressKind)
+            put("address_id", rec.addressId)
+            put("subscriptions", JsonArray(rec.subscriptions.map(::JsonPrimitive)))
+            put("enabled", rec.enabled)
+            put("paused", rec.paused)
+            put("pause_reason", rec.pauseReason)
+            put("deregistered", false)
+        }
+        runCatching { fs.patchDocument("$COLLECTION_COORDINATORS/${rec.id}", fields) }
+    }
+
+    private suspend fun persistDelivery(d: WakeDelivery) {
+        val fs = firestore ?: return
+        val fields = buildJsonObject {
+            put("id", d.id)
+            put("coordinator", d.coordinator)
+            put("channel", d.channel)
+            put("seq", d.seq)
+            put("author", d.author)
+            put("preview", d.preview)
+            put("state", d.state)
+            put("created_at", d.createdAt)
+            put("acked_at", d.ackedAt)
+        }
+        runCatching { fs.patchDocument("$COLLECTION_DELIVERIES/${d.id}", fields) }
     }
 
     fun install(routing: Routing, verifier: SessionVerifier) {
@@ -186,6 +422,21 @@ class CoordinatorRegistry(
             }
         }
 
+        routing.post("/api/coordinators/{id}/dismiss") {
+            call.requireMember(verifier) { p ->
+                if (p.member.role != "owner") {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty()
+                if (!dismiss(id)) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                } else {
+                    call.respondJson(HttpStatusCode.OK, """{"dismissed":true,"id":"$id"}""")
+                }
+            }
+        }
+
         routing.delete("/api/coordinators/{id}") {
             call.requireMember(verifier) { p ->
                 if (p.member.role != "owner") {
@@ -208,6 +459,165 @@ class CoordinatorRegistry(
                 val list = listDeliveries(coord, limit)
                 call.respondJson(HttpStatusCode.OK, """{"deliveries":${CoreJson.encodeToString(list)}}""")
             }
+        }
+    }
+
+    companion object {
+        const val COORDINATORS_YAML_PATH = "config/coordinators.yaml"
+        const val COLLECTION_COORDINATORS = "coordinators"
+        const val COLLECTION_DELIVERIES = "wake_deliveries"
+        const val COLLECTION_COMPANION_LEASES = "companion_leases"
+
+        private fun <K, V> MutableMap<K, V>.putIfAbsentCompat(key: K, value: V) {
+            if (key !in this) this[key] = value
+        }
+
+        private fun wakeNumericId(id: String): Long? =
+            id.removePrefix("w_").toLongOrNull()
+
+        private fun decodeCoordinator(id: String, f: JsonObject, base: CoordinatorRecord?): CoordinatorRecord =
+            CoordinatorRecord(
+                id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
+                project = f["project"]?.jsonPrimitive?.content ?: base?.project.orEmpty(),
+                runtime = f["runtime"]?.jsonPrimitive?.content ?: base?.runtime.orEmpty(),
+                where = f["where"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.where ?: "local",
+                addressKind = f["address_kind"]?.jsonPrimitive?.content ?: base?.addressKind.orEmpty(),
+                addressId = f["address_id"]?.jsonPrimitive?.content ?: base?.addressId.orEmpty(),
+                subscriptions = f["subscriptions"]?.jsonArray?.map { it.jsonPrimitive.content } ?: base?.subscriptions.orEmpty(),
+                enabled = f["enabled"]?.jsonPrimitive?.booleanOrNull ?: base?.enabled ?: true,
+                paused = f["paused"]?.jsonPrimitive?.booleanOrNull ?: base?.paused ?: false,
+                pauseReason = f["pause_reason"]?.jsonPrimitive?.content ?: base?.pauseReason.orEmpty(),
+            )
+
+        private fun decodeDelivery(id: String, f: JsonObject): WakeDelivery? {
+            val coord = f["coordinator"]?.jsonPrimitive?.content.orEmpty()
+            if (coord.isBlank()) return null
+            return WakeDelivery(
+                id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
+                coordinator = coord,
+                channel = f["channel"]?.jsonPrimitive?.content.orEmpty(),
+                seq = f["seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+                author = f["author"]?.jsonPrimitive?.content.orEmpty(),
+                preview = f["preview"]?.jsonPrimitive?.content.orEmpty(),
+                state = f["state"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "queued",
+                createdAt = f["created_at"]?.jsonPrimitive?.content.orEmpty(),
+                ackedAt = f["acked_at"]?.jsonPrimitive?.content.orEmpty(),
+            )
+        }
+
+        private fun decodeCompanionDevice(id: String, f: JsonObject): CompanionDevice =
+            CompanionDevice(
+                id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
+                label = f["label"]?.jsonPrimitive?.content.orEmpty(),
+                platform = f["platform"]?.jsonPrimitive?.content.orEmpty(),
+                lastSeen = f["last_seen"]?.jsonPrimitive?.content.orEmpty(),
+                online = f["online"]?.jsonPrimitive?.booleanOrNull ?: true,
+            )
+
+        /**
+         * Parses `config/coordinators.yaml` into [CoordinatorRecord] entries without a JVM YAML library.
+         */
+        fun parseCoordinatorsYaml(yaml: String): List<CoordinatorRecord> {
+            val out = mutableListOf<CoordinatorRecord>()
+            var current: MutableMap<String, String>? = null
+            var subs = mutableListOf<String>()
+            var inSubs = false
+
+            fun flush() {
+                val m = current ?: return
+                val id = m["id"].orEmpty().trim()
+                if (id.isNotEmpty()) {
+                    val inlineSubs = m["subscriptions"]?.let(::parseInlineList).orEmpty()
+                    val allSubs = (inlineSubs + subs).distinct()
+                    out += CoordinatorRecord(
+                        id = id,
+                        project = m["project"].orEmpty().trim(),
+                        runtime = m["runtime"].orEmpty().trim(),
+                        where = m["where"].orEmpty().trim().ifEmpty { "local" },
+                        addressKind = m["address_kind"].orEmpty().trim(),
+                        addressId = m["address_id"].orEmpty().trim(),
+                        subscriptions = allSubs,
+                        enabled = m["enabled"]?.trim()?.lowercase()?.let { it != "false" } ?: true,
+                        paused = m["paused"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                        pauseReason = m["pause_reason"].orEmpty().trim(),
+                    )
+                }
+                current = null
+                subs = mutableListOf()
+                inSubs = false
+            }
+
+            for (rawLine in yaml.lineSequence()) {
+                val noComment = stripYamlComment(rawLine)
+                val trimmed = noComment.trim()
+                if (trimmed.isEmpty() || trimmed == "coordinators:" || trimmed == "coordinators: []") continue
+
+                val indent = rawLine.takeWhile { it == ' ' }.length
+                if (inSubs && trimmed.startsWith("- ") && indent >= 4) {
+                    val item = unquote(trimmed.removePrefix("- ").trim())
+                    if (item.isNotEmpty()) subs += item
+                    continue
+                }
+
+                if (trimmed.startsWith("- ")) {
+                    flush()
+                    current = mutableMapOf()
+                    val rest = trimmed.removePrefix("- ").trim()
+                    parseKeyValue(rest)?.let { (k, v) ->
+                        current!![k] = v
+                        inSubs = (k == "subscriptions" && v.isEmpty())
+                    }
+                } else if (trimmed == "-") {
+                    flush()
+                    current = mutableMapOf()
+                } else {
+                    val map = current ?: continue
+                    val kv = parseKeyValue(trimmed) ?: continue
+                    val (k, v) = kv
+                    map[k] = v
+                    inSubs = (k == "subscriptions" && v.isEmpty())
+                }
+            }
+            flush()
+            return out
+        }
+
+        private fun stripYamlComment(line: String): String {
+            var inSingle = false
+            var inDouble = false
+            for (i in line.indices) {
+                val c = line[i]
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    c == '#' && !inSingle && !inDouble && (i == 0 || line[i - 1].isWhitespace()) ->
+                        return line.substring(0, i)
+                }
+            }
+            return line
+        }
+
+        private fun unquote(raw: String): String = when {
+            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') -> raw.substring(1, raw.length - 1)
+            raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'') -> raw.substring(1, raw.length - 1)
+            else -> raw
+        }
+
+        private fun parseKeyValue(line: String): Pair<String, String>? {
+            val colon = line.indexOf(':')
+            if (colon <= 0) return null
+            val key = line.substring(0, colon).trim()
+            val value = unquote(line.substring(colon + 1).trim())
+            return key to value
+        }
+
+        private fun parseInlineList(raw: String): List<String> {
+            val t = raw.trim()
+            if (!t.startsWith('[') || !t.endsWith(']')) return emptyList()
+            return t.substring(1, t.length - 1)
+                .split(',')
+                .map { unquote(it.trim()) }
+                .filter { it.isNotEmpty() }
         }
     }
 }

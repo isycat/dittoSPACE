@@ -57,6 +57,7 @@ class McpHandler(
     private val chat: ChatService?,
     private val chatExtensions: ChatExtensions? = null,
     private val backlog: BacklogService?,
+    private val publicOrigin: String = "",
 ) {
     fun install(routing: Routing) {
         routing.post("/mcp") { handle(call) }
@@ -73,6 +74,12 @@ class McpHandler(
         }
         if (coordinatorId == null) {
             call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (publicOrigin.isNotBlank()) {
+                val rt = call.parameters["rt"].orEmpty()
+                val suffix = if (rt.isNotBlank()) "/$rt" else ""
+                val metaUrl = "${publicOrigin.trimEnd('/')}/.well-known/oauth-protected-resource/mcp$suffix"
+                call.response.header(HttpHeaders.WWWAuthenticate, """Bearer resource_metadata="$metaUrl"""")
+            }
             call.respondText("""{"error":"unauthorized"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
             return
         }
@@ -361,7 +368,7 @@ class McpHandler(
             CoreJson.encodeToString(item)
         }
 
-        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","epic","chore","spike","decision"]}"""
+        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","epic","chore","spike","decision"]}"""
 
         "wake_relay" -> {
             val wakeId = args["wake_id"]?.jsonPrimitive?.content.orEmpty()

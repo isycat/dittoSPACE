@@ -37,8 +37,7 @@ fun App() {
             val plugins = WebPluginRegistry(
                 listOf(
                     AiWebPlugin(
-                        renderCoordinators = { CoordinatorsScreen() },
-                        renderLawbook = { LawbookScreen() },
+                        renderCoordinators = { tab -> CoordinatorsScreen(initialTab = tab) },
                         renderDeliveries = { DeliveriesScreen() },
                     ),
                 ),

@@ -94,9 +94,67 @@ private fun ItemDetail(item: Item, me: String?) {
         }
     }
     val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: error("Your member id isn't known yet. Reload and try again.")) } } }
+    var editing by remember(item.id) { mutableStateOf(false) }
+    var editTitle by remember(item.id, item.title) { mutableStateOf(item.title) }
+    var editBody by remember(item.id, item.bodyMd) { mutableStateOf(item.bodyMd) }
+    var saving by remember(item.id) { mutableStateOf(false) }
+    fun saveEdit() {
+        if (editTitle.isBlank() || saving) return
+        saving = true
+        scope.launch {
+            try {
+                data.edit(item.id, editTitle.trim(), editBody)
+                editing = false
+                Ui.toast("${item.id} updated")
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") } finally { saving = false }
+        }
+    }
 
     Div({ style { property("margin", "4px 4px 18px") } }) {
-        H1({ style { property("margin-bottom", "12px") } }) { Text(item.title) }
+        if (editing) {
+            Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
+                Input(InputType.Text) {
+                    classes("inp")
+                    placeholder("Title")
+                    attr("aria-label", "Edit title")
+                    style { property("font-size", "18px"); property("font-weight", "600") }
+                    value(editTitle)
+                    onInput { editTitle = it.value }
+                    onKeyDown { e ->
+                        if (e.key == "Escape") { e.preventDefault(); editing = false }
+                        if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+                    }
+                }
+                MentionTextArea(
+                    value = editBody,
+                    onValue = { editBody = it },
+                    placeholderText = "Description",
+                    ariaLabel = "Edit description",
+                    textareaClass = "inp",
+                    rowCount = 8,
+                    minHeight = "140px",
+                    onSubmit = { saveEdit() },
+                    onEscape = { editing = false },
+                )
+                Div({ classes("row"); style { property("gap", "8px") } }) {
+                    Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
+                        Text(if (saving) "Saving…" else "Save changes")
+                    }
+                    Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        } else {
+            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "flex-start"); property("margin-bottom", "12px") } }) {
+                H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
+                Button({
+                    classes("btn", "sm", "tonal")
+                    attr("title", "Edit title and description")
+                    onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
+                }) { Icon("edit", "s"); Text("Edit") }
+            }
+        }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
             StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
             KindBadge(item.kind)
@@ -111,10 +169,10 @@ private fun ItemDetail(item: Item, me: String?) {
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
-                Comment(item.reporter, shortDate(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
+                Comment(item.reporter, "${shortDate(item.created)} · ${clock(item.created)}", item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, clock(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
+                    if (e.bodyHtml != null) Comment(e.actor, "${shortDate(e.at)} · ${clock(e.at)}", e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
@@ -156,13 +214,23 @@ private fun Comment(
         Header {
             Who(author, avatar = false)
             if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
-            Span({ classes("time") }) { Text(whenText) }
+            A("#$cid", {
+                classes("time")
+                attr("title", "Copy link to comment")
+                style { property("text-decoration", "none"); property("color", "inherit") }
+                onClick { e ->
+                    val url = "${kotlinx.browser.window.location.origin}${kotlinx.browser.window.location.pathname}#$cid"
+                    kotlinx.browser.window.history.replaceState(null, "", "#$cid")
+                    kotlinx.browser.window.navigator.asDynamic().clipboard?.writeText(url)
+                    Ui.toast("Comment link copied")
+                    e.preventDefault()
+                }
+            }) { Text(whenText) }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
             if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
                 Icon("check_circle", fill = true)
                 Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
             }
-            Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
         Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
@@ -174,7 +242,6 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var fileInput: org.w3c.dom.HTMLInputElement? = null
 
     fun attachFiles(files: dynamic) {
         if (files == null || (files.length as Int) == 0) return
@@ -208,10 +275,14 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
         }
     }) {
         Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
-        TextArea(text) {
-            classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste or drop an image, or @mention someone")
-            onInput { text = it.value }
-            onPaste { e ->
+        MentionTextArea(
+            value = text,
+            onValue = { text = it },
+            placeholderText = "Comment, paste or drop an image, or @mention someone",
+            ariaLabel = "Comment",
+            textareaClass = "area",
+            rowCount = 3,
+            onPasteImage = { e ->
                 val items = e.nativeEvent.asDynamic().clipboardData?.items
                 if (items != null) {
                     for (i in 0 until (items.length as Int)) {
@@ -223,23 +294,22 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
                         }
                     }
                 }
-            }
-            onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && text.isNotBlank()) { e.preventDefault(); onSend(text.trim()); text = "" } }
-        }
-        Input(InputType.File) {
-            attr("accept", "image/png,image/jpeg,image/webp,image/gif")
-            style { property("display", "none") }
-            ref { el -> fileInput = el; onDispose { fileInput = null } }
-            onChange {
-                val fs = it.target.asDynamic().files
-                if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
-                it.target.value = ""
-            }
-        }
+            },
+            onSubmit = { if (text.isNotBlank()) { onSend(text.trim()); text = "" } },
+        )
         Div({ classes("tools") }) {
             Button({
                 classes("ib", "s"); attr("title", "Attach image"); attr("aria-label", "Attach image")
-                onClick { fileInput?.click() }
+                onClick {
+                    val inp = kotlinx.browser.document.createElement("input") as org.w3c.dom.HTMLInputElement
+                    inp.type = "file"
+                    inp.accept = "image/png,image/jpeg,image/webp,image/gif"
+                    inp.onchange = {
+                        val fs = inp.asDynamic().files
+                        if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
+                    }
+                    inp.click()
+                }
             }) { Icon("image") }
             Span({ classes("small", "faint", "hide-c") }) { Text(if (uploading) "Uploading image…" else "Markdown · paste/drop image · Ctrl+Enter") }
             Span({ classes("end", "row") }) {
@@ -299,21 +369,110 @@ private fun Sidebar(item: Item) {
             }
         }
         Section {
+            val data = LocalData.current
+            val scope = rememberCoroutineScope()
+            val allEnums = CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags
+            fun patchField(what: String, body: dynamic) {
+                scope.launch {
+                    try { data.patch(item.id, body); Ui.toast("$what updated") }
+                    catch (e: Throwable) { Ui.toast(e.message ?: "Could not update $what") }
+                }
+            }
             H4 { Text("Details") }
             DList({ classes("kv") }) {
-                DTerm { Text("Priority") }; DDescription { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
-                DTerm { Text("Kind") }; DDescription({ classes("row") }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
-                ENUM_ORDER.forEach { k ->
-                    val v = item.enumTags[k] ?: return@forEach
-                    DTerm { Text(k.replaceFirstChar { it.uppercase() }) }
+                DTerm { Text("Priority") }
+                DDescription {
+                    Button({
+                        classes("btn", "sm", "txt")
+                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        attr("title", "Change priority"); attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            space.ditto.web.ui.openMenu(e.nativeEvent, (0..4).map { p ->
+                                space.ditto.web.ui.MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == item.priority) {
+                                    patchField("Priority", json("priority" to "P$p"))
+                                }
+                            })
+                        }
+                    }) { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
+                }
+                DTerm { Text("Kind") }
+                DDescription {
+                    Button({
+                        classes("btn", "sm", "txt")
+                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                                space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
+                                    patchField("Kind", json("kind" to k))
+                                }
+                            })
+                        }
+                    }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
+                }
+                allEnums.forEach { spec ->
+                    val cur = item.enumTags[spec.key].orEmpty()
+                    DTerm { Text(spec.label) }
                     DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) {
-                        if (k == "cheap") Span({ classes(if (v.firstOrNull() == "yes") "ok" else "mut") }) { Text(v.joinToString()) }
-                        else v.forEach { EnumTag(k, it) }
+                        Button({
+                            classes("btn", "sm", "txt")
+                            style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                            attr("title", "Change ${spec.label}"); attr("aria-haspopup", "menu")
+                            onClick { e ->
+                                e.stopPropagation()
+                                val items = spec.values.map { v ->
+                                    space.ditto.web.ui.MenuItem(if (v in cur) "check" else "label", v) {
+                                        val m = js("{}")
+                                        m[spec.key] = v
+                                        patchField(spec.label, json("enum_tags" to m))
+                                    }
+                                } + if (cur.isNotEmpty()) listOf(
+                                    space.ditto.web.ui.MenuItem("close", "Clear ${spec.label}") {
+                                        val m = js("{}")
+                                        m[spec.key] = null
+                                        patchField(spec.label, json("enum_tags" to m))
+                                    },
+                                ) else emptyList()
+                                space.ditto.web.ui.openMenu(e.nativeEvent, items)
+                            }
+                        }) {
+                            if (cur.isEmpty()) Span({ classes("mut", "small") }) { Text("Set…") }
+                            else cur.forEach { EnumTag(spec.key, it) }
+                        }
                     }
                 }
-                if (item.tags.isNotEmpty()) {
-                    DTerm { Text("Tags") }
-                    DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) { item.tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } } }
+                DTerm { Text("Tags") }
+                DDescription({ classes("row", "wrap"); style { property("gap", "4px"); property("align-items", "center") } }) {
+                    item.tags.forEach { t ->
+                        Span({ classes("ftag", "row"); style { property("gap", "2px"); property("align-items", "center") } }) {
+                            Text(t)
+                            Button({
+                                classes("ib", "s")
+                                style { property("width", "16px"); property("height", "16px"); property("padding", "0") }
+                                attr("title", "Remove tag $t"); attr("aria-label", "Remove tag $t")
+                                onClick { patchField("Tag", json("tags_remove" to arrayOf(t))) }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    Button({
+                        classes("ib", "s")
+                        attr("title", "Add tag"); attr("aria-label", "Add tag")
+                        onClick {
+                            Dlg.form(
+                                "Add tag",
+                                listOf(Dlg.Field("tag", "Tag", placeholder = "e.g. ui, perf, migration")),
+                                "Add",
+                            ) { v ->
+                                val tag = v["tag"].orEmpty().trim().lowercase()
+                                if (tag.isNotEmpty()) {
+                                    data.patch(item.id, json("tags_add" to arrayOf(tag)))
+                                    Ui.toast("Tag added")
+                                }
+                            }
+                        }
+                    }) { Icon("add", "s") }
                 }
                 if (item.area.isNotEmpty()) { DTerm { Text("Area") }; DDescription { Lbl(item.area) } }
                 item.goal?.let { DTerm { Text("Goal") }; DDescription { Text(it) } }

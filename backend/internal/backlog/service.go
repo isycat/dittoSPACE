@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -284,7 +285,7 @@ func (s *Service) Projects(ctx context.Context) ([]Project, error) {
 // projectLocked finds a project by id or key ("examplecad" or "CAD").
 func (s *Service) projectLocked(p string) (Project, bool) {
 	for _, x := range s.projects {
-		if x.ID == p || strings.EqualFold(x.Key, p) {
+		if strings.EqualFold(x.ID, p) || strings.EqualFold(x.Key, p) || strings.EqualFold(x.Name, p) {
 			return x, true
 		}
 	}
@@ -638,6 +639,19 @@ func (s *Service) agentsIn(ids []string, except string) []string {
 	return out
 }
 
+var itemMentionRe = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9._-])@([a-z0-9][a-z0-9-]*)`)
+
+func extractItemMentions(text string) []string {
+	var out []string
+	for _, m := range itemMentionRe.FindAllStringSubmatch(text, -1) {
+		id := strings.ToLower(m[1])
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (s *Service) checkPeople(ids []string) error {
 	for _, id := range ids {
 		if s.Dir == nil || s.Dir.Kind(id) == "" {
@@ -806,7 +820,7 @@ func (s *Service) Create(ctx context.Context, by gitstore.Actor, in CreateIn) (*
 		}
 		e := s.refresh(ctx, proj.ID, id, res)
 		s.mu.Lock()
-		targets := s.agentsIn(s.projectAgentsLocked(proj), by.ID)
+		targets := s.agentsIn(append(s.projectAgentsLocked(proj), extractItemMentions(in.Body)...), by.ID)
 		s.mu.Unlock()
 		s.emit(ctx, Event{Type: "item.created", Project: proj.ID, Item: id, Actor: by.ID, Origin: origin(by),
 			Title: id + " " + in.Title, Targets: targets, Wake: by.Wake})
@@ -988,6 +1002,15 @@ func (s *Service) Update(ctx context.Context, by gitstore.Actor, ref, base strin
 			Title: fmt.Sprintf("%s %s → %s", after.ID, before.Meta.State, after.Meta.State), Body: in.StateNote,
 			Targets: s.agentsIn(after.Meta.Assignees, by.ID), Wake: by.Wake})
 	}
+	if in.Body != nil {
+		if addedM := newOnes(extractItemMentions(before.Body), extractItemMentions(*in.Body)); len(addedM) > 0 {
+			if ms := s.agentsIn(addedM, by.ID); len(ms) > 0 {
+				s.emit(ctx, Event{Type: "item.commented", Project: after.Project, Item: after.ID, Actor: by.ID, Origin: origin(by),
+					Title: "Mentioned in " + after.ID + " " + after.Meta.Title, Body: *in.Body,
+					Targets: ms, Wake: by.Wake})
+			}
+		}
+	}
 	return after, nil
 }
 
@@ -1075,8 +1098,9 @@ func (s *Service) Comment(ctx context.Context, by gitstore.Actor, ref, text stri
 	if err != nil {
 		return nil, "", err
 	}
+	targets := s.agentsIn(append(append([]string{}, after.Meta.Assignees...), extractItemMentions(text)...), by.ID)
 	s.emit(ctx, Event{Type: "item.commented", Project: after.Project, Item: after.ID, Actor: by.ID, Origin: origin(by),
-		Title: "Comment on " + after.ID, Body: text, Targets: s.agentsIn(after.Meta.Assignees, by.ID), Wake: by.Wake})
+		Title: "Comment on " + after.ID, Body: text, Targets: targets, Wake: by.Wake})
 	return after, entryID, nil
 }
 
