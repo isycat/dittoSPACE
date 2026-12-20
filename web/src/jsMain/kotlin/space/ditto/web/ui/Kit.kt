@@ -25,7 +25,12 @@ import space.ditto.web.stateInfo
 
 val LocalPeople = compositionLocalOf<Map<String, Person>> { emptyMap() }
 
-private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+private fun esc(s: String) = s
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
 
 /** Server-rendered HTML (already sanitized by the backend, spec §11) or static SVG markup. */
 @Composable

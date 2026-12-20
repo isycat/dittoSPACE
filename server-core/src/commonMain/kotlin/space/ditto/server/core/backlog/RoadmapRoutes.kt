@@ -18,6 +18,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -283,7 +287,57 @@ class RoadmapRoutes(
     private val verifier: SessionVerifier,
     private val service: RoadmapService,
     private val backlog: BacklogService? = null,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
+    private suspend fun projectPrivacyMap(): Map<String, Boolean> {
+        val out = linkedMapOf<String, Boolean>()
+        val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+        for (proj in projects) {
+            out[proj.id.lowercase()] = accessControl.isProjectPrivate(proj.id, proj.private)
+        }
+        for (privId in accessControl.config().privateProjects) {
+            val norm = privId.trim().lowercase()
+            if (norm.isNotEmpty() && norm !in out) {
+                out[norm] = accessControl.isProjectPrivate(norm, true)
+            }
+        }
+        return out
+    }
+
+    private suspend fun canViewProject(
+        p: MemberPrincipal,
+        projectId: String,
+        privMap: Map<String, Boolean>? = null,
+    ): Boolean {
+        val norm = projectId.trim().lowercase()
+        if (norm.isEmpty() || norm == "ditto") {
+            return accessControl.can(p.member.id, p.member.role, Permission.PROJECTS_READ)
+        }
+        val isPriv = if (privMap != null) {
+            privMap[norm] ?: accessControl.isProjectPrivate(norm, false)
+        } else {
+            val proj = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                .firstOrNull { it.id.equals(norm, ignoreCase = true) }
+            accessControl.isProjectPrivate(proj?.id ?: norm, proj?.private ?: false)
+        }
+        return accessControl.canViewProject(p.member.id, p.member.role, norm, isPriv)
+    }
+
+    private suspend fun requireRoadmapRead(p: MemberPrincipal, projectId: String) {
+        if (!canViewProject(p, projectId)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
+        }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = scope)
+    }
+
+    private suspend fun requireRoadmapWrite(p: MemberPrincipal, projectId: String) {
+        if (!canViewProject(p, projectId)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
+        }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        accessControl.require(p.member.id, p.member.role, Permission.ROADMAP_WRITE, project = scope)
+    }
     private fun buildEntryJson(
         entry: RoadmapEntry,
         projectItems: List<ItemRecord>,
@@ -368,15 +422,24 @@ class RoadmapRoutes(
 
     fun install(routing: Routing) {
         routing.get("/api/roadmap/{project}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runRoadmap(call) {
                     val project = call.parameters["project"].orEmpty()
+                    requireRoadmapRead(p, project)
                     val state = call.request.queryParameters["state"]
                     val list = service.list(project, state)
-                    val allEntries = if (project == "ditto") service.listAll() else list
+                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
+                    val allEntries = if (project == "ditto") {
+                        service.listAll().filter { canViewProject(p, it.project, privMap) }
+                    } else {
+                        list
+                    }
                     val projectItems = runCatching {
-                        if (project == "ditto") backlog?.listItems(limit = 500).orEmpty()
-                        else backlog?.listItems(project = project, limit = 500).orEmpty()
+                        if (project == "ditto") {
+                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
+                        } else {
+                            backlog?.listItems(project = project, limit = 500).orEmpty()
+                        }
                     }.getOrDefault(emptyList())
                     val knownSlugs = service.list(project, "all").map { it.slug }.toSet()
                     val openItems = projectItems.filter { it.state != "done" && it.state != "wontfix" }
@@ -404,6 +467,7 @@ class RoadmapRoutes(
             call.requireMember(verifier) { p ->
                 runRoadmap(call) {
                     val project = call.parameters["project"].orEmpty()
+                    requireRoadmapWrite(p, project)
                     val req = decode<CreateRoadmapReq>(call)
                     val created = service.create(
                         project = project,
@@ -421,15 +485,24 @@ class RoadmapRoutes(
         }
 
         routing.get("/api/roadmap/{project}/{slug}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runRoadmap(call) {
                     val project = call.parameters["project"].orEmpty()
+                    requireRoadmapRead(p, project)
                     val slug = call.parameters["slug"].orEmpty()
                     val entry = service.get(project, slug)
-                    val allEntries = if (project == "ditto") service.listAll() else listOf(entry)
+                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
+                    val allEntries = if (project == "ditto") {
+                        service.listAll().filter { canViewProject(p, it.project, privMap) }
+                    } else {
+                        listOf(entry)
+                    }
                     val projectItems = runCatching {
-                        if (project == "ditto") backlog?.listItems(limit = 500).orEmpty()
-                        else backlog?.listItems(project = project, limit = 500).orEmpty()
+                        if (project == "ditto") {
+                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
+                        } else {
+                            backlog?.listItems(project = project, limit = 500).orEmpty()
+                        }
                     }.getOrDefault(emptyList())
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildEntryJson(entry, projectItems, allEntries)))
                 }
@@ -439,9 +512,11 @@ class RoadmapRoutes(
         routing.patch("/api/roadmap/{project}/{slug}") {
             call.requireMember(verifier) { p ->
                 runRoadmap(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireRoadmapWrite(p, project)
                     val req = decode<PatchRoadmapReq>(call)
                     val updated = service.update(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         slug = call.parameters["slug"].orEmpty(),
                         actorId = p.member.id,
                         baseSha = req.baseSha,
@@ -469,6 +544,13 @@ class RoadmapRoutes(
     private suspend fun runRoadmap(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: BacklogException) {
             val status = when (e.code) {
                 "invalid", "bad_enum" -> HttpStatusCode.BadRequest

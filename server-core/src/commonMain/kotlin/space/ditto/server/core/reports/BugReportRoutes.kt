@@ -40,6 +40,18 @@ private const val MAX_ATTACHMENTS = 10
 private const val MAX_ATTACHMENT_TEXT_CHARS = 128 * 1024
 private const val MAX_STAGED_REPORTS = 200
 private const val DEFAULT_TTL_MILLIS = 30L * 60L * 1000L
+private const val MAX_TITLE_CHARS = 200
+private const val MAX_DESCRIPTION_CHARS = 32 * 1024
+private const val MAX_META_CHARS = 200
+private const val MAX_CONTEXT_ENTRIES = 20
+private const val MAX_CONTEXT_KEY_CHARS = 100
+private const val MAX_CONTEXT_VAL_CHARS = 500
+private const val MAX_MARKS = 100
+private const val MAX_MARK_TEXT_CHARS = 500
+private const val MAX_ATTACHMENT_NAME_CHARS = 120
+private val TOKEN_RE = Regex("^[0-9a-f]{32}$")
+private val SAFE_HOST_RE = Regex("^[A-Za-z0-9._:-]{1,255}$")
+private val SAFE_MARK_KIND_RE = Regex("^[a-z0-9_-]{1,32}$")
 
 @Serializable
 data class StagedMark(
@@ -151,8 +163,8 @@ class BugReportRoutes(
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json","message":"invalid report json"}""")
                 return@post
             }
-            val cleanDesc = req.description.trim()
-            val cleanTitle = req.title.trim().ifEmpty { deriveTitle(cleanDesc) }
+            val cleanDesc = sanitizeMultiLine(req.description, MAX_DESCRIPTION_CHARS)
+            val cleanTitle = sanitizeSingleLine(req.title, MAX_TITLE_CHARS).ifEmpty { deriveTitle(cleanDesc) }
             if (cleanTitle.isEmpty()) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"title or description is required"}""")
                 return@post
@@ -184,12 +196,35 @@ class BugReportRoutes(
             val sanitizedAttachments = req.attachments
                 .take(MAX_ATTACHMENTS)
                 .mapNotNull { att ->
-                    val name = att.name.trim()
+                    val name = sanitizeSingleLine(att.name, MAX_ATTACHMENT_NAME_CHARS)
                     if (name.isEmpty()) return@mapNotNull null
-                    val text = att.text?.take(MAX_ATTACHMENT_TEXT_CHARS)
+                    val text = att.text?.let { sanitizeMultiLine(it, MAX_ATTACHMENT_TEXT_CHARS) }
                     val b64 = if (text == null) att.base64?.take(MAX_ATTACHMENT_TEXT_CHARS) else null
-                    StagedAttachment(name = name, contentType = att.contentType.ifBlank { "text/plain" }, text = text, base64 = b64)
+                    val ct = sanitizeSingleLine(att.contentType, 80).ifBlank { "text/plain" }
+                    StagedAttachment(name = name, contentType = ct, text = text, base64 = b64)
                 }
+
+            val sanitizedContext = linkedMapOf<String, String>()
+            for ((k, v) in req.context.entries.take(MAX_CONTEXT_ENTRIES)) {
+                val cleanKey = sanitizeSingleLine(k, MAX_CONTEXT_KEY_CHARS)
+                val cleanVal = sanitizeSingleLine(v, MAX_CONTEXT_VAL_CHARS)
+                if (cleanKey.isNotEmpty() && cleanVal.isNotEmpty()) {
+                    sanitizedContext[cleanKey] = cleanVal
+                }
+            }
+
+            val sanitizedMarks = req.marks.take(MAX_MARKS).mapNotNull { m ->
+                val cleanKind = sanitizeSingleLine(m.kind, 32).lowercase()
+                if (!SAFE_MARK_KIND_RE.matches(cleanKind)) return@mapNotNull null
+                StagedMark(
+                    kind = cleanKind,
+                    x = m.x.coerceIn(0, 100_000),
+                    y = m.y.coerceIn(0, 100_000),
+                    width = m.width.coerceIn(0, 100_000),
+                    height = m.height.coerceIn(0, 100_000),
+                    text = m.text?.let { sanitizeSingleLine(it, MAX_MARK_TEXT_CHARS).ifEmpty { null } },
+                )
+            }
 
             val now = nowMillis()
             evictExpired(now)
@@ -199,24 +234,25 @@ class BugReportRoutes(
             }
 
             val token = newToken(now)
-            val cleanProject = req.project.trim().ifEmpty { req.app.trim() }.lowercase()
+            val cleanProject = sanitizeSingleLine(req.project, 64).ifEmpty { sanitizeSingleLine(req.app, 64) }.lowercase()
+            val cleanApp = sanitizeSingleLine(req.app, 64).ifEmpty { cleanProject }
             val report = StagedReport(
                 token = token,
                 createdAtMillis = now,
                 project = cleanProject,
-                app = req.app.trim().ifEmpty { cleanProject },
-                appName = req.appName.trim().ifEmpty { req.app.trim().ifEmpty { cleanProject } },
-                version = req.version.trim(),
-                system = req.system.trim(),
+                app = cleanApp,
+                appName = sanitizeSingleLine(req.appName, MAX_META_CHARS).ifEmpty { cleanApp },
+                version = sanitizeSingleLine(req.version, MAX_META_CHARS),
+                system = sanitizeSingleLine(req.system, MAX_META_CHARS),
                 title = cleanTitle,
                 description = cleanDesc,
                 screenshotBytes = screenshotBytes,
                 screenshotMime = screenshotMime,
                 screenshotExt = screenshotExt,
-                windowSize = req.windowSize.trim(),
-                cropArea = req.cropArea.trim(),
-                context = req.context,
-                marks = req.marks,
+                windowSize = sanitizeSingleLine(req.windowSize, 64),
+                cropArea = sanitizeSingleLine(req.cropArea, 120),
+                context = sanitizedContext,
+                marks = sanitizedMarks,
                 attachments = sanitizedAttachments,
             )
             staged[token] = report
@@ -319,7 +355,11 @@ class BugReportRoutes(
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 return@get
             }
+            val ext = report.screenshotExt ?: "png"
             call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.response.header("Content-Security-Policy", "default-src 'none'; sandbox")
+            call.response.header(HttpHeaders.ContentDisposition, "inline; filename=\"screenshot.$ext\"")
             call.respondBytes(bytes, ContentType.parse(mime), HttpStatusCode.OK)
         }
 
@@ -358,11 +398,15 @@ class BugReportRoutes(
             val actorRole = principal?.member?.role ?: ANONYMOUS_ROLE
 
             val projects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
-            val requestedProject = req.project?.trim()?.takeIf { it.isNotEmpty() } ?: report.project
+            val requestedProject = req.project?.let { sanitizeSingleLine(it, 64) }?.takeIf { it.isNotEmpty() } ?: report.project
             val targetProject = resolveProjectId(requestedProject, projects)
+            if (projects.isNotEmpty() && projects.none { it.id == targetProject }) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unknown project"}""")
+                return@post
+            }
 
-            val finalDesc = req.description?.trim() ?: report.description
-            val finalTitle = req.title?.trim()?.takeIf { it.isNotEmpty() }
+            val finalDesc = req.description?.let { sanitizeMultiLine(it, MAX_DESCRIPTION_CHARS) } ?: report.description
+            val finalTitle = req.title?.let { sanitizeSingleLine(it, MAX_TITLE_CHARS) }?.takeIf { it.isNotEmpty() }
                 ?: report.title.ifBlank { deriveTitle(finalDesc) }
             if (finalTitle.isBlank()) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"title is required"}""")
@@ -439,7 +483,7 @@ class BugReportRoutes(
     }
 
     private fun findReport(token: String): StagedReport? {
-        if (token.isBlank()) return null
+        if (!TOKEN_RE.matches(token)) return null
         evictExpired(nowMillis())
         return staged[token]
     }
@@ -462,11 +506,17 @@ class BugReportRoutes(
 
     private fun reviewUrlFor(call: ApplicationCall, token: String): String {
         val configured = publicOrigin.trim().trimEnd('/')
-        if (configured.isNotEmpty()) return "$configured/report/$token"
+        if (configured.isNotEmpty() && (configured.startsWith("https://") || configured.startsWith("http://"))) {
+            return "$configured/report/$token"
+        }
         val host = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
-        if (host.isNotEmpty()) {
-            val proto = call.request.headers["X-Forwarded-Proto"]?.trim()?.ifEmpty { null }
-                ?: if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) "http" else "https"
+        if (host.isNotEmpty() && SAFE_HOST_RE.matches(host)) {
+            val rawProto = call.request.headers["X-Forwarded-Proto"]?.trim()?.lowercase()
+            val proto = when {
+                rawProto == "http" || rawProto == "https" -> rawProto
+                host.startsWith("localhost") || host.startsWith("127.0.0.1") -> "http"
+                else -> "https"
+            }
             return "$proto://$host/report/$token"
         }
         return "/report/$token"
@@ -510,33 +560,34 @@ class BugReportRoutes(
         }
         appendLine("## Report details")
         appendLine()
-        val reporterLabel = if (signedIn) "@$actorId" else "anonymous"
-        appendLine("- **Reporter:** $reporterLabel")
-        if (report.appName.isNotBlank()) appendLine("- **App:** ${report.appName}")
-        if (report.version.isNotBlank()) appendLine("- **Version:** `${report.version}`")
-        if (report.system.isNotBlank()) appendLine("- **System:** ${report.system}")
-        if (report.windowSize.isNotBlank()) appendLine("- **Window:** ${report.windowSize}")
-        if (report.cropArea.isNotBlank()) appendLine("- **Crop:** ${report.cropArea}")
+        val reporterLabel = if (signedIn) "@${sanitizeSingleLine(actorId, 80)}" else "anonymous"
+        appendLine("- **Reporter:** ${inlineCode(reporterLabel)}")
+        if (report.appName.isNotBlank()) appendLine("- **App:** ${inlineCode(report.appName)}")
+        if (report.version.isNotBlank()) appendLine("- **Version:** ${inlineCode(report.version)}")
+        if (report.system.isNotBlank()) appendLine("- **System:** ${inlineCode(report.system)}")
+        if (report.windowSize.isNotBlank()) appendLine("- **Window:** ${inlineCode(report.windowSize)}")
+        if (report.cropArea.isNotBlank()) appendLine("- **Crop:** ${inlineCode(report.cropArea)}")
         for ((k, v) in report.context) {
-            if (k.isNotBlank() && v.isNotBlank()) appendLine("- **$k:** $v")
+            val safeKey = sanitizeMetadataKey(k)
+            if (safeKey.isNotBlank() && v.isNotBlank()) appendLine("- **$safeKey:** ${inlineCode(v)}")
         }
         if (report.marks.isNotEmpty()) {
             val summary = report.marks.joinToString("; ") { m ->
                 val textPart = m.text?.takeIf { it.isNotBlank() }?.let { " \"$it\"" }.orEmpty()
                 "${m.kind} ${m.width}x${m.height} at (${m.x}, ${m.y})$textPart"
             }
-            appendLine("- **Annotations:** $summary")
+            appendLine("- **Annotations:** ${inlineCode(summary)}")
         }
         for (att in report.attachments) {
             val text = att.text
             if (!text.isNullOrBlank()) {
+                val fence = codeFenceFor(text)
                 appendLine()
-                appendLine("<details><summary>${att.name}</summary>")
+                appendLine("### Attachment: ${inlineCode(att.name)}")
                 appendLine()
-                appendLine("```")
+                appendLine(fence)
                 appendLine(text.trimEnd())
-                appendLine("```")
-                appendLine("</details>")
+                appendLine(fence)
             }
         }
     }.trimEnd()
@@ -545,8 +596,69 @@ class BugReportRoutes(
         const val ANONYMOUS_ACTOR = "anonymous"
         const val ANONYMOUS_ROLE = "default"
 
+        private fun isBidiOrUnsafeControl(ch: Char): Boolean {
+            val c = ch.code
+            return c < 0x20 || c == 0x7F || (c in 0x80..0x9F) ||
+                c == 0x2028 || c == 0x2029 ||
+                (c in 0x202A..0x202E) || (c in 0x2066..0x2069)
+        }
+
+        internal fun sanitizeSingleLine(raw: String, maxLen: Int): String {
+            val sb = StringBuilder(minOf(raw.length, maxLen))
+            var prevSpace = true
+            for (ch in raw) {
+                val mapped = if (ch == '\r' || ch == '\n' || ch == '\t' || isBidiOrUnsafeControl(ch)) ' ' else ch
+                if (mapped == ' ') {
+                    if (!prevSpace && sb.length < maxLen) {
+                        sb.append(' ')
+                        prevSpace = true
+                    }
+                } else {
+                    if (sb.length >= maxLen) break
+                    sb.append(mapped)
+                    prevSpace = false
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        internal fun sanitizeMultiLine(raw: String, maxLen: Int): String {
+            val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+            val sb = StringBuilder(minOf(normalized.length, maxLen))
+            for (ch in normalized) {
+                if (sb.length >= maxLen) break
+                if (ch == '\n' || ch == '\t' || !isBidiOrUnsafeControl(ch)) {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString().trim()
+        }
+
+        internal fun sanitizeMetadataKey(raw: String): String =
+            raw.filter { ch -> ch !in "*`~[]()<>#\\|" }.trim()
+
+        internal fun inlineCode(raw: String): String {
+            // Replace backticks inside single-line inline code tokens so they can never break out of `...`.
+            val safe = raw.replace('`', '\'')
+            return "`$safe`"
+        }
+
+        internal fun codeFenceFor(text: String): String {
+            var maxRun = 0
+            var run = 0
+            for (ch in text) {
+                if (ch == '`') {
+                    run++
+                    if (run > maxRun) maxRun = run
+                } else {
+                    run = 0
+                }
+            }
+            return "`".repeat(maxOf(3, maxRun + 1))
+        }
+
         fun deriveTitle(description: String): String {
-            val firstLine = description.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val firstLine = description.lineSequence().map { sanitizeSingleLine(it, MAX_TITLE_CHARS) }.firstOrNull { it.isNotEmpty() }.orEmpty()
             return if (firstLine.length <= 120) firstLine else firstLine.take(117).trimEnd() + "..."
         }
     }

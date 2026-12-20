@@ -27,6 +27,7 @@ import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
+import space.ditto.server.core.git.ResyncReport
 import space.ditto.server.core.git.parseCoreSecretsYaml
 import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.ImagesRoutes
@@ -70,7 +71,7 @@ class CoreRuntime(
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
         BacklogRoutes(verifier, backlog, accessControl).install(routing)
-        RoadmapRoutes(verifier, roadmap, backlog).install(routing)
+        RoadmapRoutes(verifier, roadmap, backlog, accessControl).install(routing)
         WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
         imagesRoutes.install(routing)
         bugReportRoutes.install(routing)
@@ -240,9 +241,21 @@ class CoreRuntime(
             )
             val githubSyncRoutes = GitHubSyncRoutes(
                 verifier = verifier,
-                webhookSecret = coreSecrets?.eventsWebhookSecret?.ifBlank { coreSecrets.dataWebhookSecret }.orEmpty(),
+                webhookSecret = coreSecrets?.eventsWebhookSecret.orEmpty(),
+                dataWebhookSecret = coreSecrets?.dataWebhookSecret.orEmpty(),
                 backlog = backlogService,
                 chat = chatService,
+                dataRepo = ghRepo,
+                dataBranch = ghBranch,
+                dataAppConfigured = ghClient != null,
+                eventsAppConfigured = coreSecrets != null && coreSecrets.eventsAppId > 0L && coreSecrets.eventsAppKeyPem.isNotBlank(),
+                publicOrigin = publicUrl,
+                onResync = { projectFilter ->
+                    (backlogStore as? GitHubBacklogStore)?.resyncAll(projectFilter) ?: ResyncReport()
+                },
+                onDataPush = { paths ->
+                    (backlogStore as? GitHubBacklogStore)?.resyncPaths(paths) ?: ResyncReport()
+                },
             )
             val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 

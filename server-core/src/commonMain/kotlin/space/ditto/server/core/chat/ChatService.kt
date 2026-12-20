@@ -73,6 +73,7 @@ interface ChatStore {
     suspend fun listChannels(): List<ChannelRecord>
     suspend fun getChannel(id: String): ChannelRecord?
     suspend fun saveChannel(channel: ChannelRecord)
+    suspend fun deleteChannel(id: String): Boolean
     suspend fun listMessages(channelId: String): List<ChatMessageDto>
     suspend fun saveMessage(channelId: String, message: ChatMessageDto)
     suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord
@@ -88,6 +89,12 @@ class InMemoryChatStore : ChatStore {
     override suspend fun getChannel(id: String): ChannelRecord? = channels[id]
     override suspend fun saveChannel(channel: ChannelRecord) {
         channels[channel.id] = channel
+    }
+
+    override suspend fun deleteChannel(id: String): Boolean {
+        messages.remove(id)
+        cursors.keys.removeAll { it.first == id }
+        return channels.remove(id) != null
     }
 
     override suspend fun listMessages(channelId: String): List<ChatMessageDto> =
@@ -378,6 +385,21 @@ class ChatService(
         val updated = existing.copy(reactions = map)
         store.saveMessage(channelId, updated)
         return updated
+    }
+
+    suspend fun deleteChannel(channelId: String, actorRole: String = "owner"): Boolean {
+        val role = actorRole.trim().lowercase()
+        if (role != "owner" && role != "admin") {
+            throw ChatException("forbidden", "owner or admin required to delete channels")
+        }
+        val clean = channelId.trim()
+        if (clean.equals("general", ignoreCase = true)) {
+            throw ChatException("forbidden", "cannot delete #general")
+        }
+        if (store.getChannel(clean) == null) {
+            throw ChatException("not_found", "channel $clean not found")
+        }
+        return store.deleteChannel(clean)
     }
 
     suspend fun togglePin(channelId: String, seq: Long, pin: Boolean): List<Long> {

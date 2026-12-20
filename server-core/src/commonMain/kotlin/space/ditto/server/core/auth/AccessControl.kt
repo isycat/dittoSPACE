@@ -6,6 +6,7 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -55,6 +56,7 @@ data class AccessConfig(
     val roles: Map<String, Set<Permission>>,
     val actors: Map<String, List<String>> = emptyMap(),
     val projects: Map<String, Map<String, List<String>>> = emptyMap(),
+    @SerialName("private_projects") val privateProjects: Set<String> = emptySet(),
 ) {
     companion object {
         val DEFAULT = AccessConfig(
@@ -107,6 +109,7 @@ private data class PutAccessReq(
     val roles: Map<String, List<String>>? = null,
     val actors: Map<String, List<String>>? = null,
     val projects: Map<String, Map<String, List<String>>>? = null,
+    @SerialName("private_projects") val privateProjects: List<String>? = null,
     val yaml: String? = null,
 )
 
@@ -125,6 +128,7 @@ class AccessControl(
     private var cachedSha: String? = null
     private var loadedFromGit: Boolean = false
     private var cachedAtMillis: Long = 0L
+    private val privateOverrides = mutableMapOf<String, Boolean>()
 
     suspend fun config(): AccessConfig {
         val gh = github ?: return cachedConfig
@@ -149,7 +153,11 @@ class AccessControl(
         val mergedRoles = if (newConfig.roles.isEmpty()) AccessConfig.DEFAULT.roles else newConfig.roles
         val normalized = AccessConfig(
             roles = mergedRoles,
-            actors = newConfig.actors.mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() },
+            actors = newConfig.actors
+                .mapKeys { (actor, _) -> actor.trim() }
+                .filterKeys { it.isNotEmpty() }
+                .mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+                .filterValues { it.isNotEmpty() },
             projects = newConfig.projects
                 .mapKeys { (proj, _) -> proj.trim().lowercase() }
                 .filterKeys { it.isNotEmpty() }
@@ -161,6 +169,10 @@ class AccessControl(
                         .filterValues { it.isNotEmpty() }
                 }
                 .filterValues { it.isNotEmpty() },
+            privateProjects = newConfig.privateProjects
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .toSet(),
         )
         val gh = github
         if (gh != null) {
@@ -192,7 +204,52 @@ class AccessControl(
         val projectEntry = cfg.projects[cleanProject]
             ?: cfg.projects.entries.firstOrNull { it.key.equals(cleanProject, ignoreCase = true) }?.value
             ?: return emptyList()
-        return projectEntry[actorId].orEmpty()
+        return projectEntry[actorId]
+            ?: projectEntry.entries.firstOrNull { it.key.equals(actorId, ignoreCase = true) }?.value
+            ?: emptyList()
+    }
+
+    suspend fun isProjectPrivate(projectId: String, dtoPrivate: Boolean = false): Boolean {
+        val norm = projectId.trim().lowercase()
+        if (norm.isEmpty()) return false
+        privateOverrides[norm]?.let { return it }
+        if (dtoPrivate) return true
+        return norm in config().privateProjects
+    }
+
+    suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
+        val norm = projectId.trim().lowercase()
+        privateOverrides[norm] = isPrivate
+        val cur = config()
+        val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
+        return saveConfig(cur.copy(privateProjects = nextPrivate), authorId)
+    }
+
+    suspend fun canViewProject(actorId: String, role: String, projectId: String, isPrivate: Boolean): Boolean {
+        if (!isPrivate) {
+            return can(actorId, role, Permission.PROJECTS_READ, project = projectId)
+        }
+        if (can(actorId, role, Permission.ADMIN)) {
+            return true
+        }
+        val cfg = config()
+        val projRoles = projectRolesFor(cfg, actorId, projectId)
+        if (projRoles.isEmpty()) return false
+        for (r in projRoles) {
+            val perms = cfg.roles[r]
+                ?: cfg.roles[r.lowercase()]
+                ?: AccessConfig.DEFAULT.roles[r.lowercase()].orEmpty()
+            if (Permission.PROJECTS_READ in perms || Permission.ADMIN in perms) {
+                return true
+            }
+        }
+        return false
+    }
+
+    suspend fun requireProjectView(actorId: String, role: String, projectId: String, isPrivate: Boolean) {
+        if (!canViewProject(actorId, role, projectId, isPrivate)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '$actorId' cannot access private project '$projectId'")
+        }
     }
 
     suspend fun effectivePermissions(actorId: String, role: String = "default", project: String? = null): Set<Permission> {
@@ -246,14 +303,24 @@ class AccessControl(
                 val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
                 val perms = effectivePermissions(p.member.id, p.member.role, project)
                 val isAdmin = Permission.ADMIN in perms
-                val cfg = if (isAdmin) config() else null
+                val fullCfg = config()
                 val out = buildJsonObject {
                     put("actor", p.member.id)
                     put("role", p.member.role)
                     if (project != null) put("project", project)
                     put("permissions", buildJsonArray { perms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
-                    if (cfg != null) {
-                        put("config", encodeConfigJson(cfg))
+                    put("all_permissions", buildJsonArray { Permission.entries.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
+                    put("roles", buildJsonObject {
+                        for ((roleName, rolePerms) in fullCfg.roles) {
+                            put(roleName, buildJsonArray { rolePerms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
+                        }
+                    })
+                    if (isAdmin) {
+                        val cfgJson = encodeConfigJson(fullCfg)
+                        put("actors", cfgJson["actors"]!!)
+                        put("projects", cfgJson["projects"]!!)
+                        put("private_projects", cfgJson["private_projects"]!!)
+                        put("config", cfgJson)
                     }
                 }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
@@ -275,33 +342,41 @@ class AccessControl(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@requireMember
                 }
+                val cur = config()
                 val nextConfig = when {
                     !req.yaml.isNullOrBlank() -> parseAccessYaml(req.yaml)
-                    req.roles != null -> {
-                        val parsedRoles = linkedMapOf<String, Set<Permission>>()
-                        for ((roleName, permNames) in req.roles) {
-                            val set = linkedSetOf<Permission>()
-                            for (pn in permNames) {
-                                val perm = parsePermission(pn)
-                                if (perm == null) {
-                                    call.respondJson(
-                                        HttpStatusCode.BadRequest,
-                                        """{"error":"invalid_permission","message":"unknown permission: $pn"}""",
-                                    )
-                                    return@requireMember
+                    req.roles != null || req.actors != null || req.projects != null || req.privateProjects != null -> {
+                        val nextRoles = if (req.roles != null) {
+                            val parsedRoles = linkedMapOf<String, Set<Permission>>()
+                            for ((roleName, permNames) in req.roles) {
+                                val set = linkedSetOf<Permission>()
+                                for (pn in permNames) {
+                                    val perm = parsePermission(pn)
+                                    if (perm == null) {
+                                        call.respondJson(
+                                            HttpStatusCode.BadRequest,
+                                            """{"error":"invalid_permission","message":"unknown permission: $pn"}""",
+                                        )
+                                        return@requireMember
+                                    }
+                                    set += perm
                                 }
-                                set += perm
+                                parsedRoles[roleName.trim()] = set
                             }
-                            parsedRoles[roleName.trim()] = set
+                            parsedRoles
+                        } else {
+                            cur.roles
                         }
                         AccessConfig(
-                            roles = parsedRoles,
-                            actors = req.actors ?: config().actors,
-                            projects = req.projects ?: config().projects,
+                            roles = nextRoles,
+                            actors = req.actors ?: cur.actors,
+                            projects = req.projects ?: cur.projects,
+                            privateProjects = req.privateProjects?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
+                                ?: cur.privateProjects,
                         )
                     }
                     else -> {
-                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles or yaml required"}""")
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles, actors, projects, or yaml required"}""")
                         return@requireMember
                     }
                 }
@@ -330,17 +405,18 @@ class AccessControl(
                     put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
                 }
             })
-            if (cfg.projects.isNotEmpty()) {
-                put("projects", buildJsonObject {
-                    for ((projId, actorMap) in cfg.projects) {
-                        put(projId, buildJsonObject {
-                            for ((actorId, roles) in actorMap) {
-                                put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
-                            }
-                        })
-                    }
-                })
-            }
+            put("projects", buildJsonObject {
+                for ((projId, actorMap) in cfg.projects) {
+                    put(projId, buildJsonObject {
+                        for ((actorId, roles) in actorMap) {
+                            put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
+                        }
+                    })
+                }
+            })
+            put("private_projects", buildJsonArray {
+                cfg.privateProjects.sorted().forEach { add(JsonPrimitive(it)) }
+            })
         }
 
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
@@ -364,17 +440,21 @@ class AccessControl(
                     }
                 }
             }
+            if (cfg.privateProjects.isNotEmpty()) {
+                appendLine("private_projects: [${cfg.privateProjects.sorted().joinToString(", ")}]")
+            }
         }
 
         /**
          * Parses `config/access.yaml` into an [AccessConfig] without a JVM YAML library.
-         * Supports both inline `[A, B]` and block `- A` sequences under `roles:`, `actors:`, and `projects:`.
+         * Supports both inline `[A, B]` and block `- A` sequences under `roles:`, `actors:`, `projects:`, and `private_projects:`.
          */
         fun parseAccessYaml(yaml: String): AccessConfig {
             val roles = linkedMapOf<String, MutableSet<Permission>>()
             val actors = linkedMapOf<String, MutableList<String>>()
             val projects = linkedMapOf<String, MutableMap<String, MutableList<String>>>()
-            var section = "" // "roles" | "actors" | "projects"
+            val privateProjects = linkedSetOf<String>()
+            var section = "" // "roles" | "actors" | "projects" | "private_projects"
             var currentKey = ""
             var currentProject = ""
             var projectIndent = -1
@@ -390,13 +470,27 @@ class AccessControl(
                         trimmed == "roles:" -> { section = "roles"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "actors:" -> { section = "actors"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "projects:" -> { section = "projects"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
+                        trimmed.startsWith("private_projects:") -> {
+                            section = "private_projects"; currentKey = ""; currentProject = ""; projectIndent = -1
+                            val rest = trimmed.removePrefix("private_projects:").trim()
+                            for (tok in parseInlineList(rest)) {
+                                val norm = tok.trim().lowercase()
+                                if (norm.isNotEmpty()) privateProjects += norm
+                            }
+                            continue
+                        }
                         else -> { section = ""; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                     }
                 }
 
                 if (trimmed.startsWith("- ")) {
                     val item = unquote(trimmed.removePrefix("- ").trim())
-                    if (item.isEmpty() || currentKey.isEmpty()) continue
+                    if (item.isEmpty()) continue
+                    if (section == "private_projects") {
+                        privateProjects += item.lowercase()
+                        continue
+                    }
+                    if (currentKey.isEmpty()) continue
                     when (section) {
                         "roles" -> parsePermission(item)?.let { roles.getOrPut(currentKey) { linkedSetOf() }.add(it) }
                         "actors" -> actors.getOrPut(currentKey) { mutableListOf() }.add(item)
@@ -446,6 +540,7 @@ class AccessControl(
                 roles = roles.mapValues { it.value.toSet() },
                 actors = actors.mapValues { it.value.distinct() },
                 projects = projects.mapValues { (_, m) -> m.mapValues { (_, l) -> l.distinct() } },
+                privateProjects = privateProjects.toSet(),
             )
         }
 

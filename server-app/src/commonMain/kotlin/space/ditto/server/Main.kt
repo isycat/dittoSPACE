@@ -14,6 +14,9 @@ import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
+import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.images.InMemoryImageStore
 
 /**
  * Full dittoSPACE binary — mounts the isolated :server-ai plugin onto :server-core.
@@ -50,16 +53,26 @@ fun main() {
     } else {
         null
     }
+    val imagesBucket = getEnv("DS_IMAGES_BUCKET")?.trim().orEmpty()
+    val mcpImageStore: ImageStore = if (imagesBucket.isNotBlank() && gcpTok != null) {
+        GcsImageStore(http = runtime.http, bucket = imagesBucket, tokenProvider = gcpTok)
+    } else {
+        InMemoryImageStore()
+    }
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
         chat = runtime.chat,
         chatExtensions = runtime.chatExtensions,
         backlog = runtime.backlog,
+        roadmap = runtime.roadmap,
+        wiki = runtime.wiki,
+        imageStore = mcpImageStore,
         overview = runtime.overviewRoutes,
         publicOrigin = publicOrigin,
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,
+        http = runtime.http,
         signingKeyPem = runtime.signingKeyPem,
         legacyStateLoader = legacyStateLoader,
         accessControl = runtime.accessControl,

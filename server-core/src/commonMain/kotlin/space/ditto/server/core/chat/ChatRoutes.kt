@@ -133,6 +133,20 @@ class ChatRoutes(
             }
         }
 
+        routing.delete("/api/chat/channels/{c}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    service.deleteChannel(c, actorRole = p.member.role)
+                    val out = buildJsonObject {
+                        put("deleted", true)
+                        put("id", c)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                }
+            }
+        }
+
         routing.post("/api/chat/channels/{c}/read") {
             call.requireMember(verifier) { p ->
                 runChat(call) {

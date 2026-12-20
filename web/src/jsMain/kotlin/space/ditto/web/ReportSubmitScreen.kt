@@ -67,6 +67,11 @@ private data class StagedReportView(
     val submitted: SubmittedResult?,
 )
 
+private val REPORT_TOKEN_RE = Regex("^[0-9a-f]{32}$")
+
+private fun isSafeSameOriginPath(url: String, prefix: String): Boolean =
+    url.startsWith(prefix) && !url.startsWith("//") && !url.contains("..") && url.none { it.code < 0x20 || it.isWhitespace() }
+
 private fun parseSubmittedResult(d: dynamic): SubmittedResult? {
     if (d == null) return null
     val id = d.id as? String ?: return null
@@ -153,6 +158,11 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
     LaunchedEffect(token, sessionKey) {
         // Wait for initial Firebase auth state check so a signed-in user gets their session cookie first.
         if (sessionState is SessionState.Loading || sessionState is SessionState.Checking) return@LaunchedEffect
+        if (!REPORT_TOKEN_RE.matches(token)) {
+            loading = false
+            loadError = "Invalid bug report link."
+            return@LaunchedEffect
+        }
         loading = report == null
         loadError = null
         try {
@@ -260,7 +270,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             }
                         }
                         Div({ classes("row", "wrap"); style { property("gap", "10px"); property("margin-top", "8px") } }) {
-                            if (report?.canReadBacklog == true && item.url.isNotBlank()) {
+                            if (report?.canReadBacklog == true && isSafeSameOriginPath(item.url, "/p/")) {
                                 A(withBasePath(item.url), { classes("btn", "tonal") }) {
                                     Icon("open_in_new", "s")
                                     Text("Open ${item.id}")
@@ -383,10 +393,11 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
 
                         // Screenshot preview
-                        if (r.hasScreenshot && !r.screenshotUrl.isNullOrBlank()) {
+                        val safeScreenshotUrl = r.screenshotUrl?.takeIf { isSafeSameOriginPath(it, "/api/reports/stage/") }
+                        if (r.hasScreenshot && safeScreenshotUrl != null) {
                             Div({ classes("col"); style { property("gap", "6px") } }) {
                                 Span({ classes("lab") }) { Text("Screenshot") }
-                                Img(src = withBasePath(r.screenshotUrl), alt = "Bug report screenshot") {
+                                Img(src = withBasePath(safeScreenshotUrl), alt = "Bug report screenshot") {
                                     style {
                                         property("max-width", "100%")
                                         property("max-height", "360px")

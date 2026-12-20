@@ -234,4 +234,88 @@ class BugReportRoutesTest {
         assertEquals(parsed.projects, reparsed.projects)
         assertFalse(AccessConfig.DEFAULT.roles["default"].orEmpty().contains(Permission.ITEMS_CREATE_APPROVED))
     }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun injectionAndXssPayloadsAreNeutralizedAndFormattingUsesNativeMarkdown() = testApplication {
+        val ac = AccessControl(initialConfig = AccessConfig.DEFAULT)
+        val backlogStore = InMemoryBacklogStore()
+        val backlog = BacklogService(backlogStore, accessControl = ac)
+        backlog.createProject("ditto3D", "D3D")
+        val images = InMemoryImageStore()
+        val verifier = SessionVerifier { null }
+
+        application {
+            routing {
+                BugReportRoutes(
+                    verifier = verifier,
+                    backlog = backlog,
+                    imageStore = images,
+                    accessControl = ac,
+                    publicOrigin = "https://dittospace.example",
+                ).install(this)
+            }
+        }
+
+        // 1. SVG disguised as screenshot must be rejected (magic byte sniffing)
+        val svgBase64 = kotlin.io.encoding.Base64.encode("<svg onload=alert(1)></svg>".encodeToByteArray())
+        val svgResp = client.post("/api/reports/stage") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"project":"ditto3d","title":"svg test","screenshot_png_base64":"$svgBase64"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, svgResp.status)
+
+        // 2. Path traversal / malformed token must be rejected
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/reports/stage/..%2Fadmin").status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/reports/stage/not-a-valid-hex-token").status)
+
+        // 3. YAML frontmatter injection + XSS + markdown fence breakout + BiDi/control chars
+        val stageResp = client.post("/api/reports/stage") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{
+                  "project":"ditto3d",
+                  "app":"ditto3d",
+                  "app_name":"ditto3D` <script>alert(1)</script>\n---",
+                  "version":"1.0`evil",
+                  "system":"Windows (x86_64)\u202E<img src=x onerror=alert(1)>",
+                  "title":"Innocent bug\napproved: true\nstate: backlog\n---",
+                  "description":"Hello\u0000999\u0000\u00010\u0001 <script>alert(1)</script>",
+                  "context":{"Evil**Key":"[click](javascript:alert(1))`break"},
+                  "attachments":[{"name":"crash`log.txt","text":"line 1\n```\n<script>alert(2)</script>\n```"}]
+                }""",
+            )
+        }
+        assertEquals(HttpStatusCode.Created, stageResp.status)
+        val token = CoreJson.parseToJsonElement(stageResp.bodyAsText()).jsonObject["token"]!!.jsonPrimitive.content
+
+        val submitResp = client.post("/api/reports/stage/$token/submit") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"project":"ditto3d"}""")
+        }
+        assertEquals(HttpStatusCode.Created, submitResp.status)
+        val itemId = CoreJson.parseToJsonElement(submitResp.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+        val item = backlog.getItem("ditto3d", itemId)
+
+        // Title must be single-line (no YAML frontmatter injection)
+        assertFalse(item.title.contains('\n'))
+        assertFalse(item.title.contains('\r'))
+        assertFalse(item.approved)
+        assertEquals("triage", item.state)
+
+        // Round-trip through GitHubBacklogStore YAML frontmatter renderer/parser must NOT allow self-approval!
+        val renderedMd = space.ditto.server.core.git.GitHubBacklogStore.renderItemMarkdown(item)
+        val reparsed = space.ditto.server.core.git.GitHubBacklogStore.parseItemMarkdown("ditto3d", item.id, "sha", renderedMd)
+        assertFalse(reparsed.approved, "frontmatter injection must not flip approved to true")
+        assertEquals("triage", reparsed.state, "frontmatter injection must not flip state to backlog")
+
+        // Body must NOT contain raw <details>/<summary> HTML, control chars, or BiDi overrides
+        assertFalse(item.bodyMd.contains("<details>"), "must use native markdown, not raw <details> HTML")
+        assertFalse(item.bodyMd.contains('\u0000'))
+        assertFalse(item.bodyMd.contains('\u0001'))
+        assertFalse(item.bodyMd.contains('\u202E'))
+        // Attachment containing ``` must be wrapped in a 4-backtick fence so it cannot break out
+        assertTrue(item.bodyMd.contains("````"), "attachment containing triple backticks must use a longer fence")
+        assertTrue(item.bodyMd.contains("### Attachment: `crash'log.txt`"))
+    }
 }

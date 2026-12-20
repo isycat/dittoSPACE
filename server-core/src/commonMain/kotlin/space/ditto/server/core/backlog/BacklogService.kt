@@ -221,7 +221,7 @@ class BacklogService(
         val projectKey = proj?.id ?: project.trim().lowercase()
         accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = projectKey)
         if (proj == null) throw BacklogException("not_found", "project $project not found")
-        val cleanTitle = title.trim()
+        val cleanTitle = title.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ").trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")

@@ -11,6 +11,7 @@ data class ProjectInfo(
     val id: String, val name: String, val hidden: Boolean = false, val shared: Boolean = false,
     /** Set by the project's coordinator (project_set_icon): an emoji, or an image as a data: URL. */
     val icon: String = "", val iconImage: String = "",
+    val private: Boolean = false,
 )
 
 /** The project list for the switcher. Loaded once; the open project lives in [Config.project]. */
@@ -38,8 +39,15 @@ object Projects {
                     rawImg.startsWith("/api/") -> withBasePath(rawImg)
                     else -> ""
                 }
-                ProjectInfo(id, (p.name as String?)?.ifBlank { null } ?: id, p.hidden == true || p.test == true, p.shared == true,
-                    (p.icon as String?) ?: "", img)
+                ProjectInfo(
+                    id = id,
+                    name = (p.name as String?)?.ifBlank { null } ?: id,
+                    hidden = p.hidden == true || p.test == true,
+                    shared = p.shared == true,
+                    icon = (p.icon as String?) ?: "",
+                    iconImage = img,
+                    private = p.private == true,
+                )
             }.filter { it.id.isNotEmpty() }
             list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
         } catch (_: Throwable) {

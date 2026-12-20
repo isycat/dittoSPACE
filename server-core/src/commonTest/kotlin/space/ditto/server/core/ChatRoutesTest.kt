@@ -125,5 +125,37 @@ class ChatRoutesTest {
         val chArr = CoreJson.parseToJsonElement(chans.bodyAsText()).jsonObject["channels"]!!.jsonArray
         assertEquals(1, chArr.size)
         assertEquals(0L, chArr[0].jsonObject["unread_count"]?.jsonPrimitive?.content?.toLong())
+
+        // Delete channel: member forbidden, #general refused, owner succeeds
+        service.createChannel("general")
+        val delByMember = client.delete("/api/chat/channels/dittospace") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.Forbidden, delByMember.status)
+
+        val delGeneral = client.delete("/api/chat/channels/general") {
+            cookie("__session", "isy")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.Forbidden, delGeneral.status)
+
+        val delMissing = client.delete("/api/chat/channels/nope") {
+            cookie("__session", "isy")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.NotFound, delMissing.status)
+
+        val delChanOk = client.delete("/api/chat/channels/dittospace") {
+            cookie("__session", "isy")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.OK, delChanOk.status)
+        assertTrue(delChanOk.bodyAsText().contains("\"deleted\":true"))
+
+        val chansAfter = client.get("/api/chat/channels") { cookie("__session", "isy") }
+        val chIdsAfter = CoreJson.parseToJsonElement(chansAfter.bodyAsText())
+            .jsonObject["channels"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(listOf("general"), chIdsAfter)
     }
 }

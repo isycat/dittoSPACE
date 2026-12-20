@@ -1,18 +1,21 @@
 package space.ditto.server.core.gcp
 
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ChatMessageDto
-import space.ditto.server.core.CoreJson
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
@@ -52,30 +55,44 @@ class FirestoreProfileStore(
 }
 
 /**
- * Firestore-backed [ChatStore] with write-through in-memory channel cache
- * (keeping Firestore read costs minimal, matching our Go cost-reduction work).
+ * Firestore-backed [ChatStore] matching the live dittoSPACE Firestore schema used by the web app:
+ * - Channel docs at `channels/{id}` (`kind`, `name`, `project`, `topic`, `members`, `owners`,
+ *   `pins`, `seq`, `chunks`, `created_by`, `created_at`, `wake_on`, `coordinators`)
+ * - Message chunks at `channels/{id}/chunks/{000000}` holding `msgs: [...]` (~200 msgs/chunk)
+ * - Read cursors at `chat_state/{actorId}` with nested `channels.{channelId}` map
+ *
+ * Keeps a write-through in-memory channel & cursor cache to minimize Firestore read costs.
  */
 class FirestoreChatStore(
     private val fs: FirestoreClient,
+    private val chunkMaxMessages: Int = DEFAULT_CHUNK_MAX_MESSAGES,
 ) : ChatStore {
+    private data class ChunkMeta(
+        val n: Int,
+        val firstSeq: Long = 0L,
+        val count: Int = 0,
+    )
+
+    private data class ChannelExtras(
+        val members: List<String> = emptyList(),
+        val coordinators: List<String> = emptyList(),
+        val createdBy: String = "",
+        val createdAt: String = "",
+        val wakeOn: String = "",
+    )
+
     private var cachedChannels: MutableMap<String, ChannelRecord>? = null
+    private val channelChunks = mutableMapOf<String, MutableList<ChunkMeta>>()
+    private val channelExtras = mutableMapOf<String, ChannelExtras>()
+    private val channelHeadSeqs = mutableMapOf<String, Long>()
+    private val cachedChatStates = mutableMapOf<String, MutableMap<String, JsonObject>>()
 
     override suspend fun listChannels(): List<ChannelRecord> {
         cachedChannels?.let { return it.values.toList() }
-        val docs = fs.listDocuments("chat_channels")
+        val docs = fs.listDocuments("channels")
         val map = linkedMapOf<String, ChannelRecord>()
         for (doc in docs) {
-            val f = doc.fields
-            val rec = ChannelRecord(
-                id = doc.id,
-                name = f["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { doc.id },
-                kind = f["kind"]?.jsonPrimitive?.content.orEmpty().ifBlank { "channel" },
-                project = f["project"]?.jsonPrimitive?.content.orEmpty(),
-                topic = f["topic"]?.jsonPrimitive?.content.orEmpty(),
-                owners = f["owners"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
-                headSeq = f["head_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
-                pins = f["pins"]?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: emptyList(),
-            )
+            val rec = decodeAndCacheChannelDoc(doc)
             map[rec.id] = rec
         }
         cachedChannels = map
@@ -84,77 +101,410 @@ class FirestoreChatStore(
 
     override suspend fun getChannel(id: String): ChannelRecord? {
         cachedChannels?.get(id)?.let { return it }
-        return listChannels().firstOrNull { it.id == id }
+        if (cachedChannels == null) {
+            return listChannels().firstOrNull { it.id == id }
+        }
+        val doc = fs.getDocument("channels/$id") ?: return null
+        val rec = decodeAndCacheChannelDoc(doc)
+        cachedChannels?.put(rec.id, rec)
+        return rec
     }
 
     override suspend fun saveChannel(channel: ChannelRecord) {
+        val existingExtras = channelExtras[channel.id]
+        val existingChunks = channelChunks[channel.id].orEmpty()
+        val resolvedMembers = existingExtras?.members?.takeIf { it.isNotEmpty() }
+            ?: if (channel.kind != "channel") channel.owners else emptyList()
+        val extras = existingExtras?.copy(members = resolvedMembers)
+            ?: ChannelExtras(members = resolvedMembers, wakeOn = "mentions")
+        channelExtras[channel.id] = extras
+        if (channel.id !in channelChunks) {
+            channelChunks[channel.id] = existingChunks.toMutableList()
+        }
+
         val fields = buildJsonObject {
-            put("name", channel.name)
             put("kind", channel.kind)
+            put("name", channel.name)
             put("project", channel.project)
             put("topic", channel.topic)
+            put("members", JsonArray(extras.members.map(::JsonPrimitive)))
             put("owners", JsonArray(channel.owners.map(::JsonPrimitive)))
-            put("head_seq", channel.headSeq)
             put("pins", JsonArray(channel.pins.map(::JsonPrimitive)))
+            put("seq", channel.headSeq)
+            put("chunks", encodeChunks(existingChunks))
+            put("created_by", extras.createdBy)
+            put("created_at", extras.createdAt)
+            put("wake_on", extras.wakeOn.ifBlank { "mentions" })
+            put("coordinators", JsonArray(extras.coordinators.map(::JsonPrimitive)))
         }
-        fs.patchDocument("chat_channels/${channel.id}", fields)
+        fs.patchDocument("channels/${channel.id}", fields)
+        channelHeadSeqs[channel.id] = maxOf(channelHeadSeqs[channel.id] ?: 0L, channel.headSeq)
         cachedChannels?.put(channel.id, channel)
     }
 
+    override suspend fun deleteChannel(id: String): Boolean {
+        val deleted = fs.deleteDocument("channels/$id")
+        cachedChannels?.remove(id)
+        channelChunks.remove(id)
+        channelExtras.remove(id)
+        channelHeadSeqs.remove(id)
+        return deleted
+    }
+
     override suspend fun listMessages(channelId: String): List<ChatMessageDto> {
-        val docs = fs.listDocuments("chat_channels/$channelId/messages")
-        return docs.mapNotNull { doc ->
-            val raw = doc.fields["json"]?.jsonPrimitive?.content
-            if (!raw.isNullOrBlank()) {
-                runCatching { CoreJson.decodeFromString<ChatMessageDto>(raw) }.getOrNull()
-            } else {
-                val f = doc.fields
-                val seq = f["seq"]?.jsonPrimitive?.longOrNull ?: doc.id.toLongOrNull() ?: return@mapNotNull null
-                ChatMessageDto(
-                    seq = seq,
-                    author = f["author"]?.jsonPrimitive?.content.orEmpty(),
-                    kind = f["kind"]?.jsonPrimitive?.content.orEmpty().ifBlank { "member" },
-                    text = f["text"]?.jsonPrimitive?.content.orEmpty(),
-                    mentions = f["mentions"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
-                    threadOf = f["thread_of"]?.jsonPrimitive?.longOrNull ?: 0L,
-                    deleted = f["deleted"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    at = f["at"]?.jsonPrimitive?.content.orEmpty(),
-                )
+        ensureChannelMetaLoaded(channelId)
+        val chunks = channelChunks[channelId].orEmpty()
+        val chunkNums = if (chunks.isEmpty()) {
+            listOf(0)
+        } else {
+            chunks.sortedBy { it.n }.takeLast(2).map { it.n }
+        }
+        val bySeq = linkedMapOf<Long, ChatMessageDto>()
+        for (n in chunkNums) {
+            val doc = fs.getDocument(chunkPath(channelId, n)) ?: continue
+            for (msg in decodeChunkMessages(doc.fields)) {
+                bySeq[msg.seq] = msg
             }
-        }.sortedBy { it.seq }
+        }
+        return bySeq.values.sortedBy { it.seq }
     }
 
     override suspend fun saveMessage(channelId: String, message: ChatMessageDto) {
-        val fields = buildJsonObject {
-            put("seq", message.seq)
-            put("author", message.author)
-            put("kind", message.kind)
-            put("text", message.text)
-            put("mentions", buildJsonArray { message.mentions.forEach { add(JsonPrimitive(it)) } })
-            put("thread_of", message.threadOf)
-            put("deleted", message.deleted)
-            put("at", message.at)
-            put("json", CoreJson.encodeToString(message))
+        ensureChannelMetaLoaded(channelId)
+        val chunks = channelChunks.getOrPut(channelId) { mutableListOf() }
+        chunks.sortBy { it.n }
+
+        // 1. Check if updating an existing message in place (edit / delete / reaction).
+        if (chunks.isNotEmpty()) {
+            val locatedN = locateChunkForSeq(chunks, message.seq)
+            val searchOrder = buildList {
+                if (locatedN != null) add(locatedN)
+                for (c in chunks.asReversed()) {
+                    if (c.n != locatedN) add(c.n)
+                }
+            }
+            for ((idx, candidateN) in searchOrder.withIndex()) {
+                val doc = fs.getDocument(chunkPath(channelId, candidateN))
+                val existingMsgs = doc?.let { decodeChunkMessages(it.fields).toMutableList() } ?: mutableListOf()
+                val msgIdx = existingMsgs.indexOfFirst { it.seq == message.seq }
+                if (msgIdx >= 0) {
+                    existingMsgs[msgIdx] = message
+                    writeChunkDoc(channelId, candidateN, existingMsgs, message.at)
+                    upsertChunkMeta(chunks, candidateN, existingMsgs)
+                    updateChannelHeadAndChunks(channelId, message.seq, chunks)
+                    return
+                }
+                // If this is the newest chunk and seq is strictly greater than its max seq, it's a new append.
+                val newestN = chunks.last().n
+                if (candidateN == newestN) {
+                    val maxInNewest = existingMsgs.maxOfOrNull { it.seq } ?: 0L
+                    if (message.seq > maxInNewest) {
+                        appendMessageToChunk(channelId, chunks, newestN, existingMsgs, message)
+                        return
+                    }
+                }
+                // Stop scanning older chunks if we already checked a chunk whose first_seq <= message.seq.
+                val minInChunk = existingMsgs.firstOrNull()?.seq
+                if (idx == 0 && minInChunk != null && message.seq >= minInChunk) {
+                    break
+                }
+            }
         }
-        fs.patchDocument("chat_channels/$channelId/messages/${message.seq}", fields)
+
+        // 2. Append to newest chunk (or chunk 0 if channel has no chunks yet), rolling over at chunkMaxMessages.
+        val newestN = chunks.lastOrNull()?.n ?: 0
+        val newestDoc = fs.getDocument(chunkPath(channelId, newestN))
+        val newestMsgs = newestDoc?.let { decodeChunkMessages(it.fields).toMutableList() } ?: mutableListOf()
+        val existingIdx = newestMsgs.indexOfFirst { it.seq == message.seq }
+        if (existingIdx >= 0) {
+            newestMsgs[existingIdx] = message
+            writeChunkDoc(channelId, newestN, newestMsgs, message.at)
+            upsertChunkMeta(chunks, newestN, newestMsgs)
+            updateChannelHeadAndChunks(channelId, message.seq, chunks)
+            return
+        }
+        appendMessageToChunk(channelId, chunks, newestN, newestMsgs, message)
     }
 
     override suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord {
-        val doc = fs.getDocument("chat_channels/$channelId/read_cursors/$actorId") ?: return ReadCursorRecord()
-        val f = doc.fields
+        val state = loadActorChatState(actorId)
+        val obj = state[channelId] ?: return ReadCursorRecord()
         return ReadCursorRecord(
-            lastReadSeq = f["last_read_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
-            muted = f["muted"]?.jsonPrimitive?.booleanOrNull ?: false,
-            starred = f["starred"]?.jsonPrimitive?.booleanOrNull ?: false,
+            lastReadSeq = obj["last_read_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+            muted = obj["muted"]?.jsonPrimitive?.booleanOrNull ?: false,
+            starred = obj["starred"]?.jsonPrimitive?.booleanOrNull ?: false,
         )
     }
 
     override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) {
-        val fields = buildJsonObject {
+        val state = loadActorChatState(actorId)
+        val prev = state[channelId]
+        val prevReadSeq = prev?.get("last_read_seq")?.jsonPrimitive?.longOrNull ?: 0L
+        val prevMentions = prev?.get("mentions")?.jsonPrimitive?.intOrNull ?: 0
+        val nextMentions = if (cursor.lastReadSeq > prevReadSeq) 0 else prevMentions
+        val updatedEntry = buildJsonObject {
             put("last_read_seq", cursor.lastReadSeq)
             put("muted", cursor.muted)
             put("starred", cursor.starred)
+            put("mentions", nextMentions)
         }
-        fs.patchDocument("chat_channels/$channelId/read_cursors/$actorId", fields)
+        state[channelId] = updatedEntry
+        val channelsObj = buildJsonObject {
+            for ((k, v) in state) {
+                put(k, v)
+            }
+        }
+        fs.patchDocument(
+            path = "chat_state/$actorId",
+            fields = buildJsonObject { put("channels", channelsObj) },
+            updateMask = listOf("channels"),
+        )
+    }
+
+    private suspend fun loadActorChatState(actorId: String): MutableMap<String, JsonObject> {
+        cachedChatStates[actorId]?.let { return it }
+        val doc = fs.getDocument("chat_state/$actorId")
+        val map = linkedMapOf<String, JsonObject>()
+        val rawChannels = doc?.fields?.get("channels")
+        if (rawChannels is JsonObject) {
+            for ((chId, el) in rawChannels) {
+                if (el is JsonObject) {
+                    map[chId] = el
+                }
+            }
+        }
+        cachedChatStates[actorId] = map
+        return map
+    }
+
+    private suspend fun ensureChannelMetaLoaded(channelId: String) {
+        if (channelId in channelChunks) return
+        val doc = fs.getDocument("channels/$channelId") ?: return
+        val rec = decodeAndCacheChannelDoc(doc)
+        cachedChannels?.put(rec.id, rec)
+    }
+
+    private fun decodeAndCacheChannelDoc(doc: FirestoreDocument): ChannelRecord {
+        val f = doc.fields
+        val kind = f["kind"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "channel" }
+        val owners = stringList(f["owners"])
+        val members = stringList(f["members"])
+        val coordinators = stringList(f["coordinators"])
+        val headSeq = f["seq"]?.jsonPrimitive?.longOrNull
+            ?: f["head_seq"]?.jsonPrimitive?.longOrNull
+            ?: 0L
+        val chunks = parseChunks(f["chunks"])
+        channelChunks[doc.id] = chunks.toMutableList()
+        channelHeadSeqs[doc.id] = maxOf(channelHeadSeqs[doc.id] ?: 0L, headSeq)
+        channelExtras[doc.id] = ChannelExtras(
+            members = members,
+            coordinators = coordinators,
+            createdBy = f["created_by"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            createdAt = f["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            wakeOn = f["wake_on"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        )
+        return ChannelRecord(
+            id = doc.id,
+            name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { doc.id },
+            kind = kind,
+            project = f["project"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            topic = f["topic"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            owners = owners,
+            headSeq = headSeq,
+            pins = longList(f["pins"]),
+            public = f["public"]?.jsonPrimitive?.booleanOrNull ?: (kind == "channel"),
+        )
+    }
+
+    private suspend fun appendMessageToChunk(
+        channelId: String,
+        chunks: MutableList<ChunkMeta>,
+        newestN: Int,
+        newestMsgs: MutableList<ChatMessageDto>,
+        message: ChatMessageDto,
+    ) {
+        val targetN: Int
+        val targetMsgs: List<ChatMessageDto>
+        if (newestMsgs.size >= chunkMaxMessages) {
+            targetN = newestN + 1
+            targetMsgs = listOf(message)
+        } else {
+            targetN = newestN
+            newestMsgs.add(message)
+            newestMsgs.sortBy { it.seq }
+            targetMsgs = newestMsgs
+        }
+        writeChunkDoc(channelId, targetN, targetMsgs, message.at)
+        upsertChunkMeta(chunks, targetN, targetMsgs)
+        updateChannelHeadAndChunks(channelId, message.seq, chunks)
+    }
+
+    private suspend fun writeChunkDoc(
+        channelId: String,
+        chunkN: Int,
+        msgs: List<ChatMessageDto>,
+        updatedAt: String,
+    ) {
+        val sorted = msgs.sortedBy { it.seq }
+        val firstSeq = sorted.firstOrNull()?.seq ?: 0L
+        val lastSeq = sorted.lastOrNull()?.seq ?: 0L
+        val fields = buildJsonObject {
+            put("n", chunkN)
+            put("first_seq", firstSeq)
+            put("last_seq", lastSeq)
+            put("count", sorted.size)
+            put("msgs", buildJsonArray { sorted.forEach { add(encodeMessage(it)) } })
+            put("updated_at", updatedAt)
+        }
+        fs.patchDocument(chunkPath(channelId, chunkN), fields)
+    }
+
+    private suspend fun updateChannelHeadAndChunks(
+        channelId: String,
+        messageSeq: Long,
+        chunks: List<ChunkMeta>,
+    ) {
+        val cached = cachedChannels?.get(channelId)
+        val knownSeq = maxOf(channelHeadSeqs[channelId] ?: 0L, cached?.headSeq ?: 0L)
+        val nextSeq = maxOf(knownSeq, messageSeq)
+        channelHeadSeqs[channelId] = nextSeq
+        val fields = buildJsonObject {
+            put("seq", nextSeq)
+            put("chunks", encodeChunks(chunks))
+        }
+        fs.patchDocument("channels/$channelId", fields, updateMask = listOf("seq", "chunks"))
+        if (cached != null && nextSeq != cached.headSeq) {
+            cachedChannels?.put(channelId, cached.copy(headSeq = nextSeq))
+        }
+    }
+
+    private fun locateChunkForSeq(chunks: List<ChunkMeta>, seq: Long): Int? {
+        if (chunks.isEmpty()) return null
+        val withFirstSeq = chunks.filter { it.firstSeq > 0L }
+        if (withFirstSeq.size == chunks.size) {
+            val match = chunks.lastOrNull { it.firstSeq <= seq }
+            return match?.n ?: chunks.first().n
+        }
+        return chunks.last().n
+    }
+
+    private fun upsertChunkMeta(chunks: MutableList<ChunkMeta>, n: Int, msgs: List<ChatMessageDto>) {
+        val meta = ChunkMeta(
+            n = n,
+            firstSeq = msgs.minOfOrNull { it.seq } ?: 0L,
+            count = msgs.size,
+        )
+        val idx = chunks.indexOfFirst { it.n == n }
+        if (idx >= 0) chunks[idx] = meta else chunks.add(meta)
+        chunks.sortBy { it.n }
+    }
+
+    companion object {
+        const val DEFAULT_CHUNK_MAX_MESSAGES = 200
+
+        fun chunkDocId(n: Int): String = n.toString().padStart(6, '0')
+
+        private fun chunkPath(channelId: String, n: Int): String =
+            "channels/$channelId/chunks/${chunkDocId(n)}"
+
+        private fun stringList(el: JsonElement?): List<String> =
+            (el as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+
+        private fun longList(el: JsonElement?): List<Long> =
+            (el as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.longOrNull } ?: emptyList()
+
+        private fun parseChunks(el: JsonElement?): List<ChunkMeta> {
+            val arr = el as? JsonArray ?: return emptyList()
+            return arr.mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val n = obj["n"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                ChunkMeta(
+                    n = n,
+                    firstSeq = obj["first_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0,
+                )
+            }.sortedBy { it.n }
+        }
+
+        private fun encodeChunks(chunks: List<ChunkMeta>): JsonArray = buildJsonArray {
+            for (c in chunks.sortedBy { it.n }) {
+                add(buildJsonObject {
+                    put("n", c.n)
+                    put("first_seq", c.firstSeq)
+                    put("count", c.count)
+                })
+            }
+        }
+
+        private fun decodeChunkMessages(fields: JsonObject): List<ChatMessageDto> {
+            val arr = fields["msgs"] as? JsonArray ?: return emptyList()
+            return arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                decodeMessage(obj)
+            }
+        }
+
+        internal fun encodeMessage(message: ChatMessageDto): JsonObject = buildJsonObject {
+            put("seq", message.seq)
+            put("author", message.author)
+            put("kind", message.kind)
+            put("text", message.text)
+            put("at", message.at)
+            put("mentions", JsonArray(message.mentions.map(::JsonPrimitive)))
+            put("thread_of", message.threadOf)
+            put("also_channel", message.alsoChannel)
+            put("in_channel", message.threadOf == 0L || message.alsoChannel)
+            put("reply_count", message.replyCount)
+            if (message.lastReplyAt != null) {
+                put("last_reply_at", message.lastReplyAt)
+            }
+            put("last_reply_seq", message.lastReplySeq)
+            put("reactions", buildJsonObject {
+                for ((emoji, users) in message.reactions) {
+                    put(emoji, JsonArray(users.map(::JsonPrimitive)))
+                }
+            })
+            if (message.editedAt != null) {
+                put("edited_at", message.editedAt)
+            }
+            put("deleted", message.deleted)
+        }
+
+        internal fun decodeMessage(obj: JsonObject): ChatMessageDto? {
+            val seq = obj["seq"]?.jsonPrimitive?.longOrNull ?: return null
+            val reactionsObj = obj["reactions"] as? JsonObject
+            val reactions = if (reactionsObj != null) {
+                buildMap<String, List<String>> {
+                    for ((emoji, usersEl) in reactionsObj) {
+                        val users = stringList(usersEl)
+                        if (users.isNotEmpty()) put(emoji, users)
+                    }
+                }
+            } else {
+                emptyMap()
+            }
+            val editedAt = obj["edited_at"]?.let { el ->
+                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+            val lastReplyAt = obj["last_reply_at"]?.let { el ->
+                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+            return ChatMessageDto(
+                seq = seq,
+                author = obj["author"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "member" },
+                text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                mentions = stringList(obj["mentions"]),
+                threadOf = obj["thread_of"]?.jsonPrimitive?.longOrNull ?: 0L,
+                alsoChannel = obj["also_channel"]?.jsonPrimitive?.booleanOrNull ?: false,
+                replyCount = obj["reply_count"]?.jsonPrimitive?.intOrNull ?: 0,
+                lastReplyAt = lastReplyAt,
+                lastReplySeq = obj["last_reply_seq"]?.jsonPrimitive?.longOrNull ?: 0L,
+                reactions = reactions,
+                editedAt = editedAt,
+                deleted = obj["deleted"]?.jsonPrimitive?.booleanOrNull ?: false,
+                at = obj["at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }
     }
 }

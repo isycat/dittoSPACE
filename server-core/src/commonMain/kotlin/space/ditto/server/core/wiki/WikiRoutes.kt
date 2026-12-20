@@ -95,23 +95,75 @@ class WikiRoutes(
         return clean == "public" || clean.startsWith("public/")
     }
 
-    private suspend fun requireWikiRead(p: MemberPrincipal): Boolean {
-        if (accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PRIVATE)) return true
-        accessControl.require(p.member.id, p.member.role, Permission.WIKI_READ_PUBLIC)
+    private fun projectScope(space: String?): String? =
+        space?.trim()?.takeIf { it.isNotEmpty() && it != SHARED_SPACE }
+
+    private suspend fun projectPrivacyMap(): Map<String, Boolean> {
+        val out = linkedMapOf<String, Boolean>()
+        val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+        for (proj in projects) {
+            out[proj.id.lowercase()] = accessControl.isProjectPrivate(proj.id, proj.private)
+        }
+        for (privId in accessControl.config().privateProjects) {
+            val norm = privId.trim().lowercase()
+            if (norm.isNotEmpty() && norm !in out) {
+                out[norm] = accessControl.isProjectPrivate(norm, true)
+            }
+        }
+        return out
+    }
+
+    private suspend fun canViewSpace(
+        p: MemberPrincipal,
+        space: String,
+        privMap: Map<String, Boolean>? = null,
+    ): Boolean {
+        val norm = space.trim().lowercase()
+        if (norm.isEmpty() || norm == SHARED_SPACE) return true
+        val isPriv = if (privMap != null) {
+            privMap[norm] ?: accessControl.isProjectPrivate(norm, false)
+        } else {
+            val proj = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                .firstOrNull { it.id.equals(norm, ignoreCase = true) }
+            accessControl.isProjectPrivate(proj?.id ?: norm, proj?.private ?: false)
+        }
+        return accessControl.canViewProject(p.member.id, p.member.role, norm, isPriv)
+    }
+
+    private suspend fun requireSpaceAccess(p: MemberPrincipal, space: String) {
+        if (!canViewSpace(p, space)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$space'")
+        }
+    }
+
+    private suspend fun requireWikiRead(p: MemberPrincipal, space: String? = null): Boolean {
+        val scope = projectScope(space)
+        if (accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PRIVATE, project = scope)) return true
+        accessControl.require(p.member.id, p.member.role, Permission.WIKI_READ_PUBLIC, project = scope)
         return false
+    }
+
+    private suspend fun canReadPage(p: MemberPrincipal, page: WikiPage, privMap: Map<String, Boolean>): Boolean {
+        if (!canViewSpace(p, page.space, privMap)) return false
+        val scope = projectScope(page.space)
+        if (accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PRIVATE, project = scope)) return true
+        return isPublicPath(page.path) &&
+            accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PUBLIC, project = scope)
     }
 
     fun install(routing: Routing) {
         routing.get("/api/wiki/spaces") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val canPrivate = requireWikiRead(p)
-                    val visiblePages = service.allPages().filter { canPrivate || isPublicPath(it.path) }
+                    requireWikiRead(p)
+                    val privMap = projectPrivacyMap()
+                    val visiblePages = service.allPages().filter { canReadPage(p, it, privMap) }
                     val countsBySpace = visiblePages.groupingBy { it.space }.eachCount()
                     val byId = linkedMapOf<String, WikiSpaceView>()
 
                     val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
                     for (proj in projects) {
+                        if (!canViewSpace(p, proj.id, privMap)) continue
                         val count = countsBySpace[proj.id] ?: 0
                         byId[proj.id] = WikiSpaceView(
                             id = proj.id,
@@ -140,9 +192,9 @@ class WikiRoutes(
                         )
                     }
 
-                    // Include any additional spaces that have pages.
+                    // Include any additional visible spaces that have pages.
                     for ((sp, count) in countsBySpace.entries.sortedBy { it.key }) {
-                        if (sp !in byId) {
+                        if (sp !in byId && canViewSpace(p, sp, privMap)) {
                             byId[sp] = WikiSpaceView(
                                 id = sp,
                                 space = sp,
@@ -164,10 +216,11 @@ class WikiRoutes(
         routing.get("/api/wiki/recent") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val canPrivate = requireWikiRead(p)
+                    requireWikiRead(p)
+                    val privMap = projectPrivacyMap()
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 12
                     val pages = service.recent(limit = 50)
-                        .filter { canPrivate || isPublicPath(it.path) }
+                        .filter { canReadPage(p, it, privMap) }
                         .take(limit.coerceIn(1, 50))
                         .map { toEntryView(it) }
                     call.respondJson(HttpStatusCode.OK, """{"pages":${CoreJson.encodeToString(pages)}}""")
@@ -178,11 +231,13 @@ class WikiRoutes(
         routing.get("/api/wiki/search") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val canPrivate = requireWikiRead(p)
                     val q = call.request.queryParameters["q"].orEmpty()
-                    val space = call.request.queryParameters["space"]
+                    val space = call.request.queryParameters["space"]?.takeIf { it.isNotBlank() }
+                    if (space != null) requireSpaceAccess(p, space)
+                    requireWikiRead(p, space)
+                    val privMap = projectPrivacyMap()
                     val hits = service.search(q, space)
-                        .filter { canPrivate || isPublicPath(it.path) }
+                        .filter { canReadPage(p, it, privMap) }
                         .map { toEntryView(it, snippet = buildSnippet(it.bodyMd, q)) }
                     val encoded = CoreJson.encodeToString(hits)
                     call.respondJson(HttpStatusCode.OK, """{"hits":$encoded,"pages":$encoded}""")
@@ -193,8 +248,9 @@ class WikiRoutes(
         routing.post("/api/wiki/preview") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    requireWikiRead(p)
                     val req = decode<PreviewWikiReq>(call)
+                    if (req.space.isNotBlank()) requireSpaceAccess(p, req.space)
+                    requireWikiRead(p, req.space)
                     val (html, _) = renderMarkdown(req.space, req.bodyMd)
                     val out = buildJsonObject { put("html", html) }
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
@@ -205,8 +261,9 @@ class WikiRoutes(
         routing.get("/api/wiki/{space}/tree") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val canPrivate = requireWikiRead(p)
                     val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    val canPrivate = requireWikiRead(p, space)
                     val prefix = call.request.queryParameters["prefix"].orEmpty()
                     val pages = service.tree(space, prefix).filter { canPrivate || isPublicPath(it.path) }
                     val entries = buildTreeEntries(space, pages)
@@ -216,14 +273,16 @@ class WikiRoutes(
         }
 
         suspend fun handleGetPage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
-            val canPrivate = requireWikiRead(p)
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
+            val privMap = projectPrivacyMap()
             val page = service.getPage(space, rawPath)
             val allInSpace = service.tree(space).filter { canPrivate || isPublicPath(it.path) }
-            val allPages = service.allPages().filter { canPrivate || isPublicPath(it.path) }
-            val pageObj = buildPageJson(page, allInSpace, allPages)
+            val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
+            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
             val out = buildJsonObject {
                 put("page", pageObj)
                 put("space", page.space)
@@ -254,7 +313,8 @@ class WikiRoutes(
         }
 
         suspend fun handlePutPage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
-            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE)
+            requireSpaceAccess(p, space)
+            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
             val req = decode<PutWikiPageReq>(call)
             val page = service.putPage(
                 space = space,
@@ -267,9 +327,10 @@ class WikiRoutes(
                 status = req.status,
                 tags = req.tags,
             )
+            val privMap = projectPrivacyMap()
             val allInSpace = service.tree(space)
-            val allPages = service.allPages()
-            val pageObj = buildPageJson(page, allInSpace, allPages)
+            val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
+            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
             val out = buildJsonObject {
                 put("page", pageObj)
                 put("space", page.space)
@@ -300,7 +361,8 @@ class WikiRoutes(
         }
 
         suspend fun handleDeletePage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
-            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE)
+            requireSpaceAccess(p, space)
+            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
             val baseSha = call.request.queryParameters["base_sha"]
             service.deletePage(space, rawPath, baseSha)
             call.respondJson(HttpStatusCode.OK, """{"deleted":true}""")
@@ -327,8 +389,9 @@ class WikiRoutes(
         routing.post("/api/wiki/{space}/move") {
             call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE)
                     val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
                     val req = decode<MoveWikiPageReq>(call)
                     val moved = service.movePage(space, req.path, req.newPath, p.member.id, req.baseSha)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(moved))
@@ -337,7 +400,8 @@ class WikiRoutes(
         }
 
         suspend fun handleHistory(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
-            val canPrivate = requireWikiRead(p)
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
@@ -374,7 +438,8 @@ class WikiRoutes(
         }
 
         suspend fun handleVersion(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
-            val canPrivate = requireWikiRead(p)
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
@@ -478,6 +543,7 @@ class WikiRoutes(
         page: WikiPage,
         allInSpace: List<WikiPage>,
         allPages: List<WikiPage>,
+        canViewProject: suspend (String) -> Boolean = { true },
     ): JsonObject {
         val (html, toc) = renderMarkdown(page.space, page.bodyMd)
         val byPath = allInSpace.associateBy { it.path }
@@ -531,6 +597,7 @@ class WikiRoutes(
         val itemBacklinks = buildJsonArray {
             val items = runCatching { backlog?.listItems(limit = 200).orEmpty() }.getOrDefault(emptyList())
             for (item in items) {
+                if (!canViewProject(item.project)) continue
                 val linked = item.links.any { l ->
                     l.type == "wiki" && (
                         l.id.trim('/') == targetFull ||

@@ -1,5 +1,6 @@
 package space.ditto.server.ai
 
+import io.ktor.client.HttpClient
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respondText
@@ -15,10 +16,13 @@ import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.wiki.WikiService
 
 /**
  * Isolated AI add-on module for dittoSPACE (MCP, coordinators, wakes, lawbook, OAuth).
@@ -31,10 +35,14 @@ class AiServerPlugin(
     private val chat: ChatService? = null,
     private val chatExtensions: ChatExtensions? = null,
     private val backlog: BacklogService? = null,
+    private val roadmap: RoadmapService? = null,
+    private val wiki: WikiService? = null,
+    private val imageStore: ImageStore? = null,
     private val overview: OverviewRoutes? = null,
     private val publicOrigin: String = "https://dittospace.example.com",
     private val github: GitHubClient? = null,
     private val firestore: FirestoreClient? = null,
+    private val http: HttpClient? = null,
     private val signingKeyPem: String = "",
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(github = github),
@@ -116,7 +124,12 @@ class AiServerPlugin(
                 chat = chat,
                 chatExtensions = chatExtensions,
                 backlog = backlog,
+                roadmap = roadmap,
+                wiki = wiki,
+                imageStore = imageStore,
                 publicOrigin = publicOrigin,
+                http = http,
+                firestore = firestore,
             ).install(routing)
         }
     }

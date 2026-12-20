@@ -1,5 +1,8 @@
 package space.ditto.server.ai
 
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -11,6 +14,7 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.post
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -18,6 +22,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -25,13 +30,30 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.ItemLink
+import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.createHttpClient
+import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.wiki.WikiRoutes
+import space.ditto.server.core.wiki.WikiService
+import space.ditto.server.core.wiki.WikiSpaceInfo
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 private const val MCP_CHAT_BUDGET_BYTES = 10_000
 private const val MCP_CHAT_DEFAULT_LIMIT = 10
 private const val MCP_CHAT_MAX_LIMIT = 20
+private const val MCP_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+private const val MCP_MAX_ICON_BYTES = 32 * 1024
+private const val MCP_DEFAULT_CLAIM_MINUTES = 60
+private const val MCP_MAX_CLAIM_MINUTES = 120
 
 @Serializable
 private data class JsonRpcRequest(
@@ -48,8 +70,11 @@ fun interface McpAuthenticator {
 /**
  * Isolated Streamable HTTP MCP JSON-RPC 2.0 server in :server-ai.
  * Preserves all token-budget caps (chat_read default 10 / max 20 / ~10 KB cap,
- * single-seq lookup, unread_only + auto-advancing last_read_seq, lawbook injection).
+ * single-seq lookup, unread_only + auto-advancing last_read_seq, lawbook injection)
+ * and implements full parity across chat, backlog, links, claims, roadmap, wiki,
+ * images, agent status, and wake errors.
  */
+@OptIn(ExperimentalEncodingApi::class)
 class McpHandler(
     private val auth: McpAuthenticator,
     private val coordinators: CoordinatorRegistry,
@@ -57,8 +82,41 @@ class McpHandler(
     private val chat: ChatService?,
     private val chatExtensions: ChatExtensions? = null,
     private val backlog: BacklogService?,
+    private val roadmap: RoadmapService? = null,
+    private val wiki: WikiService? = null,
+    private val imageStore: ImageStore? = null,
     private val publicOrigin: String = "",
+    private val http: HttpClient? = null,
+    private val firestore: FirestoreClient? = null,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    private data class ItemClaim(
+        val project: String,
+        val id: String,
+        val holder: String,
+        val acquiredAtMs: Long,
+        val expiresAtMs: Long,
+    )
+
+    private data class AgentStatusOverlay(
+        val status: String = "",
+        val task: String = "",
+        val note: String = "",
+        val updatedAt: String = "",
+    )
+
+    private data class WakeErrorRecord(
+        val wakeId: String,
+        val coordinator: String,
+        val error: String,
+        val at: String,
+    )
+
+    private val claims = linkedMapOf<Pair<String, String>, ItemClaim>()
+    private val agentStatuses = linkedMapOf<String, AgentStatusOverlay>()
+    private val projectIconOverrides = linkedMapOf<String, String>()
+    private val wakeErrors = mutableListOf<WakeErrorRecord>()
+
     fun install(routing: Routing) {
         routing.post("/mcp") { handle(call) }
         routing.post("/mcp/{rt}") { handle(call) }
@@ -117,17 +175,9 @@ class McpHandler(
             }
 
             "tools/list" -> {
-                val tools = listOf(
-                    "whoami", "register", "deregister", "lawbook_read", "inbox_read", "wake_relay",
-                    "project_list", "people_list", "tag_schema",
-                    "chat_channels", "chat_read", "chat_post", "chat_search",
-                    "reaction_add", "reaction_remove", "announcement_ack",
-                    "task_list", "task_get", "task_create", "task_assign",
-                    "task_comment", "task_set_state", "task_set_fields", "task_set_body",
-                )
                 val result = buildJsonObject {
                     put("tools", buildJsonArray {
-                        for (name in tools) {
+                        for (name in ALL_TOOL_NAMES) {
                             add(buildJsonObject {
                                 put("name", name)
                                 put("description", "dittoSPACE $name tool")
@@ -177,7 +227,7 @@ class McpHandler(
         }
 
         "inbox_read" -> {
-            val wakeId = args["wake_id"]?.jsonPrimitive?.content.orEmpty()
+            val wakeId = strArg(args, "wake_id")
             val acked = if (wakeId.isNotBlank()) coordinators.ackWake(wakeId, coordinatorId) else null
             val pending = coordinators.pendingFor(coordinatorId)
             val laws = lawbook.current().bodyMd
@@ -209,7 +259,7 @@ class McpHandler(
 
         "chat_read" -> {
             val svc = chat ?: return "chat unavailable"
-            val channel = args["channel"]?.jsonPrimitive?.content.orEmpty()
+            val channel = strArg(args, "channel")
             val seq = args["seq"]?.jsonPrimitive?.longOrNull
             val context = args["context"]?.jsonPrimitive?.intOrNull ?: 0
             val unreadOnly = args["unread_only"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -232,18 +282,56 @@ class McpHandler(
 
         "chat_post" -> {
             val svc = chat ?: return "chat unavailable"
-            val channel = args["channel"]?.jsonPrimitive?.content.orEmpty()
-            val text = args["text"]?.jsonPrimitive?.content.orEmpty()
+            val channel = strArg(args, "channel")
+            val text = strArg(args, "text")
             val msg = svc.postMessage(channel, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
             "posted #$channel seq ${msg.seq}"
+        }
+
+        "chat_join" -> {
+            val channel = strArg(args, "channel").trim().removePrefix("#")
+            if (channel.isEmpty()) error("channel is required")
+            val cur = coordinators.get(coordinatorId)
+                ?: CoordinatorRecord(id = coordinatorId, project = "", runtime = "mcp")
+            val updated = coordinators.register(
+                cur.copy(subscriptions = (cur.subscriptions + channel).distinct()),
+            )
+            CoreJson.encodeToString(
+                buildJsonObject {
+                    put("joined", true)
+                    put("channel", channel)
+                    put("coordinator", coordinatorId)
+                    put("subscriptions", JsonArray(updated.subscriptions.map(::JsonPrimitive)))
+                },
+            )
+        }
+
+        "chat_leave" -> {
+            val channel = strArg(args, "channel").trim().removePrefix("#")
+            if (channel.isEmpty()) error("channel is required")
+            val cur = coordinators.get(coordinatorId)
+                ?: CoordinatorRecord(id = coordinatorId, project = "", runtime = "mcp")
+            val updated = coordinators.register(
+                cur.copy(subscriptions = cur.subscriptions.filterNot { it == channel }),
+            )
+            CoreJson.encodeToString(
+                buildJsonObject {
+                    put("left", true)
+                    put("channel", channel)
+                    put("coordinator", coordinatorId)
+                    put("subscriptions", JsonArray(updated.subscriptions.map(::JsonPrimitive)))
+                },
+            )
         }
 
         "task_list" -> {
             val svc = backlog ?: return "backlog unavailable"
             val items = svc.listItems(
-                project = args["project"]?.jsonPrimitive?.content,
-                state = args["state"]?.jsonPrimitive?.content,
-                assignee = args["assignee"]?.jsonPrimitive?.content,
+                project = optStrArg(args, "project"),
+                q = optStrArg(args, "q"),
+                state = optStrArg(args, "state"),
+                kind = optStrArg(args, "kind"),
+                assignee = optStrArg(args, "assignee"),
                 limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 25).coerceIn(1, 100),
             )
             CoreJson.encodeToString(items)
@@ -251,8 +339,7 @@ class McpHandler(
 
         "task_get" -> {
             val svc = backlog ?: return "backlog unavailable"
-            val project = args["project"]?.jsonPrimitive?.content.orEmpty()
-            val id = args["id"]?.jsonPrimitive?.content.orEmpty()
+            val (project, id) = resolveItemProjectAndId(args)
             CoreJson.encodeToString(svc.getItem(project, id))
         }
 
@@ -261,12 +348,14 @@ class McpHandler(
             CoreJson.encodeToString(svc.listProjects())
         }
 
+        "project_set_icon" -> handleProjectSetIcon(args)
+
         "people_list" -> CoreJson.encodeToString(coordinators.list())
 
         "register" -> {
-            val project = args["project"]?.jsonPrimitive?.content.orEmpty()
-            val runtime = args["runtime"]?.jsonPrimitive?.content.orEmpty().ifBlank { "mcp" }
-            val where = args["where"]?.jsonPrimitive?.content.orEmpty().ifBlank { "local" }
+            val project = strArg(args, "project")
+            val runtime = strArg(args, "runtime").ifBlank { "mcp" }
+            val where = strArg(args, "where").ifBlank { "local" }
             val rec = coordinators.register(
                 CoordinatorRecord(id = coordinatorId, project = project, runtime = runtime, where = where),
             )
@@ -275,23 +364,23 @@ class McpHandler(
 
         "chat_search" -> {
             val ext = chatExtensions ?: return "chat search unavailable"
-            val q = args["q"]?.jsonPrimitive?.content.orEmpty()
+            val q = strArg(args, "q")
             val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 15)
             CoreJson.encodeToString(ext.search(q, limit))
         }
 
         "reaction_add", "reaction_remove" -> {
             val svc = chat ?: return "chat unavailable"
-            val channel = args["channel"]?.jsonPrimitive?.content.orEmpty()
+            val channel = strArg(args, "channel")
             val seq = args["seq"]?.jsonPrimitive?.longOrNull ?: return "missing seq"
-            val emoji = args["emoji"]?.jsonPrimitive?.content.orEmpty()
+            val emoji = strArg(args, "emoji")
             svc.toggleReaction(channel, seq, coordinatorId, emoji, add = name == "reaction_add")
             "ok"
         }
 
         "announcement_ack" -> {
             val ext = chatExtensions ?: return "announcements unavailable"
-            val id = args["id"]?.jsonPrimitive?.content.orEmpty()
+            val id = strArg(args, "id")
             ext.markAnnouncement(id, coordinatorId, ack = true)
             "acked $id"
         }
@@ -299,13 +388,15 @@ class McpHandler(
         "task_create" -> {
             val svc = backlog ?: return "backlog unavailable"
             val item = svc.createItem(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                title = args["title"]?.jsonPrimitive?.content.orEmpty(),
+                project = strArg(args, "project"),
+                title = strArg(args, "title"),
                 actorId = coordinatorId,
-                kind = args["kind"]?.jsonPrimitive?.content.orEmpty().ifBlank { "task" },
-                state = args["state"]?.jsonPrimitive?.content.orEmpty().ifBlank { "backlog" },
-                priority = args["priority"]?.jsonPrimitive?.content.orEmpty().ifBlank { "p2" },
-                bodyMd = args["body_md"]?.jsonPrimitive?.content.orEmpty(),
+                kind = strArg(args, "kind").ifBlank { "task" },
+                state = strArg(args, "state").ifBlank { "backlog" },
+                priority = strArg(args, "priority").ifBlank { "P2" },
+                assignees = strListArg(args, "assignees") ?: emptyList(),
+                tags = strListArg(args, "tags") ?: emptyList(),
+                bodyMd = strArg(args, "body_md"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -313,11 +404,13 @@ class McpHandler(
 
         "task_set_state" -> {
             val svc = backlog ?: return "backlog unavailable"
+            val (project, id) = resolveItemProjectAndId(args)
             val item = svc.updateItem(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                project = project,
+                id = id,
                 actorId = coordinatorId,
-                state = args["state"]?.jsonPrimitive?.content,
+                baseSha = optStrArg(args, "base_sha"),
+                state = optStrArg(args, "state"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -325,12 +418,18 @@ class McpHandler(
 
         "task_assign" -> {
             val svc = backlog ?: return "backlog unavailable"
-            val assignees = args["assignees"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+            val (project, id) = resolveItemProjectAndId(args)
+            val assignees = strListArg(args, "assignees")
+                ?: optStrArg(args, "assignee")?.let { listOf(it) }
+                ?: emptyList()
             val item = svc.updateItem(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                project = project,
+                id = id,
                 actorId = coordinatorId,
+                baseSha = optStrArg(args, "base_sha"),
                 assignees = assignees,
+                assignAdd = strListArg(args, "assign_add"),
+                assignRemove = strListArg(args, "assign_remove"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -338,11 +437,12 @@ class McpHandler(
 
         "task_comment" -> {
             val svc = backlog ?: return "backlog unavailable"
+            val (project, id) = resolveItemProjectAndId(args)
             val item = svc.addComment(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                project = project,
+                id = id,
                 actorId = coordinatorId,
-                textMd = args["text_md"]?.jsonPrimitive?.content.orEmpty(),
+                textMd = strArg(args, "text_md"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -350,11 +450,13 @@ class McpHandler(
 
         "task_set_body" -> {
             val svc = backlog ?: return "backlog unavailable"
+            val (project, id) = resolveItemProjectAndId(args)
             val item = svc.updateItem(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                project = project,
+                id = id,
                 actorId = coordinatorId,
-                bodyMd = args["body_md"]?.jsonPrimitive?.content,
+                baseSha = optStrArg(args, "base_sha"),
+                bodyMd = optStrArg(args, "body_md"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -362,29 +464,913 @@ class McpHandler(
 
         "task_set_fields" -> {
             val svc = backlog ?: return "backlog unavailable"
+            val (project, id) = resolveItemProjectAndId(args)
+            val enumTags = (args["enum_tags"] as? JsonObject)?.entries?.associate { (k, v) ->
+                k to (v.jsonPrimitive.contentOrNull.orEmpty())
+            }
             val item = svc.updateItem(
-                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
-                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                project = project,
+                id = id,
                 actorId = coordinatorId,
-                title = args["title"]?.jsonPrimitive?.content,
-                priority = args["priority"]?.jsonPrimitive?.content,
-                kind = args["kind"]?.jsonPrimitive?.content,
+                baseSha = optStrArg(args, "base_sha"),
+                title = optStrArg(args, "title"),
+                priority = optStrArg(args, "priority"),
+                kind = optStrArg(args, "kind"),
+                tags = strListArg(args, "tags"),
+                tagsAdd = strListArg(args, "tags_add"),
+                tagsRemove = strListArg(args, "tags_remove"),
+                enumTags = enumTags,
+                roadmap = optStrArg(args, "roadmap"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
         }
 
+        // --- Links (DS-7) ---
+        "link_add" -> handleLinkAdd(args)
+        "link_remove" -> handleLinkRemove(args)
+
+        // --- Agent Status (DS-7) ---
+        "agent_status" -> handleAgentStatus(coordinatorId, args)
+
+        // --- Claims ---
+        "claim_acquire" -> handleClaimAcquire(coordinatorId, args)
+        "claim_renew" -> handleClaimRenew(coordinatorId, args)
+        "claim_release" -> handleClaimRelease(coordinatorId, args)
+
+        // --- Roadmap (DS-9) ---
+        "roadmap_list" -> handleRoadmapList(args)
+        "roadmap_get" -> handleRoadmapGet(args)
+        "roadmap_set" -> handleRoadmapSet(coordinatorId, args)
+        "roadmap_set_state" -> handleRoadmapSetState(coordinatorId, args)
+
+        // --- Wiki (DS-17) ---
+        "wiki_spaces" -> handleWikiSpaces()
+        "wiki_list" -> handleWikiList(args)
+        "wiki_get" -> handleWikiGet(args)
+        "wiki_set" -> handleWikiSet(coordinatorId, args)
+        "wiki_move" -> handleWikiMove(coordinatorId, args)
+        "wiki_delete" -> handleWikiDelete(args)
+        "wiki_history" -> handleWikiHistory(args)
+        "wiki_search" -> handleWikiSearch(args)
+
+        // --- Images (DS-14) ---
+        "image_get" -> handleImageGet(args)
+        "image_upload" -> handleImageUpload(args)
+        "image_upload_url" -> handleImageUploadUrl(args)
+
+        // --- Misc / Wake ---
         "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","epic","chore","spike","decision"]}"""
 
         "wake_relay" -> {
-            val wakeId = args["wake_id"]?.jsonPrimitive?.content.orEmpty()
-            val target = args["coordinator"]?.jsonPrimitive?.content.orEmpty().ifBlank { coordinatorId }
-            val session = args["session"]?.jsonPrimitive?.content.orEmpty()
+            val wakeId = strArg(args, "wake_id")
+            val target = strArg(args, "coordinator").ifBlank { coordinatorId }
+            val session = strArg(args, "session")
             CompanionRoutes.buildClaudeRelayHeader(wakeId, target, session)
         }
 
+        "wake_error" -> handleWakeError(coordinatorId, args)
+
         else -> "unknown tool: $name"
     }
+
+    // --- Roadmap handlers (DS-9) ---
+
+    private suspend fun handleRoadmapList(args: JsonObject): String {
+        val svc = roadmap ?: return "roadmap unavailable"
+        val project = strArg(args, "project").trim()
+        if (project.isEmpty()) error("project is required")
+        val state = optStrArg(args, "state")
+        val includeItems = args["items"]?.jsonPrimitive?.booleanOrNull ?: false
+        val list = svc.list(project, state)
+        val projectItems = runCatching {
+            if (project == "ditto") backlog?.listItems(limit = 500).orEmpty()
+            else backlog?.listItems(project = project, limit = 500).orEmpty()
+        }.getOrDefault(emptyList())
+        val sections = list.map { it.section }.distinct()
+        val out = buildJsonObject {
+            put("project", project)
+            put("sections", JsonArray(sections.map(::JsonPrimitive)))
+            put("entries", buildJsonArray {
+                for (e in list) {
+                    val matched = projectItems.filter { it.roadmap == e.slug }
+                    val doneCount = matched.count { it.state == "done" }
+                    val openCount = matched.count { it.state != "done" && it.state != "wontfix" }
+                    add(buildJsonObject {
+                        put("slug", e.slug)
+                        put("project", e.project)
+                        put("title", e.title)
+                        put("section", e.section)
+                        put("state", e.state)
+                        put("rank", e.rank)
+                        put("target", e.target)
+                        put("parent", e.parent)
+                        put("body_md", e.bodyMd)
+                        put("sha", e.sha)
+                        put("created", e.created)
+                        put("updated", e.updated)
+                        put("done_at", e.doneAt)
+                        put("progress", buildJsonObject {
+                            put("done", doneCount)
+                            put("open", openCount)
+                            put("total", matched.size)
+                        })
+                        if (includeItems) {
+                            put("items", buildJsonArray {
+                                for (it in matched) {
+                                    add(buildJsonObject {
+                                        put("id", it.id)
+                                        put("title", it.title)
+                                        put("state", it.state)
+                                    })
+                                }
+                            })
+                        }
+                    })
+                }
+            })
+        }
+        return CoreJson.encodeToString(out)
+    }
+
+    private suspend fun handleRoadmapGet(args: JsonObject): String {
+        val svc = roadmap ?: return "roadmap unavailable"
+        val project = strArg(args, "project").trim()
+        val slug = strArg(args, "slug").trim()
+        if (project.isEmpty()) error("project is required")
+        if (slug.isEmpty()) error("slug is required")
+        val entry = svc.get(project, slug)
+        return CoreJson.encodeToString(entry)
+    }
+
+    private suspend fun handleRoadmapSet(coordinatorId: String, args: JsonObject): String {
+        val svc = roadmap ?: return "roadmap unavailable"
+        val project = strArg(args, "project").trim()
+        if (project.isEmpty()) error("project is required")
+        val slug = strArg(args, "slug").trim()
+        val baseSha = optStrArg(args, "base_sha")
+        val title = optStrArg(args, "title")
+        val section = optStrArg(args, "section")
+        val state = optStrArg(args, "state")
+        val target = optStrArg(args, "target")
+        val parent = optStrArg(args, "parent")
+        val bodyMd = optStrArg(args, "body_md")
+        val note = optStrArg(args, "note")
+        val explicitRank = args["rank"]?.jsonPrimitive?.intOrNull
+            ?: args["order"]?.jsonPrimitive?.intOrNull
+        val rankBefore = optStrArg(args, "rank_before")
+        val rankAfter = optStrArg(args, "rank_after")
+        val computedRank = explicitRank ?: when {
+            !rankBefore.isNullOrBlank() -> runCatching { svc.get(project, rankBefore).rank - 1 }.getOrNull()
+            !rankAfter.isNullOrBlank() -> runCatching { svc.get(project, rankAfter).rank + 1 }.getOrNull()
+            else -> null
+        }
+
+        val exists = slug.isNotEmpty() && (
+            !baseSha.isNullOrBlank() || runCatching { svc.get(project, slug) }.isSuccess
+            )
+        val entry = if (exists) {
+            svc.update(
+                project = project,
+                slug = slug,
+                actorId = coordinatorId,
+                baseSha = baseSha,
+                title = title,
+                section = section,
+                state = state,
+                target = target,
+                parent = parent,
+                rank = computedRank,
+                bodyMd = bodyMd,
+                note = note,
+            )
+        } else {
+            val created = svc.create(
+                project = project,
+                slug = slug,
+                title = title.orEmpty(),
+                section = section.orEmpty().ifBlank { "Planned" },
+                target = target.orEmpty(),
+                parent = parent.orEmpty(),
+                bodyMd = bodyMd.orEmpty(),
+                actorId = coordinatorId,
+            )
+            if ((state != null && state != created.state) || computedRank != null) {
+                svc.update(
+                    project = project,
+                    slug = created.slug,
+                    actorId = coordinatorId,
+                    baseSha = null,
+                    title = null,
+                    section = null,
+                    state = state,
+                    target = null,
+                    parent = null,
+                    rank = computedRank,
+                    bodyMd = null,
+                    note = note,
+                )
+            } else {
+                created
+            }
+        }
+        return CoreJson.encodeToString(entry)
+    }
+
+    private suspend fun handleRoadmapSetState(coordinatorId: String, args: JsonObject): String {
+        val svc = roadmap ?: return "roadmap unavailable"
+        val project = strArg(args, "project").trim()
+        val slug = strArg(args, "slug").trim()
+        val state = strArg(args, "state").trim()
+        if (project.isEmpty()) error("project is required")
+        if (slug.isEmpty()) error("slug is required")
+        if (state.isEmpty()) error("state is required")
+        val updated = svc.update(
+            project = project,
+            slug = slug,
+            actorId = coordinatorId,
+            baseSha = optStrArg(args, "base_sha"),
+            title = null,
+            section = null,
+            state = state,
+            target = null,
+            parent = null,
+            rank = null,
+            bodyMd = null,
+            note = optStrArg(args, "note"),
+        )
+        return CoreJson.encodeToString(updated)
+    }
+
+    // --- Wiki handlers (DS-17) ---
+
+    private fun wikiSpaceArg(args: JsonObject): String {
+        val raw = optStrArg(args, "space")?.takeIf { it.isNotBlank() }
+            ?: optStrArg(args, "project").orEmpty()
+        return raw.trim()
+    }
+
+    private suspend fun handleWikiSpaces(): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val bySpace = linkedMapOf<String, Int>()
+        for (info in svc.listSpaces()) {
+            bySpace[info.space] = info.pageCount
+        }
+        val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+        for (p in projects) {
+            if (p.id !in bySpace) bySpace[p.id] = 0
+        }
+        if ("_shared" !in bySpace) {
+            bySpace["_shared"] = 0
+        }
+        val list = bySpace.entries.sortedBy { it.key }.map { (sp, count) ->
+            WikiSpaceInfo(space = sp, pageCount = count)
+        }
+        return CoreJson.encodeToString(list)
+    }
+
+    private suspend fun handleWikiList(args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val prefix = strArg(args, "prefix")
+        val kind = optStrArg(args, "kind")
+        val tag = optStrArg(args, "tag")
+        val pages = svc.tree(space, prefix)
+            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
+            .filter { tag.isNullOrBlank() || it.tags.any { t -> t.equals(tag, ignoreCase = true) } }
+        val out = buildJsonArray {
+            for (p in pages) {
+                add(buildJsonObject {
+                    put("space", p.space)
+                    put("path", p.path)
+                    put("title", p.title)
+                    put("kind", p.kind)
+                    put("status", p.status)
+                    put("tags", JsonArray(p.tags.map(::JsonPrimitive)))
+                    put("sha", p.sha)
+                    put("updated_at", p.updatedAt)
+                    put("updated_by", p.updatedBy)
+                })
+            }
+        }
+        return CoreJson.encodeToString(out)
+    }
+
+    private suspend fun handleWikiGet(args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val path = strArg(args, "path")
+        val page = svc.getPage(space, path)
+        return CoreJson.encodeToString(page)
+    }
+
+    private suspend fun handleWikiSet(coordinatorId: String, args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val path = strArg(args, "path")
+        val existing = runCatching { svc.getPage(space, path) }.getOrNull()
+        val bodyMd = optStrArg(args, "body_md") ?: existing?.bodyMd.orEmpty()
+        val page = svc.putPage(
+            space = space,
+            rawPath = path,
+            bodyMd = bodyMd,
+            actorId = coordinatorId,
+            baseSha = optStrArg(args, "base_sha"),
+            title = optStrArg(args, "title"),
+            kind = optStrArg(args, "kind"),
+            status = optStrArg(args, "status"),
+            tags = strListArg(args, "tags"),
+        )
+        return CoreJson.encodeToString(page)
+    }
+
+    private suspend fun handleWikiMove(coordinatorId: String, args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val from = optStrArg(args, "from")?.takeIf { it.isNotBlank() }
+            ?: strArg(args, "path")
+        val to = optStrArg(args, "to")?.takeIf { it.isNotBlank() }
+            ?: strArg(args, "new_path")
+        if (from.isBlank() || to.isBlank()) error("from and to paths are required")
+        val moved = svc.movePage(
+            space = space,
+            fromPath = from,
+            toPath = to,
+            actorId = coordinatorId,
+            baseSha = optStrArg(args, "base_sha"),
+        )
+        return CoreJson.encodeToString(moved)
+    }
+
+    private suspend fun handleWikiDelete(args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val path = strArg(args, "path")
+        svc.deletePage(space, path, baseSha = optStrArg(args, "base_sha"))
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("deleted", true)
+                put("space", space)
+                put("path", path)
+            },
+        )
+    }
+
+    private suspend fun handleWikiHistory(args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val space = wikiSpaceArg(args)
+        if (space.isEmpty()) error("space is required")
+        val path = strArg(args, "path")
+        val page = svc.getPage(space, path)
+        val out = buildJsonObject {
+            put("space", page.space)
+            put("path", page.path)
+            put("commits", buildJsonArray {
+                add(buildJsonObject {
+                    put("sha", page.sha)
+                    put("author", page.updatedBy)
+                    put("date", page.updatedAt)
+                    put("message", "wiki: ${page.title}")
+                })
+            })
+        }
+        return CoreJson.encodeToString(out)
+    }
+
+    private suspend fun handleWikiSearch(args: JsonObject): String {
+        val svc = wiki ?: return "wiki unavailable"
+        val q = strArg(args, "q")
+        val space = wikiSpaceArg(args).takeIf { it.isNotBlank() }
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 20).coerceIn(1, 50)
+        val hits = svc.search(q, space).take(limit)
+        val out = buildJsonArray {
+            for (p in hits) {
+                add(buildJsonObject {
+                    put("space", p.space)
+                    put("path", p.path)
+                    put("title", p.title)
+                    put("kind", p.kind)
+                    put("sha", p.sha)
+                    put("snippet", WikiRoutes.buildSnippet(p.bodyMd, q))
+                })
+            }
+        }
+        return CoreJson.encodeToString(out)
+    }
+
+    // --- Links & Agent Status handlers (DS-7) ---
+
+    private suspend fun handleLinkAdd(args: JsonObject): String {
+        val svc = backlog ?: return "backlog unavailable"
+        val (project, id) = resolveItemProjectAndId(args)
+        val type = strArg(args, "type").ifBlank { "url" }
+        val rawUrl = strArg(args, "url")
+        val rawTarget = strArg(args, "target")
+        val rawLinkId = strArg(args, "link_id")
+        val isIdBased = type in setOf("wiki", "depends_on", "blocks")
+        val resolvedUrl = if (rawUrl.isNotBlank()) rawUrl else if (!isIdBased) rawTarget else ""
+        val resolvedLinkId = when {
+            rawLinkId.isNotBlank() -> rawLinkId
+            isIdBased && rawTarget.isNotBlank() -> rawTarget
+            isIdBased && rawUrl.isNotBlank() -> rawUrl
+            else -> ""
+        }
+        val link = ItemLink(
+            type = type,
+            url = resolvedUrl,
+            id = resolvedLinkId,
+            label = strArg(args, "label"),
+            status = strArg(args, "status"),
+        )
+        val item = svc.addLink(project, id, link)
+        return CoreJson.encodeToString(item)
+    }
+
+    private suspend fun handleLinkRemove(args: JsonObject): String {
+        val svc = backlog ?: return "backlog unavailable"
+        val (project, id) = resolveItemProjectAndId(args)
+        val rawUrl = strArg(args, "url")
+        val index = args["index"]?.jsonPrimitive?.intOrNull
+        val targetUrl = when {
+            rawUrl.isNotBlank() -> rawUrl
+            index != null -> {
+                val cur = svc.getItem(project, id)
+                if (index !in cur.links.indices) error("link index $index out of range")
+                cur.links[index].url
+            }
+            else -> error("url or index is required")
+        }
+        val item = svc.removeLink(project, id, targetUrl)
+        return CoreJson.encodeToString(item)
+    }
+
+    private suspend fun handleAgentStatus(coordinatorId: String, args: JsonObject): String {
+        pruneExpiredClaims()
+        val targetCoord = optStrArg(args, "coordinator")?.takeIf { it.isNotBlank() } ?: coordinatorId
+        val statusArg = optStrArg(args, "status") ?: optStrArg(args, "state")
+        val taskArg = optStrArg(args, "task") ?: optStrArg(args, "item")
+        val hasNote = "note" in args && args["note"] !is JsonNull
+        val noteArg = if (hasNote) args["note"]?.jsonPrimitive?.contentOrNull?.take(140).orEmpty() else null
+        val isUpdate = statusArg != null || taskArg != null || hasNote
+
+        if (isUpdate) {
+            val prev = agentStatuses[targetCoord] ?: AgentStatusOverlay()
+            agentStatuses[targetCoord] = prev.copy(
+                status = statusArg?.trim() ?: prev.status,
+                task = taskArg?.trim() ?: prev.task,
+                note = noteArg ?: prev.note,
+                updatedAt = nowMillis().toString(),
+            )
+        }
+
+        val projectFilter = optStrArg(args, "project")?.takeIf { it.isNotBlank() }
+        if (!isUpdate && projectFilter != null) {
+            val all = coordinators.list()
+            val matched = if (projectFilter == "*" || projectFilter.equals("all", ignoreCase = true)) {
+                all
+            } else {
+                all.filter { it.project.equals(projectFilter, ignoreCase = true) }
+            }
+            val out = buildJsonObject {
+                put("project", projectFilter)
+                put("coordinators", buildJsonArray {
+                    for (c in matched) {
+                        add(buildCoordinatorStatusJson(c.id, c))
+                    }
+                })
+            }
+            return CoreJson.encodeToString(out)
+        }
+
+        val rec = coordinators.get(targetCoord)
+        return CoreJson.encodeToString(buildCoordinatorStatusJson(targetCoord, rec))
+    }
+
+    private suspend fun buildCoordinatorStatusJson(id: String, rec: CoordinatorRecord?): JsonObject {
+        val overlay = agentStatuses[id]
+        val pending = coordinators.pendingFor(id)
+        val activeClaims = claims.values.filter { it.holder == id }
+        val derivedStatus = when {
+            rec != null && !rec.enabled -> "disabled"
+            rec != null && rec.paused -> "paused"
+            !overlay?.status.isNullOrBlank() -> overlay!!.status
+            activeClaims.isNotEmpty() -> "working"
+            else -> "idle"
+        }
+        return buildJsonObject {
+            put("coordinator", id)
+            put("project", rec?.project.orEmpty())
+            put("runtime", rec?.runtime.orEmpty())
+            put("status", derivedStatus)
+            put("task", overlay?.task.orEmpty())
+            put("note", overlay?.note.orEmpty())
+            put("enabled", rec?.enabled ?: true)
+            put("paused", rec?.paused ?: false)
+            put("pause_reason", rec?.pauseReason.orEmpty())
+            put("inbox_pending", pending.size)
+            put("claims", buildJsonArray {
+                for (c in activeClaims) {
+                    add(buildJsonObject {
+                        put("project", c.project)
+                        put("id", c.id)
+                        put("until", c.expiresAtMs)
+                    })
+                }
+            })
+        }
+    }
+
+    // --- Claims handlers ---
+
+    private fun pruneExpiredClaims() {
+        val now = nowMillis()
+        claims.entries.removeAll { it.value.expiresAtMs <= now }
+    }
+
+    private fun claimTtlMinutes(args: JsonObject): Int {
+        val raw = args["ttl_minutes"]?.jsonPrimitive?.intOrNull
+            ?: args["minutes"]?.jsonPrimitive?.intOrNull
+            ?: MCP_DEFAULT_CLAIM_MINUTES
+        return raw.coerceIn(1, MCP_MAX_CLAIM_MINUTES)
+    }
+
+    private suspend fun handleClaimAcquire(coordinatorId: String, args: JsonObject): String {
+        pruneExpiredClaims()
+        val (project, id) = resolveItemProjectAndId(args)
+        if (id.isEmpty()) error("id is required")
+        if (backlog != null && project.isNotEmpty()) {
+            backlog.getItem(project, id)
+        }
+        val key = project to id
+        val now = nowMillis()
+        val existing = claims[key]
+        if (existing != null && existing.holder != coordinatorId) {
+            return CoreJson.encodeToString(
+                buildJsonObject {
+                    put("error", "claim_conflict")
+                    put("project", project)
+                    put("id", id)
+                    put("held_by", existing.holder)
+                    put("until", existing.expiresAtMs)
+                },
+            )
+        }
+        val ttl = claimTtlMinutes(args)
+        val claim = ItemClaim(
+            project = project,
+            id = id,
+            holder = coordinatorId,
+            acquiredAtMs = existing?.acquiredAtMs ?: now,
+            expiresAtMs = now + ttl * 60_000L,
+        )
+        claims[key] = claim
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("claimed", true)
+                put("project", project)
+                put("id", id)
+                put("holder", coordinatorId)
+                put("ttl_minutes", ttl)
+                put("until", claim.expiresAtMs)
+            },
+        )
+    }
+
+    private suspend fun handleClaimRenew(coordinatorId: String, args: JsonObject): String {
+        pruneExpiredClaims()
+        val (project, id) = resolveItemProjectAndId(args)
+        if (id.isEmpty()) error("id is required")
+        val key = project to id
+        val existing = claims[key]
+            ?: return CoreJson.encodeToString(
+                buildJsonObject {
+                    put("error", "not_found")
+                    put("message", "no active claim on $project/$id")
+                },
+            )
+        if (existing.holder != coordinatorId) {
+            return CoreJson.encodeToString(
+                buildJsonObject {
+                    put("error", "claim_conflict")
+                    put("project", project)
+                    put("id", id)
+                    put("held_by", existing.holder)
+                    put("until", existing.expiresAtMs)
+                },
+            )
+        }
+        val ttl = claimTtlMinutes(args)
+        val updated = existing.copy(expiresAtMs = nowMillis() + ttl * 60_000L)
+        claims[key] = updated
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("renewed", true)
+                put("project", project)
+                put("id", id)
+                put("holder", coordinatorId)
+                put("ttl_minutes", ttl)
+                put("until", updated.expiresAtMs)
+            },
+        )
+    }
+
+    private suspend fun handleClaimRelease(coordinatorId: String, args: JsonObject): String {
+        pruneExpiredClaims()
+        val (project, id) = resolveItemProjectAndId(args)
+        if (id.isEmpty()) error("id is required")
+        val key = project to id
+        val existing = claims[key]
+        if (existing != null && existing.holder != coordinatorId) {
+            return CoreJson.encodeToString(
+                buildJsonObject {
+                    put("error", "forbidden")
+                    put("held_by", existing.holder)
+                },
+            )
+        }
+        claims.remove(key)
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("released", true)
+                put("project", project)
+                put("id", id)
+            },
+        )
+    }
+
+    // --- Images handlers (DS-14) ---
+
+    private suspend fun handleImageGet(args: JsonObject): String {
+        val store = imageStore ?: return "image store unavailable"
+        val rawId = strArg(args, "id").trim()
+        if (rawId.isEmpty()) error("id is required")
+        val cleanId = rawId
+            .removePrefix("/img/")
+            .removePrefix("/api/chat/images/")
+            .trimStart('/')
+        val objectPath = resolveImageObjectPath(cleanId)
+        val found = store.get(objectPath)
+            ?: store.get(cleanId)
+            ?: error("image $cleanId not found")
+        val (mime, data) = found
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("id", cleanId)
+                put("url", "/img/$cleanId")
+                put("content_type", mime)
+                put("bytes", data.size)
+                put("data_base64", Base64.encode(data))
+            },
+        )
+    }
+
+    private suspend fun handleImageUpload(args: JsonObject): String {
+        val store = imageStore ?: return "image store unavailable"
+        val rawB64 = optStrArg(args, "data_base64")?.takeIf { it.isNotBlank() }
+            ?: strArg(args, "base64")
+        if (rawB64.isBlank()) error("data_base64 is required")
+        val bytes = decodeBase64Payload(rawB64)
+        val contentTypeHint = optStrArg(args, "content_type")
+        val filename = strArg(args, "filename")
+        return storeUploadedImage(store, bytes, contentTypeHint, filename)
+    }
+
+    private suspend fun handleImageUploadUrl(args: JsonObject): String {
+        val url = strArg(args, "url").trim()
+        if (url.isEmpty()) {
+            val base = publicOrigin.trimEnd('/')
+            val uploadUrl = if (base.isNotBlank()) "$base/api/images" else "/api/images"
+            return CoreJson.encodeToString(
+                buildJsonObject {
+                    put("upload_url", uploadUrl)
+                    put("method", "POST")
+                    put("max_bytes", MCP_MAX_IMAGE_BYTES)
+                },
+            )
+        }
+        val store = imageStore ?: return "image store unavailable"
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            error("url must start with http:// or https://")
+        }
+        val ownedClient = if (http == null) createHttpClient() else null
+        val client = http ?: ownedClient!!
+        val (contentTypeHint, bytes) = try {
+            val resp = client.get(url)
+            if (resp.status != HttpStatusCode.OK) {
+                error("failed to fetch image URL: HTTP ${resp.status.value}")
+            }
+            resp.headers[HttpHeaders.ContentType] to resp.readRawBytes()
+        } finally {
+            ownedClient?.close()
+        }
+        val filename = strArg(args, "filename").ifBlank {
+            url.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }.orEmpty()
+        }
+        return storeUploadedImage(store, bytes, contentTypeHint, filename, sourceUrl = url)
+    }
+
+    private suspend fun storeUploadedImage(
+        store: ImageStore,
+        bytes: ByteArray,
+        contentTypeHint: String?,
+        filename: String,
+        sourceUrl: String? = null,
+    ): String {
+        if (bytes.isEmpty()) error("empty image")
+        if (bytes.size > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
+        val (ext, mime) = ImagesRoutes.sniffImage(bytes)
+            ?: sniffFallbackImage(bytes, contentTypeHint)
+            ?: error("unsupported image format")
+        val hashHex = sha256Hex16(bytes)
+        val id = "2026-$hashHex.$ext"
+        store.put("img/2026/$hashHex.$ext", mime, bytes)
+        val url = "/img/$id"
+        val alt = filename.ifBlank { "image" }
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("id", id)
+                put("url", url)
+                put("markdown", "![$alt]($url)")
+                put("content_type", mime)
+                put("bytes", bytes.size)
+                if (!sourceUrl.isNullOrBlank()) put("source_url", sourceUrl)
+            },
+        )
+    }
+
+    // --- Project Icon & Wake Error ---
+
+    private suspend fun handleProjectSetIcon(args: JsonObject): String {
+        val svc = backlog ?: return "backlog unavailable"
+        val projRef = strArg(args, "project").trim()
+        if (projRef.isEmpty()) error("project is required")
+        val proj = svc.listProjects().firstOrNull {
+            it.id.equals(projRef, ignoreCase = true) ||
+                it.key.equals(projRef, ignoreCase = true) ||
+                it.name.equals(projRef, ignoreCase = true)
+        } ?: error("project $projRef not found")
+
+        val clear = args["clear"]?.jsonPrimitive?.booleanOrNull ?: false
+        val imageB64 = optStrArg(args, "image_base64")?.takeIf { it.isNotBlank() }
+        val iconStr = optStrArg(args, "icon")?.takeIf { it.isNotBlank() }
+            ?: optStrArg(args, "emoji")?.takeIf { it.isNotBlank() }
+
+        val resolvedIcon: String = when {
+            clear -> ""
+            imageB64 != null -> {
+                val bytes = decodeBase64Payload(imageB64)
+                if (bytes.isEmpty()) error("empty icon image")
+                if (bytes.size > MCP_MAX_ICON_BYTES) error("icon image exceeds 32 KB limit")
+                val (ext, mime) = ImagesRoutes.sniffImage(bytes)
+                    ?: sniffFallbackImage(bytes, "image/svg+xml")
+                    ?: error("unsupported icon image format")
+                val path = "img/project-icons/${proj.id}.$ext"
+                imageStore?.put(path, mime, bytes)
+                "icons/${proj.id}.$ext"
+            }
+            iconStr != null -> iconStr.trim()
+            else -> error("provide icon, emoji, image_base64, or clear=true")
+        }
+
+        projectIconOverrides[proj.id] = resolvedIcon
+        firestore?.let { fs ->
+            runCatching {
+                fs.patchDocument(
+                    "project_icons/${proj.id}",
+                    buildJsonObject {
+                        put("project", proj.id)
+                        put("icon", resolvedIcon)
+                        put("updated_at", nowMillis().toString())
+                    },
+                )
+            }
+        }
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("ok", true)
+                put("project", proj.id)
+                put("icon", resolvedIcon)
+                put("cleared", clear)
+            },
+        )
+    }
+
+    private suspend fun handleWakeError(coordinatorId: String, args: JsonObject): String {
+        val wakeId = strArg(args, "wake_id").trim()
+        val targetCoord = optStrArg(args, "coordinator")?.takeIf { it.isNotBlank() } ?: coordinatorId
+        val errMsg = optStrArg(args, "error")?.takeIf { it.isNotBlank() }
+            ?: optStrArg(args, "message")?.takeIf { it.isNotBlank() }
+            ?: optStrArg(args, "reason")?.takeIf { it.isNotBlank() }
+            ?: error("error or message is required")
+        val at = nowMillis().toString()
+        val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg, at = at)
+        wakeErrors += record
+        if (wakeId.isNotBlank()) {
+            coordinators.ackWake(wakeId, targetCoord)
+        }
+        firestore?.let { fs ->
+            val docId = wakeId.ifBlank { "err_$at" }
+            runCatching {
+                fs.patchDocument(
+                    "wake_errors/$docId",
+                    buildJsonObject {
+                        put("wake_id", wakeId)
+                        put("coordinator", targetCoord)
+                        put("error", errMsg)
+                        put("at", at)
+                    },
+                )
+            }
+        }
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("recorded", true)
+                put("wake_id", wakeId)
+                put("coordinator", targetCoord)
+                put("error", errMsg)
+                put("at", at)
+            },
+        )
+    }
+
+    // --- Helpers ---
+
+    private suspend fun resolveItemProjectAndId(args: JsonObject): Pair<String, String> {
+        var project = strArg(args, "project").trim()
+        var id = strArg(args, "id").trim()
+        if (project.isEmpty() && '/' in id) {
+            project = id.substringBefore('/').trim()
+            id = id.substringAfter('/').trim()
+        }
+        if (project.isEmpty() && id.isNotEmpty()) {
+            val found = backlog?.findItemById(id)
+            if (found != null) {
+                project = found.project
+                id = found.id
+            }
+        }
+        return project to id
+    }
+
+    private fun strArg(args: JsonObject, key: String): String =
+        optStrArg(args, key).orEmpty()
+
+    private fun optStrArg(args: JsonObject, key: String): String? {
+        val el = args[key] ?: return null
+        if (el is JsonNull) return null
+        return (el as? JsonPrimitive)?.contentOrNull
+    }
+
+    private fun strListArg(args: JsonObject, key: String): List<String>? {
+        val el = args[key] ?: return null
+        if (el is JsonNull) return null
+        val arr = el as? JsonArray ?: return null
+        return arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    }
+
+    private fun decodeBase64Payload(raw: String): ByteArray {
+        val stripped = raw.trim().substringAfter(";base64,").replace(Regex("\\s+"), "")
+        return Base64.decode(stripped)
+    }
+
+    private fun resolveImageObjectPath(cleanId: String): String {
+        val match = IMAGE_ID_RE.matchEntire(cleanId)
+        if (match != null) {
+            val year = cleanId.substring(0, 4)
+            val rest = cleanId.substring(5)
+            return "img/$year/$rest"
+        }
+        return cleanId
+    }
+
+    private fun sniffFallbackImage(bytes: ByteArray, contentTypeHint: String?): Pair<String, String>? {
+        val head = bytes.decodeToString(0, minOf(bytes.size, 256)).trimStart()
+        if (head.startsWith("<svg", ignoreCase = true) ||
+            (head.startsWith("<?xml", ignoreCase = true) && head.contains("<svg", ignoreCase = true))
+        ) {
+            return "svg" to "image/svg+xml"
+        }
+        val cleanHint = contentTypeHint?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return when (cleanHint) {
+            "image/png" -> "png" to "image/png"
+            "image/jpeg", "image/jpg" -> "jpg" to "image/jpeg"
+            "image/webp" -> "webp" to "image/webp"
+            "image/gif" -> "gif" to "image/gif"
+            "image/svg+xml" -> "svg" to "image/svg+xml"
+            else -> null
+        }
+    }
+
+    private fun sha256Hex16(bytes: ByteArray): String =
+        Rs256Verifier.sha256(bytes).take(16).joinToString("") { b ->
+            val v = b.toInt() and 0xff
+            "${HEX_CHARS[v ushr 4]}${HEX_CHARS[v and 0x0f]}"
+        }
 
     private fun formatChatWithBudget(
         channel: String,
@@ -434,5 +1420,33 @@ class McpHandler(
         }
         response.header(HttpHeaders.CacheControl, "no-store")
         respondText(CoreJson.encodeToString(resp), ContentType.Application.Json, HttpStatusCode.OK)
+    }
+
+    companion object {
+        private const val HEX_CHARS = "0123456789abcdef"
+        private val IMAGE_ID_RE = Regex("""^\d{4}-[0-9a-f]{32}\.(png|jpg|webp|gif|svg)$""")
+
+        val ALL_TOOL_NAMES: List<String> = listOf(
+            // Identity, lawbook, wakes, agent status
+            "whoami", "register", "deregister", "lawbook_read", "inbox_read",
+            "wake_relay", "wake_error", "agent_status",
+            // Projects, directory, schema
+            "project_list", "project_set_icon", "people_list", "tag_schema",
+            // Chat & announcements
+            "chat_channels", "chat_read", "chat_post", "chat_search",
+            "chat_join", "chat_leave", "reaction_add", "reaction_remove", "announcement_ack",
+            // Backlog tasks, links, claims
+            "task_list", "task_get", "task_create", "task_assign",
+            "task_comment", "task_set_state", "task_set_fields", "task_set_body",
+            "link_add", "link_remove",
+            "claim_acquire", "claim_release", "claim_renew",
+            // Roadmap (DS-9)
+            "roadmap_list", "roadmap_get", "roadmap_set", "roadmap_set_state",
+            // Wiki (DS-17)
+            "wiki_spaces", "wiki_list", "wiki_get", "wiki_set",
+            "wiki_move", "wiki_delete", "wiki_history", "wiki_search",
+            // Images (DS-14)
+            "image_get", "image_upload", "image_upload_url",
+        )
     }
 }

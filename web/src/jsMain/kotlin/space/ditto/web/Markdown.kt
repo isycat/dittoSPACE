@@ -63,7 +63,10 @@ object Markdown {
 
     private fun render(md: String, channels: Set<String>): String {
         val out = StringBuilder()
-        val lines = md.replace("\r\n", "\n").split('\n')
+        // Strip NUL / internal placeholder bytes and unsafe C0 control chars (keeping \n and \t).
+        val cleanMd = md.replace("\r\n", "\n").replace('\r', '\n')
+            .filter { ch -> ch == '\n' || ch == '\t' || (ch.code >= 0x20 && ch.code != 0x7F) }
+        val lines = cleanMd.split('\n')
         var i = 0
         val para = mutableListOf<String>()
         fun flush() {
@@ -71,12 +74,19 @@ object Markdown {
         }
         while (i < lines.size) {
             val l = lines[i]
+            val trimmedStart = l.trimStart()
             when {
-                l.trimStart().startsWith("```") -> {
+                trimmedStart.startsWith("```") -> {
                     flush()
+                    val fenceLen = trimmedStart.takeWhile { it == '`' }.length
                     val code = mutableListOf<String>()
                     i++
-                    while (i < lines.size && !lines[i].trimStart().startsWith("```")) { code += lines[i]; i++ }
+                    while (i < lines.size) {
+                        val candidate = lines[i].trim()
+                        if (candidate.length >= fenceLen && candidate.all { it == '`' }) break
+                        code += lines[i]
+                        i++
+                    }
                     out.append("<pre>").append(escapeHtml(code.joinToString("\n"))).append("</pre>")
                 }
                 Regex("^\\s*[-*] ").containsMatchIn(l) -> {
@@ -137,7 +147,10 @@ object Markdown {
         h = EM.replace(h) { m -> "<i>${m.groupValues[1]}</i>" }
         h = linkHashRefs(h, channels)
         h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
-        h = Regex("\u0001(\\d+)\u0001").replace(h) { m -> anchors[m.groupValues[1].toInt()] }
-        return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes[m.groupValues[1].toInt()])}</code>" }
+        h = Regex("\u0001(\\d+)\u0001").replace(h) { m -> anchors.getOrNull(m.groupValues[1].toIntOrNull() ?: -1).orEmpty() }
+        return Regex("\u0000(\\d+)\u0000").replace(h) { m ->
+            val code = codes.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: return@replace ""
+            "<code>${escapeHtml(code)}</code>"
+        }
     }
 }

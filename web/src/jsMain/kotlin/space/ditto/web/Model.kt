@@ -260,3 +260,43 @@ fun parseApiItem(d: dynamic): Item {
         bodyMd = rawBody,
     )
 }
+
+/** GET /api/access: current actor's effective permissions, role definitions, and (for owners) editable policy. */
+data class AccessPolicy(
+    val actor: String,
+    val role: String,
+    val permissions: List<String>,
+    val roles: Map<String, List<String>>,
+    val actors: Map<String, List<String>>,
+    val projects: Map<String, Map<String, List<String>>>,
+    val privateProjects: Set<String>,
+    val allPermissions: List<String>,
+    val canEdit: Boolean,
+)
+
+fun parseAccessPolicy(d: dynamic): AccessPolicy {
+    val cfg = d?.config
+    val rolesObj = cfg?.roles ?: d?.roles
+    val actorsObj = cfg?.actors ?: d?.actors
+    val projectsObj = cfg?.projects ?: d?.projects
+    val privArr = cfg?.private_projects ?: d?.private_projects
+    val perms = strList(d?.permissions)
+    val roles = keys(rolesObj).associateWith { r -> strList(rolesObj[r]) }
+    val actors = keys(actorsObj).associateWith { a -> strList(actorsObj[a]) }
+    val projects = keys(projectsObj).associateWith { proj ->
+        val m = projectsObj[proj]
+        keys(m).associateWith { a -> strList(m[a]) }
+    }
+    val canEdit = (cfg != null && cfg != undefined) || "ADMIN" in perms
+    return AccessPolicy(
+        actor = str(d?.actor),
+        role = str(d?.role, "default"),
+        permissions = perms,
+        roles = roles,
+        actors = actors,
+        projects = projects,
+        privateProjects = strList(privArr).map { it.lowercase() }.toSet(),
+        allPermissions = strList(d?.all_permissions),
+        canEdit = canEdit,
+    )
+}
