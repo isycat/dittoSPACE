@@ -5,8 +5,10 @@ import io.ktor.client.engine.curl.Curl
 import io.ktor.client.plugins.HttpTimeout
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
@@ -17,7 +19,6 @@ import kotlinx.cinterop.value
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
-import platform.posix.INET6_ADDRSTRLEN
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix.SOCK_STREAM
@@ -30,7 +31,6 @@ import platform.posix.fseek
 import platform.posix.ftell
 import platform.posix.getaddrinfo
 import platform.posix.getenv
-import platform.posix.inet_ntop
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
 
@@ -107,26 +107,35 @@ actual fun resolveHostIps(host: String): List<String> {
         if (getaddrinfo(host, null, hints.ptr, resPtr.ptr) != 0) return emptyList()
         val head = resPtr.value ?: return emptyList()
         try {
-            val buf = ByteArray(INET6_ADDRSTRLEN)
             var cur = head
             while (true) {
                 val info = cur.pointed
                 val addr = info.ai_addr
                 if (addr != null) {
-                    val str = buf.usePinned { pinned ->
-                        when (info.ai_family) {
-                            AF_INET -> {
-                                val sin = addr.reinterpret<sockaddr_in>().pointed
-                                inet_ntop(AF_INET, sin.sin_addr.ptr, pinned.addressOf(0), INET6_ADDRSTRLEN.toUInt())?.toKString()
-                            }
-                            AF_INET6 -> {
-                                val sin6 = addr.reinterpret<sockaddr_in6>().pointed
-                                inet_ntop(AF_INET6, sin6.sin6_addr.ptr, pinned.addressOf(0), INET6_ADDRSTRLEN.toUInt())?.toKString()
-                            }
-                            else -> null
+                    val str: String? = when (info.ai_family) {
+                        AF_INET -> {
+                            val sin = addr.reinterpret<sockaddr_in>().pointed
+                            val bytes = sin.sin_addr.ptr.reinterpret<UByteVar>()
+                            "${bytes[0].toInt()}.${bytes[1].toInt()}.${bytes[2].toInt()}.${bytes[3].toInt()}"
                         }
+                        AF_INET6 -> {
+                            val sin6 = addr.reinterpret<sockaddr_in6>().pointed
+                            val b = sin6.sin6_addr.ptr.reinterpret<UByteVar>()
+                            val isV4Mapped = (0 until 10).all { b[it].toInt() == 0 } &&
+                                b[10].toInt() == 0xff && b[11].toInt() == 0xff
+                            if (isV4Mapped) {
+                                "::ffff:${b[12].toInt()}.${b[13].toInt()}.${b[14].toInt()}.${b[15].toInt()}"
+                            } else {
+                                (0 until 8).joinToString(":") { i ->
+                                    val hi = b[i * 2].toInt() and 0xff
+                                    val lo = b[i * 2 + 1].toInt() and 0xff
+                                    ((hi shl 8) or lo).toString(16)
+                                }
+                            }
+                        }
+                        else -> null
                     }
-                    if (!str.isNullOrBlank()) ips += str
+                    if (!str.isNullOrBlank()) ips.add(str)
                 }
                 cur = info.ai_next ?: break
             }
