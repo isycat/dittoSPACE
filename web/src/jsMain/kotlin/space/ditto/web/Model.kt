@@ -65,6 +65,7 @@ data class Item(
     val thread: String? = null,
     val claim: String? = null,
     val claimUntil: String? = null,
+    val bodyMd: String = "",
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -237,12 +238,14 @@ fun parseApiItem(d: dynamic): Item {
             if (per != null && keys(per).isNotEmpty()) rx[str(e.id)] = keys(per).associateWith { k -> strList(per[k]) }
         }
     }
+    val rawBody = str(d.body_md?.untrusted?.text)
     return Item(
         id = str(f.id), kind = str(f.kind, "task"), project = str(f.project), title = str(f.title), state = str(f.state, "inbox"),
         priority = part("priority", 2) { parsePriority(f.priority) }, area = str(f.area), goal = strOrNull(f.goal)?.ifEmpty { null }, doneWhen = strOrNull(f.done_when)?.ifEmpty { null },
         assignees = part("assignees", emptyList()) { strList(f.assignees) }, reporter = str(f.reporter), links = links, created = str(f.created), updated = str(f.updated),
-        bodyHtml = mdHtml(str(d.body_md?.untrusted?.text)), log = log, reactions = rx,
+        bodyHtml = mdHtml(rawBody), log = log, reactions = rx,
         enumTags = part("enum_tags", emptyMap()) { parseEnumTags(f.enum_tags) }, tags = part("tags", emptyList()) { strList(f.tags) }, roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
         thread = strOrNull(f.thread)?.ifEmpty { null }, claim = part("claim", null) { parseClaim(d.claim) }, claimUntil = part("claim", null) { parseClaimUntil(d.claim) },
+        bodyMd = rawBody,
     )
 }

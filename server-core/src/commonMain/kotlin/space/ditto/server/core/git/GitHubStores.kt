@@ -1,5 +1,10 @@
 package space.ditto.server.core.git
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
@@ -7,14 +12,36 @@ import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
 
 /**
+ * Serialized background pusher so GitHub data repo commits never block
+ * HTTP/MCP interactions (DS-23).
+ */
+private class AsyncGitPusher {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            for (job in queue) {
+                runCatching { job() }
+            }
+        }
+    }
+
+    fun enqueue(job: suspend () -> Unit) {
+        queue.trySend(job)
+    }
+}
+
+/**
  * GitHub data-repo backed [WikiStore] (`wiki/{space}/{path}.md`) with
- * write-through in-memory caching so reads avoid burning GitHub API quota.
+ * write-through in-memory caching and non-blocking background GitHub pushes (DS-23).
  */
 class GitHubWikiStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "wiki",
 ) : WikiStore {
     private val cache = linkedMapOf<Pair<String, String>, WikiPage>()
+    private val pusher = AsyncGitPusher()
 
     private fun repoPath(space: String, path: String): String =
         "${rootPrefix.trimEnd('/')}/${space.trim('/')}/${path.trim('/')}.md"
@@ -45,13 +72,18 @@ class GitHubWikiStore(
 
     override suspend fun savePage(page: WikiPage) {
         val existingSha = cache[page.space to page.path]?.sha
-        val newSha = gh.putFile(
-            path = repoPath(page.space, page.path),
-            content = page.bodyMd,
-            message = "wiki(${page.space}): update ${page.path}",
-            sha = existingSha,
-        )
-        cache[page.space to page.path] = page.copy(sha = newSha.ifBlank { page.sha })
+        cache[page.space to page.path] = page
+        pusher.enqueue {
+            val newSha = gh.putFile(
+                path = repoPath(page.space, page.path),
+                content = page.bodyMd,
+                message = "wiki(${page.space}): update ${page.path}",
+                sha = existingSha,
+            )
+            if (newSha.isNotBlank()) {
+                cache[page.space to page.path] = page.copy(sha = newSha)
+            }
+        }
     }
 
     override suspend fun deletePage(space: String, path: String): Boolean {
@@ -70,6 +102,7 @@ class GitHubBacklogStore(
     private val projects = linkedMapOf<String, ProjectDto>()
     private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
     private val counters = mutableMapOf<String, Int>()
+    private val pusher = AsyncGitPusher()
 
     private fun itemPath(project: String, id: String): String =
         "${rootPrefix.trimEnd('/')}/$project/$id.md"
@@ -95,13 +128,18 @@ class GitHubBacklogStore(
     override suspend fun saveItem(item: ItemRecord) {
         val existingSha = items[item.project to item.id]?.sha
         val rendered = renderItemMarkdown(item)
-        val newSha = gh.putFile(
-            path = itemPath(item.project, item.id),
-            content = rendered,
-            message = "backlog(${item.project}): update ${item.id}",
-            sha = existingSha,
-        )
-        items[item.project to item.id] = item.copy(sha = newSha.ifBlank { item.sha })
+        items[item.project to item.id] = item
+        pusher.enqueue {
+            val newSha = gh.putFile(
+                path = itemPath(item.project, item.id),
+                content = rendered,
+                message = "backlog(${item.project}): update ${item.id}",
+                sha = existingSha,
+            )
+            if (newSha.isNotBlank()) {
+                items[item.project to item.id] = item.copy(sha = newSha)
+            }
+        }
     }
 
     override suspend fun nextSeq(projectId: String): Int {

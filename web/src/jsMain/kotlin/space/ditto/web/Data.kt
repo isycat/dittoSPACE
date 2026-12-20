@@ -34,7 +34,9 @@ interface DataSource {
     /** Adds and removes assignees (members or coordinators) in one write. */
     suspend fun assign(itemId: String, add: List<String>, remove: List<String>)
     /** Creates an item and returns its id. */
-    suspend fun create(kind: String, title: String, priority: Int, me: String): String
+    suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String = ""): String
+    /** Updates an item's title and markdown description. */
+    suspend fun edit(itemId: String, title: String, bodyMd: String)
 }
 
 
@@ -98,8 +100,18 @@ object FirestoreData : DataSource {
         refresh(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
-        val d = api("POST", "/api/items", json("project" to Config.project, "kind" to kind, "title" to title, "priority" to "P$priority"))
+    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String): String {
+        val payload = if (bodyMd.isNotBlank()) {
+            json("project" to Config.project, "kind" to kind, "title" to title, "priority" to "P$priority", "body_md" to bodyMd)
+        } else {
+            json("project" to Config.project, "kind" to kind, "title" to title, "priority" to "P$priority")
+        }
+        val d = api("POST", "/api/items", payload)
         return d.front.id as String
+    }
+
+    override suspend fun edit(itemId: String, title: String, bodyMd: String) {
+        api("PATCH", path(itemId), json("title" to title, "body_md" to bodyMd))
+        refresh(itemId)
     }
 }

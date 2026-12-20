@@ -94,9 +94,68 @@ private fun ItemDetail(item: Item, me: String?) {
         }
     }
     val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: error("Your member id isn't known yet. Reload and try again.")) } } }
+    var editing by remember(item.id) { mutableStateOf(false) }
+    var editTitle by remember(item.id, item.title) { mutableStateOf(item.title) }
+    var editBody by remember(item.id, item.bodyMd) { mutableStateOf(item.bodyMd) }
+    var saving by remember(item.id) { mutableStateOf(false) }
+    fun saveEdit() {
+        if (editTitle.isBlank() || saving) return
+        saving = true
+        scope.launch {
+            try {
+                data.edit(item.id, editTitle.trim(), editBody)
+                editing = false
+                Ui.toast("${item.id} updated")
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") } finally { saving = false }
+        }
+    }
 
     Div({ style { property("margin", "4px 4px 18px") } }) {
-        H1({ style { property("margin-bottom", "12px") } }) { Text(item.title) }
+        if (editing) {
+            Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
+                Input(InputType.Text) {
+                    classes("in")
+                    placeholder("Title")
+                    attr("aria-label", "Edit title")
+                    style { property("width", "100%"); property("font-size", "18px"); property("font-weight", "600"); property("padding", "8px 12px") }
+                    value(editTitle)
+                    onInput { editTitle = it.value }
+                    onKeyDown { e ->
+                        if (e.key == "Escape") { e.preventDefault(); editing = false }
+                        if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+                    }
+                }
+                TextArea(editBody) {
+                    classes("in")
+                    placeholder("Description (Markdown)")
+                    attr("aria-label", "Edit description")
+                    attr("rows", "8")
+                    style { property("width", "100%"); property("resize", "vertical"); property("min-height", "140px"); property("padding", "10px 12px"); property("font-family", "inherit") }
+                    onInput { editBody = it.value }
+                    onKeyDown { e ->
+                        if (e.key == "Escape") { e.preventDefault(); editing = false }
+                        if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+                    }
+                }
+                Div({ classes("row"); style { property("gap", "8px") } }) {
+                    Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
+                        Text(if (saving) "Saving…" else "Save changes")
+                    }
+                    Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        } else {
+            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "flex-start"); property("margin-bottom", "12px") } }) {
+                H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
+                Button({
+                    classes("btn", "sm", "tonal")
+                    attr("title", "Edit title and description")
+                    onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
+                }) { Icon("edit", "s"); Text("Edit") }
+            }
+        }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
             StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
             KindBadge(item.kind)

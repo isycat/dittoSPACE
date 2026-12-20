@@ -21,6 +21,9 @@ type File struct {
 // archive download: a request per file takes minutes for a full backlog and
 // would run into GitHub's rate limits.
 func ReadAll(ctx context.Context, r Remote, commit string, prefixes ...string) (map[string]File, error) {
+	if ar, ok := r.(*AsyncRemote); ok {
+		return ar.readAll(ctx, commit, prefixes)
+	}
 	if g, ok := r.(*GitHub); ok {
 		return g.readArchive(ctx, commit, prefixes)
 	}

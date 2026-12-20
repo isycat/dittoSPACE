@@ -152,13 +152,21 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String): String {
+    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
         val at = Date().toISOString()
-        items[id] = Item(id, kind, "dittocad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at, "", listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap())
+        val html = if (bodyMd.isNotBlank()) Markdown.toHtml(bodyMd) else ""
+        items[id] = Item(id, kind, "dittocad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at, html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(), bodyMd = bodyMd)
         changed(id)
         return id
+    }
+
+    override suspend fun edit(itemId: String, title: String, bodyMd: String) {
+        val i = items[itemId] ?: return
+        val at = Date().toISOString()
+        items[itemId] = i.copy(title = title, bodyMd = bodyMd, bodyHtml = if (bodyMd.isNotBlank()) Markdown.toHtml(bodyMd) else "", updated = at)
+        changed(itemId)
     }
 
     private const val CAD142_BODY =
