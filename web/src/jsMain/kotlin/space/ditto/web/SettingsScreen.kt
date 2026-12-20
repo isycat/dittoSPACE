@@ -758,7 +758,7 @@ fun connectClaudeCloud(runtimeId: String) {
     val enc = js("encodeURIComponent")
     val mcp = Config.backendOrigin.trimEnd('/') + "/mcp/" + runtimeId
     val url = "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=" + enc("dittospace") + "&connectorUrl=" + enc(mcp)
-    window.open(url, "_blank", "noopener")
+    window.open(url, "_blank", "noopener,noreferrer")
     RuntimeRefresh.burst()
     Ui.toast("Opened claude.ai with dittoSPACE filled in: press Add, then Approve.")
 }

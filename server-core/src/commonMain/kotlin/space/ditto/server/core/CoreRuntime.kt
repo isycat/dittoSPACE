@@ -202,11 +202,27 @@ class CoreRuntime(
             }
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
-            val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
             val accessControl = AccessControl(github = ghClient)
-            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs) else InMemoryBacklogStore()
+            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs, accessControl = accessControl) else InMemoryBacklogStore()
+            val backlogService = BacklogService(backlogStore, accessControl = accessControl)
+            val projectPrivateResolver: suspend (String) -> Boolean = { projId ->
+                val dtoPriv = runCatching { backlogService.listProjects().firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
+                accessControl.isProjectPrivate(projId, dtoPriv)
+            }
+            val chatStore = if (fs != null) {
+                FirestoreChatStore(fs, projectAccessResolver = { projId ->
+                    val isPriv = projectPrivateResolver(projId)
+                    isPriv to if (isPriv) accessControl.allowedMembersForProject(projId) else emptyList()
+                })
+            } else {
+                InMemoryChatStore()
+            }
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
-            val chatService = ChatService(chatStore, accessControl = accessControl)
+            val chatService = ChatService(
+                chatStore,
+                accessControl = accessControl,
+                projectPrivateResolver = projectPrivateResolver,
+            )
             val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
                 addGroupResolver { g ->
                     when (g.lowercase()) {
@@ -235,7 +251,6 @@ class CoreRuntime(
                 ),
             )
 
-            val backlogService = BacklogService(backlogStore, accessControl = accessControl)
             val roadmapService = RoadmapService(github = ghClient)
             val imagesBucket = resolveImagesBucket(
                 imagesBucketEnv = env("DS_IMAGES_BUCKET"),
@@ -247,7 +262,7 @@ class CoreRuntime(
             } else {
                 InMemoryImageStore()
             }
-            val imagesRoutes = ImagesRoutes(verifier, imageStore)
+            val imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService)
             val bugReportRoutes = BugReportRoutes(
                 verifier = verifier,
                 backlog = backlogService,

@@ -65,6 +65,7 @@ class GitHubWikiStore(
 ) : WikiStore {
     private val cache = linkedMapOf<Pair<String, String>, WikiPage>()
     private val stubPages = mutableSetOf<Pair<String, String>>()
+    private val wikiMutex = Mutex()
     private val pusher = AsyncGitPusher()
     private var treeLoaded = false
 
@@ -174,8 +175,25 @@ class GitHubWikiStore(
 
     override suspend fun deletePage(space: String, path: String): Boolean {
         val key = space to path
-        stubPages.remove(key)
-        return cache.remove(key) != null
+        val removed = wikiMutex.withLock {
+            stubPages.remove(key)
+            cache.remove(key)
+        } ?: return false
+        val filePath = repoPath(space, path)
+        val knownSha = removed.sha
+        pusher.enqueue {
+            val sha = knownSha.ifBlank { runCatching { gh.getFile(filePath)?.sha }.getOrNull().orEmpty() }
+            if (sha.isNotBlank()) {
+                runCatching {
+                    gh.deleteFile(
+                        path = filePath,
+                        message = "wiki($space): delete $path",
+                        sha = sha,
+                    )
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -198,6 +216,7 @@ class GitHubBacklogStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "items",
     private val firestore: FirestoreClient? = null,
+    private val accessControl: space.ditto.server.core.auth.AccessControl? = null,
 ) : BacklogStore {
     private val projects = linkedMapOf<String, ProjectDto>()
     private val projectPrefixes = mutableMapOf<String, List<String>>()
@@ -620,9 +639,12 @@ class GitHubBacklogStore(
         if (isOpenState(item.state)) {
             kept += buildBoardRowJson(item, prevRow)
         }
+        val (isPriv, allowedMembers) = projectAccessFields(item.project)
         val boardFields = buildJsonObject {
             put("rows", JsonArray(kept))
             put("counts", computeBoardCounts(kept))
+            put("private", isPriv)
+            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
         }
         fs.patchDocument("boards/${item.project}", boardFields)
     }
@@ -633,9 +655,12 @@ class GitHubBacklogStore(
         val kept = existingRows.filterNot { row ->
             (row["id"] as? JsonPrimitive)?.contentOrNull.equals(itemId, ignoreCase = true)
         }
+        val (isPriv, allowedMembers) = projectAccessFields(project)
         val boardFields = buildJsonObject {
             put("rows", JsonArray(kept))
             put("counts", computeBoardCounts(kept))
+            put("private", isPriv)
+            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
         }
         fs.patchDocument("boards/$project", boardFields)
     }
@@ -648,11 +673,22 @@ class GitHubBacklogStore(
         val openRows = projectItems
             .filter { isOpenState(it.state) }
             .map { buildBoardRowJson(it) }
+        val (isPriv, allowedMembers) = projectAccessFields(project)
         val boardFields = buildJsonObject {
             put("rows", JsonArray(openRows))
             put("counts", computeBoardCounts(openRows))
+            put("private", isPriv)
+            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
         }
         fs.patchDocument("boards/$project", boardFields)
+    }
+
+    private suspend fun projectAccessFields(projectId: String): Pair<Boolean, List<String>> {
+        val dtoPriv = projects[projectId]?.private == true
+        val ac = accessControl ?: return dtoPriv to emptyList()
+        val isPriv = ac.isProjectPrivate(projectId, dtoPriv)
+        val allowed = if (isPriv) ac.allowedMembersForProject(projectId) else emptyList()
+        return isPriv to allowed
     }
 
     private suspend fun syncItemDocToFirestore(fs: FirestoreClient, item: ItemRecord) {

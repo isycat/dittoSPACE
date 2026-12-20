@@ -104,11 +104,13 @@ object Rs256Verifier {
      */
     fun verify(signingInput: ByteArray, signature: ByteArray, key: RsaPublicKey): Boolean {
         val kLen = key.modulus.dropWhile { it == 0.toByte() }.size
-        if (kLen < 64 || signature.size != kLen) return false
+        if (kLen < 256 || signature.size != kLen) return false
         val s = UnsignedBigInt.fromBytes(signature)
         val n = UnsignedBigInt.fromBytes(key.modulus)
         val e = UnsignedBigInt.fromBytes(key.exponent)
-        if (s >= n) return false
+        if (n == UnsignedBigInt.ZERO || s >= n) return false
+        // Reject degenerate/even public exponents (RSA requires odd e >= 3).
+        if (e.bitLength < 2 || !e.testBit(0)) return false
 
         val m = s.modPow(e, n).toFixedBytes(kLen)
         val hash = sha256(signingInput)

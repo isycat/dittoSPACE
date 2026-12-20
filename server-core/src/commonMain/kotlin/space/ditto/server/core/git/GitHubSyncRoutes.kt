@@ -68,6 +68,7 @@ class GitHubSyncRoutes(
     private var lastEventSummary: String = ""
     private var lastResyncAt: String = ""
     private var lastDeliveryId: String = ""
+    private var lastEventRepo: String = ""
     private var resyncCount: Int = 0
 
     private fun nowIso(): String = formatEpochMillisIso(nowMillis())
@@ -78,11 +79,19 @@ class GitHubSyncRoutes(
     fun install(routing: Routing) {
         routing.get("/api/github/status") {
             call.requireMember(verifier) { p ->
-                val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.OVERVIEW_READ)) {
+                    return@requireMember
+                }
+                val allProjects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                val projects = allProjects
                     .filter { proj ->
                         val isPriv = accessControl.isProjectPrivate(proj.id, proj.private)
                         accessControl.canViewProject(p.member.id, p.member.role, proj.id, isPriv)
                     }
+                val canSeeLastEvent = accessControl.can(p.member.id, p.member.role, Permission.ADMIN) ||
+                    lastEventRepo.isBlank() ||
+                    lastEventRepo.equals(dataRepo, ignoreCase = true) ||
+                    projects.any { proj -> proj.repos.any { it.equals(lastEventRepo, ignoreCase = true) } }
                 val origin = publicOrigin.trimEnd('/')
                 val webhookUrl = if (origin.isNotBlank()) "$origin/github/webhook" else "/github/webhook"
                 val out = buildJsonObject {
@@ -96,12 +105,12 @@ class GitHubSyncRoutes(
                     put(
                         "repos",
                         buildJsonArray {
-                            for (p in projects) {
+                            for (proj in projects) {
                                 add(
                                     buildJsonObject {
-                                        put("project", p.id)
-                                        put("name", p.name.ifBlank { p.id })
-                                        put("repos", buildJsonArray { p.repos.forEach { add(JsonPrimitive(it)) } })
+                                        put("project", proj.id)
+                                        put("name", proj.name.ifBlank { proj.id })
+                                        put("repos", buildJsonArray { proj.repos.forEach { add(JsonPrimitive(it)) } })
                                     },
                                 )
                             }
@@ -109,7 +118,7 @@ class GitHubSyncRoutes(
                     )
                     put("last_data_push_at", lastDataPushAt)
                     put("last_event_at", lastEventAt)
-                    put("last_event_summary", lastEventSummary)
+                    put("last_event_summary", if (canSeeLastEvent) lastEventSummary else "")
                     put("last_resync_at", lastResyncAt)
                     // Backwards-compatible summary fields
                     put("configured", configuredSecrets().isNotEmpty() || dataAppConfigured || eventsAppConfigured)
@@ -182,18 +191,30 @@ class GitHubSyncRoutes(
         }
         val sig = call.request.headers["X-Hub-Signature-256"].orEmpty()
         val payloadBytes = body.encodeToByteArray()
-        if (secrets.none { verifyHmacSha256(it, payloadBytes, sig) }) {
+        val sigMatchesEvents = webhookSecret.isNotBlank() && verifyHmacSha256(webhookSecret, payloadBytes, sig)
+        val sigMatchesData = dataWebhookSecret.isNotBlank() && verifyHmacSha256(dataWebhookSecret, payloadBytes, sig)
+        if (!sigMatchesEvents && !sigMatchesData) {
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
             return
         }
         val ts = nowIso()
-        lastEventAt = ts
-        lastDeliveryId = call.request.headers["X-GitHub-Delivery"].orEmpty()
         val eventType = call.request.headers["X-GitHub-Event"].orEmpty()
         val payload = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
+        val repoFullName = payload?.get("repository")?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val isDataPush = eventType == "push" && dataRepo.isNotBlank() && repoFullName.equals(dataRepo, ignoreCase = true)
+        if (isDataPush && dataWebhookSecret.isNotBlank() && !sigMatchesData) {
+            call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
+            return
+        }
+        if (!isDataPush && webhookSecret.isNotBlank() && !sigMatchesEvents) {
+            call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
+            return
+        }
+        lastEventAt = ts
+        lastDeliveryId = call.request.headers["X-GitHub-Delivery"].orEmpty()
+        lastEventRepo = repoFullName
         if (payload != null) {
-            val repoFullName = payload["repository"]?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (eventType == "push" && dataRepo.isNotBlank() && repoFullName.equals(dataRepo, ignoreCase = true)) {
+            if (isDataPush) {
                 lastDataPushAt = ts
                 val touchedPaths = extractTouchedPaths(payload)
                 lastEventSummary = "data push $repoFullName (${touchedPaths.size} file(s))"

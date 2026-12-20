@@ -184,8 +184,14 @@ object Session {
             ).await()
             when (res.status.toInt()) {
                 200 -> {
+                    val body: dynamic = runCatching { res.json().await() }.getOrNull()
+                    val serverRole = if (body != null) body.role as? String else null
+                    val serverMid = if (body != null) body.id as? String else null
                     next?.let { window.location.replace(it); return }
-                    val fresh = if (claims.member == true) claims else user.getIdTokenResult(true).await().claims
+                    val claimsStale = claims.member != true ||
+                        (serverRole != null && claims.role != serverRole) ||
+                        (serverMid != null && claims.mid != serverMid)
+                    val fresh = if (!claimsStale) claims else user.getIdTokenResult(true).await().claims
                     state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }

@@ -1,5 +1,7 @@
 package space.ditto.server.core.chat
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMessageDto
@@ -55,6 +57,7 @@ class ChatExtensions(
     private val accessControl: AccessControl = AccessControl(),
 ) {
     private val announcements = mutableListOf<AnnouncementRecord>()
+    private val annMutex = Mutex()
     private val robotTargetResolvers = mutableListOf<suspend (String) -> Boolean>()
     private val groupResolvers = mutableListOf<suspend (String) -> List<String>>()
     private var annSeq = 0
@@ -111,7 +114,7 @@ class ChatExtensions(
         return rec
     }
 
-    suspend fun search(query: String, limit: Int = 20, actorId: String? = null): List<ChatSearchHit> {
+    suspend fun search(query: String, limit: Int = 20, actorId: String? = null, actorRole: String = "owner"): List<ChatSearchHit> {
         val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
         var inChannel: String? = null
@@ -126,7 +129,13 @@ class ChatExtensions(
         }
         val hits = mutableListOf<ChatSearchHit>()
         val channels = store.listChannels()
-            .filter { ch -> ch.public || (actorId != null && actorId in ch.owners) }
+            .filter { ch ->
+                if (actorId != null) {
+                    service.canAccessChannel(ch, actorId, actorRole)
+                } else {
+                    ch.public && ch.project.isBlank()
+                }
+            }
             .filter { inChannel == null || it.id.equals(inChannel, ignoreCase = true) }
         for (ch in channels) {
             val msgs = store.listMessages(ch.id).asReversed()
@@ -148,18 +157,20 @@ class ChatExtensions(
         return hits
     }
 
-    fun listAnnouncements(author: String? = null, limit: Int = 25): List<AnnouncementRecord> =
-        announcements
-            .asReversed()
-            .filter { author.isNullOrBlank() || it.author.equals(author, ignoreCase = true) }
-            .take(limit.coerceIn(1, 100))
-            .map { rec ->
-                val normCreated = normalizeTimestamp(rec.createdAt)
-                val normAt = normalizeTimestamp(rec.at.ifBlank { normCreated })
-                if (normCreated != rec.createdAt || normAt != rec.at) rec.copy(createdAt = normCreated, at = normAt) else rec
-            }
+    suspend fun listAnnouncements(author: String? = null, limit: Int = 25): List<AnnouncementRecord> =
+        annMutex.withLock {
+            announcements
+                .asReversed()
+                .filter { author.isNullOrBlank() || it.author.equals(author, ignoreCase = true) }
+                .take(limit.coerceIn(1, 100))
+                .map { rec ->
+                    val normCreated = normalizeTimestamp(rec.createdAt)
+                    val normAt = normalizeTimestamp(rec.at.ifBlank { normCreated })
+                    if (normCreated != rec.createdAt || normAt != rec.at) rec.copy(createdAt = normCreated, at = normAt) else rec
+                }
+        }
 
-    fun createAnnouncement(
+    suspend fun createAnnouncement(
         author: String,
         kind: String,
         text: String,
@@ -169,40 +180,65 @@ class ChatExtensions(
     ): AnnouncementRecord {
         val clean = text.trim()
         if (clean.isEmpty()) throw ChatException("invalid", "announcement text is required")
-        annSeq++
-        val now = formatEpochMillisIso(nowMillis())
-        val rec = AnnouncementRecord(
-            id = "an_$annSeq",
-            author = author,
-            kind = kind.ifBlank { "info" },
-            text = clean,
-            item = item.trim(),
-            ackRequired = ackRequired,
-            recipients = recipients.distinct(),
-            createdAt = now,
-            at = now,
-        )
-        announcements += rec
-        return rec
+        val dedup = recipients.distinct()
+        if (dedup.size > MAX_ANNOUNCEMENT_RECIPIENTS) {
+            throw ChatException("invalid", "too many recipients (max $MAX_ANNOUNCEMENT_RECIPIENTS)")
+        }
+        return annMutex.withLock {
+            annSeq++
+            val now = formatEpochMillisIso(nowMillis())
+            val rec = AnnouncementRecord(
+                id = "an_$annSeq",
+                author = author,
+                kind = kind.ifBlank { "info" },
+                text = clean,
+                item = item.trim(),
+                ackRequired = ackRequired,
+                recipients = dedup,
+                createdAt = now,
+                at = now,
+            )
+            announcements += rec
+            while (announcements.size > MAX_ANNOUNCEMENTS) {
+                announcements.removeAt(0)
+            }
+            rec
+        }
     }
 
-    fun markAnnouncement(id: String, actorId: String, ack: Boolean): AnnouncementRecord {
-        val idx = announcements.indexOfFirst { it.id == id }
-        if (idx < 0) throw ChatException("not_found", "announcement $id not found")
-        val cur = announcements[idx]
-        val nextRead = (cur.readBy + actorId).distinct()
-        val nextAck = if (ack) (cur.ackedBy + actorId).distinct() else cur.ackedBy
-        val updated = cur.copy(
-            readBy = nextRead,
-            ackedBy = nextAck,
-            counts = AnnouncementCounts(
-                sent = cur.recipients.size,
-                read = nextRead.size,
-                acked = nextAck.size,
-                skipped = 0,
-            ),
-        )
-        announcements[idx] = updated
-        return updated
+    suspend fun markAnnouncement(
+        id: String,
+        actorId: String,
+        ack: Boolean,
+        actorRole: String = "owner",
+    ): AnnouncementRecord {
+        val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
+        return annMutex.withLock {
+            val idx = announcements.indexOfFirst { it.id == id }
+            if (idx < 0) throw ChatException("not_found", "announcement $id not found")
+            val cur = announcements[idx]
+            if (cur.recipients.isNotEmpty() && actorId !in cur.recipients && !isAdmin && cur.author != actorId) {
+                throw ChatException("forbidden", "not a recipient of announcement $id")
+            }
+            val nextRead = (cur.readBy + actorId).distinct()
+            val nextAck = if (ack) (cur.ackedBy + actorId).distinct() else cur.ackedBy
+            val updated = cur.copy(
+                readBy = nextRead,
+                ackedBy = nextAck,
+                counts = AnnouncementCounts(
+                    sent = cur.recipients.size,
+                    read = nextRead.size,
+                    acked = nextAck.size,
+                    skipped = 0,
+                ),
+            )
+            announcements[idx] = updated
+            updated
+        }
+    }
+
+    companion object {
+        const val MAX_ANNOUNCEMENT_RECIPIENTS = 100
+        const val MAX_ANNOUNCEMENTS = 500
     }
 }

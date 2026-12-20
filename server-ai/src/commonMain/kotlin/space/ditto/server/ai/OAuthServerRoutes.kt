@@ -97,30 +97,47 @@ class OAuthServer(
         signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
     private val mutex = Mutex()
     private val verifiedJwtCache = linkedMapOf<String, Es256Verifier.Es256JwtClaims>()
-    private val revokedJwtTokens = mutableSetOf<String>()
+    // Keyed by SHA-256(jwt) -> expiryEpochSec; bounded and persisted to Firestore.
+    private val revokedJwtHashes = linkedMapOf<String, Long>()
     private val clients = linkedMapOf<String, OAuthClient>()
     private val codes = linkedMapOf<String, AuthCodeGrant>()
-    private val tokens = linkedMapOf<String, IssuedToken>()
-    private val refreshIndex = linkedMapOf<String, String>()
-    private val consumedLegacyHashes = mutableSetOf<String>()
+    // In-memory maps keyed by SHA-256(token) so raw bearer/refresh tokens are never stored as Firestore doc IDs.
+    private val tokensByAccessHash = linkedMapOf<String, IssuedToken>()
+    private val refreshHashToAccessHash = linkedMapOf<String, String>()
+    private val consumedLegacyHashes = linkedSetOf<String>()
+    private var legacyYamlCache: String? = null
+    private var legacyYamlCachedAtMillis: Long = 0L
+    private var registerWindowStartMillis: Long = 0L
+    private var registerCountInWindow: Int = 0
 
     override suspend fun authenticate(bearerToken: String): String? {
         if (bearerToken.isBlank() || bearerToken.length > 16_384) return null
         val pubKey = es256PublicKey
         if (pubKey != null && bearerToken.indexOf('.') >= 0) {
-            if (bearerToken in revokedJwtTokens) return null
+            val jwtHash = sha256Hex(bearerToken)
             val nowSec = nowMillis() / 1000L
-            verifiedJwtCache[bearerToken]?.let { cached ->
-                if (nowSec < cached.exp) return cached.sub
-                verifiedJwtCache.remove(bearerToken)
-                return null
+            val revokedLocally = mutex.withLock {
+                revokedJwtHashes.entries.removeAll { it.value <= nowSec }
+                jwtHash in revokedJwtHashes
             }
+            if (revokedLocally) return null
+            val cachedClaim = mutex.withLock {
+                val c = verifiedJwtCache[jwtHash]
+                if (c != null && nowSec >= c.exp) {
+                    verifiedJwtCache.remove(jwtHash)
+                    null
+                } else {
+                    c
+                }
+            }
+            if (cachedClaim != null) return cachedClaim.sub
             val claims = Es256Verifier.verifyJwt(
                 token = bearerToken,
                 key = pubKey,
                 nowEpochSeconds = nowSec,
             )
             if (claims != null) {
+                if (isJwtRevokedPersisted(jwtHash, claims.exp)) return null
                 mutex.withLock {
                     if (verifiedJwtCache.size >= MAX_JWT_CACHE) {
                         verifiedJwtCache.entries.removeAll { it.value.exp <= nowSec }
@@ -129,7 +146,7 @@ class OAuthServer(
                             verifiedJwtCache.remove(oldest)
                         }
                     }
-                    verifiedJwtCache[bearerToken] = claims
+                    verifiedJwtCache[jwtHash] = claims
                 }
                 return claims.sub
             }
@@ -144,6 +161,23 @@ class OAuthServer(
 
     fun install(routing: Routing) {
         routing.post("/oauth/register") {
+            val now = nowMillis()
+            val allowed = mutex.withLock {
+                if (now - registerWindowStartMillis > REGISTER_WINDOW_MS) {
+                    registerWindowStartMillis = now
+                    registerCountInWindow = 0
+                }
+                if (registerCountInWindow >= MAX_REGISTERS_PER_WINDOW) {
+                    false
+                } else {
+                    registerCountInWindow++
+                    true
+                }
+            }
+            if (!allowed) {
+                call.respondJson(HttpStatusCode.TooManyRequests, """{"error":"rate_limited"}""")
+                return@post
+            }
             val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
             if (raw == null) {
                 call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
@@ -257,11 +291,11 @@ class OAuthServer(
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
-                    if (reqClientId.isNotBlank() && reqClientId != grant.clientId) {
+                    if (reqClientId != grant.clientId) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
-                    if (reqRedirectUri.isNotBlank() && reqRedirectUri != grant.redirectUri) {
+                    if (reqRedirectUri != grant.redirectUri) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
@@ -275,22 +309,20 @@ class OAuthServer(
                 "refresh_token" -> {
                     val rt = params["refresh_token"].orEmpty()
                     val reqClientId = params["client_id"].orEmpty()
-                    val issued = mutex.withLock {
-                        val old = loadTokenByRefresh(rt)
-                        if (old != null) {
-                            if (reqClientId.isNotBlank() && reqClientId != old.clientId) {
-                                return@withLock null
-                            }
-                            removeToken(old)
-                            return@withLock issueToken(old.coordinatorId, old.clientId)
+                    val old = loadTokenByRefresh(rt)
+                    if (old != null) {
+                        if (reqClientId.isNotBlank() && reqClientId != old.clientId) {
+                            call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                            return@post
                         }
-                        val migrated = matchLegacyRefreshGrant(rt)
-                        if (migrated != null) {
-                            return@withLock issueToken(migrated.first, migrated.second)
-                        }
-                        null
+                        removeToken(old)
+                        val issued = issueToken(old.coordinatorId, old.clientId)
+                        call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
+                        return@post
                     }
-                    if (issued != null) {
+                    val migrated = matchLegacyRefreshGrant(rt, reqClientId)
+                    if (migrated != null) {
+                        val issued = issueToken(migrated.first, migrated.second)
                         call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
                         return@post
                     }
@@ -308,22 +340,31 @@ class OAuthServer(
             }
             val params = raw.parseUrlEncodedParameters()
             val tok = params["token"].orEmpty()
-            if (tok.isNotBlank()) {
-                mutex.withLock {
-                    if (tok.indexOf('.') >= 0) {
-                        verifiedJwtCache.remove(tok)
-                        revokedJwtTokens += tok
-                    }
-                    val byAccess = loadTokenByAccess(tok)
-                    if (byAccess != null) {
-                        removeToken(byAccess)
-                    } else {
-                        val byRefresh = loadTokenByRefresh(tok)
-                        if (byRefresh != null) {
-                            removeToken(byRefresh)
-                        } else if (legacyStateLoader != null) {
-                            consumedLegacyHashes += sha256Hex(tok)
+            if (tok.isNotBlank() && tok.length <= 16_384) {
+                val pubKey = es256PublicKey
+                if (pubKey != null && tok.indexOf('.') >= 0) {
+                    val nowSec = nowMillis() / 1000L
+                    // Only record revocations for cryptographically valid, unexpired ES256 JWTs (prevents unauthenticated OOM DoS).
+                    val claims = Es256Verifier.verifyJwt(tok, pubKey, nowEpochSeconds = nowSec)
+                    if (claims != null) {
+                        val jwtHash = sha256Hex(tok)
+                        mutex.withLock {
+                            verifiedJwtCache.remove(jwtHash)
+                            recordRevokedJwtLocked(jwtHash, claims.exp, nowSec)
                         }
+                        persistRevokedJwt(jwtHash, claims.exp)
+                    }
+                }
+                val byAccess = loadTokenByAccess(tok)
+                if (byAccess != null) {
+                    removeToken(byAccess)
+                } else {
+                    val byRefresh = loadTokenByRefresh(tok)
+                    if (byRefresh != null) {
+                        removeToken(byRefresh)
+                    } else if (legacyStateLoader != null) {
+                        // Only consume/persist legacy hash if it actually matches a real grant.
+                        matchLegacyRefreshGrant(tok, "")
                     }
                 }
             }
@@ -333,7 +374,7 @@ class OAuthServer(
 
     private suspend fun loadClient(clientId: String): OAuthClient? {
         val safeId = SecurityValidators.safePathSegment(clientId) ?: return null
-        clients[safeId]?.let { return it }
+        mutex.withLock { clients[safeId] }?.let { return it }
         val fs = firestore ?: return null
         val doc = runCatching { fs.getDocument("$COLLECTION_CLIENTS/$safeId") }.getOrNull() ?: return null
         val f = doc.fields
@@ -342,7 +383,13 @@ class OAuthServer(
             clientName = f["client_name"]?.jsonPrimitive?.content.orEmpty().ifBlank { doc.id },
             redirectUris = f["redirect_uris"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(),
         )
-        clients[client.clientId] = client
+        mutex.withLock {
+            while (clients.size >= MAX_OAUTH_CLIENTS_CACHE) {
+                val oldest = clients.keys.firstOrNull() ?: break
+                clients.remove(oldest)
+            }
+            clients[client.clientId] = client
+        }
         return client
     }
 
@@ -358,42 +405,115 @@ class OAuthServer(
     }
 
     private suspend fun loadTokenByAccess(accessToken: String): IssuedToken? {
-        val safeTok = SecurityValidators.safePathSegment(accessToken) ?: return null
-        tokens[safeTok]?.let { return it }
+        if (accessToken.isBlank() || accessToken.length > 512) return null
+        val accessHash = sha256Hex(accessToken)
+        mutex.withLock { tokensByAccessHash[accessHash] }?.let { return it }
         val fs = firestore ?: return null
-        val doc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$safeTok") }.getOrNull() ?: return null
-        val tok = decodeToken(doc.id, doc.fields) ?: return null
+        // Primary lookup by SHA-256(access_token) so plaintext tokens never appear in Firestore paths.
+        val hashedDoc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$accessHash") }.getOrNull()
+        if (hashedDoc != null) {
+            val tok = decodeToken(accessHash, hashedDoc.fields) ?: return null
+            cacheToken(tok)
+            return tok
+        }
+        // Rollover compatibility for pre-hardening ds_at_* documents (no collection scan).
+        val safeTok = SecurityValidators.safePathSegment(accessToken) ?: return null
+        if (!safeTok.startsWith("ds_at_")) return null
+        val legacyDoc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$safeTok") }.getOrNull() ?: return null
+        val tok = decodeToken(accessHash, legacyDoc.fields) ?: return null
         cacheToken(tok)
         return tok
     }
 
     private suspend fun loadTokenByRefresh(refreshToken: String): IssuedToken? {
-        val safeRt = SecurityValidators.safePathSegment(refreshToken) ?: return null
-        refreshIndex[safeRt]?.let { access -> tokens[access]?.let { return it } }
-        // Only scan Firestore for structurally valid ds_rt_ tokens to prevent unauthenticated scan amplification.
-        if (!safeRt.startsWith("ds_rt_")) return null
+        if (refreshToken.isBlank() || refreshToken.length > 512) return null
+        val refreshHash = sha256Hex(refreshToken)
+        mutex.withLock {
+            refreshHashToAccessHash[refreshHash]?.let { ah -> tokensByAccessHash[ah] }
+        }?.let { return it }
+        if (!refreshToken.startsWith("ds_rt_")) return null
         val fs = firestore ?: return null
-        val docs = runCatching { fs.listDocuments(COLLECTION_TOKENS) }.getOrDefault(emptyList())
-        var found: IssuedToken? = null
-        for (doc in docs) {
-            val tok = decodeToken(doc.id, doc.fields) ?: continue
-            cacheToken(tok)
-            if (SecurityValidators.constantTimeEquals(tok.refreshToken, safeRt)) {
-                found = tok
-            }
-        }
-        return found
+        // Direct O(1) lookup by SHA-256(refresh_token) — NEVER scans oauth_tokens collection.
+        val idxDoc = runCatching { fs.getDocument("$COLLECTION_REFRESH_INDEX/$refreshHash") }.getOrNull() ?: return null
+        val accessHash = idxDoc.fields["access_hash"]?.jsonPrimitive?.content.orEmpty()
+        if (accessHash.isBlank() || SecurityValidators.safePathSegment(accessHash) == null) return null
+        val tokDoc = runCatching { fs.getDocument("$COLLECTION_TOKENS/$accessHash") }.getOrNull() ?: return null
+        val tok = decodeToken(accessHash, tokDoc.fields, refreshHashOverride = refreshHash) ?: return null
+        cacheToken(tok)
+        return tok
     }
 
-    private suspend fun matchLegacyRefreshGrant(refreshToken: String): Pair<String, String>? {
+    private suspend fun matchLegacyRefreshGrant(refreshToken: String, reqClientId: String): Pair<String, String>? {
         val loader = legacyStateLoader ?: return null
-        if (refreshToken.isBlank()) return null
+        if (refreshToken.isBlank() || refreshToken.length > 512) return null
         val hash = sha256Hex(refreshToken)
-        if (hash in consumedLegacyHashes) return null
-        val yaml = runCatching { loader() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        if (mutex.withLock { hash in consumedLegacyHashes }) return null
+        val fs = firestore
+        if (fs != null && runCatching { fs.getDocument("$COLLECTION_LEGACY_CONSUMED/$hash") }.getOrNull() != null) {
+            mutex.withLock { recordConsumedLegacyLocked(hash) }
+            return null
+        }
+        val now = nowMillis()
+        val cachedYaml = mutex.withLock {
+            if (legacyYamlCache != null && (now - legacyYamlCachedAtMillis) < LEGACY_STATE_TTL_MS) legacyYamlCache else null
+        }
+        val yaml = cachedYaml ?: run {
+            val loaded = runCatching { loader() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+            mutex.withLock {
+                legacyYamlCache = loaded
+                legacyYamlCachedAtMillis = nowMillis()
+            }
+            loaded
+        }
         val grant = findLegacyGrantByRefreshHash(yaml, hash) ?: return null
-        consumedLegacyHashes += hash
+        if (reqClientId.isNotBlank() && grant.second.isNotBlank() && reqClientId != grant.second) {
+            return null
+        }
+        mutex.withLock { recordConsumedLegacyLocked(hash) }
+        if (fs != null) {
+            runCatching {
+                fs.patchDocument(
+                    "$COLLECTION_LEGACY_CONSUMED/$hash",
+                    buildJsonObject { put("consumed_at_millis", nowMillis()) },
+                )
+            }
+        }
         return grant
+    }
+
+    private suspend fun isJwtRevokedPersisted(jwtHash: String, expSec: Long): Boolean {
+        val fs = firestore ?: return false
+        val doc = runCatching { fs.getDocument("$COLLECTION_REVOKED_JWTS/$jwtHash") }.getOrNull() ?: return false
+        val nowSec = nowMillis() / 1000L
+        mutex.withLock { recordRevokedJwtLocked(jwtHash, expSec, nowSec) }
+        return doc.id.isNotBlank()
+    }
+
+    private suspend fun persistRevokedJwt(jwtHash: String, expSec: Long) {
+        val fs = firestore ?: return
+        runCatching {
+            fs.patchDocument(
+                "$COLLECTION_REVOKED_JWTS/$jwtHash",
+                buildJsonObject { put("exp", expSec) },
+            )
+        }
+    }
+
+    private fun recordRevokedJwtLocked(jwtHash: String, expSec: Long, nowSec: Long) {
+        revokedJwtHashes.entries.removeAll { it.value <= nowSec }
+        while (revokedJwtHashes.size >= MAX_REVOKED_JWTS) {
+            val oldest = revokedJwtHashes.keys.firstOrNull() ?: break
+            revokedJwtHashes.remove(oldest)
+        }
+        revokedJwtHashes[jwtHash] = expSec
+    }
+
+    private fun recordConsumedLegacyLocked(hash: String) {
+        while (consumedLegacyHashes.size >= MAX_CONSUMED_LEGACY) {
+            val oldest = consumedLegacyHashes.firstOrNull() ?: break
+            consumedLegacyHashes.remove(oldest)
+        }
+        consumedLegacyHashes += hash
     }
 
     private fun sha256Hex(input: String): String {
@@ -465,23 +585,58 @@ class OAuthServer(
         return null
     }
 
-    private fun cacheToken(tok: IssuedToken) {
-        tokens[tok.accessToken] = tok
-        if (tok.refreshToken.isNotBlank()) {
-            refreshIndex[tok.refreshToken] = tok.accessToken
+    private suspend fun cacheToken(tok: IssuedToken) {
+        val accessHash = if (tok.accessToken.startsWith("ds_at_")) sha256Hex(tok.accessToken) else tok.accessToken
+        val refreshHash = if (tok.refreshToken.startsWith("ds_rt_")) sha256Hex(tok.refreshToken) else tok.refreshToken
+        val now = nowMillis()
+        mutex.withLock {
+            if (tokensByAccessHash.size >= MAX_CACHED_TOKENS) {
+                val expiredKeys = tokensByAccessHash.entries.filter { it.value.expiresAtMillis <= now }.map { it.key }
+                for (k in expiredKeys) {
+                    val rem = tokensByAccessHash.remove(k)
+                    if (rem != null && rem.refreshToken.isNotBlank()) {
+                        val rh = if (rem.refreshToken.startsWith("ds_rt_")) sha256Hex(rem.refreshToken) else rem.refreshToken
+                        refreshHashToAccessHash.remove(rh)
+                    }
+                }
+                while (tokensByAccessHash.size >= MAX_CACHED_TOKENS) {
+                    val oldest = tokensByAccessHash.keys.firstOrNull() ?: break
+                    val rem = tokensByAccessHash.remove(oldest)
+                    if (rem != null && rem.refreshToken.isNotBlank()) {
+                        val rh = if (rem.refreshToken.startsWith("ds_rt_")) sha256Hex(rem.refreshToken) else rem.refreshToken
+                        refreshHashToAccessHash.remove(rh)
+                    }
+                }
+            }
+            tokensByAccessHash[accessHash] = tok
+            if (refreshHash.isNotBlank()) {
+                refreshHashToAccessHash[refreshHash] = accessHash
+            }
         }
     }
 
     private suspend fun removeToken(tok: IssuedToken) {
-        tokens.remove(tok.accessToken)
-        refreshIndex.remove(tok.refreshToken)
+        val accessHash = if (tok.accessToken.startsWith("ds_at_")) sha256Hex(tok.accessToken) else tok.accessToken
+        val refreshHash = if (tok.refreshToken.startsWith("ds_rt_")) sha256Hex(tok.refreshToken) else tok.refreshToken
+        mutex.withLock {
+            tokensByAccessHash.remove(accessHash)
+            if (refreshHash.isNotBlank()) refreshHashToAccessHash.remove(refreshHash)
+        }
         val fs = firestore ?: return
-        runCatching { fs.deleteDocument("$COLLECTION_TOKENS/${tok.accessToken}") }
+        runCatching { fs.deleteDocument("$COLLECTION_TOKENS/$accessHash") }
+        if (tok.accessToken.startsWith("ds_at_")) {
+            runCatching { fs.deleteDocument("$COLLECTION_TOKENS/${tok.accessToken}") }
+        }
+        if (refreshHash.isNotBlank()) {
+            runCatching { fs.deleteDocument("$COLLECTION_REFRESH_INDEX/$refreshHash") }
+        }
     }
 
     private suspend fun issueToken(coordinatorId: String, clientId: String): IssuedToken {
         val access = nextSecret("ds_at")
         val refresh = nextSecret("ds_rt")
+        val accessHash = sha256Hex(access)
+        val refreshHash = sha256Hex(refresh)
         val tok = IssuedToken(
             accessToken = access,
             refreshToken = refresh,
@@ -492,24 +647,43 @@ class OAuthServer(
         cacheToken(tok)
         val fs = firestore
         if (fs != null) {
+            // Store ONLY SHA-256 hashes in Firestore (never plaintext bearer or refresh tokens).
             val fields = buildJsonObject {
-                put("access_token", tok.accessToken)
-                put("refresh_token", tok.refreshToken)
+                put("access_hash", accessHash)
+                put("refresh_hash", refreshHash)
                 put("coordinator_id", tok.coordinatorId)
                 put("client_id", tok.clientId)
                 put("expires_at_millis", tok.expiresAtMillis)
             }
-            runCatching { fs.patchDocument("$COLLECTION_TOKENS/${tok.accessToken}", fields) }
+            runCatching { fs.patchDocument("$COLLECTION_TOKENS/$accessHash", fields) }
+            runCatching {
+                fs.patchDocument(
+                    "$COLLECTION_REFRESH_INDEX/$refreshHash",
+                    buildJsonObject {
+                        put("access_hash", accessHash)
+                        put("coordinator_id", tok.coordinatorId)
+                        put("client_id", tok.clientId)
+                        put("expires_at_millis", tok.expiresAtMillis)
+                    },
+                )
+            }
         }
         return tok
     }
 
-    private fun decodeToken(docId: String, f: JsonObject): IssuedToken? {
+    private fun decodeToken(docId: String, f: JsonObject, refreshHashOverride: String = ""): IssuedToken? {
         val coordinatorId = f["coordinator_id"]?.jsonPrimitive?.content.orEmpty()
         if (coordinatorId.isBlank()) return null
+        val accessKey = f["access_hash"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: f["access_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: docId
+        val refreshKey = refreshHashOverride.ifBlank {
+            f["refresh_hash"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: f["refresh_token"]?.jsonPrimitive?.content.orEmpty()
+        }
         return IssuedToken(
-            accessToken = f["access_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: docId,
-            refreshToken = f["refresh_token"]?.jsonPrimitive?.content.orEmpty(),
+            accessToken = accessKey,
+            refreshToken = refreshKey,
             coordinatorId = coordinatorId,
             clientId = f["client_id"]?.jsonPrimitive?.content.orEmpty(),
             expiresAtMillis = f["expires_at_millis"]?.jsonPrimitive?.longOrNull ?: 0L,
@@ -533,6 +707,15 @@ class OAuthServer(
     companion object {
         const val COLLECTION_CLIENTS = "oauth_clients"
         const val COLLECTION_TOKENS = "oauth_tokens"
+        const val COLLECTION_REFRESH_INDEX = "oauth_refresh"
+        const val COLLECTION_REVOKED_JWTS = "oauth_revoked"
+        const val COLLECTION_LEGACY_CONSUMED = "oauth_legacy_consumed"
+        private const val MAX_CACHED_TOKENS = 2_000
+        private const val MAX_REVOKED_JWTS = 4_000
+        private const val MAX_CONSUMED_LEGACY = 2_000
+        private const val LEGACY_STATE_TTL_MS = 60_000L
+        private const val REGISTER_WINDOW_MS = 60_000L
+        private const val MAX_REGISTERS_PER_WINDOW = 60
 
         fun s256Challenge(verifier: String): String =
             Base64.UrlSafe.encode(Rs256Verifier.sha256(verifier.encodeToByteArray())).trimEnd('=')

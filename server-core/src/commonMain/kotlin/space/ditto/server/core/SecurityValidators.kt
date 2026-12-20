@@ -312,6 +312,70 @@ object SecurityValidators {
         return trimmed
     }
 
+    /** Extracts the normalized lowercase hostname from a validated `https://` URL. */
+    fun extractHostFromHttpsUrl(url: String): String? {
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        val authority = url.substring(8).substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty() || authority.contains('@') || authority.contains('[')) return null
+        return authority.substringBefore(':').trimEnd('.').lowercase().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Checks that a resolved numeric IPv4 or IPv6 literal is globally routable (not loopback,
+     * link-local/metadata, RFC1918, CGNAT, ULA, multicast, unspecified, or IPv4-mapped private).
+     */
+    fun isPublicIpLiteral(rawIp: String): Boolean {
+        val ip = rawIp.trim().substringBefore('%').lowercase()
+        if (ip.isEmpty()) return false
+        if (!ip.contains(':')) {
+            val labels = ip.split('.')
+            val octets = parseStrictIpv4Octets(labels) ?: return false
+            return !isPrivateOrReservedIpv4(octets)
+        }
+        // IPv6 checks
+        if (ip == "::" || ip == "::1") return false
+        // IPv4-mapped IPv6 (e.g., ::ffff:127.0.0.1 or ::ffff:7f00:1)
+        if (ip.startsWith("::ffff:")) {
+            val tail = ip.removePrefix("::ffff:")
+            if (tail.contains('.')) {
+                val octets = parseStrictIpv4Octets(tail.split('.')) ?: return false
+                return !isPrivateOrReservedIpv4(octets)
+            }
+            val hexParts = tail.split(':')
+            if (hexParts.size == 2) {
+                val hi = hexParts[0].toIntOrNull(16) ?: return false
+                val lo = hexParts[1].toIntOrNull(16) ?: return false
+                val octets = intArrayOf((hi ushr 8) and 0xff, hi and 0xff, (lo ushr 8) and 0xff, lo and 0xff)
+                return !isPrivateOrReservedIpv4(octets)
+            }
+            return false
+        }
+        val firstHextet = ip.substringBefore(':').ifEmpty { "0" }.toIntOrNull(16) ?: return false
+        // Unspecified/loopback/reserved 0000::/16, ULA fc00::/7, link-local fe80::/10, site-local fec0::/10, multicast ff00::/8
+        if (firstHextet == 0x0000) return false
+        if ((firstHextet and 0xfe00) == 0xfc00) return false
+        if ((firstHextet and 0xffc0) == 0xfe80) return false
+        if ((firstHextet and 0xffc0) == 0xfec0) return false
+        if ((firstHextet and 0xff00) == 0xff00) return false
+        // Documentation 2001:db8::/32
+        if (ip.startsWith("2001:db8:") || ip.startsWith("2001:0db8:")) return false
+        return true
+    }
+
+    /**
+     * Resolves the URL's host via [resolver] and verifies every returned IP is globally routable.
+     * Fails closed if resolution returns empty or any private/internal IP.
+     */
+    fun verifyPublicDnsResolution(
+        url: String,
+        resolver: (String) -> List<String> = ::resolveHostIps,
+    ): Boolean {
+        val host = extractHostFromHttpsUrl(url) ?: return false
+        val ips = runCatching { resolver(host) }.getOrDefault(emptyList())
+        if (ips.isEmpty()) return false
+        return ips.all(::isPublicIpLiteral)
+    }
+
     private fun parseStrictIpv4Octets(labels: List<String>): IntArray? {
         if (labels.size != 4) return null
         val out = IntArray(4)

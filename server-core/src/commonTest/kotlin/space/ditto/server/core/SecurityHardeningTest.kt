@@ -391,7 +391,7 @@ class SecurityHardeningTest {
         assertEquals("", meObj["provider_photo"]?.jsonPrimitive?.content)
         assertFalse(meObj["provider_photos"]!!.jsonObject.containsKey("google.com"))
 
-        // BugReportRoutes rejects javascript X-Forwarded-Proto & escapes attachment summary HTML + code fence breakout
+        // BugReportRoutes ignores untrusted Host / X-Forwarded-Proto headers when publicOrigin is unset (returns safe relative URL)
         val stagePayload = StageBugReportReq(
             project = "dittospace",
             title = "XSS test",
@@ -405,7 +405,7 @@ class SecurityHardeningTest {
         )
         val staged = client.post("/api/reports/stage") {
             contentType(ContentType.Application.Json)
-            header(HttpHeaders.Host, "dittospace.example")
+            header(HttpHeaders.Host, "evil-phish.example")
             header("X-Forwarded-Proto", "javascript")
             setBody(CoreJson.encodeToString(stagePayload))
         }
@@ -413,7 +413,7 @@ class SecurityHardeningTest {
         val stagedObj = CoreJson.parseToJsonElement(staged.bodyAsText()).jsonObject
         val reviewUrl = stagedObj["url"]!!.jsonPrimitive.content
         val token = stagedObj["token"]!!.jsonPrimitive.content
-        assertTrue(reviewUrl.startsWith("https://dittospace.example/report/"), "Spoofed proto must fall back to https: $reviewUrl")
+        assertEquals("/report/$token", reviewUrl, "Without publicOrigin, reviewUrl must not trust Host header: $reviewUrl")
 
         val submitted = client.post("/api/reports/stage/$token/submit") {
             cookie("__session", "ella")
@@ -748,5 +748,119 @@ class SecurityHardeningTest {
         val dummySig = Base64.UrlSafe.encode(ByteArray(64)).trimEnd('=')
         val dummyKey = Es256Verifier.P256PublicKey(ByteArray(32), ByteArray(32))
         assertNull(Es256Verifier.verifyJwt("$badHeader.$dummyPayload.$dummySig", dummyKey, 1000L))
+    }
+
+    @Test
+    fun bugReportsPrivateProjectIsolationChatPrivateChannelsAndDnsIpValidatorsHold() = testApplication {
+        val owner = Member(id = "ella", name = "Ella", role = "owner")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val charlie = Member(id = "charlie", name = "Charlie", role = "member")
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "ella" -> MemberPrincipal(owner)
+                "bob" -> MemberPrincipal(bob)
+                "charlie" -> MemberPrincipal(charlie)
+                else -> null
+            }
+        }
+        val ac = AccessControl(initialConfig = AccessConfig.DEFAULT.copy(privateProjects = setOf("secret")))
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Public", "PUB")
+        backlog.createProject("Secret", "SEC")
+        val images = InMemoryImageStore()
+        val chatStore = InMemoryChatStore()
+        val chat = ChatService(chatStore, accessControl = ac, projectPrivateResolver = { it == "secret" })
+        val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
+        chat.createChannel("secret-chat", project = "secret", owners = listOf("ella"))
+        val dm = chatExt.openDm("ella", listOf("bob"), actorRole = "owner")
+        val ann = chatExt.createAnnouncement(
+            author = "ella",
+            kind = "info",
+            text = "Only for bob",
+            recipients = listOf("bob"),
+        )
+
+        application {
+            routing {
+                BugReportRoutes(verifier, backlog, images, accessControl = ac, publicOrigin = "https://dittospace.example").install(this)
+                ChatRoutes(verifier, chat, chatExt, ac).install(this)
+                ImagesRoutes(verifier, images, accessControl = ac, chat = chat).install(this)
+            }
+        }
+
+        // 1. BugReportRoutes: anonymous & non-member cannot enumerate or submit to private project 'secret'
+        val stageResp = client.post("/api/reports/stage") {
+            contentType(ContentType.Application.Json)
+            setBody(CoreJson.encodeToString(StageBugReportReq(project = "secret", title = "Probe", description = "Test")))
+        }
+        assertEquals(HttpStatusCode.Created, stageResp.status)
+        val stageObj = CoreJson.parseToJsonElement(stageResp.bodyAsText()).jsonObject
+        val tok = stageObj["token"]!!.jsonPrimitive.content
+        assertEquals("https://dittospace.example/report/$tok", stageObj["url"]!!.jsonPrimitive.content)
+
+        val anonView = client.get("/api/reports/stage/$tok")
+        assertEquals(HttpStatusCode.OK, anonView.status)
+        val anonObj = CoreJson.parseToJsonElement(anonView.bodyAsText()).jsonObject
+        val anonProjects = anonObj["projects"]!!.jsonArray.toString()
+        assertFalse(anonProjects.contains("secret", ignoreCase = true), "Anonymous report preview must not leak private project in projects list: $anonProjects")
+        assertEquals("false", anonObj["can_submit"]?.jsonPrimitive?.content)
+
+        val bobSubmitSecret = client.post("/api/reports/stage/$tok/submit") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+            setBody("""{"project":"secret"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, bobSubmitSecret.status)
+        assertTrue(bobSubmitSecret.bodyAsText().contains("unknown project"))
+
+        // 2. Private-project chat channel is hidden and 403 for non-member bob
+        val bobChans = client.get("/api/chat/channels") { cookie("__session", "bob") }
+        assertFalse(bobChans.bodyAsText().contains("secret-chat"), "Private-project channel must not be listed for bob")
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/chat/channels/secret-chat/messages") { cookie("__session", "bob") }.status)
+
+        // 3. 1-on-1 DM owners cannot be mutated even by participant ella
+        val dmMutate = client.patch("/api/chat/channels/${dm.id}") {
+            cookie("__session", "ella")
+            contentType(ContentType.Application.Json)
+            setBody("""{"owners":["ella","bob","charlie"]}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, dmMutate.status)
+
+        // 4. Non-recipient charlie cannot mark bob's announcement read/ack
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.post("/api/announcements/${ann.id}/read") {
+                cookie("__session", "charlie")
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }.status,
+        )
+        assertEquals(
+            HttpStatusCode.Forbidden,
+            client.post("/api/announcements/${ann.id}/ack") {
+                cookie("__session", "charlie")
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }.status,
+        )
+
+        // 5. Chat image upload into another user's DM is rejected
+        val hijackImg = client.post("/api/chat/channels/${dm.id}/images") {
+            cookie("__session", "charlie")
+            contentType(ContentType.Image.PNG)
+            setBody(validPng)
+        }
+        assertEquals(HttpStatusCode.Forbidden, hijackImg.status)
+
+        // 6. IPv4/IPv6 public IP literal & DNS rebinding validators
+        for (privIp in listOf("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "fc00::1", "fd12::1", "fe80::1", "ff02::1")) {
+            assertFalse(SecurityValidators.isPublicIpLiteral(privIp), "Expected non-public IP: $privIp")
+        }
+        for (pubIp in listOf("93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946")) {
+            assertTrue(SecurityValidators.isPublicIpLiteral(pubIp), "Expected public IP: $pubIp")
+        }
+        assertTrue(SecurityValidators.verifyPublicDnsResolution("https://cdn.example.com/a.png") { listOf("93.184.216.34") })
+        assertFalse(SecurityValidators.verifyPublicDnsResolution("https://rebind.example.com/a.png") { listOf("93.184.216.34", "127.0.0.1") })
+        assertFalse(SecurityValidators.verifyPublicDnsResolution("https://empty.example.com/a.png") { emptyList() })
     }
 }

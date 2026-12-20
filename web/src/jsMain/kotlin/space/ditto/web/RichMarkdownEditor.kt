@@ -48,7 +48,8 @@ object RichMarkdownCodec {
     private val UL = Regex("^\\s*[-*] ")
     private val HEADING = Regex("^(#{1,4})\\s+(.*)$")
     private val QUOTE = Regex("^>\\s?(.*)$")
-    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\(((?:https?://[^)\\s]+)|(?:/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif))|(?:/api/chat/images/[0-9a-f]{32})|(?:/api/images/[^)\\s]+))\\)")
+    // Restrict inline markdown images to same-origin uploaded images (matching Markdown.kt read view).
+    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\(((?:/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|jpeg|webp|gif))|(?:/api/chat/images/[0-9a-f]{32})|(?:/api/images/[^)\\s]+))\\)")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
 
     fun markdownToRichHtml(md: String): String {
@@ -412,9 +413,7 @@ fun RichMarkdownEditor(
 
     fun emitFromRich() {
         val el = richEl ?: return
-        if (el.querySelector("script,svg,iframe,object,embed,style,math,form,meta,link,base,template") != null) {
-            Sanitize.sanitizeElementInPlace(el)
-        }
+        Sanitize.sanitizeElementInPlace(el)
         val md = RichMarkdownCodec.richDomToMarkdown(el)
         if (md.isEmpty() && el.querySelector("img") == null) {
             if (el.firstChild != null) Sanitize.renderSanitizedHtml(el, "")
@@ -775,12 +774,13 @@ fun RichMarkdownEditor(
                 e.preventDefault()
                 uploadImageFiles(dt.files)
             } else if (mode == RichEditorMode.Rich) {
-                window.setTimeout({
-                    richEl?.let {
-                        Sanitize.sanitizeElementInPlace(it)
-                        emitFromRich()
-                    }
-                }, 0)
+                // Prevent browser from mounting raw dragged text/html into contenteditable; insert sanitized plain text instead.
+                e.preventDefault()
+                val text = (dt?.getData("text/plain") as? String).orEmpty()
+                if (text.isNotEmpty()) {
+                    document.execCommand("insertText", false, text)
+                    emitFromRich()
+                }
             }
         }
     }) {

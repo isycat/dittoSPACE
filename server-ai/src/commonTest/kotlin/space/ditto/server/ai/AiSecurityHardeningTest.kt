@@ -140,9 +140,22 @@ class AiSecurityHardeningTest {
 
         val wrongClient = client.post("/oauth/token") {
             contentType(ContentType.Application.FormUrlEncoded)
-            setBody("grant_type=authorization_code&code=$code1&code_verifier=$pkceVerifier&client_id=$clientId2")
+            setBody("grant_type=authorization_code&code=$code1&code_verifier=$pkceVerifier&client_id=$clientId2&redirect_uri=http%3A%2F%2F127.0.0.1%3A4321%2Fcb")
         }
         assertEquals(HttpStatusCode.BadRequest, wrongClient.status)
+
+        // Missing client_id or mismatched redirect_uri also rejected
+        val authOk2 = client.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId1","redirect_uri":"http://127.0.0.1:4321/cb","code_challenge":"$challenge","coordinator":"ds-ag"}""")
+        }
+        val code2 = CoreJson.parseToJsonElement(authOk2.bodyAsText()).jsonObject["code"]!!.jsonPrimitive.content
+        val missingClient = client.post("/oauth/token") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("grant_type=authorization_code&code=$code2&code_verifier=$pkceVerifier")
+        }
+        assertEquals(HttpStatusCode.BadRequest, missingClient.status)
     }
 
     @Test
@@ -160,7 +173,7 @@ class AiSecurityHardeningTest {
             initialConfig = AccessConfig.DEFAULT.copy(privateProjects = setOf("secret")),
         )
         val chatStore = InMemoryChatStore()
-        val chat = ChatService(chatStore, accessControl = ac)
+        val chat = ChatService(chatStore, accessControl = ac, projectPrivateResolver = { it == "secret" })
         val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Public", "PUB")
@@ -216,6 +229,15 @@ class AiSecurityHardeningTest {
             publicOrigin = "https://dittospace.example",
             http = mockExternalHttp,
             accessControl = ac,
+            dnsResolver = { host ->
+                when (host) {
+                    "cdn.example.com" -> listOf("93.184.216.34")
+                    "rebind.example.com" -> listOf("127.0.0.1")
+                    "meta-rebind.example.com" -> listOf("169.254.169.254")
+                    "v6-rebind.example.com" -> listOf("::ffff:169.254.169.254")
+                    else -> emptyList()
+                }
+            },
         )
         plugin.coordinators.register(CoordinatorRecord(id = "bot-1", project = "public", runtime = "antigravity"))
         plugin.coordinators.register(CoordinatorRecord(id = "bot-2", project = "secret", runtime = "claude"))
@@ -257,13 +279,16 @@ class AiSecurityHardeningTest {
                 .jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
         }
 
-        // 1. SSRF attempts via image_upload_url are blocked BEFORE making outbound requests (and 302 redirects are not followed!)
+        // 1. SSRF & DNS-rebinding attempts via image_upload_url are blocked BEFORE making outbound requests (and 302 redirects are not followed!)
         for (ssrfUrl in listOf(
             "http://169.254.169.254/computeMetadata/v1/",
             "https://metadata.google.internal/computeMetadata/v1/",
             "https://127.0.0.1/secret.png",
             "http://cdn.example.com/ok.png",
             "https://cdn.example.com/redirect-to-meta.png",
+            "https://rebind.example.com/a.png",
+            "https://meta-rebind.example.com/a.png",
+            "https://v6-rebind.example.com/a.png",
         )) {
             val res = mcpTool("tok-bot1", "image_upload_url", buildJsonObject { put("url", ssrfUrl) })
             assertTrue(res.startsWith("error:"), "Expected SSRF rejection for $ssrfUrl, got: $res")
@@ -356,12 +381,47 @@ class AiSecurityHardeningTest {
         assertEquals(HttpStatusCode.OK, bobDelivs.status)
         assertFalse(bobDelivs.bodyAsText().contains("check secret"), "Private-project coordinator wake must be hidden from bob")
 
-        // 9. Companion device spoofing rejected
+        // 9. Companion device spoofing & cross-device coordinator access rejected
         val spoofDev = client.post("/companion/presence") {
             header(HttpHeaders.Authorization, "Bearer comp-1")
             contentType(ContentType.Application.Json)
             setBody("""{"device":"other-victim-device","label":"spoof"}""")
         }
         assertEquals(HttpStatusCode.Forbidden, spoofDev.status)
+
+        val compCoords = client.get("/companion/coordinators") {
+            header(HttpHeaders.Authorization, "Bearer comp-1")
+        }
+        assertEquals(HttpStatusCode.OK, compCoords.status)
+        assertFalse(compCoords.bodyAsText().contains("bot-2"), "Companion must not list coordinators belonging to other devices")
+
+        val spoofAck = client.post("/companion/ack") {
+            header(HttpHeaders.Authorization, "Bearer comp-1")
+            contentType(ContentType.Application.Json)
+            setBody("""{"wake_id":"$bot2WakeId","coordinator":"bot-2"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, spoofAck.status)
+
+        // 10. MCP register/chat_join/claim_acquire cannot attach to or probe private project 'secret'
+        val regSecret = mcpTool("tok-bot1", "register", buildJsonObject { put("project", "secret") })
+        assertTrue(regSecret.startsWith("error:"), "bot-1 must not register onto private project: $regSecret")
+
+        chat.createChannel("secret-room", project = "secret", owners = listOf("ella"))
+        val joinSecret = mcpTool("tok-bot1", "chat_join", buildJsonObject { put("channel", "secret-room") })
+        assertTrue(joinSecret.startsWith("error:"), "bot-1 must not join private-project channel: $joinSecret")
+
+        val claimSecret = mcpTool("tok-bot1", "claim_acquire", buildJsonObject { put("id", secItem.id) })
+        assertTrue(claimSecret.startsWith("error:"), "bot-1 must not claim private item: $claimSecret")
+        assertFalse(claimSecret.contains("secret", ignoreCase = true), "claim_acquire must not leak private project name: $claimSecret")
+
+        // 11. @all in private-project channel must NOT wake unauthorized bot-1
+        val beforeBot1Pending = plugin.coordinators.pendingFor("bot-1").size
+        chat.postMessage("secret-room", "ella", "@all classified update", actorRole = "owner")
+        assertEquals(beforeBot1Pending, plugin.coordinators.pendingFor("bot-1").size, "@all in private channel must not wake unauthorized coordinator")
+
+        // 12. GET /api/coordinators hides private-project coordinator bot-2 from bob
+        val bobCoords = client.get("/api/coordinators") { cookie("__session", "bob") }
+        assertEquals(HttpStatusCode.OK, bobCoords.status)
+        assertFalse(bobCoords.bodyAsText().contains("bot-2"), "Private-project coordinator must be hidden from bob: ${bobCoords.bodyAsText()}")
     }
 }

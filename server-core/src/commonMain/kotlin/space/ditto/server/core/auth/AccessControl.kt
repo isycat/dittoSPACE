@@ -6,6 +6,8 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
 import kotlinx.serialization.SerialName
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -127,6 +129,7 @@ class AccessControl(
     private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    private val configMutex = Mutex()
     private var cachedConfig: AccessConfig = initialConfig
     private var cachedSha: String? = null
     private var loadedFromGit: Boolean = false
@@ -134,23 +137,29 @@ class AccessControl(
     private val privateOverrides = mutableMapOf<String, Boolean>()
 
     suspend fun config(): AccessConfig {
-        val gh = github ?: return cachedConfig
+        val gh = github ?: return configMutex.withLock { cachedConfig }
         val now = nowMillis()
-        if (loadedFromGit && (now - cachedAtMillis) < cacheTtlMillis) {
-            return cachedConfig
-        }
-        val file = runCatching { gh.getFile(ACCESS_YAML_PATH) }.getOrElse { return cachedConfig }
-        loadedFromGit = true
-        cachedAtMillis = now
-        if (file != null) {
-            cachedSha = file.sha
-            val parsed = parseAccessYaml(file.content)
-            if (parsed.roles.isNotEmpty()) {
-                cachedConfig = parsed
-                privateOverrides.clear()
+        configMutex.withLock {
+            if (loadedFromGit && (now - cachedAtMillis) < cacheTtlMillis) {
+                return cachedConfig
             }
         }
-        return cachedConfig
+        val file = runCatching { gh.getFile(ACCESS_YAML_PATH) }.getOrElse {
+            return configMutex.withLock { cachedConfig }
+        }
+        return configMutex.withLock {
+            loadedFromGit = true
+            cachedAtMillis = now
+            if (file != null) {
+                cachedSha = file.sha
+                val parsed = parseAccessYaml(file.content)
+                if (parsed.roles.isNotEmpty()) {
+                    cachedConfig = parsed
+                    privateOverrides.clear()
+                }
+            }
+            cachedConfig
+        }
     }
 
     suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig {
@@ -180,7 +189,7 @@ class AccessControl(
         )
         val gh = github
         if (gh != null) {
-            val sha = cachedSha ?: runCatching { gh.getFile(ACCESS_YAML_PATH)?.sha }.getOrNull()
+            val sha = configMutex.withLock { cachedSha } ?: runCatching { gh.getFile(ACCESS_YAML_PATH)?.sha }.getOrNull()
             val rendered = renderAccessYaml(normalized)
             val newSha = gh.putFile(
                 path = ACCESS_YAML_PATH,
@@ -188,11 +197,19 @@ class AccessControl(
                 message = "access: update config/access.yaml by $authorId",
                 sha = sha,
             )
-            if (newSha.isNotBlank()) cachedSha = newSha
+            configMutex.withLock {
+                if (newSha.isNotBlank()) cachedSha = newSha
+                cachedConfig = normalized
+                loadedFromGit = true
+                cachedAtMillis = nowMillis()
+            }
+        } else {
+            configMutex.withLock {
+                cachedConfig = normalized
+                loadedFromGit = true
+                cachedAtMillis = nowMillis()
+            }
         }
-        cachedConfig = normalized
-        loadedFromGit = true
-        cachedAtMillis = nowMillis()
         return normalized
     }
 
@@ -216,17 +233,38 @@ class AccessControl(
     suspend fun isProjectPrivate(projectId: String, dtoPrivate: Boolean = false): Boolean {
         val norm = projectId.trim().lowercase()
         if (norm.isEmpty()) return false
-        privateOverrides[norm]?.let { return it }
+        configMutex.withLock { privateOverrides[norm] }?.let { return it }
         if (dtoPrivate) return true
         return norm in config().privateProjects
     }
 
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
         val norm = projectId.trim().lowercase()
-        privateOverrides[norm] = isPrivate
+        configMutex.withLock { privateOverrides[norm] = isPrivate }
         val cur = config()
         val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
         return saveConfig(cur.copy(privateProjects = nextPrivate), authorId)
+    }
+
+    /** Returns actor IDs granted `PROJECTS_READ` or `ADMIN` on [projectId] via `config/access.yaml`. */
+    suspend fun allowedMembersForProject(projectId: String): List<String> {
+        val cfg = config()
+        val cleanProject = projectId.trim()
+        if (cleanProject.isEmpty()) return emptyList()
+        val projectEntry = cfg.projects[cleanProject]
+            ?: cfg.projects.entries.firstOrNull { it.key.equals(cleanProject, ignoreCase = true) }?.value
+            ?: return emptyList()
+        val out = linkedSetOf<String>()
+        for ((actorId, roles) in projectEntry) {
+            val ok = roles.any { r ->
+                val perms = cfg.roles[r]
+                    ?: cfg.roles[r.lowercase()]
+                    ?: AccessConfig.DEFAULT.roles[r.lowercase()].orEmpty()
+                Permission.PROJECTS_READ in perms || Permission.ADMIN in perms
+            }
+            if (ok) out += actorId
+        }
+        return out.toList()
     }
 
     suspend fun canViewProject(actorId: String, role: String, projectId: String, isPrivate: Boolean): Boolean {

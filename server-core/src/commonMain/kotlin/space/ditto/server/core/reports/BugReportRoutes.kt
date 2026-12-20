@@ -9,6 +9,8 @@ import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -38,7 +40,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 private const val MAX_STAGE_BODY_BYTES = 16 * 1024 * 1024
 private const val MAX_SUBMIT_BODY_BYTES = 256 * 1024
 private const val MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024
-private const val MAX_TOTAL_STAGED_SCREENSHOT_BYTES = 32 * 1024 * 1024
+private const val MAX_TOTAL_STAGED_BYTES = 32L * 1024L * 1024L
 private const val MAX_ATTACHMENTS = 10
 private const val MAX_ATTACHMENT_TEXT_CHARS = 128 * 1024
 private const val MAX_STAGED_REPORTS = 200
@@ -151,6 +153,7 @@ class BugReportRoutes(
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     private val staged = linkedMapOf<String, StagedReport>()
+    private val stagedMutex = Mutex()
 
     @OptIn(ExperimentalEncodingApi::class)
     fun install(routing: Routing) {
@@ -229,15 +232,6 @@ class BugReportRoutes(
             }
 
             val now = nowMillis()
-            evictExpired(now)
-            val incomingShotSize = screenshotBytes?.size ?: 0
-            while (staged.size >= MAX_STAGED_REPORTS ||
-                (staged.isNotEmpty() && totalStagedScreenshotBytes() + incomingShotSize > MAX_TOTAL_STAGED_SCREENSHOT_BYTES)
-            ) {
-                val oldest = staged.keys.firstOrNull() ?: break
-                staged.remove(oldest)
-            }
-
             val token = newToken(now)
             val cleanProject = sanitizeSingleLine(req.project, 64).ifEmpty { sanitizeSingleLine(req.app, 64) }.lowercase()
             val cleanApp = sanitizeSingleLine(req.app, 64).ifEmpty { cleanProject }
@@ -260,7 +254,17 @@ class BugReportRoutes(
                 marks = sanitizedMarks,
                 attachments = sanitizedAttachments,
             )
-            staged[token] = report
+            val incomingBytes = reportMemoryBytes(report)
+            stagedMutex.withLock {
+                evictExpiredLocked(now)
+                while (staged.size >= MAX_STAGED_REPORTS ||
+                    (staged.isNotEmpty() && totalStagedBytesLocked() + incomingBytes > MAX_TOTAL_STAGED_BYTES)
+                ) {
+                    val oldest = staged.keys.firstOrNull() ?: break
+                    staged.remove(oldest)
+                }
+                staged[token] = report
+            }
 
             val reviewUrl = reviewUrlFor(call, token)
             val resp = buildJsonObject {
@@ -283,11 +287,17 @@ class BugReportRoutes(
             val actorRole = principal?.member?.role ?: ANONYMOUS_ROLE
             val actorName = principal?.member?.name?.ifBlank { principal.member.id } ?: "Anonymous"
 
-            val projects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
-            val resolvedProject = resolveProjectId(report.project, projects)
-            val canSubmit = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE, project = resolvedProject)
-            val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = resolvedProject)
-            val canReadBacklog = accessControl.can(actorId, actorRole, Permission.BACKLOG_READ, project = resolvedProject)
+            val allProjects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
+            val visibleProjects = allProjects.filter { p ->
+                val isPriv = accessControl.isProjectPrivate(p.id, p.private)
+                accessControl.canViewProject(actorId, actorRole, p.id, isPriv)
+            }
+            val resolvedProject = resolveProjectId(report.project, visibleProjects)
+            val resolvedProjObj = visibleProjects.firstOrNull { it.id == resolvedProject }
+            val canViewResolved = resolvedProjObj != null || (allProjects.isEmpty() && resolvedProject.isNotEmpty())
+            val canSubmit = canViewResolved && accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE, project = resolvedProject)
+            val preApproved = canViewResolved && accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = resolvedProject)
+            val canReadBacklog = canViewResolved && accessControl.can(actorId, actorRole, Permission.BACKLOG_READ, project = resolvedProject)
 
             val out = buildJsonObject {
                 put("token", report.token)
@@ -336,7 +346,7 @@ class BugReportRoutes(
                 put("pre_approved", preApproved)
                 put("can_read_backlog", canReadBacklog)
                 put("projects", buildJsonArray {
-                    for (p in projects) {
+                    for (p in visibleProjects) {
                         add(buildJsonObject {
                             put("id", p.id)
                             put("name", p.name)
@@ -407,12 +417,18 @@ class BugReportRoutes(
             val actorId = principal?.member?.id ?: ANONYMOUS_ACTOR
             val actorRole = principal?.member?.role ?: ANONYMOUS_ROLE
 
-            val projects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
+            val allProjects = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
             val requestedProject = req.project?.let { sanitizeSingleLine(it, 64) }?.takeIf { it.isNotEmpty() } ?: report.project
-            val targetProject = resolveProjectId(requestedProject, projects)
+            val targetProject = resolveProjectId(requestedProject, allProjects)
+            val matchedProj = allProjects.firstOrNull { it.id == targetProject }
             if (SecurityValidators.safePathSegment(targetProject) == null ||
-                (projects.isNotEmpty() && projects.none { it.id == targetProject })
+                (allProjects.isNotEmpty() && matchedProj == null)
             ) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unknown project"}""")
+                return@post
+            }
+            val isTargetPrivate = accessControl.isProjectPrivate(targetProject, matchedProj?.private == true)
+            if (!accessControl.canViewProject(actorId, actorRole, targetProject, isTargetPrivate)) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unknown project"}""")
                 return@post
             }
@@ -494,20 +510,31 @@ class BugReportRoutes(
         return runCatching { verifier.verify(cookie) }.getOrNull()
     }
 
-    private fun findReport(token: String): StagedReport? {
+    private suspend fun findReport(token: String): StagedReport? {
         val safeToken = SecurityValidators.safePathSegment(token) ?: return null
         if (!TOKEN_RE.matches(safeToken)) return null
-        evictExpired(nowMillis())
-        return staged[safeToken]
+        return stagedMutex.withLock {
+            evictExpiredLocked(nowMillis())
+            staged[safeToken]
+        }
     }
 
-    private fun evictExpired(now: Long) {
+    private fun evictExpiredLocked(now: Long) {
         val expired = staged.entries.filter { (_, v) -> now - v.createdAtMillis > ttlMillis }.map { it.key }
         for (k in expired) staged.remove(k)
     }
 
-    private fun totalStagedScreenshotBytes(): Long =
-        staged.values.sumOf { (it.screenshotBytes?.size ?: 0).toLong() }
+    private fun reportMemoryBytes(r: StagedReport): Long {
+        var total = (r.screenshotBytes?.size ?: 0).toLong()
+        total += r.title.length.toLong() + r.description.length.toLong()
+        for (a in r.attachments) {
+            total += a.name.length.toLong() + (a.text?.length ?: 0).toLong() + (a.base64?.length ?: 0).toLong()
+        }
+        return total
+    }
+
+    private fun totalStagedBytesLocked(): Long =
+        staged.values.sumOf(::reportMemoryBytes)
 
     private fun newToken(now: Long): String {
         val seed = secureRandomBytes(32)
@@ -522,12 +549,7 @@ class BugReportRoutes(
     private fun reviewUrlFor(call: ApplicationCall, token: String): String {
         val configured = SecurityValidators.safeUrl(publicOrigin.trim().trimEnd('/'), allowRelative = false)
         if (configured != null) return "$configured/report/$token"
-        val host = SecurityValidators.safeHostHeader(call.request.headers[HttpHeaders.Host])
-        if (host != null) {
-            val proto = SecurityValidators.safeForwardedProto(call.request.headers["X-Forwarded-Proto"])
-                ?: if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) "http" else "https"
-            return "$proto://$host/report/$token"
-        }
+        // Never trust arbitrary Host headers for review links; fall back to a safe relative URL.
         return "/report/$token"
     }
 

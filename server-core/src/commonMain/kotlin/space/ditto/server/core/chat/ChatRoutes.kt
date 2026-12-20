@@ -98,7 +98,7 @@ class ChatRoutes(
             call.requireMember(verifier) { p ->
                 runChat(call) {
                     accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
-                    val channels = service.listChannels(p.member.id)
+                    val channels = service.listChannels(p.member.id, actorRole = p.member.role)
                     val json = """{"channels":${CoreJson.encodeToString(channels)}}"""
                     call.respondJson(HttpStatusCode.OK, json)
                 }
@@ -138,7 +138,7 @@ class ChatRoutes(
             call.requireMember(verifier) { p ->
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
-                    service.deleteChannel(c, actorRole = p.member.role)
+                    service.deleteChannel(c, actorRole = p.member.role, actorId = p.member.id)
                     val out = buildJsonObject {
                         put("deleted", true)
                         put("id", c)
@@ -153,7 +153,7 @@ class ChatRoutes(
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val req = decode<MarkReadReq>(call)
-                    val nextSeq = service.markRead(c, p.member.id, req.seq, req.unread)
+                    val nextSeq = service.markRead(c, p.member.id, req.seq, req.unread, actorRole = p.member.role)
                     val out = buildJsonObject { put("last_read_seq", nextSeq) }
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
@@ -188,6 +188,7 @@ class ChatRoutes(
                         limit = q["limit"]?.toIntOrNull() ?: 50,
                         unreadOnly = q["unread_only"] == "true" || q["unread_only"] == "1",
                         markRead = q["mark_read"] != "false" && q["mark_read"] != "0",
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resp))
                 }
@@ -211,7 +212,7 @@ class ChatRoutes(
                     val c = call.parameters["c"].orEmpty()
                     val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
                     val req = decode<EditMessageReq>(call)
-                    val msg = service.editMessage(c, seq, p.member.id, req.text)
+                    val msg = service.editMessage(c, seq, p.member.id, req.text, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
                 }
             }
@@ -222,7 +223,7 @@ class ChatRoutes(
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
-                    val msg = service.deleteMessage(c, seq, p.member.id, isOwner = p.member.role == "owner")
+                    val msg = service.deleteMessage(c, seq, p.member.id, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
                 }
             }
@@ -257,7 +258,7 @@ class ChatRoutes(
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val q = call.request.queryParameters["q"].orEmpty()
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
-                        val hits = extensions.search(q, limit, actorId = p.member.id)
+                        val hits = extensions.search(q, limit, actorId = p.member.id, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, """{"hits":${CoreJson.encodeToString(hits)}}""")
                     }
                 }
@@ -268,7 +269,7 @@ class ChatRoutes(
                     runChat(call) {
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
-                        val hits = extensions.search("@${p.member.id}", limit, actorId = p.member.id)
+                        val hits = extensions.search("@${p.member.id}", limit, actorId = p.member.id, actorRole = p.member.role)
                         val arr = kotlinx.serialization.json.buildJsonArray {
                             for (h in hits) {
                                 add(buildJsonObject {
@@ -291,10 +292,10 @@ class ChatRoutes(
                     runChat(call) {
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
-                        val channels = service.listChannels(p.member.id)
+                        val channels = service.listChannels(p.member.id, actorRole = p.member.role)
                         val threads = mutableListOf<kotlinx.serialization.json.JsonObject>()
                         for (ch in channels) {
-                            val msgs = service.readMessages(ch.id, p.member.id, limit = 200, markRead = false).messages
+                            val msgs = service.readMessages(ch.id, p.member.id, limit = 200, markRead = false, actorRole = p.member.role).messages
                             val byRoot = msgs.filter { it.threadOf != null }.groupBy { it.threadOf!! }
                             val bySeq = msgs.associateBy { it.seq }
                             for ((rootSeq, replies) in byRoot) {
@@ -363,7 +364,13 @@ class ChatRoutes(
                     runChat(call) {
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_POST_PUBLIC)
                         val req = decode<CreateAnnouncementReq>(call)
-                        val resolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
+                        val rawResolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
+                        val canReadRobots = accessControl.can(p.member.id, p.member.role, Permission.ROBOTS_READ)
+                        val resolved = if (canReadRobots) {
+                            rawResolved
+                        } else {
+                            rawResolved.filter { target -> !extensions.isRobotTarget(target) }
+                        }
                         if (req.dryRun) {
                             var coordCount = 0
                             for (target in resolved) {
@@ -404,8 +411,9 @@ class ChatRoutes(
             routing.post("/api/announcements/{id}/read") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val id = call.parameters["id"].orEmpty()
-                        val rec = extensions.markAnnouncement(id, p.member.id, ack = false)
+                        val rec = extensions.markAnnouncement(id, p.member.id, ack = false, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
                     }
                 }
@@ -414,8 +422,9 @@ class ChatRoutes(
             routing.post("/api/announcements/{id}/ack") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val id = call.parameters["id"].orEmpty()
-                        val rec = extensions.markAnnouncement(id, p.member.id, ack = true)
+                        val rec = extensions.markAnnouncement(id, p.member.id, ack = true, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
                     }
                 }

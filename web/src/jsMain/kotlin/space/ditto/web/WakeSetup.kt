@@ -29,13 +29,20 @@ object WakeSetup {
     var taskUrl: String by mutableStateOf("https://claude.ai/code/routines")
     /** The task's fire URL when its trigger id is known (it follows from the id), else null: then the URL is pasted too. */
     var fireUrl: String? by mutableStateOf(null)
+    private val SAFE_ID = Regex("""^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$""")
     fun forCoordinator(id: String, projectName: String, trigger: String? = null) {
-        label = id; routine = "the \"dittoSPACE wake\" task for $projectName"; path = "/api/coordinators/$id/wake-task"
+        if (!SAFE_ID.matches(id)) return
+        val enc = js("encodeURIComponent")(id) as String
+        label = id; routine = "the \"dittoSPACE wake\" task for $projectName"; path = "/api/coordinators/$enc/wake-task"
         val ok = trigger != null && Regex("^trig_[A-Za-z0-9]+$").matches(trigger)
         taskUrl = if (ok) "https://claude.ai/code/routines/$trigger" else "https://claude.ai/code/routines"
         fireUrl = if (ok) "https://api.anthropic.com/v1/claude_code/routines/$trigger/fire" else null
     }
-    fun forRuntime(id: String, runtimeLabel: String) { label = runtimeLabel; routine = "the dittoSPACE relay routine on $runtimeLabel"; path = "/api/runtimes/$id/wake-task"; taskUrl = "https://claude.ai/code/routines"; fireUrl = null }
+    fun forRuntime(id: String, runtimeLabel: String) {
+        if (!SAFE_ID.matches(id)) return
+        val enc = js("encodeURIComponent")(id) as String
+        label = runtimeLabel; routine = "the dittoSPACE relay routine on $runtimeLabel"; path = "/api/runtimes/$enc/wake-task"; taskUrl = "https://claude.ai/code/routines"; fireUrl = null
+    }
 }
 
 private val FIRE_URL = Regex("""^https://api\.anthropic\.com/v1/claude_code/routines/[A-Za-z0-9_-]+/fire$""")
@@ -59,7 +66,7 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
         }
         E("div", "imbody col", "gap:16px") {
             E("ol", "howto small", "margin:0;padding-left:20px;line-height:1.6") {
-                E("li") { T("Open ${WakeSetup.routine}: "); E("a", href = WakeSetup.taskUrl, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T(WakeSetup.taskUrl.removePrefix("https://")) }; T(".") }
+                E("li") { T("Open ${WakeSetup.routine}: "); E("a", href = WakeSetup.taskUrl, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer")) { T(WakeSetup.taskUrl.removePrefix("https://")) }; T(".") }
                 E("li") { T("Choose Edit, then + → API → Generate token. Claude shows the token only once.") }
                 E("li") { T(if (known != null) "Paste the token here. It goes straight to dittoSPACE and is stored encrypted." else "Paste the URL and the token here. They go straight to dittoSPACE and are stored encrypted.") }
             }

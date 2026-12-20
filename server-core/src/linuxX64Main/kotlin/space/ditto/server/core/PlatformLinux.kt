@@ -2,25 +2,51 @@ package space.ditto.server.core
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.curl.Curl
+import io.ktor.client.plugins.HttpTimeout
+import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import platform.posix.AF_INET
+import platform.posix.AF_INET6
+import platform.posix.AF_UNSPEC
+import platform.posix.INET6_ADDRSTRLEN
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
+import platform.posix.SOCK_STREAM
+import platform.posix.addrinfo
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.fread
+import platform.posix.freeaddrinfo
 import platform.posix.fseek
 import platform.posix.ftell
+import platform.posix.getaddrinfo
 import platform.posix.getenv
+import platform.posix.inet_ntop
+import platform.posix.sockaddr_in
+import platform.posix.sockaddr_in6
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
 
 actual fun createHttpClient(): HttpClient = HttpClient(Curl) {
     expectSuccess = false
+    install(HttpTimeout) {
+        connectTimeoutMillis = 10_000
+        requestTimeoutMillis = 20_000
+        socketTimeoutMillis = 15_000
+    }
 }
+
+private const val MAX_READ_FILE_BYTES = 64L * 1024L * 1024L
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun readFileBytes(path: String): ByteArray? {
@@ -28,7 +54,7 @@ actual fun readFileBytes(path: String): ByteArray? {
     try {
         if (fseek(file, 0, SEEK_END) != 0) return null
         val size = ftell(file)
-        if (size < 0L) return null
+        if (size < 0L || size > MAX_READ_FILE_BYTES) return null
         if (size == 0L) return ByteArray(0)
         fseek(file, 0, SEEK_SET)
         val buffer = ByteArray(size.toInt())
@@ -67,4 +93,46 @@ actual fun secureRandomBytes(count: Int): ByteArray {
     } finally {
         fclose(file)
     }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun resolveHostIps(host: String): List<String> {
+    if (host.isBlank()) return emptyList()
+    val ips = linkedSetOf<String>()
+    memScoped {
+        val hints = alloc<addrinfo>()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        val resPtr = alloc<CPointerVar<addrinfo>>()
+        if (getaddrinfo(host, null, hints.ptr, resPtr.ptr) != 0) return emptyList()
+        val head = resPtr.value ?: return emptyList()
+        try {
+            val buf = ByteArray(INET6_ADDRSTRLEN)
+            var cur = head
+            while (true) {
+                val info = cur.pointed
+                val addr = info.ai_addr
+                if (addr != null) {
+                    val str = buf.usePinned { pinned ->
+                        when (info.ai_family) {
+                            AF_INET -> {
+                                val sin = addr.reinterpret<sockaddr_in>().pointed
+                                inet_ntop(AF_INET, sin.sin_addr.ptr, pinned.addressOf(0), INET6_ADDRSTRLEN.toUInt())?.toKString()
+                            }
+                            AF_INET6 -> {
+                                val sin6 = addr.reinterpret<sockaddr_in6>().pointed
+                                inet_ntop(AF_INET6, sin6.sin6_addr.ptr, pinned.addressOf(0), INET6_ADDRSTRLEN.toUInt())?.toKString()
+                            }
+                            else -> null
+                        }
+                    }
+                    if (!str.isNullOrBlank()) ips += str
+                }
+                cur = info.ai_next ?: break
+            }
+        } finally {
+            freeaddrinfo(head)
+        }
+    }
+    return ips.toList()
 }

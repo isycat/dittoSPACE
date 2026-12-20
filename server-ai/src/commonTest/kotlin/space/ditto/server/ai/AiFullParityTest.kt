@@ -72,7 +72,7 @@ class AiFullParityTest {
         // 3. Exchange code + PKCE verifier for Bearer token
         val tokResp = client.post("/oauth/token") {
             contentType(ContentType.Application.FormUrlEncoded)
-            setBody("grant_type=authorization_code&code=$code&code_verifier=$pkceVerifier")
+            setBody("grant_type=authorization_code&code=$code&code_verifier=$pkceVerifier&client_id=$clientId&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb")
         }
         assertEquals(HttpStatusCode.OK, tokResp.status)
         val accessToken = CoreJson.parseToJsonElement(tokResp.bodyAsText()).jsonObject["access_token"]!!.jsonPrimitive.content

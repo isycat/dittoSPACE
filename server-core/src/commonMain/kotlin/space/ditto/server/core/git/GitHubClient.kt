@@ -1,6 +1,7 @@
 package space.ditto.server.core.git
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -136,6 +137,30 @@ class GitHubClient(
         }
         val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
         return root["content"]?.jsonObject?.get("sha")?.jsonPrimitive?.content.orEmpty()
+    }
+
+    suspend fun deleteFile(
+        path: String,
+        message: String,
+        sha: String,
+    ): Boolean {
+        val clean = SecurityValidators.safeRelativePath(path)
+            ?: error("GitHub deleteFile: unsafe path")
+        if (sha.isBlank()) return false
+        val tok = tokenProvider()
+        val body = buildJsonObject {
+            put("message", message)
+            put("sha", sha)
+            put("branch", branch)
+        }
+        val resp = http.delete("${apiBase.trimEnd('/')}/repos/$owner/$repo/contents/$clean") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+            contentType(ContentType.Application.Json)
+            setBody(body.toString())
+        }
+        return resp.status == HttpStatusCode.OK || resp.status == HttpStatusCode.NotFound
     }
 
     /**

@@ -261,10 +261,11 @@ object Sanitize {
                 name == "data-pid" -> SAFE_PID_RE.matches(value)
                 tag == "A" && name == "href" -> safeUrl(value, allowRelative = true, allowFragment = true) != null
                 tag == "A" && name == "target" -> value == "_blank"
-                tag == "A" && name == "rel" -> true
+                tag == "A" && name == "rel" -> value.lowercase().split(Regex("\\s+")).all { it in SAFE_REL_TOKENS }
                 tag == "IMG" && name == "src" -> safeImageUrl(value) != null
                 tag == "IMG" && name == "alt" -> true
                 tag == "IMG" && name == "loading" -> value == "lazy" || value == "eager"
+                tag == "IMG" && name == "referrerpolicy" -> value == "no-referrer"
                 tag == "OL" && name == "start" -> SAFE_INT_RE.matches(value)
                 (tag == "TH" || tag == "TD") && (name == "colspan" || name == "rowspan") -> SAFE_SPAN_INT_RE.matches(value)
                 tag == "DETAILS" && name == "open" -> true
@@ -274,9 +275,12 @@ object Sanitize {
         }
         for (a in attrsToRemove) el.removeAttribute(a)
 
-        if (tag == "IMG" && el.getAttribute("src").isNullOrEmpty()) {
-            parent.removeChild(el)
-            return
+        if (tag == "IMG") {
+            if (el.getAttribute("src").isNullOrEmpty()) {
+                parent.removeChild(el)
+                return
+            }
+            el.setAttribute("referrerpolicy", "no-referrer")
         }
         if (tag == "A" && el.getAttribute("target") == "_blank") {
             el.setAttribute("rel", "noopener noreferrer")

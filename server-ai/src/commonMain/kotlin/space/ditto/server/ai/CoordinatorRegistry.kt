@@ -5,6 +5,8 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -84,7 +86,10 @@ class CoordinatorRegistry(
     private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
+    private val chat: space.ditto.server.core.chat.ChatService? = null,
+    private val projectPrivateResolver: suspend (String) -> Boolean = { false },
 ) : ChatEventListener, BacklogEventListener {
+    private val registryMutex = Mutex()
     private val coordinators = linkedMapOf<String, CoordinatorRecord>()
     private val yamlCoordinatorIds = mutableSetOf<String>()
     private val deliveries = mutableListOf<WakeDelivery>()
@@ -275,31 +280,47 @@ class CoordinatorRegistry(
         if (!accessControl.can(message.author, authorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
 
-        val targets = linkedSetOf<String>()
+        val candidates = linkedSetOf<String>()
+        val coordSnapshot = registryMutex.withLock { coordinators.values.toList() }
+        val coordIds = coordSnapshot.map { it.id }.toSet()
         for (m in mentions) {
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
                     for (ownerId in channel.owners) {
-                        if (ownerId in coordinators) targets += ownerId
+                        if (ownerId in coordIds) candidates += ownerId
                     }
                     // Also include coordinators subscribed to this channel if owners list is empty.
                     if (channel.owners.isEmpty()) {
-                        for (c in coordinators.values) {
+                        for (c in coordSnapshot) {
                             if (channel.id in c.subscriptions || (channel.project.isNotEmpty() && c.project == channel.project)) {
-                                targets += c.id
+                                candidates += c.id
                             }
                         }
                     }
                 }
                 ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS -> {
-                    targets += coordinators.keys
+                    candidates += coordIds
                 }
                 else -> {
-                    if (m in coordinators) targets += m
+                    if (m in coordIds) candidates += m
                 }
             }
         }
-        targets.remove(message.author)
+        candidates.remove(message.author)
+        // Enforce private-channel / DM / private-project visibility for every wake target (never leak previews to unauthorized coordinators).
+        val targets = linkedSetOf<String>()
+        val isProjPriv = channel.project.isNotBlank() &&
+            accessControl.isProjectPrivate(channel.project, projectPrivateResolver(channel.project))
+        for (coordId in candidates) {
+            val allowedChannel = if (chat != null) {
+                chat.canAccessChannel(channel, coordId, "robot")
+            } else {
+                channel.public || coordId in channel.owners
+            }
+            if (!allowedChannel) continue
+            if (isProjPriv && !accessControl.canViewProject(coordId, "robot", channel.project, true)) continue
+            targets += coordId
+        }
         enqueueDeliveries(
             targets = targets,
             channel = channel.id,
@@ -321,25 +342,34 @@ class CoordinatorRegistry(
         if (!accessControl.can(actorId, actorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
 
-        val targets = linkedSetOf<String>()
+        val candidates = linkedSetOf<String>()
+        val coordSnapshot = registryMutex.withLock { coordinators.values.toList() }
+        val coordIds = coordSnapshot.map { it.id }.toSet()
         for (m in mentions) {
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
-                    for (c in coordinators.values) {
+                    for (c in coordSnapshot) {
                         if (item.project.isNotEmpty() && c.project == item.project) {
-                            targets += c.id
+                            candidates += c.id
                         }
                     }
                 }
                 ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS -> {
-                    targets += coordinators.keys
+                    candidates += coordIds
                 }
                 else -> {
-                    if (m in coordinators) targets += m
+                    if (m in coordIds) candidates += m
                 }
             }
         }
-        targets.remove(actorId)
+        candidates.remove(actorId)
+        val isProjPriv = item.project.isNotBlank() &&
+            accessControl.isProjectPrivate(item.project, projectPrivateResolver(item.project))
+        val targets = linkedSetOf<String>()
+        for (coordId in candidates) {
+            if (isProjPriv && !accessControl.canViewProject(coordId, "robot", item.project, true)) continue
+            targets += coordId
+        }
         enqueueDeliveries(
             targets = targets,
             channel = "item:${item.project}/${item.id}",
@@ -357,21 +387,30 @@ class CoordinatorRegistry(
         preview: String,
     ) {
         val now = formatEpochMillisIso(nowMillis())
-        for (coordId in targets) {
-            val coord = coordinators[coordId] ?: continue
-            if (!coord.enabled || coord.paused) continue
-            wakeSeq++
-            val delivery = WakeDelivery(
-                id = "w_$wakeSeq",
-                coordinator = coordId,
-                channel = channel,
-                seq = seq,
-                author = author,
-                preview = preview,
-                state = "queued",
-                createdAt = now,
-            )
-            deliveries += delivery
+        val created = mutableListOf<WakeDelivery>()
+        registryMutex.withLock {
+            for (coordId in targets) {
+                val coord = coordinators[coordId] ?: continue
+                if (!coord.enabled || coord.paused) continue
+                wakeSeq++
+                val delivery = WakeDelivery(
+                    id = "w_$wakeSeq",
+                    coordinator = coordId,
+                    channel = channel,
+                    seq = seq,
+                    author = author,
+                    preview = preview,
+                    state = "queued",
+                    createdAt = now,
+                )
+                deliveries += delivery
+                while (deliveries.size > MAX_DELIVERIES) {
+                    deliveries.removeAt(0)
+                }
+                created += delivery
+            }
+        }
+        for (delivery in created) {
             persistDelivery(delivery)
         }
     }
@@ -416,10 +455,15 @@ class CoordinatorRegistry(
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                val coords = list()
+                val isGlobalAdmin = accessControl.can(p.member.id, p.member.role, Permission.ADMIN)
+                val coords = list().filter { c ->
+                    if (isGlobalAdmin || c.project.isBlank()) return@filter true
+                    val isPriv = accessControl.isProjectPrivate(c.project, projectPrivateResolver(c.project))
+                    !isPriv || accessControl.canViewProject(p.member.id, p.member.role, c.project, true)
+                }
                 val arr = kotlinx.serialization.json.buildJsonArray {
                     for (c in coords) {
-                        val pending = deliveries.filter { it.coordinator == c.id && it.state == "queued" }
+                        val pending = registryMutex.withLock { deliveries.filter { it.coordinator == c.id && it.state == "queued" } }
                         val status = when {
                             !c.enabled -> "disabled"
                             c.paused -> "paused"
@@ -545,20 +589,34 @@ class CoordinatorRegistry(
                 val isGlobalAdmin = accessControl.can(p.member.id, p.member.role, Permission.ADMIN)
                 val list = listDeliveries(coord, limit).filter { d ->
                     if (isGlobalAdmin) return@filter true
-                    // Hide private DM wakes if caller is not a DM participant
-                    if (d.channel.startsWith("dm-") || d.channel.startsWith("dm~") || d.channel.startsWith("gdm~")) {
-                        val sep = if ('~' in d.channel) '~' else '-'
-                        val parts = d.channel.split(sep).drop(1)
-                        if (p.member.id !in parts) return@filter false
+                    if (d.channel.startsWith("item:")) {
+                        val itemProj = d.channel.removePrefix("item:").substringBefore('/').trim()
+                        if (itemProj.isNotEmpty()) {
+                            val isPriv = accessControl.isProjectPrivate(itemProj, projectPrivateResolver(itemProj))
+                            if (isPriv && !accessControl.canViewProject(p.member.id, p.member.role, itemProj, true)) {
+                                return@filter false
+                            }
+                        }
+                    } else if (d.channel.isNotBlank()) {
+                        // Look up real ChannelRecord when available so private non-DM channels, hyphenated DM handles, and private-project channels are accurately filtered.
+                        val ch = chat?.getChannel(d.channel)
+                        if (ch != null) {
+                            if (!chat.canAccessChannel(ch, p.member.id, p.member.role)) return@filter false
+                        } else if (d.channel.startsWith("dm-") || d.channel.startsWith("dm~") || d.channel.startsWith("gdm~")) {
+                            // Fail closed for hyphenated DM IDs when ChannelRecord is absent unless exact tilde match.
+                            if ('~' in d.channel) {
+                                val parts = d.channel.split('~').drop(1)
+                                if (p.member.id !in parts) return@filter false
+                            } else {
+                                return@filter false
+                            }
+                        }
                     }
-                    // Hide private-project item or coordinator wakes from non-members
-                    val deliveryProject = when {
-                        d.channel.startsWith("item:") -> d.channel.removePrefix("item:").substringBefore('/').trim()
-                        else -> coordinators[d.coordinator]?.project.orEmpty().trim()
-                    }
-                    if (deliveryProject.isNotEmpty()) {
-                        val isPriv = accessControl.isProjectPrivate(deliveryProject)
-                        if (isPriv && !accessControl.canViewProject(p.member.id, p.member.role, deliveryProject, true)) {
+                    // Also check coordinator's primary project
+                    val coordProj = registryMutex.withLock { coordinators[d.coordinator]?.project.orEmpty().trim() }
+                    if (coordProj.isNotEmpty()) {
+                        val isPriv = accessControl.isProjectPrivate(coordProj, projectPrivateResolver(coordProj))
+                        if (isPriv && !accessControl.canViewProject(p.member.id, p.member.role, coordProj, true)) {
                             return@filter false
                         }
                     }
@@ -603,6 +661,7 @@ class CoordinatorRegistry(
     companion object {
         const val COORDINATORS_YAML_PATH = "config/coordinators.yaml"
         const val COLLECTION_COORDINATORS = "coordinators"
+        private const val MAX_DELIVERIES = 2_000
         const val COLLECTION_DELIVERIES = "wake_deliveries"
         const val COLLECTION_COMPANION_LEASES = "companion_leases"
 
