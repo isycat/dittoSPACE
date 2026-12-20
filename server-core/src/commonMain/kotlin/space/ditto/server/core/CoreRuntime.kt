@@ -54,6 +54,8 @@ class CoreRuntime(
     val imagesRoutes: ImagesRoutes,
     val githubSyncRoutes: GitHubSyncRoutes,
     val overviewRoutes: OverviewRoutes,
+    val firestoreClient: FirestoreClient? = null,
+    val githubClient: GitHubClient? = null,
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -216,6 +218,8 @@ class CoreRuntime(
                 imagesRoutes = imagesRoutes,
                 githubSyncRoutes = githubSyncRoutes,
                 overviewRoutes = overviewRoutes,
+                firestoreClient = fs,
+                githubClient = ghClient,
             )
         }
     }

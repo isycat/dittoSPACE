@@ -232,7 +232,7 @@ func TestListFilters(t *testing.T) {
 			t.Errorf("%s: want an error", bad)
 		}
 	}
-	if _, _, err := s.List(ctx, ListIn{Project: "dittocad", Q: "model:gpt"}); Code(err) != CodeBadEnum {
+	if _, _, err := s.List(ctx, ListIn{Project: "dittocad", Q: "model:bogus"}); Code(err) != CodeBadEnum {
 		t.Errorf("bad enum value: %v", err)
 	}
 }

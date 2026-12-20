@@ -2,6 +2,7 @@ package space.ditto.server.core.backlog
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.currentEpochMillis
 
@@ -48,7 +49,13 @@ class BacklogException(val code: String, override val message: String) : Runtime
  * optional plugins (e.g. :server-ai) can subscribe to assignment or comment events.
  */
 fun interface BacklogEventListener {
-    suspend fun onItemChanged(event: String, item: ItemRecord, actorId: String)
+    suspend fun onItemChanged(
+        event: String,
+        item: ItemRecord,
+        actorId: String,
+        mentions: List<String>,
+        preview: String,
+    )
 }
 
 interface BacklogStore {
@@ -185,7 +192,8 @@ class BacklogService(
             updatedAt = now,
         )
         store.saveItem(item)
-        notify("created", item, actorId)
+        val mentions = extractMentions(item.bodyMd)
+        notify("created", item, actorId, mentions, "${item.id}: ${item.title}")
         return item
     }
 
@@ -222,7 +230,13 @@ class BacklogService(
             updatedAt = now,
         )
         store.saveItem(next)
-        notify("updated", next, actorId)
+        val newMentions = if (bodyMd != null && bodyMd != cur.bodyMd) {
+            val prev = extractMentions(cur.bodyMd).toSet()
+            extractMentions(next.bodyMd).filterNot { it in prev }
+        } else {
+            emptyList()
+        }
+        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}")
         return next
     }
 
@@ -238,7 +252,8 @@ class BacklogService(
             updatedAt = now,
         )
         store.saveItem(next)
-        notify("commented", next, actorId)
+        val mentions = extractMentions(clean)
+        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}")
         return next
     }
 
@@ -280,7 +295,23 @@ class BacklogService(
     suspend fun findItemById(id: String): ItemRecord? =
         store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }
 
-    private suspend fun notify(event: String, item: ItemRecord, actorId: String) {
-        for (l in listeners) l.onItemChanged(event, item, actorId)
+    private suspend fun notify(
+        event: String,
+        item: ItemRecord,
+        actorId: String,
+        mentions: List<String> = emptyList(),
+        preview: String = "${item.id}: ${item.title}",
+    ) {
+        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview)
+    }
+
+    companion object {
+        private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
+
+        fun extractMentions(text: String): List<String> =
+            ChatMentions.parse(text) { raw ->
+                val lc = raw.lowercase()
+                if (MENTION_ID_RE.matches(lc)) lc else null
+            }
     }
 }
