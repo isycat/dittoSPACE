@@ -20,7 +20,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -73,6 +75,7 @@ private data class ItemReactionReq(
 class BacklogRoutes(
     private val verifier: SessionVerifier,
     private val service: BacklogService,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     fun install(routing: Routing) {
         routing.get("/api/projects") {
@@ -112,8 +115,9 @@ class BacklogRoutes(
         }
 
         routing.get("/api/tags") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ)
                     val project = call.request.queryParameters["project"]
                     val tags = service.listItems(project = project, limit = 200)
                         .flatMap { it.tags }
@@ -125,8 +129,9 @@ class BacklogRoutes(
         }
 
         routing.get("/api/items") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ)
                     val q = call.request.queryParameters
                     val items = service.listItems(
                         project = q["project"],
@@ -163,8 +168,9 @@ class BacklogRoutes(
         }
 
         routing.get("/api/items/{project}/{id}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ)
                     val item = service.getItem(call.parameters["project"].orEmpty(), call.parameters["id"].orEmpty())
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -270,8 +276,9 @@ class BacklogRoutes(
         }
 
         routing.get("/items/{project}/{id}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ)
                     val rawId = call.parameters["id"].orEmpty().removeSuffix(".md")
                     val item = service.getItem(call.parameters["project"].orEmpty(), rawId)
                     call.respondText(GitHubBacklogStore.renderItemMarkdown(item), ContentType.Text.Plain, HttpStatusCode.OK)

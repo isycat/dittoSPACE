@@ -18,9 +18,13 @@ sealed interface Route {
     data class Item(val id: String) : Route { override val path get() = "/p/${Config.project}/items/$id" }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
     data class Later(val name: String) : Route { override val path get() = if (name == "overview") "/" else "/$name" }
-    /** The global wiki: /wiki, /wiki/{space}, /wiki/{space}/{a}/{b} (page a/b). Space "shared" is the cross-project one. */
+    /** Per-project wiki: /p/{project}/wiki[/{a}/{b}], plus /wiki/shared[/{a}/{b}] for cross-project pages. */
     data class Wiki(val space: String? = null, val page: String = "") : Route {
-        override val path get() = if (space == null) "/wiki" else "/wiki/$space" + (if (page.isEmpty()) "" else "/$page")
+        override val path get() = when {
+            space == null -> "/p/${Config.project}/wiki"
+            space == "shared" || space == "_shared" -> "/wiki/shared" + (if (page.isEmpty()) "" else "/$page")
+            else -> "/p/$space/wiki" + (if (page.isEmpty()) "" else "/$page")
+        }
     }
 }
 
@@ -39,6 +43,7 @@ fun parseRoute(path: String): Route {
         "p" -> when (parts.getOrNull(2)) {
             "board" -> Route.Board
             "roadmap" -> Route.Roadmap
+            "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(3).filter { it.isNotBlank() }.joinToString("/").lowercase())
             "items" -> parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
             else -> Route.Backlog
         }

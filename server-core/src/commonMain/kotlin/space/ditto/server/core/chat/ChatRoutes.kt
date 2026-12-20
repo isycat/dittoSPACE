@@ -14,7 +14,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -83,11 +85,13 @@ class ChatRoutes(
     private val verifier: SessionVerifier,
     private val service: ChatService,
     private val extensions: ChatExtensions? = null,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     fun install(routing: Routing) {
         routing.get("/api/chat/channels") {
             call.requireMember(verifier) { p ->
                 runChat(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                     val channels = service.listChannels(p.member.id)
                     val json = """{"channels":${CoreJson.encodeToString(channels)}}"""
                     call.respondJson(HttpStatusCode.OK, json)
@@ -150,6 +154,7 @@ class ChatRoutes(
         routing.get("/api/chat/channels/{c}/messages") {
             call.requireMember(verifier) { p ->
                 runChat(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                     val c = call.parameters["c"].orEmpty()
                     val q = call.request.queryParameters
                     val resp = service.readMessages(
@@ -227,8 +232,9 @@ class ChatRoutes(
             }
 
             routing.get("/api/chat/search") {
-                call.requireMember(verifier) {
+                call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val q = call.request.queryParameters["q"].orEmpty()
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
                         val hits = extensions.search(q, limit)

@@ -9,6 +9,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -32,6 +34,7 @@ class LawbookService(
     private val github: GitHubClient? = null,
     private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     companion object {
         /** AI-specific data lives under ai/ in the data repo, isolated from core data. */
@@ -140,7 +143,10 @@ class LawbookService(
 
     fun install(routing: Routing, verifier: SessionVerifier) {
         routing.get("/api/lawbook") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
+                    return@requireMember
+                }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(current()))
             }
         }

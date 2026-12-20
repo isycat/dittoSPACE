@@ -615,6 +615,8 @@ a.at { text-decoration: none; }
 .rxgrid button.z:hover { background: var(--sc-hh); }
 a.cmtlink { color: var(--mut); text-decoration: none; transition: color .15s; }
 a.cmtlink:hover { color: var(--pri); text-decoration: underline; text-underline-offset: 2px; }
+.rooms a .rmore { opacity: 0; flex: none; width: 24px; height: 24px; margin-left: auto; transition: opacity .12s; }
+.rooms a:hover .rmore, .rooms a:focus-within .rmore { opacity: 1; }
 a.wnode { padding-left: 12px; gap: 10px; }
 .wtw { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 8px; color: inherit; flex: none; cursor: pointer; transition: transform .35s var(--spring); }
 .wtw.open { transform: rotate(90deg); }

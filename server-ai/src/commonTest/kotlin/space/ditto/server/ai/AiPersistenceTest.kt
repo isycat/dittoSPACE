@@ -5,6 +5,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.cookie
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -419,5 +420,27 @@ class AiPersistenceTest {
         val body = createResp.bodyAsText()
         assertTrue(body.contains("DS-2"))
         assertTrue(backlog.getItem("dittospace", "DS-2").approved)
+    }
+
+    @Test
+    fun defaultRoleCannotReadCoordinatorsDeliveriesRuntimesOrLawbook() = testApplication {
+        val guest = Member(id = "guest1", name = "Guest", role = "default")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "guest" -> MemberPrincipal(guest)
+                "bob" -> MemberPrincipal(bob)
+                else -> null
+            }
+        }
+        val plugin = AiServerPlugin(verifier = verifier)
+        application {
+            configureCoreServer(CoreServerConfig(version = "ac-ai-read"), listOf(plugin))
+        }
+
+        for (path in listOf("/api/coordinators", "/api/deliveries", "/api/runtimes", "/api/lawbook")) {
+            assertEquals(HttpStatusCode.Forbidden, client.get(path) { cookie("__session", "guest") }.status, "guest should be forbidden on $path")
+            assertEquals(HttpStatusCode.OK, client.get(path) { cookie("__session", "bob") }.status, "member should be allowed on $path")
+        }
     }
 }

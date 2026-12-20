@@ -7,11 +7,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.gcp.FirestoreClient
 
 /**
  * Optional plugin hook for contributing extra sections to `GET /api/overview`
@@ -25,6 +31,8 @@ class OverviewRoutes(
     private val verifier: SessionVerifier,
     private val backlog: BacklogService,
     private val contributors: MutableList<OverviewContributor> = mutableListOf(),
+    private val accessControl: AccessControl = AccessControl(),
+    private val firestore: FirestoreClient? = null,
 ) {
     fun addContributor(c: OverviewContributor) {
         contributors += c
@@ -32,11 +40,11 @@ class OverviewRoutes(
 
     fun install(routing: Routing) {
         routing.get("/api/overview") {
-            call.requireMember(verifier) {
-                val items = backlog.listItems(limit = 200)
-                val open = items.filter { it.state != "done" && it.state != "wontfix" }
-                val byProject = open.groupingBy { it.project }.eachCount()
-                val byState = open.groupingBy { it.state }.eachCount()
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.OVERVIEW_READ)) {
+                    return@requireMember
+                }
+                val (openTotal, byProject, byState) = computeItemCounts()
                 val extra = linkedMapOf<String, JsonElement>()
                 for (c in contributors) {
                     extra.putAll(c.contribute())
@@ -44,11 +52,11 @@ class OverviewRoutes(
                 val byProjectObj = buildJsonObject { byProject.forEach { (k, v) -> put(k, v) } }
                 val byStateObj = buildJsonObject { byState.forEach { (k, v) -> put(k, v) } }
                 val payload = buildJsonObject {
-                    put("open_total", open.size)
+                    put("open_total", openTotal)
                     put("by_project", byProjectObj)
                     put("by_state", byStateObj)
                     put("items", buildJsonObject {
-                        put("open", open.size)
+                        put("open", openTotal)
                         put("by_project", byProjectObj)
                         put("by_state", byStateObj)
                     })
@@ -58,5 +66,50 @@ class OverviewRoutes(
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(payload))
             }
         }
+    }
+
+    private suspend fun computeItemCounts(): Triple<Int, Map<String, Int>, Map<String, Int>> {
+        val fs = firestore
+        if (fs != null) {
+            val boardDocs = runCatching { fs.listDocuments("boards") }.getOrDefault(emptyList())
+            if (boardDocs.isNotEmpty()) {
+                var openTotal = 0
+                val byProject = linkedMapOf<String, Int>()
+                val byState = linkedMapOf<String, Int>()
+                for (doc in boardDocs) {
+                    val projId = doc.id
+                    val countsObj = runCatching { doc.fields["counts"]?.jsonObject }.getOrNull()
+                    if (countsObj != null && countsObj.isNotEmpty()) {
+                        for ((state, countEl) in countsObj) {
+                            if (state == "done" || state == "wontfix") continue
+                            val n = countEl.jsonPrimitive.content.toIntOrNull() ?: 0
+                            if (n <= 0) continue
+                            openTotal += n
+                            byProject[projId] = (byProject[projId] ?: 0) + n
+                            byState[state] = (byState[state] ?: 0) + n
+                        }
+                        continue
+                    }
+                    val arr = runCatching { (doc.fields["rows"] ?: doc.fields["items"])?.jsonArray }.getOrNull() ?: continue
+                    for (el in arr) {
+                        val state = el.jsonObject["state"]?.jsonPrimitive?.content.orEmpty()
+                        if (state == "done" || state == "wontfix") continue
+                        openTotal++
+                        byProject[projId] = (byProject[projId] ?: 0) + 1
+                        if (state.isNotBlank()) {
+                            byState[state] = (byState[state] ?: 0) + 1
+                        }
+                    }
+                }
+                return Triple(openTotal, byProject, byState)
+            }
+        }
+        val items = backlog.listItems(limit = 200)
+        val open = items.filter { it.state != "done" && it.state != "wontfix" }
+        return Triple(
+            open.size,
+            open.groupingBy { it.project }.eachCount(),
+            open.groupingBy { it.state }.eachCount(),
+        )
     }
 }

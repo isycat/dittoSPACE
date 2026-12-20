@@ -146,4 +146,11 @@ class WikiService(
             }
             .sortedBy { it.path }
     }
+
+    suspend fun allPages(): List<WikiPage> = store.listPages()
+
+    suspend fun recent(limit: Int = 12): List<WikiPage> =
+        store.listPages()
+            .sortedWith(compareByDescending<WikiPage> { it.updatedAt }.thenBy { it.path })
+            .take(limit.coerceIn(1, 50))
 }

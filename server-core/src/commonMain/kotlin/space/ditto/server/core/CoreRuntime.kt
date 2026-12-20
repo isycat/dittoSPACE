@@ -65,10 +65,10 @@ class CoreRuntime(
         sessionHandler?.install(routing)
         accessControl.install(routing, verifier)
         profileRoutes.install(routing)
-        ChatRoutes(verifier, chat, chatExtensions).install(routing)
-        BacklogRoutes(verifier, backlog).install(routing)
+        ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
+        BacklogRoutes(verifier, backlog, accessControl).install(routing)
         RoadmapRoutes(verifier, roadmap).install(routing)
-        WikiRoutes(verifier, wiki).install(routing)
+        WikiRoutes(verifier, wiki, accessControl).install(routing)
         imagesRoutes.install(routing)
         githubSyncRoutes.install(routing)
         overviewRoutes.install(routing)
@@ -186,7 +186,7 @@ class CoreRuntime(
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
             val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
             val accessControl = AccessControl(github = ghClient)
-            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient) else InMemoryBacklogStore()
+            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs) else InMemoryBacklogStore()
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
             val chatService = ChatService(chatStore, accessControl = accessControl)
             val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl)
@@ -225,7 +225,7 @@ class CoreRuntime(
                 backlog = backlogService,
                 chat = chatService,
             )
-            val overviewRoutes = OverviewRoutes(verifier, backlogService)
+            val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 
             return CoreRuntime(
                 config = cfg,

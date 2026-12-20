@@ -1,6 +1,7 @@
 package space.ditto.server.core.auth
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
@@ -17,16 +18,22 @@ import space.ditto.server.core.git.GitHubClient
 
 enum class Permission {
     PROJECTS_READ,
+    BACKLOG_READ,
     CHANNELS_READ_PUBLIC,
     CHANNELS_POST_PUBLIC,
     CHANNELS_CREATE_PRIVATE,
     CHAT_DM_HUMAN,
     CHAT_DM_ROBOT,
+    ROBOTS_READ,
     ROBOTS_TALK,
+    DELIVERIES_READ,
+    OVERVIEW_READ,
     ITEMS_CREATE,
     ITEMS_CREATE_APPROVED,
     ITEMS_APPROVE,
     ITEMS_WRITE,
+    WIKI_READ_PUBLIC,
+    WIKI_READ_PRIVATE,
     WIKI_WRITE,
     ROADMAP_WRITE,
     ADMIN,
@@ -53,25 +60,37 @@ data class AccessConfig(
             roles = mapOf(
                 "default" to setOf(
                     Permission.PROJECTS_READ,
-                    Permission.CHANNELS_READ_PUBLIC,
+                    Permission.WIKI_READ_PUBLIC,
                     Permission.ITEMS_CREATE,
                 ),
                 "member" to setOf(
                     Permission.PROJECTS_READ,
+                    Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
                     Permission.CHAT_DM_HUMAN,
+                    Permission.ROBOTS_READ,
+                    Permission.DELIVERIES_READ,
+                    Permission.OVERVIEW_READ,
                     Permission.ITEMS_CREATE,
                     Permission.ITEMS_WRITE,
+                    Permission.WIKI_READ_PUBLIC,
+                    Permission.WIKI_READ_PRIVATE,
                     Permission.WIKI_WRITE,
                 ),
                 "robot" to setOf(
                     Permission.PROJECTS_READ,
+                    Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.ROBOTS_READ,
+                    Permission.DELIVERIES_READ,
+                    Permission.OVERVIEW_READ,
                     Permission.ITEMS_CREATE,
                     Permission.ITEMS_CREATE_APPROVED,
                     Permission.ITEMS_WRITE,
+                    Permission.WIKI_READ_PUBLIC,
+                    Permission.WIKI_READ_PRIVATE,
                     Permission.WIKI_WRITE,
                     Permission.ROADMAP_WRITE,
                 ),
@@ -178,6 +197,20 @@ class AccessControl(
         if (!can(actorId, role, permission)) {
             throw AccessDeniedException(permission, "actor '$actorId' lacks permission ${permission.name}")
         }
+    }
+
+    suspend fun requireOrRespond(
+        call: ApplicationCall,
+        actorId: String,
+        role: String = "default",
+        permission: Permission,
+    ): Boolean {
+        if (can(actorId, role, permission)) return true
+        call.respondJson(
+            HttpStatusCode.Forbidden,
+            """{"error":"forbidden","permission":"${permission.name}","message":"actor '$actorId' lacks permission ${permission.name}"}""",
+        )
+        return false
     }
 
     fun install(routing: Routing, verifier: SessionVerifier) {

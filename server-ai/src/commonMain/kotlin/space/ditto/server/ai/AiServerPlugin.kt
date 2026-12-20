@@ -38,7 +38,7 @@ class AiServerPlugin(
     private val signingKeyPem: String = "",
     private val accessControl: AccessControl = AccessControl(github = github),
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore, accessControl = accessControl),
-    val lawbook: LawbookService = LawbookService(github = github),
+    val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
 ) : ServerPlugin {
     override val name: String = "ai"
 
@@ -86,7 +86,7 @@ class AiServerPlugin(
         if (verifier != null) {
             lawbook.install(routing, verifier)
             coordinators.install(routing, verifier)
-            CompanionRoutes(verifier, companionAuth, coordinators).install(routing)
+            CompanionRoutes(verifier, companionAuth, coordinators, accessControl = accessControl).install(routing)
         }
 
         val combinedMcpAuth = McpAuthenticator { tok ->

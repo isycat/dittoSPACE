@@ -402,7 +402,10 @@ class CoordinatorRegistry(
 
     fun install(routing: Routing, verifier: SessionVerifier) {
         routing.get("/api/coordinators") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
+                    return@requireMember
+                }
                 call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(list())}}""")
             }
         }
@@ -464,7 +467,10 @@ class CoordinatorRegistry(
         }
 
         routing.get("/api/deliveries") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.DELIVERIES_READ)) {
+                    return@requireMember
+                }
                 val coord = call.request.queryParameters["coordinator"]
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
                 val list = listDeliveries(coord, limit)

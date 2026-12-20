@@ -8,9 +8,20 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.FirestoreDocument
 import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
 
@@ -49,8 +60,22 @@ class GitHubWikiStore(
     private val pusher = AsyncGitPusher()
     private var treeLoaded = false
 
-    private fun repoPath(space: String, path: String): String =
-        "${rootPrefix.trimEnd('/')}/${space.trim('/')}/${path.trim('/')}.md"
+    /**
+     * Public pages (`public` or `public/<subpath>`) are stored under
+     * `wiki/public/<space>/<subpath>.md` so `wiki/public` can be mounted as a
+     * standalone public wiki git submodule. Private pages live under
+     * `wiki/<space>/<path>.md`.
+     */
+    private fun repoPath(space: String, path: String): String {
+        val root = rootPrefix.trimEnd('/')
+        val sp = space.trim('/')
+        val p = path.trim('/')
+        return when {
+            p == "public" -> "$root/public/$sp/home.md"
+            p.startsWith("public/") -> "$root/public/$sp/${p.removePrefix("public/")}.md"
+            else -> "$root/$sp/$p.md"
+        }
+    }
 
     private suspend fun ensureTreeLoaded() {
         if (treeLoaded) return
@@ -60,10 +85,18 @@ class GitHubWikiStore(
         for (entry in entries) {
             if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
             val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
-            val slash = rel.indexOf('/')
-            if (slash <= 0 || slash >= rel.lastIndex) continue
-            val space = rel.substring(0, slash)
-            val path = rel.substring(slash + 1)
+            val (space, path) = if (rel.startsWith("public/")) {
+                val rest = rel.removePrefix("public/")
+                val slash = rest.indexOf('/')
+                if (slash <= 0 || slash >= rest.lastIndex) continue
+                val sp = rest.substring(0, slash)
+                val sub = rest.substring(slash + 1)
+                sp to (if (sub == "home") "public" else "public/$sub")
+            } else {
+                val slash = rel.indexOf('/')
+                if (slash <= 0 || slash >= rel.lastIndex) continue
+                rel.substring(0, slash) to rel.substring(slash + 1)
+            }
             val key = space to path
             if (key !in cache) {
                 val title = path.substringAfterLast('/')
@@ -142,18 +175,22 @@ class GitHubWikiStore(
 class GitHubBacklogStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "items",
+    private val firestore: FirestoreClient? = null,
 ) : BacklogStore {
     private val projects = linkedMapOf<String, ProjectDto>()
     private val projectPrefixes = mutableMapOf<String, List<String>>()
     private val projectIconPaths = mutableMapOf<String, String>()
     private val iconCache = mutableMapOf<String, Pair<ByteArray, String>>()
     private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+    private val stubItems = mutableSetOf<Pair<String, String>>()
     private val knownItemPaths = linkedMapOf<Pair<String, String>, String>()
     private val hydratedProjects = mutableSetOf<String>()
+    private val hydrateMutex = Mutex()
     private val counters = mutableMapOf<String, Int>()
     private val pusher = AsyncGitPusher()
     private var projectsLoaded = false
     private var treeLoaded = false
+    private var allBoardsHydrated = false
 
     private fun itemPath(project: String, id: String): String =
         "${rootPrefix.trimEnd('/')}/$project/$id.md"
@@ -194,30 +231,101 @@ class GitHubBacklogStore(
         }
     }
 
-    private suspend fun ensureItemsHydrated(project: String?) {
-        ensureTreeLoaded()
-        val targetProjects = if (project.isNullOrBlank()) {
-            knownItemPaths.keys.map { it.first }.distinct()
-        } else {
-            listOf(project)
+    private fun ingestBoardDoc(doc: FirestoreDocument): Boolean {
+        val proj = doc.id
+        val rows = (doc.fields["rows"] as? JsonArray) ?: (doc.fields["items"] as? JsonArray) ?: return false
+        fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        for (el in rows) {
+            val obj = el as? JsonObject ?: continue
+            val id = obj.str("id") ?: continue
+            val key = proj to id
+            val num = id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[proj] ?: 0)) {
+                counters[proj] = num
+            }
+            if (key in items && key !in stubItems) continue
+            val tags = (obj["tags"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val assignees = (obj["assignees"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val enumTags = obj["enum_tags"] as? JsonObject
+            val priority = obj.str("priority")
+                ?: enumTags?.str("priority")
+                ?: "P2"
+            val updated = obj.str("updated")
+                ?: obj.str("updated_at")
+                ?: ""
+            items[key] = ItemRecord(
+                id = id,
+                project = proj,
+                title = obj.str("title") ?: id,
+                kind = obj.str("kind") ?: "task",
+                state = obj.str("state") ?: "backlog",
+                priority = priority,
+                assignees = assignees,
+                tags = tags,
+                bodyMd = "",
+                updatedAt = updated,
+                approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,
+            )
+            stubItems += key
         }
-        for (proj in targetProjects) {
-            if (proj in hydratedProjects) continue
-            hydratedProjects += proj
-            val paths = knownItemPaths.entries.filter { it.key.first == proj && it.key !in items }
-            for (batch in paths.chunked(20)) {
-                val fetched = coroutineScope {
-                    batch.map { (key, repoPath) ->
-                        async {
-                            val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
-                            key to parseItemMarkdown(key.first, key.second, file.sha, file.content)
-                        }
-                    }.awaitAll()
-                }
-                for (pair in fetched) {
-                    if (pair != null) items[pair.first] = pair.second
+        hydratedProjects += proj
+        return true
+    }
+
+    private suspend fun ensureItemsHydrated(project: String?) {
+        if (!project.isNullOrBlank() && project in hydratedProjects) return
+        if (project.isNullOrBlank() && allBoardsHydrated) return
+        hydrateMutex.withLock {
+            if (!project.isNullOrBlank() && project in hydratedProjects) return
+            if (project.isNullOrBlank() && allBoardsHydrated) return
+
+            val fs = firestore
+            if (fs != null) {
+                if (!project.isNullOrBlank()) {
+                    val doc = runCatching { fs.getDocument("boards/$project") }.getOrNull()
+                    if (doc != null && ingestBoardDoc(doc)) return
+                } else {
+                    val docs = runCatching { fs.listDocuments("boards") }.getOrDefault(emptyList())
+                    if (docs.isNotEmpty()) {
+                        for (doc in docs) ingestBoardDoc(doc)
+                        allBoardsHydrated = true
+                        return
+                    }
                 }
             }
+
+            ensureTreeLoaded()
+            val targetProjects = if (project.isNullOrBlank()) {
+                knownItemPaths.keys.map { it.first }.distinct()
+            } else {
+                listOf(project)
+            }
+            for (proj in targetProjects) {
+                if (proj in hydratedProjects) continue
+                hydratedProjects += proj
+                val paths = knownItemPaths.entries.filter { it.key.first == proj && it.key !in items }
+                for (batch in paths.chunked(8)) {
+                    val fetched = coroutineScope {
+                        batch.map { (key, repoPath) ->
+                            async {
+                                val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
+                                key to parseItemMarkdown(key.first, key.second, file.sha, file.content)
+                            }
+                        }.awaitAll()
+                    }
+                    for (pair in fetched) {
+                        if (pair != null) {
+                            items[pair.first] = pair.second
+                            stubItems.remove(pair.first)
+                        }
+                    }
+                }
+            }
+            if (project.isNullOrBlank()) allBoardsHydrated = true
         }
     }
 
@@ -270,17 +378,21 @@ class GitHubBacklogStore(
         } else {
             project
         }
-        items[resolvedProject to id]?.let { return it }
-        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return null
+        val key = resolvedProject to id
+        if (key in items && key !in stubItems) return items[key]
+        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return items[key]
         val parsed = parseItemMarkdown(resolvedProject, id, file.sha, file.content)
-        items[resolvedProject to id] = parsed
+        items[key] = parsed
+        stubItems.remove(key)
         return parsed
     }
 
     override suspend fun saveItem(item: ItemRecord) {
-        val existingSha = items[item.project to item.id]?.sha
+        val key = item.project to item.id
+        val existingSha = items[key]?.sha
         val rendered = renderItemMarkdown(item)
-        items[item.project to item.id] = item
+        items[key] = item
+        stubItems.remove(key)
         pusher.enqueue {
             val newSha = gh.putFile(
                 path = itemPath(item.project, item.id),

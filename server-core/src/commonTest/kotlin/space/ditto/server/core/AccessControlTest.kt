@@ -21,11 +21,14 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.core.ProjectDto
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.Member
@@ -34,12 +37,19 @@ import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatRoutes
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.wiki.InMemoryWikiStore
+import space.ditto.server.core.wiki.WikiRoutes
+import space.ditto.server.core.wiki.WikiService
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -52,10 +62,12 @@ class AccessControlTest {
     @Test
     fun defaultRoleIsReadOnlyCreatesUnapprovedIssuesAndOwnerApproves() = testApplication {
         val guest = Member(id = "guest1", name = "Guest", role = "default")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
         val isy = Member(id = "isy", name = "Isy", role = "owner")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "guest" -> MemberPrincipal(guest)
+                "bob" -> MemberPrincipal(bob)
                 "isy" -> MemberPrincipal(isy)
                 else -> null
             }
@@ -68,14 +80,45 @@ class AccessControlTest {
 
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("dittoSPACE", "DS")
+        val wiki = WikiService(InMemoryWikiStore())
+        wiki.putPage("dittospace", "public/intro", "# Welcome", "isy")
+        wiki.putPage("dittospace", "internal/secret", "# Secret", "isy")
 
         application {
             routing {
                 ac.install(this, verifier)
-                ChatRoutes(verifier, chat, chatExt).install(this)
-                BacklogRoutes(verifier, backlog).install(this)
+                ChatRoutes(verifier, chat, chatExt, ac).install(this)
+                BacklogRoutes(verifier, backlog, ac).install(this)
+                OverviewRoutes(verifier, backlog, accessControl = ac).install(this)
+                WikiRoutes(verifier, wiki, ac).install(this)
             }
         }
+
+        // 0. Default human CAN read public/* wiki (WIKI_READ_PUBLIC) and /api/wiki/recent (filtered),
+        // CANNOT read private wiki pages (403 WIKI_READ_PRIVATE), CANNOT write wiki, and CANNOT read backlog, chat, or overview (403)
+        assertEquals(HttpStatusCode.OK, client.get("/api/wiki/spaces") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/wiki/dittospace/pages/public/intro") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/wiki/dittospace/pages/internal/secret") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/wiki/dittospace/pages/internal/secret") { cookie("__session", "bob") }.status)
+        val guestRecent = client.get("/api/wiki/recent?limit=12") { cookie("__session", "guest") }
+        assertEquals(HttpStatusCode.OK, guestRecent.status)
+        val guestRecentPages = CoreJson.parseToJsonElement(guestRecent.bodyAsText()).jsonObject["pages"]!!.jsonArray
+        assertEquals(1, guestRecentPages.size)
+        assertEquals("public/intro", guestRecentPages[0].jsonObject["path"]?.jsonPrimitive?.content)
+        val bobRecent = client.get("/api/wiki/recent?limit=12") { cookie("__session", "bob") }
+        assertEquals(2, CoreJson.parseToJsonElement(bobRecent.bodyAsText()).jsonObject["pages"]!!.jsonArray.size)
+        val wikiWriteForbid = client.put("/api/wiki/dittospace/pages/public/intro") {
+            cookie("__session", "guest")
+            contentType(ContentType.Application.Json)
+            setBody("""{"body_md":"# Home"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, wikiWriteForbid.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/items") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/chat/channels") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/overview") { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/items") { cookie("__session", "bob") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/chat/channels") { cookie("__session", "bob") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/overview") { cookie("__session", "bob") }.status)
 
         // 1. Default human cannot post to public channel (403 CHANNELS_POST_PUBLIC)
         val postForbid = client.post("/api/chat/channels/dittospace/messages") {
@@ -231,5 +274,75 @@ class AccessControlTest {
         assertEquals(HttpStatusCode.OK, okPut.status)
         assertTrue(files["config/access.yaml"]!!.second.contains("bob: [owner]"))
         assertTrue(ac.can("bob", "member", Permission.ADMIN))
+    }
+
+    @Test
+    fun overviewReadsBoardsFromFirestoreWithoutCallingBacklogListItems() = testApplication {
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier { if (it == "bob") MemberPrincipal(bob) else null }
+
+        // BacklogStore that explodes if listItems is called — proving Firestore fast-path was used!
+        val explodingStore = object : BacklogStore {
+            override suspend fun listProjects(): List<ProjectDto> = emptyList()
+            override suspend fun getProject(id: String): ProjectDto? = null
+            override suspend fun saveProject(project: ProjectDto) {}
+            override suspend fun listItems(project: String?): List<ItemRecord> =
+                error("backlog.listItems must not be called when Firestore boards are available")
+            override suspend fun getItem(project: String, id: String): ItemRecord? = null
+            override suspend fun saveItem(item: ItemRecord) {}
+            override suspend fun nextSeq(projectId: String): Int = 1
+        }
+        val backlog = BacklogService(explodingStore)
+
+        val mockFsHttp = HttpClient(MockEngine { _ ->
+            val payload = buildJsonObject {
+                put("documents", buildJsonArray {
+                    add(buildJsonObject {
+                        put("name", "projects/proj/databases/(default)/documents/boards/dittospace")
+                        put("fields", FirestoreClient.encodeFields(buildJsonObject {
+                            put("items", buildJsonArray {
+                                add(buildJsonObject { put("id", "DS-1"); put("state", "in_progress") })
+                                add(buildJsonObject { put("id", "DS-2"); put("state", "ready") })
+                                add(buildJsonObject { put("id", "DS-3"); put("state", "done") })
+                            })
+                        }))
+                    })
+                    add(buildJsonObject {
+                        put("name", "projects/proj/databases/(default)/documents/boards/dittocad")
+                        put("fields", FirestoreClient.encodeFields(buildJsonObject {
+                            put("items", buildJsonArray {
+                                add(buildJsonObject { put("id", "CAD-1"); put("state", "ready") })
+                                add(buildJsonObject { put("id", "CAD-2"); put("state", "wontfix") })
+                            })
+                        }))
+                    })
+                })
+            }
+            respond(
+                content = CoreJson.encodeToString(payload),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+        val fs = FirestoreClient(
+            http = mockFsHttp,
+            tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
+            projectId = "proj",
+        )
+        application {
+            routing {
+                OverviewRoutes(verifier, backlog, firestore = fs).install(this)
+            }
+        }
+
+        val resp = client.get("/api/overview") { cookie("__session", "bob") }
+        assertEquals(HttpStatusCode.OK, resp.status)
+        val obj = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
+        val items = obj["items"]!!.jsonObject
+        assertEquals(3, items["open"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2, items["by_project"]!!.jsonObject["dittospace"]?.jsonPrimitive?.intOrNull)
+        assertEquals(1, items["by_project"]!!.jsonObject["dittocad"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2, items["by_state"]!!.jsonObject["ready"]?.jsonPrimitive?.intOrNull)
+        assertEquals(1, items["by_state"]!!.jsonObject["in_progress"]?.jsonPrimitive?.intOrNull)
     }
 }

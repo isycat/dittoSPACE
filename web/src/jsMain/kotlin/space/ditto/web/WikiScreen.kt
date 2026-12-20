@@ -81,7 +81,9 @@ private fun parsePage(p: dynamic): WPage {
 /** Wiki dates are "2026-12-16 22:00Z" (like items); make them ISO so every browser parses them. */
 fun wikiIso(s: String): String = if (Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}Z$").matches(s)) s.replace(" ", "T").removeSuffix("Z") + ":00Z" else s
 
-fun wikiUrl(space: String, path: String = ""): String = "/wiki/" + (if (space == SHARED) "shared" else space) + (if (path.isEmpty()) "" else "/$path")
+fun wikiUrl(space: String, path: String = ""): String =
+    if (space == SHARED || space == "shared") "/wiki/shared" + (if (path.isEmpty()) "" else "/$path")
+    else "/p/$space/wiki" + (if (path.isEmpty()) "" else "/$path")
 
 private fun apiSpace(space: String) = if (space == "shared") SHARED else space
 
@@ -121,7 +123,7 @@ fun WikiScreen(r: Route.Wiki) {
     LaunchedEffect(WikiUi.reload) {
         try { WikiUi.spaces = (api("GET", "/api/wiki/spaces").spaces as Array<dynamic>).map(::parseSpace) } catch (_: Throwable) { }
     }
-    if (r.space == null) WikiHome() else WikiSpaceView(apiSpace(r.space), r.page)
+    WikiSpaceView(apiSpace(r.space ?: Config.project), r.page)
 }
 
 // ---------------------------------------------------------------- /wiki: spaces and recent changes
@@ -133,7 +135,6 @@ private fun WikiHome() {
     E("div", "row wrap whead", "align-items:center;justify-content:space-between;gap:12px 20px;margin:0 0 18px") {
         E("div", "pagehead", "margin:0") {
             E("h1") { T("Wiki") }
-            E("span", "mut") { T("Every project has a space. Pages nest like directories.") }
         }
         E("div", style = "flex:1 1 260px;max-width:360px;margin-left:auto") {
             WikiSearchBox(q, null) { q = it }
