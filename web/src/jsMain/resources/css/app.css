@@ -639,6 +639,7 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
   .rme-body { order: 1; }
   .rme-linkbar { order: 2; border-bottom: 0; border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }
   .rme-bar {
+    display: none;
     order: 3;
     justify-content: flex-start;
     gap: 4px;
@@ -648,23 +649,20 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
     background: var(--sc-h);
     border-top: 1px solid var(--line);
     border-bottom: 0;
-    border-radius: 0 0 16px 16px;
+    border-radius: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
-  .rme.embedded .rme-bar {
-    border-radius: 12px;
-  }
-  .rme.focused.kb-open .rme-bar,
-  .itemmodal .rme.focused .rme-bar,
-  .itemmodal .rme:focus-within .rme-bar {
+  .rme.focused .rme-bar,
+  .rme:focus-within .rme-bar {
+    display: flex;
     position: fixed;
     left: 0;
     right: 0;
     bottom: var(--rme-kb-bottom, 0px);
-    z-index: 180;
+    z-index: 220;
     background: var(--sc-h);
     border-top: 1px solid var(--line);
     border-bottom: 0;
@@ -678,17 +676,17 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
     height: 48px;
     padding: 6px 0 6px 10px;
   }
-  .itemmodal:has(.rme.focused, .rme:focus-within) .imbody {
-    padding-bottom: 64px;
+  .itemmodal:has(.rme.focused, .rme:focus-within) .imbody,
+  .page:has(.rme.focused, .rme:focus-within) {
+    padding-bottom: 72px;
   }
-  .rme.focused.kb-open .rme-linkbar,
-  .itemmodal .rme.focused .rme-linkbar,
-  .itemmodal .rme:focus-within .rme-linkbar {
+  .rme.focused .rme-linkbar,
+  .rme:focus-within .rme-linkbar {
     position: fixed;
     left: 0;
     right: 0;
     bottom: calc(var(--rme-kb-bottom, 0px) + 48px + env(safe-area-inset-bottom, 0px));
-    z-index: 180;
+    z-index: 220;
     background: var(--sc-h);
     border-top: 1px solid var(--line);
     border-bottom: 0;

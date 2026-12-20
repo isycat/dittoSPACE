@@ -260,10 +260,6 @@ private fun TopLeft(route: Route) {
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
     }
-    // Every project has its main chat channel (channels/{project id}); one click from its pages (owner 16:09).
-    if (route == Route.Backlog || route == Route.Board || route == Route.Roadmap || route is Route.Wiki || route is Route.Item) {
-        A(withBasePath("/chat/${Config.project}"), { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
-    }
 }
 
 /** Screens of the approved design that wait for their backend. Calm placeholder, no dead controls. */

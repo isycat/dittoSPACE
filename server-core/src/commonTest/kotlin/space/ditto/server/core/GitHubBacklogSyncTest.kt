@@ -157,7 +157,7 @@ class GitHubBacklogSyncTest {
               - id: dittospace
                 key: DS
                 name: dittoSPACE
-                repos: [isycat/dittoSPACE]
+                repos: [example-org/dittoSPACE]
               - id: secret-lab
                 key: LAB
                 name: Secret Lab
@@ -178,7 +178,7 @@ class GitHubBacklogSyncTest {
                 key: DS
                 name: dittoSPACE
                 repos:
-                  - isycat/dittoSPACE
+                  - example-org/dittoSPACE
               - id: blaze
                 key: BLA
                 name: Blaze
@@ -349,7 +349,7 @@ class GitHubBacklogSyncTest {
             }
         })
 
-        val gh = GitHubClient(http = ghMock, owner = "isycat", repo = "dittoSPACE-data", tokenProvider = { "tok" })
+        val gh = GitHubClient(http = ghMock, owner = "example-org", repo = "dittoSPACE-data", tokenProvider = { "tok" })
         val fs = FirestoreClient(
             http = fsMock,
             tokenProvider = object : TokenProvider { override suspend fun accessToken() = "fs-tok" },
@@ -421,7 +421,7 @@ class GitHubBacklogSyncTest {
         val isy = Member(id = "isy", name = "Isy", role = "owner")
         val verifier = SessionVerifier { if (it == "isy") MemberPrincipal(isy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
-        backlog.createProject("dittoSPACE", "DS", repos = listOf("isycat/dittoSPACE"))
+        backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
         backlog.createItem("dittospace", "Webhook parity", "isy") // DS-1
 
         var lastResyncFilter: String? = "UNSET"
@@ -433,7 +433,7 @@ class GitHubBacklogSyncTest {
             webhookSecret = "events-sec",
             dataWebhookSecret = "data-sec",
             backlog = backlog,
-            dataRepo = "isycat/dittoSPACE-data",
+            dataRepo = "example-org/dittoSPACE-data",
             dataBranch = "main",
             dataAppConfigured = true,
             eventsAppConfigured = true,
@@ -454,7 +454,7 @@ class GitHubBacklogSyncTest {
         val status1 = client.get("/api/github/status") { cookie("__session", "isy") }
         assertEquals(HttpStatusCode.OK, status1.status)
         val s1 = CoreJson.parseToJsonElement(status1.bodyAsText()).jsonObject
-        assertEquals("isycat/dittoSPACE-data", s1["data_repo"]!!.jsonPrimitive.content)
+        assertEquals("example-org/dittoSPACE-data", s1["data_repo"]!!.jsonPrimitive.content)
         assertEquals("main", s1["data_branch"]!!.jsonPrimitive.content)
         assertEquals(true, s1["data_app_configured"]!!.jsonPrimitive.boolean)
         assertEquals(true, s1["data_webhook_configured"]!!.jsonPrimitive.boolean)
@@ -467,7 +467,7 @@ class GitHubBacklogSyncTest {
         assertEquals(1, reposArr.size)
         assertEquals("dittospace", reposArr[0].jsonObject["project"]!!.jsonPrimitive.content)
         assertEquals("dittoSPACE", reposArr[0].jsonObject["name"]!!.jsonPrimitive.content)
-        assertEquals(listOf("isycat/dittoSPACE"), reposArr[0].jsonObject["repos"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("example-org/dittoSPACE"), reposArr[0].jsonObject["repos"]!!.jsonArray.map { it.jsonPrimitive.content })
 
         // 2. All three webhook routes accept valid HMAC (events secret OR data secret) and reject invalid HMAC
         for (path in listOf("/github/webhook", "/github/events", "/webhooks/github")) {
@@ -483,12 +483,12 @@ class GitHubBacklogSyncTest {
         val dataPushPayload = """
             {
               "ref": "refs/heads/main",
-              "repository": {"full_name": "isycat/dittoSPACE-data"},
+              "repository": {"full_name": "example-org/dittoSPACE-data"},
               "commits": [
                 {
                   "id": "11111112222222",
                   "message": "backlog(dittospace): update DS-1",
-                  "url": "https://github.com/isycat/dittoSPACE-data/commit/11111112222222",
+                  "url": "https://github.com/example-org/dittoSPACE-data/commit/11111112222222",
                   "added": ["items/dittospace/DS-2.md"],
                   "modified": ["items/dittospace/DS-1.md"],
                   "removed": []
@@ -513,12 +513,12 @@ class GitHubBacklogSyncTest {
         val codePushPayload = """
             {
               "ref": "refs/heads/main",
-              "repository": {"full_name": "isycat/dittoSPACE"},
+              "repository": {"full_name": "example-org/dittoSPACE"},
               "commits": [
                 {
                   "id": "abcdef12345678",
                   "message": "Fix DS-1 webhook routing",
-                  "url": "https://github.com/isycat/dittoSPACE/commit/abcdef12345678"
+                  "url": "https://github.com/example-org/dittoSPACE/commit/abcdef12345678"
                 }
               ]
             }
@@ -560,7 +560,7 @@ class GitHubBacklogSyncTest {
         assertTrue(s2["last_data_push_at"]!!.jsonPrimitive.content.endsWith("Z"))
         assertTrue(s2["last_event_at"]!!.jsonPrimitive.content.endsWith("Z"))
         assertTrue(s2["last_resync_at"]!!.jsonPrimitive.content.endsWith("Z"))
-        assertTrue(s2["last_event_summary"]!!.jsonPrimitive.content.contains("isycat/dittoSPACE"))
+        assertTrue(s2["last_event_summary"]!!.jsonPrimitive.content.contains("example-org/dittoSPACE"))
         assertEquals("deliv-code-1", s2["last_delivery_id"]!!.jsonPrimitive.content)
         assertEquals(1, s2["resync_count"]!!.jsonPrimitive.int)
     }
@@ -571,7 +571,7 @@ class GitHubBacklogSyncTest {
         val verifier = SessionVerifier { if (it == "isy") MemberPrincipal(isy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
         val chat = ChatService(InMemoryChatStore())
-        backlog.createProject("dittoSPACE", "DS", repos = listOf("isycat/dittoSPACE"))
+        backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
         chat.createChannel("dittospace", project = "dittospace")
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, chat = chat)
@@ -588,31 +588,31 @@ class GitHubBacklogSyncTest {
         }
 
         // Ignored cases: feature branch push, cancelled run, success run, in_progress, pull_request, workflow_dispatch
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"feat/random-branch","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/10"}}""")
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"cancelled","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/11"}}""")
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"success","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/12"}}""")
-        sendWorkflowRun("""{"action":"in_progress","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/13"}}""")
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"pull_request","conclusion":"failure","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/14"}}""")
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"workflow_dispatch","conclusion":"failure","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/15"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"feat/random-branch","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/10"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"cancelled","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/11"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"success","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/12"}}""")
+        sendWorkflowRun("""{"action":"in_progress","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/13"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"pull_request","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/14"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"workflow_dispatch","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/15"}}""")
         assertEquals(0, chat.readMessages("dittospace", "isy").messages.size)
 
         // Alert 1: main branch push failure
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Kotlin CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/20","head_commit":{"message":"Break main build\n\nextra line"}}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Kotlin CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/20","head_commit":{"message":"Break main build\n\nextra line"}}}""")
 
         // Alert 2: custom default_branch ("trunk") push failure
-        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"isycat/dittoSPACE","default_branch":"trunk"},"workflow_run":{"name":"Release","event":"push","conclusion":"failure","head_branch":"trunk","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/21","head_commit":{"message":"Fix trunk deploy"}}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"trunk"},"workflow_run":{"name":"Release","event":"push","conclusion":"failure","head_branch":"trunk","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/21","head_commit":{"message":"Fix trunk deploy"}}}""")
 
         val msgs = chat.readMessages("dittospace", "isy").messages
         assertEquals(2, msgs.size)
-        assertTrue(msgs[0].text.contains("isycat/dittoSPACE"))
+        assertTrue(msgs[0].text.contains("example-org/dittoSPACE"))
         assertTrue(msgs[0].text.contains("main"))
         assertTrue(msgs[0].text.contains("Kotlin CI"))
         assertTrue(msgs[0].text.contains("Break main build"))
-        assertTrue(msgs[0].text.contains("[View workflow run](https://github.com/isycat/dittoSPACE/actions/runs/20)"))
+        assertTrue(msgs[0].text.contains("[View workflow run](https://github.com/example-org/dittoSPACE/actions/runs/20)"))
 
         assertTrue(msgs[1].text.contains("trunk"))
         assertTrue(msgs[1].text.contains("Release"))
         assertTrue(msgs[1].text.contains("Fix trunk deploy"))
-        assertTrue(msgs[1].text.contains("[View workflow run](https://github.com/isycat/dittoSPACE/actions/runs/21)"))
+        assertTrue(msgs[1].text.contains("[View workflow run](https://github.com/example-org/dittoSPACE/actions/runs/21)"))
     }
 }

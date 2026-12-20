@@ -166,12 +166,12 @@ class TimeAndImagesTest {
             CoreRuntime.resolveImagesBucket("explicit-bucket", "gs://state-bucket/state.json", "gs://chat-bucket/idx.json"),
         )
         assertEquals(
-            "isycat-dittospace",
-            CoreRuntime.resolveImagesBucket("", "gs://isycat-dittospace/state/state.json", "gs://other/chat.json"),
+            "example-org-dittospace",
+            CoreRuntime.resolveImagesBucket("", "gs://example-org-dittospace/state/state.json", "gs://other/chat.json"),
         )
         assertEquals(
-            "isycat-dittospace",
-            CoreRuntime.resolveImagesBucket("", "", "gs://isycat-dittospace/chat/index.json"),
+            "example-org-dittospace",
+            CoreRuntime.resolveImagesBucket("", "", "gs://example-org-dittospace/chat/index.json"),
         )
         assertEquals(
             "",
@@ -250,7 +250,7 @@ class TimeAndImagesTest {
                 else -> respond("", HttpStatusCode.NotFound)
             }
         })
-        val gcs = GcsImageStore(mockHttp, "isycat-dittospace", object : TokenProvider {
+        val gcs = GcsImageStore(mockHttp, "example-org-dittospace", object : TokenProvider {
             override suspend fun accessToken(): String = "tok"
         })
         gcs.put("img/2026-abc.png", "image/png", validPng)
@@ -258,7 +258,7 @@ class TimeAndImagesTest {
         assertNotNull(got)
         assertEquals("image/png", got.first)
         assertContentEquals(validPng, got.second)
-        assertTrue(seenUrls[0].contains("/b/isycat-dittospace/o"))
-        assertTrue(seenUrls[1].contains("/b/isycat-dittospace/o/img%2F2026%2Fabc.png?alt=media"), "Unexpected GCS URL: ${seenUrls[1]}")
+        assertTrue(seenUrls[0].contains("/b/example-org-dittospace/o"))
+        assertTrue(seenUrls[1].contains("/b/example-org-dittospace/o/img%2F2026%2Fabc.png?alt=media"), "Unexpected GCS URL: ${seenUrls[1]}")
     }
 }

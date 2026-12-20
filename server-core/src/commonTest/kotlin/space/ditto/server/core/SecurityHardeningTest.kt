@@ -103,7 +103,7 @@ class SecurityHardeningTest {
             assertNull(SecurityValidators.safeUrl(payload), "Expected safeUrl to reject: $payload")
         }
 
-        assertEquals("https://github.com/isycat/dittoSPACE/pull/42", SecurityValidators.safeUrl("https://github.com/isycat/dittoSPACE/pull/42"))
+        assertEquals("https://github.com/example-org/dittoSPACE/pull/42", SecurityValidators.safeUrl("https://github.com/example-org/dittoSPACE/pull/42"))
         assertEquals("http://127.0.0.1:8080/health", SecurityValidators.safeUrl("http://127.0.0.1:8080/health"))
         assertEquals("mailto:team@example.com", SecurityValidators.safeUrl("mailto:team@example.com"))
         assertEquals("/p/dittocad/items/CAD-1", SecurityValidators.safeUrl("/p/dittocad/items/CAD-1"))

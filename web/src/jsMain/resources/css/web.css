@@ -374,7 +374,6 @@ a.at { text-decoration: none; }
 .chat .thread > header .projlink { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); text-decoration: none; margin-top: 2px; border-radius: 8px; padding: 1px 6px 1px 0; }
 .chat .thread > header .projlink:hover { color: var(--on-s); }
 .chat .thread > header .projlink .mark { border-radius: 5px; }
-.top .projchat { margin-left: 2px; }
 /* A message opened from a link flashes once (notification / activity click). */
 .stream .msg.flash { background: color-mix(in srgb, var(--pri) 18%, transparent); transition: background 1.2s; }
 
@@ -589,7 +588,6 @@ a.at { text-decoration: none; }
   .top .projpill .wordmark { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top .projpill .wordmark > .nw { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top .projpill > .mark, .top .projpill > .i { flex: none; }
-  .top .projchat { margin-left: 0; }
   .top .top-create { width: 40px; height: 40px; min-width: 40px; min-height: 40px; border-radius: 20px; }
   .chips-x { padding-right: 16px; }
 }

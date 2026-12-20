@@ -4,7 +4,7 @@
 #   integrations/install.sh [claude] [codex] [antigravity]     (default: all three)
 #
 # MCP base URL: $DITTOSPACE_MCP_URL, else `mcp_url:` in ~/.dittospace/deploy.yaml
-# (see backend/deploy/deploy.example.yaml), ending in /mcp. Each install gets
+# (see deploy/deploy.example.yaml), ending in /mcp. Each install gets
 # its own URL, <base>/<runtime id>, so the approve page has the runtime picked.
 # Runtime ids come from the data repo's runtimes.yaml; set them here:
 #   DITTOSPACE_CLAUDE_DIRS   "dir=runtime ..."; dir "default" = CLAUDE_CONFIG_DIR unset

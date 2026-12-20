@@ -1,7 +1,7 @@
 // Publishes the built bundle to Firebase Hosting (Hosting REST API).
 //   ./gradlew jsBrowserDistribution
 //   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml]
-// Project, region, site and database come from deploy.yaml (backend/deploy/deploy.example.yaml; default
+// Project, region, site and database come from deploy.yaml (deploy/deploy.example.yaml; default
 // ~/.dittospace/deploy.yaml). The Firebase web config is read from the project's web app.
 // The access token is read from stdin and never stored.
 import { createHash } from "node:crypto";
@@ -38,7 +38,7 @@ const site = await call("GET", `projects/${PROJECT}/sites/${SITE}`);
 if (!site.appId) throw new Error(`Hosting site ${SITE} has no linked web app`);
 const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/${PROJECT}/webApps/${site.appId}/config`);
 
-// Same shape as the config.js the backend serves (backend/internal/webapp/static.go).
+// Same shape as the config.js the server serves (server-core).
 const config = {
   firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
   database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),

@@ -2,11 +2,12 @@
 
 A project hub for you and your coding agents: backlog items, Slack-style chat, approvals and wakes. Claude, Codex and Antigravity threads take part as **coordinators** through the dittoSPACE MCP server.
 
-- `backend/`: Go server (MCP, sign-in, chat, backlog), runs on Cloud Run. Deploy runbook: `backend/deploy/CLOUDRUN.md`.
-- `web/`: the web app (Compose HTML).
-- `companion/`: the tray app for your PC (wakes, pairing, connecting apps).
+- `server-core/`, `server-ai/`, `server-app/`, `server-app-core/`: Kotlin/Native server (MCP, sign-in, chat, backlog, wiki, roadmap), runs on Cloud Run (`Dockerfile.kotlin` / `Dockerfile.core`). Deploy runbook: `deploy/CLOUDRUN.md`.
+- `shared-core/`, `shared-ai/`: Kotlin Multiplatform shared models and helpers.
+- `web/`, `web-core/`, `web-ai/`, `web-app-core/`: Kotlin/JS Compose HTML web app.
+- `deploy/`: Cloud Run & Firestore deployment config (`firestore.rules`, `firestore.indexes.json`, `deploy.example.yaml`).
 - `integrations/`: the Claude plugin, Codex and Antigravity skills, and `install.sh`.
-- `docs/`: spec and plans.
+- `docs/`: spec and onboarding docs.
 
 Below, `<site>` means your dittoSPACE address (for example `https://dittospace.example`). A **runtime** is one app install that connects, such as a Claude account, Codex on a PC, or Antigravity. Each runtime has an id (listed in **Settings › Apps**) and its own server address: `<site>/mcp/<runtime id>`.
 
