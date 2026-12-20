@@ -137,7 +137,62 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val owner = (Session.state as? SessionState.Member)?.role == "owner"
     fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
+    var hiddenDms by remember {
+        mutableStateOf(
+            (kotlinx.browser.localStorage.getItem("ds-hidden-dms") ?: "")
+                .split(',').filter { it.isNotBlank() }.toSet(),
+        )
+    }
+    fun hideDm(id: String) {
+        val next = hiddenDms + id
+        hiddenDms = next
+        kotlinx.browser.localStorage.setItem("ds-hidden-dms", next.joinToString(","))
+        if (current == id) Ui.navigate("/chat/general")
+        scope.launch { runCatching { api("POST", "/api/chat/channels/$id/leave", kotlin.js.json()) } }
+        Ui.toast("Direct message hidden")
+    }
+    fun deleteChannel(c: ChatChannel) {
+        Dlg.form(
+            "Delete #${c.name}?",
+            listOf(
+                Dlg.Field(
+                    "confirm",
+                    "Type ${c.name} to confirm",
+                    placeholder = c.name,
+                    mono = true,
+                    hint = "Permanently removes #${c.name} from the channel list.",
+                ),
+            ),
+            "Delete channel",
+            danger = true,
+        ) { vals ->
+            if (vals["confirm"].orEmpty().trim() != c.name) error("Type ${c.name} exactly to confirm")
+            api("DELETE", "/api/chat/channels/${c.id}")
+            if (current == c.id) Ui.navigate("/chat/general")
+            Ui.toast("Deleted #${c.name}")
+        }
+    }
+    fun channelMenu(e: org.w3c.dom.events.Event, c: ChatChannel) {
+        e.preventDefault(); e.stopPropagation()
+        val items = buildList {
+            add(space.ditto.web.ui.MenuItem("tune", "Channel settings") {
+                open(c.id); ChatUi.side = "details"
+            })
+            if (owner && c.id != "general") {
+                add(space.ditto.web.ui.MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
+            }
+        }
+        space.ditto.web.ui.openMenu(e, items)
+    }
+    fun dmMenu(e: org.w3c.dom.events.Event, c: ChatChannel) {
+        e.preventDefault(); e.stopPropagation()
+        space.ditto.web.ui.openMenu(e, listOf(
+            space.ditto.web.ui.MenuItem("close", "Hide conversation") { hideDm(c.id) },
+        ))
+    }
     E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
@@ -147,8 +202,12 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             val badge = if (c.id == "general") c.mentions else c.unread
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
-                Icon("tag"); E("span", if (badge > 0) "unr" else "") { T(c.name) }
-                if (badge > 0) E("span", "bdg end") { T(badge.toString()) }
+                Icon("tag"); E("span", if (badge > 0) "unr grow ell" else "grow ell") { T(c.name) }
+                if (badge > 0) E("span", "bdg") { T(badge.toString()) }
+                org.jetbrains.compose.web.dom.Button({
+                    classes("ib", "s", "rmore"); attr("title", "Channel options"); attr("aria-label", "Channel options for ${c.name}"); attr("aria-haspopup", "menu")
+                    onClick { e -> channelMenu(e.nativeEvent, c) }
+                }) { Icon("more_horiz", "s") }
             }
         }
         // Each project's main channel, under the project's own tile and name).
@@ -157,21 +216,29 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             E("div", "h") { T("Projects") }
             projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
                 E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
-                    ProjectMark(pname, "xs", c.project); E("span", if (c.unread > 0) "unr" else "") { T(pname) }
-                    if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+                    ProjectMark(pname, "xs", c.project); E("span", if (c.unread > 0) "unr grow ell" else "grow ell") { T(pname) }
+                    if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
+                    org.jetbrains.compose.web.dom.Button({
+                        classes("ib", "s", "rmore"); attr("title", "Channel options"); attr("aria-label", "Channel options for $pname"); attr("aria-haspopup", "menu")
+                        onClick { e -> channelMenu(e.nativeEvent, c) }
+                    }) { Icon("more_horiz", "s") }
                 }
             }
         }
         E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { newMessage(src, ppl, (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id ?: "") }) { Icon("add") } }
         val people = LocalPeople.current
-        chans.filter { it.kind != "channel" }.forEach { c ->
+        chans.filter { it.kind != "channel" && (it.id !in hiddenDms || it.id == current || it.unread > 0) }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
             val others = c.members.filter { it != myId }.map(CoordDir::canon).distinct()
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: CoordDir.looksLikeCoordinator(others[0]))
-                E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null).joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
-                if (c.unread > 0) E("span", "bdg end") { T(c.unread.toString()) }
+                E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null, "grow", "ell").joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
+                if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
+                org.jetbrains.compose.web.dom.Button({
+                    classes("ib", "s", "rmore"); attr("title", "Conversation options"); attr("aria-label", "Conversation options"); attr("aria-haspopup", "menu")
+                    onClick { e -> dmMenu(e.nativeEvent, c) }
+                }) { Icon("more_horiz", "s") }
             }
         }
     }
@@ -227,17 +294,16 @@ private fun hm(iso: String): String {
     return "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
 }
 
-private val ITEM_REF = Regex("\\b([A-Z]{2,6}-\\d+)\\b")
+private val ITEM_REF = Regex("(?<![\\w/#-])([A-Z][A-Z0-9]{1,5}-\\d+)\\b")
 private val REPO_REF = Regex("\\b([A-Za-z0-9]+#\\d+|[a-z]+@[0-9a-f]{4,})\\b")
-private val CHAN_REF = Regex("(^|[\\s(])#([a-z0-9][a-z0-9_-]*)")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
-/** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
+/** Plain text (markdown subset later) to safe HTML: #refs (channel priority over item), item refs, repo refs mono, @mentions chips. */
 private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
-    h = ChatImages.LINE.replace(h) { m -> val u = m.groupValues[1]; "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
-    h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
+    h = ChatImages.LINE.replace(h) { m -> val u = withBasePath(m.groupValues[1]); "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
+    h = Markdown.linkHashRefs(h, channels)
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
@@ -355,7 +421,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     val target = if (inThread) "thread" else "main"
     fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
-    fun link() = window.location.origin + "/chat/" + ch.id + "/" + m.seq
+    fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
         Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
         if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }

@@ -11,17 +11,30 @@ import io.ktor.server.routing.put
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.backlog.BacklogService
 
 @Serializable
 private data class PutWikiPageReq(
     @SerialName("body_md") val bodyMd: String = "",
     @SerialName("base_sha") val baseSha: String? = null,
+    val title: String? = null,
+    val kind: String? = null,
+    val status: String? = null,
+    val tags: List<String>? = null,
 )
 
 @Serializable
@@ -31,49 +44,308 @@ private data class MoveWikiPageReq(
     @SerialName("base_sha") val baseSha: String? = null,
 )
 
+@Serializable
+private data class PreviewWikiReq(
+    val space: String = "",
+    @SerialName("body_md") val bodyMd: String = "",
+)
+
+@Serializable
+data class WikiSpaceView(
+    val id: String,
+    val space: String,
+    val name: String,
+    val icon: String = "",
+    @SerialName("icon_image") val iconImage: String = "",
+    val shared: Boolean = false,
+    val pages: Int = 0,
+    @SerialName("page_count") val pageCount: Int = 0,
+)
+
+@Serializable
+data class WikiEntryView(
+    val space: String,
+    val path: String,
+    val title: String,
+    val kind: String = "",
+    val folder: Boolean = false,
+    val children: Int = 0,
+    val updated: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("updated_by") val updatedBy: String = "",
+    val sha: String = "",
+    val snippet: String = "",
+)
+
+@Serializable
+data class WikiHeadingView(
+    val level: Int,
+    val text: String,
+    val id: String,
+)
+
 class WikiRoutes(
     private val verifier: SessionVerifier,
     private val service: WikiService,
+    private val accessControl: AccessControl = AccessControl(),
+    private val backlog: BacklogService? = null,
 ) {
+    private fun isPublicPath(path: String): Boolean {
+        val clean = path.trim().trim('/')
+        return clean == "public" || clean.startsWith("public/")
+    }
+
+    private fun projectScope(space: String?): String? =
+        space?.trim()?.takeIf { it.isNotEmpty() && it != SHARED_SPACE }
+
+    private suspend fun projectPrivacyMap(): Map<String, Boolean> {
+        val out = linkedMapOf<String, Boolean>()
+        val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+        for (proj in projects) {
+            out[proj.id.lowercase()] = accessControl.isProjectPrivate(proj.id, proj.private)
+        }
+        for (privId in accessControl.config().privateProjects) {
+            val norm = privId.trim().lowercase()
+            if (norm.isNotEmpty() && norm !in out) {
+                out[norm] = accessControl.isProjectPrivate(norm, true)
+            }
+        }
+        return out
+    }
+
+    private suspend fun canViewSpace(
+        p: MemberPrincipal,
+        space: String,
+        privMap: Map<String, Boolean>? = null,
+    ): Boolean {
+        val norm = space.trim().lowercase()
+        if (norm.isEmpty() || norm == SHARED_SPACE) return true
+        val isPriv = if (privMap != null) {
+            privMap[norm] ?: accessControl.isProjectPrivate(norm, false)
+        } else {
+            val proj = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                .firstOrNull { it.id.equals(norm, ignoreCase = true) }
+            accessControl.isProjectPrivate(proj?.id ?: norm, proj?.private ?: false)
+        }
+        return accessControl.canViewProject(p.member.id, p.member.role, norm, isPriv)
+    }
+
+    private suspend fun requireSpaceAccess(p: MemberPrincipal, space: String) {
+        if (!canViewSpace(p, space)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$space'")
+        }
+    }
+
+    private suspend fun requireWikiRead(p: MemberPrincipal, space: String? = null): Boolean {
+        val scope = projectScope(space)
+        if (accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PRIVATE, project = scope)) return true
+        accessControl.require(p.member.id, p.member.role, Permission.WIKI_READ_PUBLIC, project = scope)
+        return false
+    }
+
+    private suspend fun canReadPage(p: MemberPrincipal, page: WikiPage, privMap: Map<String, Boolean>): Boolean {
+        if (!canViewSpace(p, page.space, privMap)) return false
+        val scope = projectScope(page.space)
+        if (accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PRIVATE, project = scope)) return true
+        return isPublicPath(page.path) &&
+            accessControl.can(p.member.id, p.member.role, Permission.WIKI_READ_PUBLIC, project = scope)
+    }
+
     fun install(routing: Routing) {
         routing.get("/api/wiki/spaces") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val spaces = service.listSpaces()
+                    requireWikiRead(p)
+                    val privMap = projectPrivacyMap()
+                    val visiblePages = service.allPages().filter { canReadPage(p, it, privMap) }
+                    val countsBySpace = visiblePages.groupingBy { it.space }.eachCount()
+                    val byId = linkedMapOf<String, WikiSpaceView>()
+
+                    val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                    for (proj in projects) {
+                        if (!canViewSpace(p, proj.id, privMap)) continue
+                        val count = countsBySpace[proj.id] ?: 0
+                        byId[proj.id] = WikiSpaceView(
+                            id = proj.id,
+                            space = proj.id,
+                            name = proj.name.ifBlank { proj.id },
+                            icon = proj.icon,
+                            iconImage = proj.iconImage,
+                            shared = proj.shared,
+                            pages = count,
+                            pageCount = count,
+                        )
+                    }
+
+                    // Always include the shared space (_shared).
+                    if (SHARED_SPACE !in byId) {
+                        val sharedCount = countsBySpace[SHARED_SPACE] ?: 0
+                        byId[SHARED_SPACE] = WikiSpaceView(
+                            id = SHARED_SPACE,
+                            space = SHARED_SPACE,
+                            name = "ditto.",
+                            icon = "🌐",
+                            iconImage = "",
+                            shared = true,
+                            pages = sharedCount,
+                            pageCount = sharedCount,
+                        )
+                    }
+
+                    // Include any additional visible spaces that have pages.
+                    for ((sp, count) in countsBySpace.entries.sortedBy { it.key }) {
+                        if (sp !in byId && canViewSpace(p, sp, privMap)) {
+                            byId[sp] = WikiSpaceView(
+                                id = sp,
+                                space = sp,
+                                name = if (sp == SHARED_SPACE) "ditto." else sp,
+                                icon = if (sp == SHARED_SPACE) "🌐" else "",
+                                shared = sp == SHARED_SPACE,
+                                pages = count,
+                                pageCount = count,
+                            )
+                        }
+                    }
+
+                    val spaces = byId.values.toList()
                     call.respondJson(HttpStatusCode.OK, """{"spaces":${CoreJson.encodeToString(spaces)}}""")
                 }
             }
         }
 
-        routing.get("/api/wiki/search") {
-            call.requireMember(verifier) {
+        routing.get("/api/wiki/recent") {
+            call.requireMember(verifier) { p ->
                 runWiki(call) {
-                    val q = call.request.queryParameters["q"].orEmpty()
-                    val space = call.request.queryParameters["space"]
-                    val hits = service.search(q, space)
-                    call.respondJson(HttpStatusCode.OK, """{"pages":${CoreJson.encodeToString(hits)}}""")
-                }
-            }
-        }
-
-        routing.get("/api/wiki/{space}/tree") {
-            call.requireMember(verifier) {
-                runWiki(call) {
-                    val space = call.parameters["space"].orEmpty()
-                    val prefix = call.request.queryParameters["prefix"].orEmpty()
-                    val pages = service.tree(space, prefix)
+                    requireWikiRead(p)
+                    val privMap = projectPrivacyMap()
+                    val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 12
+                    val pages = service.recent(limit = 50)
+                        .filter { canReadPage(p, it, privMap) }
+                        .take(limit.coerceIn(1, 50))
+                        .map { toEntryView(it) }
                     call.respondJson(HttpStatusCode.OK, """{"pages":${CoreJson.encodeToString(pages)}}""")
                 }
             }
         }
 
+        routing.get("/api/wiki/search") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val q = call.request.queryParameters["q"].orEmpty()
+                    val space = call.request.queryParameters["space"]?.takeIf { it.isNotBlank() }
+                    if (space != null) requireSpaceAccess(p, space)
+                    requireWikiRead(p, space)
+                    val privMap = projectPrivacyMap()
+                    val hits = service.search(q, space)
+                        .filter { canReadPage(p, it, privMap) }
+                        .map { toEntryView(it, snippet = buildSnippet(it.bodyMd, q)) }
+                    val encoded = CoreJson.encodeToString(hits)
+                    call.respondJson(HttpStatusCode.OK, """{"hits":$encoded,"pages":$encoded}""")
+                }
+            }
+        }
+
+        routing.post("/api/wiki/preview") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val req = decode<PreviewWikiReq>(call)
+                    if (req.space.isNotBlank()) requireSpaceAccess(p, req.space)
+                    requireWikiRead(p, req.space)
+                    val (html, _) = renderMarkdown(req.space, req.bodyMd)
+                    val out = buildJsonObject { put("html", html) }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                }
+            }
+        }
+
+        routing.get("/api/wiki/{space}/tree") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    val canPrivate = requireWikiRead(p, space)
+                    val prefix = call.request.queryParameters["prefix"].orEmpty()
+                    val pages = service.tree(space, prefix).filter { canPrivate || isPublicPath(it.path) }
+                    val entries = buildTreeEntries(space, pages)
+                    call.respondJson(HttpStatusCode.OK, """{"pages":${CoreJson.encodeToString(entries)}}""")
+                }
+            }
+        }
+
+        suspend fun handleGetPage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
+            if (!canPrivate && !isPublicPath(rawPath)) {
+                throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
+            }
+            val privMap = projectPrivacyMap()
+            val page = service.getPage(space, rawPath)
+            val allInSpace = service.tree(space).filter { canPrivate || isPublicPath(it.path) }
+            val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
+            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
+            val out = buildJsonObject {
+                put("page", pageObj)
+                put("space", page.space)
+                put("path", page.path)
+                put("title", page.title)
+                put("sha", page.sha)
+                put("body_md", page.bodyMd)
+            }
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+        }
+
+        routing.get("/api/wiki/{space}/pages") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    handleGetPage(call, p, call.parameters["space"].orEmpty(), "")
+                }
+            }
+        }
+
         routing.get("/api/wiki/{space}/pages/{path...}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runWiki(call) {
                     val space = call.parameters["space"].orEmpty()
                     val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
-                    val page = service.getPage(space, path)
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(page))
+                    handleGetPage(call, p, space, path)
+                }
+            }
+        }
+
+        suspend fun handlePutPage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
+            requireSpaceAccess(p, space)
+            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
+            val req = decode<PutWikiPageReq>(call)
+            val page = service.putPage(
+                space = space,
+                rawPath = rawPath,
+                bodyMd = req.bodyMd,
+                actorId = p.member.id,
+                baseSha = req.baseSha,
+                title = req.title,
+                kind = req.kind,
+                status = req.status,
+                tags = req.tags,
+            )
+            val privMap = projectPrivacyMap()
+            val allInSpace = service.tree(space)
+            val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
+            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
+            val out = buildJsonObject {
+                put("page", pageObj)
+                put("space", page.space)
+                put("path", page.path)
+                put("title", page.title)
+                put("sha", page.sha)
+                put("body_md", page.bodyMd)
+            }
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+        }
+
+        routing.put("/api/wiki/{space}/pages") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    handlePutPage(call, p, call.parameters["space"].orEmpty(), "")
                 }
             }
         }
@@ -83,21 +355,33 @@ class WikiRoutes(
                 runWiki(call) {
                     val space = call.parameters["space"].orEmpty()
                     val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
-                    val req = decode<PutWikiPageReq>(call)
-                    val page = service.putPage(space, path, req.bodyMd, p.member.id, req.baseSha)
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(page))
+                    handlePutPage(call, p, space, path)
+                }
+            }
+        }
+
+        suspend fun handleDeletePage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
+            requireSpaceAccess(p, space)
+            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
+            val baseSha = call.request.queryParameters["base_sha"]
+            service.deletePage(space, rawPath, baseSha)
+            call.respondJson(HttpStatusCode.OK, """{"deleted":true}""")
+        }
+
+        routing.delete("/api/wiki/{space}/pages") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    handleDeletePage(call, p, call.parameters["space"].orEmpty(), "")
                 }
             }
         }
 
         routing.delete("/api/wiki/{space}/pages/{path...}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runWiki(call) {
                     val space = call.parameters["space"].orEmpty()
                     val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
-                    val baseSha = call.request.queryParameters["base_sha"]
-                    service.deletePage(space, path, baseSha)
-                    call.respondJson(HttpStatusCode.OK, """{"deleted":true}""")
+                    handleDeletePage(call, p, space, path)
                 }
             }
         }
@@ -106,11 +390,266 @@ class WikiRoutes(
             call.requireMember(verifier) { p ->
                 runWiki(call) {
                     val space = call.parameters["space"].orEmpty()
+                    requireSpaceAccess(p, space)
+                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
                     val req = decode<MoveWikiPageReq>(call)
                     val moved = service.movePage(space, req.path, req.newPath, p.member.id, req.baseSha)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(moved))
                 }
             }
+        }
+
+        suspend fun handleHistory(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
+            if (!canPrivate && !isPublicPath(rawPath)) {
+                throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
+            }
+            val page = runCatching { service.getPage(space, rawPath) }.getOrNull()
+            val commits = buildJsonArray {
+                if (page != null) {
+                    add(
+                        buildJsonObject {
+                            put("sha", page.sha)
+                            put("author", page.updatedBy)
+                            put("date", page.updatedAt)
+                            put("message", "wiki: ${page.title}")
+                        },
+                    )
+                }
+            }
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("commits", commits) }))
+        }
+
+        routing.get("/api/wiki/{space}/history") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) { handleHistory(call, p, call.parameters["space"].orEmpty(), "") }
+            }
+        }
+
+        routing.get("/api/wiki/{space}/history/{path...}") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val space = call.parameters["space"].orEmpty()
+                    val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
+                    handleHistory(call, p, space, path)
+                }
+            }
+        }
+
+        suspend fun handleVersion(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
+            requireSpaceAccess(p, space)
+            val canPrivate = requireWikiRead(p, space)
+            if (!canPrivate && !isPublicPath(rawPath)) {
+                throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
+            }
+            val page = service.getPage(space, rawPath)
+            val diff = buildJsonArray {
+                for (line in page.bodyMd.lines()) {
+                    add(
+                        buildJsonObject {
+                            put("op", "+")
+                            put("text", line)
+                        },
+                    )
+                }
+            }
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("diff", diff) }))
+        }
+
+        routing.get("/api/wiki/{space}/version") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) { handleVersion(call, p, call.parameters["space"].orEmpty(), "") }
+            }
+        }
+
+        routing.get("/api/wiki/{space}/version/{path...}") {
+            call.requireMember(verifier) { p ->
+                runWiki(call) {
+                    val space = call.parameters["space"].orEmpty()
+                    val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
+                    handleVersion(call, p, space, path)
+                }
+            }
+        }
+    }
+
+    private fun toEntryView(
+        page: WikiPage,
+        folder: Boolean = false,
+        children: Int = 0,
+        snippet: String = "",
+    ): WikiEntryView = WikiEntryView(
+        space = page.space,
+        path = page.path,
+        title = page.title,
+        kind = page.kind,
+        folder = folder,
+        children = children,
+        updated = page.updatedAt,
+        updatedAt = page.updatedAt,
+        updatedBy = page.updatedBy,
+        sha = page.sha,
+        snippet = snippet,
+    )
+
+    private fun buildTreeEntries(space: String, pages: List<WikiPage>): List<WikiEntryView> {
+        val byPath = linkedMapOf<String, WikiPage>()
+        for (p in pages) {
+            if (p.path.isNotBlank() && p.path != "home" && p.path != "_home") {
+                byPath[p.path] = p
+            }
+        }
+        val childCounts = mutableMapOf<String, Int>()
+        val implicitFolders = linkedSetOf<String>()
+        for (path in byPath.keys) {
+            val parts = path.split('/')
+            for (i in 1 until parts.size) {
+                val ancestor = parts.subList(0, i).joinToString("/")
+                if (ancestor !in byPath) implicitFolders += ancestor
+            }
+            val parent = path.substringBeforeLast('/', "")
+            if (parent.isNotEmpty()) {
+                childCounts[parent] = (childCounts[parent] ?: 0) + 1
+            }
+        }
+        for (folder in implicitFolders) {
+            val parent = folder.substringBeforeLast('/', "")
+            if (parent.isNotEmpty()) {
+                childCounts[parent] = (childCounts[parent] ?: 0) + 1
+            }
+        }
+
+        val allPaths = (byPath.keys + implicitFolders).sorted()
+        return allPaths.map { path ->
+            val p = byPath[path]
+            val count = childCounts[path] ?: 0
+            if (p != null) {
+                toEntryView(p, folder = false, children = count)
+            } else {
+                val title = path.substringAfterLast('/').replace('-', ' ').replaceFirstChar { it.uppercase() }
+                WikiEntryView(
+                    space = space,
+                    path = path,
+                    title = title,
+                    folder = true,
+                    children = count,
+                )
+            }
+        }
+    }
+
+    private suspend fun buildPageJson(
+        page: WikiPage,
+        allInSpace: List<WikiPage>,
+        allPages: List<WikiPage>,
+        canViewProject: suspend (String) -> Boolean = { true },
+    ): JsonObject {
+        val (html, toc) = renderMarkdown(page.space, page.bodyMd)
+        val byPath = allInSpace.associateBy { it.path }
+        val isHome = page.path == "home" || page.path == "_home" || page.path.isBlank()
+        val displayPath = if (isHome) "" else page.path
+
+        val directChildren = buildTreeEntries(page.space, allInSpace).filter { entry ->
+            if (displayPath.isEmpty()) '/' !in entry.path
+            else entry.path.startsWith("$displayPath/") && '/' !in entry.path.removePrefix("$displayPath/")
+        }
+
+        val breadcrumbs = buildJsonArray {
+            if (displayPath.isNotEmpty()) {
+                val parts = displayPath.split('/')
+                for (i in 1..parts.size) {
+                    val sub = parts.subList(0, i).joinToString("/")
+                    val title = byPath[sub]?.title
+                        ?: parts[i - 1].replace('-', ' ').replaceFirstChar { it.uppercase() }
+                    add(
+                        buildJsonObject {
+                            put("space", page.space)
+                            put("path", sub)
+                            put("title", title)
+                        },
+                    )
+                }
+            }
+        }
+
+        val targetFull = "${page.space}/$displayPath"
+        val backlinks = buildJsonArray {
+            for (other in allPages) {
+                if (other.space == page.space && other.path == page.path) continue
+                val links = extractWikiLinks(other.bodyMd)
+                val matches = links.any { raw ->
+                    val target = raw.substringBefore('|').trim().trim('/')
+                    target == targetFull || (other.space == page.space && target == displayPath)
+                }
+                if (matches) {
+                    add(
+                        buildJsonObject {
+                            put("space", other.space)
+                            put("path", if (other.path == "home" || other.path == "_home") "" else other.path)
+                            put("title", other.title)
+                        },
+                    )
+                }
+            }
+        }
+
+        val itemBacklinks = buildJsonArray {
+            val items = runCatching { backlog?.listItems(limit = 200).orEmpty() }.getOrDefault(emptyList())
+            for (item in items) {
+                if (!canViewProject(item.project)) continue
+                val linked = item.links.any { l ->
+                    l.type == "wiki" && (
+                        l.id.trim('/') == targetFull ||
+                            (item.project == page.space && l.id.trim('/') == displayPath)
+                        )
+                }
+                if (linked) {
+                    add(
+                        buildJsonObject {
+                            put("project", item.project)
+                            put("id", item.id)
+                            put("title", item.title)
+                            put("state", item.state)
+                        },
+                    )
+                }
+            }
+        }
+
+        return buildJsonObject {
+            put("space", page.space)
+            put("path", displayPath)
+            put("title", page.title)
+            put("sha", page.sha)
+            put("exists", true)
+            put("front", buildJsonObject {
+                put("kind", page.kind)
+                put("status", page.status)
+                put("tags", JsonArray(page.tags.map(::JsonPrimitive)))
+                put("authors", JsonArray(listOfNotNull(page.updatedBy.takeIf { it.isNotBlank() }).map(::JsonPrimitive)))
+                put("updated", page.updatedAt)
+                put("created", page.createdAt.ifBlank { page.updatedAt })
+                put("moved_to", page.movedTo)
+            })
+            put("body_md", page.bodyMd)
+            put("html", html)
+            put("toc", buildJsonArray {
+                for (h in toc) {
+                    add(
+                        buildJsonObject {
+                            put("level", h.level)
+                            put("text", h.text)
+                            put("id", h.id)
+                        },
+                    )
+                }
+            })
+            put("children", CoreJson.parseToJsonElement(CoreJson.encodeToString(directChildren)))
+            put("breadcrumbs", breadcrumbs)
+            put("backlinks", backlinks)
+            put("invalid", "")
+            put("item_backlinks", itemBacklinks)
         }
     }
 
@@ -123,6 +662,13 @@ class WikiRoutes(
     private suspend fun runWiki(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: WikiException) {
             val status = when (e.code) {
                 "invalid" -> HttpStatusCode.BadRequest
@@ -136,6 +682,143 @@ class WikiRoutes(
                 put("message", e.message)
             }
             call.respondJson(status, CoreJson.encodeToString(err))
+        }
+    }
+
+    companion object {
+        private const val SHARED_SPACE = "_shared"
+        private val WIKI_LINK_RE = Regex("\\[\\[([^\\]\\n]+)]]")
+        private val MD_LINK_RE = Regex("\\[([^\\]\\n]+)]\\(([^)\\s]+)\\)")
+        private val BOLD_RE = Regex("\\*\\*([^*\\n]+)\\*\\*")
+        private val ITALIC_RE = Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
+        private val CODE_RE = Regex("`([^`\\n]+)`")
+
+        fun extractWikiLinks(bodyMd: String): List<String> =
+            WIKI_LINK_RE.findAll(bodyMd).map { it.groupValues[1] }.toList()
+
+        fun buildSnippet(bodyMd: String, query: String): String {
+            val clean = bodyMd.replace(Regex("\\s+"), " ").trim()
+            if (clean.isEmpty()) return ""
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return clean.take(140)
+            val idx = clean.lowercase().indexOf(q)
+            if (idx < 0) return clean.take(140)
+            val start = (idx - 40).coerceAtLeast(0)
+            val end = (idx + q.length + 80).coerceAtMost(clean.length)
+            return (if (start > 0) "…" else "") + clean.substring(start, end) + (if (end < clean.length) "…" else "")
+        }
+
+        private fun escapeHtml(s: String): String =
+            s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+
+        private fun headingSlug(text: String): String =
+            text.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+                .ifEmpty { "section" }
+
+        private fun renderInline(space: String, raw: String): String {
+            var s = escapeHtml(raw)
+            s = CODE_RE.replace(s) { "<code>${it.groupValues[1]}</code>" }
+            s = WIKI_LINK_RE.replace(s) { m ->
+                val inner = m.groupValues[1]
+                val target = inner.substringBefore('|').trim()
+                val label = inner.substringAfter('|', target).trim()
+                val href = if (space == SHARED_SPACE) "/wiki/shared/$target" else "/p/$space/wiki/$target"
+                """<a href="$href">$label</a>"""
+            }
+            s = MD_LINK_RE.replace(s) { m ->
+                val label = m.groupValues[1]
+                val url = m.groupValues[2]
+                val safeUrl = if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("/")) url else "#"
+                """<a href="$safeUrl">$label</a>"""
+            }
+            s = BOLD_RE.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
+            s = ITALIC_RE.replace(s) { "<em>${it.groupValues[1]}</em>" }
+            return s
+        }
+
+        fun renderMarkdown(space: String, bodyMd: String): Pair<String, List<WikiHeadingView>> {
+            val out = StringBuilder()
+            val toc = mutableListOf<WikiHeadingView>()
+            val lines = bodyMd.replace("\r\n", "\n").lines()
+            var inCode = false
+            var inList = false
+            val para = mutableListOf<String>()
+
+            fun flushPara() {
+                if (para.isNotEmpty()) {
+                    out.append("<p>").append(para.joinToString("<br>") { renderInline(space, it) }).append("</p>\n")
+                    para.clear()
+                }
+            }
+
+            fun closeList() {
+                if (inList) {
+                    out.append("</ul>\n")
+                    inList = false
+                }
+            }
+
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("```")) {
+                    flushPara()
+                    closeList()
+                    if (!inCode) {
+                        out.append("<pre><code>")
+                        inCode = true
+                    } else {
+                        out.append("</code></pre>\n")
+                        inCode = false
+                    }
+                    continue
+                }
+                if (inCode) {
+                    out.append(escapeHtml(line)).append("\n")
+                    continue
+                }
+                if (trimmed.isEmpty()) {
+                    flushPara()
+                    closeList()
+                    continue
+                }
+                val headingMatch = Regex("^(#{1,6})\\s+(.+)$").matchEntire(trimmed)
+                if (headingMatch != null) {
+                    flushPara()
+                    closeList()
+                    val level = headingMatch.groupValues[1].length
+                    val text = headingMatch.groupValues[2].trim()
+                    val id = headingSlug(text)
+                    toc += WikiHeadingView(level = level, text = text, id = id)
+                    out.append("""<h$level id="$id">${renderInline(space, text)}</h$level>""").append("\n")
+                    continue
+                }
+                if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+                    flushPara()
+                    if (!inList) {
+                        out.append("<ul>\n")
+                        inList = true
+                    }
+                    out.append("<li>").append(renderInline(space, trimmed.substring(2))).append("</li>\n")
+                    continue
+                }
+                if (trimmed.startsWith("> ")) {
+                    flushPara()
+                    closeList()
+                    out.append("<blockquote><p>").append(renderInline(space, trimmed.substring(2))).append("</p></blockquote>\n")
+                    continue
+                }
+                closeList()
+                para += line
+            }
+            if (inCode) out.append("</code></pre>\n")
+            flushPara()
+            closeList()
+            return out.toString() to toc
         }
     }
 }

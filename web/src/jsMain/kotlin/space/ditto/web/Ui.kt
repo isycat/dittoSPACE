@@ -7,20 +7,68 @@ import kotlinx.browser.document
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
 
+/**
+ * Runtime deployment prefix: `"/space"` when served under `https://team.example/space`,
+ * or `""` when served at the origin root (e.g. `https://dittospace.example.com`).
+ */
+val basePath: String = run {
+    val p = window.location.pathname
+    if (p == "/space" || p.startsWith("/space/")) "/space" else ""
+}
+
+/** Strip [basePath] from a pathname, returning a root-relative app path (always starting with `/`). */
+fun stripBasePath(path: String): String {
+    if (basePath.isEmpty()) return path
+    val q = path.indexOf('?')
+    val pathname = if (q >= 0) path.substring(0, q) else path
+    val suffix = if (q >= 0) path.substring(q) else ""
+    val stripped = when {
+        pathname == basePath -> "/"
+        pathname.startsWith("$basePath/") -> pathname.removePrefix(basePath)
+        else -> return path
+    }
+    return stripped + suffix
+}
+
+/** Prefix a root-relative URL (`/api/...`, `/p/...`, `/img/...`) with [basePath], idempotently. */
+fun withBasePath(path: String): String {
+    if (basePath.isEmpty() || !path.startsWith("/")) return path
+    val q = path.indexOf('?')
+    val pathname = if (q >= 0) path.substring(0, q) else path
+    val suffix = if (q >= 0) path.substring(q) else ""
+    if (pathname == basePath || pathname.startsWith("$basePath/")) return path
+    val prefixed = if (pathname == "/") basePath else "$basePath$pathname"
+    return prefixed + suffix
+}
+
+private val ROOT_ATTR_URL = Regex("""(\b(?:href|src)=")(/(?!/)[^"]*)(")""")
+
+/** Rewrite root-relative `href` / `src` attributes in server-rendered HTML when running under [basePath]. */
+fun rewriteBaseHtml(html: String): String {
+    if (basePath.isEmpty() || html.isEmpty()) return html
+    return ROOT_ATTR_URL.replace(html) { m -> "${m.groupValues[1]}${withBasePath(m.groupValues[2])}${m.groupValues[3]}" }
+}
+
 sealed interface Route {
-    /** Clean app path (History API). Project screens live under /p/{project}/; the Hosting rewrites own /api, /companion, /img and /items. */
+    /** Clean app path (History API), prefixed with [basePath] when hosted under `/space`. */
     val path: String
-    data object Backlog : Route { override val path get() = "/p/${Config.project}/items" }
-    data object Board : Route { override val path get() = "/p/${Config.project}/board" }
-    data object Roadmap : Route { override val path get() = "/p/${Config.project}/roadmap" }
+    data object Backlog : Route { override val path get() = withBasePath("/p/${Config.project}/items") }
+    data object Board : Route { override val path get() = withBasePath("/p/${Config.project}/board") }
+    data object Roadmap : Route { override val path get() = withBasePath("/p/${Config.project}/roadmap") }
     /** The roadmap of the ditto project as a whole. */
-    data object DittoRoadmap : Route { override val path get() = "/roadmap" }
-    data class Item(val id: String) : Route { override val path get() = "/p/${Config.project}/items/$id" }
+    data object DittoRoadmap : Route { override val path get() = withBasePath("/roadmap") }
+    data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${Config.project}/items/$id") }
+    /** Browser review & submit page for a staged desktop bug report (/report/{token}). */
+    data class ReportSubmit(val token: String) : Route { override val path get() = withBasePath("/report/$token") }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
-    data class Later(val name: String) : Route { override val path get() = if (name == "overview") "/" else "/$name" }
-    /** The global wiki: /wiki, /wiki/{space}, /wiki/{space}/{a}/{b} (page a/b). Space "shared" is the cross-project one. */
+    data class Later(val name: String) : Route { override val path get() = withBasePath(if (name == "overview") "/" else "/$name") }
+    /** Per-project wiki: /p/{project}/wiki[/{a}/{b}], plus /wiki/shared[/{a}/{b}] for cross-project pages. */
     data class Wiki(val space: String? = null, val page: String = "") : Route {
-        override val path get() = if (space == null) "/wiki" else "/wiki/$space" + (if (page.isEmpty()) "" else "/$page")
+        override val path get() = withBasePath(when {
+            space == null -> "/p/${Config.project}/wiki"
+            space == "shared" || space == "_shared" -> "/wiki/shared" + (if (page.isEmpty()) "" else "/$page")
+            else -> "/p/$space/wiki" + (if (page.isEmpty()) "" else "/$page")
+        })
     }
 }
 
@@ -28,17 +76,18 @@ val LATER = listOf("overview", "chat", "coordinators", "lawbook", "deliveries", 
 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
-    val first = p.trim('/').substringBefore('/')
-    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki"
+    val first = stripBasePath(p).trim('/').substringBefore('/')
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki" || first == "report"
 }
 
 fun parseRoute(path: String): Route {
     // Old hash links (#/item/CAD-1, #/chat) still work.
-    val parts = path.removePrefix("#").trim('/').split('/')
+    val parts = stripBasePath(path.removePrefix("#")).trim('/').split('/')
     return when (parts.firstOrNull()) {
         "p" -> when (parts.getOrNull(2)) {
             "board" -> Route.Board
             "roadmap" -> Route.Roadmap
+            "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(3).filter { it.isNotBlank() }.joinToString("/").lowercase())
             "items" -> parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
             else -> Route.Backlog
         }
@@ -48,6 +97,7 @@ fun parseRoute(path: String): Route {
         "agents" -> Route.Later("coordinators")
         "announce", "announcements" -> Route.Later("chat")
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
+        "report" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.ReportSubmit(it) } ?: Route.Later("overview")
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Later("overview")
@@ -55,7 +105,7 @@ fun parseRoute(path: String): Route {
 }
 
 /** Current location as an app path: a legacy #/… hash wins, so old links keep working. */
-private fun currentPath(): String = window.location.hash.takeIf { it.startsWith("#/") } ?: window.location.pathname
+private fun currentPath(): String = window.location.hash.takeIf { it.startsWith("#/") } ?: stripBasePath(window.location.pathname)
 
 /** ?item={id} on the current URL. */
 private fun itemParam(): String? = org.w3c.dom.url.URLSearchParams(window.location.search).get("item")?.takeIf { it.isNotBlank() }
@@ -64,7 +114,7 @@ private external fun encodeURIComponent(s: String): String
 
 /** /chat/{channel}[/{seq}] opens that channel; /p/{project}/… opens that project. */
 private fun applyChatPath(p: String) {
-    val parts = p.removePrefix("#").trim('/').split('/')
+    val parts = stripBasePath(p.removePrefix("#")).trim('/').split('/')
     if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
     if (parts.firstOrNull() == "announce" || parts.firstOrNull() == "announcements") {
         ChatUi.view = "announcements"
@@ -121,7 +171,7 @@ object Ui {
         // Legacy hash link or bare "/": rewrite the address bar to the clean path without a new history entry.
         val clean = if (start.startsWith("#/") || start == "/" || start.isEmpty()) route.path else null
         if (clean != null) window.history.replaceState(null, "", clean + window.location.search)
-        else if (start == "/chat" || start == "/chat/") window.history.replaceState(null, "", "/chat/" + ChatUi.channel)
+        else if (start == "/chat" || start == "/chat/") window.history.replaceState(null, "", withBasePath("/chat/" + ChatUi.channel))
         window.addEventListener("popstate", {
             if (pushes > 0) pushes--
             val p = currentPath()
@@ -144,15 +194,17 @@ object Ui {
         })
     }
 
-    /** Push [p] (an app path) and show it. */
+    /** Push [p0] (an app path, with or without [basePath]) and show it. */
     fun navigate(p0: String) {
         // Bare /chat is always a channel path, so Back from it leaves chat instead of landing on a second /chat entry.
-        val p = if (p0 == "/chat") "/chat/" + ChatUi.channel else p0
+        val appPath = stripBasePath(p0)
+        val p = if (appPath == "/chat") "/chat/" + ChatUi.channel else appPath
+        val full = withBasePath(p)
         val here = window.location.pathname + window.location.search
-        val inChat = window.location.pathname.startsWith("/chat/") && p.startsWith("/chat/")
-        if (here != p) {
+        val inChat = stripBasePath(window.location.pathname).startsWith("/chat/") && p.startsWith("/chat/")
+        if (here != full) {
             // Switching channel or view inside chat replaces the entry: one Back leaves chat, not channel by channel.
-            if (inChat) window.history.replaceState(null, "", p) else { window.history.pushState(null, "", p); pushes++ }
+            if (inChat) window.history.replaceState(null, "", full) else { window.history.pushState(null, "", full); pushes++ }
         }
         applyChatPath(p)
         route = parseRoute(p.substringBefore('?'))

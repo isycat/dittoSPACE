@@ -24,7 +24,7 @@ fun E(
         cls.split(' ').filter { it.isNotEmpty() }.let { if (it.isNotEmpty()) classes(*it.toTypedArray()) }
         style?.let { attr("style", it) }
         title?.let { attr("title", it) }
-        href?.let { attr("href", it) }
+        href?.let { attr("href", if (it.startsWith("/")) space.ditto.web.withBasePath(it) else it) }
         attrs.forEach { (k, v) -> attr(k, v) }
         onClick?.let { f -> onClick { f() } }
     }) { content() }

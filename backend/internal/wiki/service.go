@@ -190,7 +190,7 @@ func makePage(space, path, sha string, b []byte) *Page {
 
 // SpaceList returns every space: Shared first, then one per project.
 func (s *Service) SpaceList(ctx context.Context) ([]SpaceInfo, error) {
-	out := []SpaceInfo{{ID: SharedSpace, Name: "Shared", Icon: "🌐", Shared: true}}
+	out := []SpaceInfo{{ID: SharedSpace, Name: "ditto.", Icon: "🌐", Shared: true}}
 	if s.Spaces != nil {
 		ps, err := s.Spaces(ctx)
 		if err != nil {

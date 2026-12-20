@@ -45,4 +45,41 @@ class CoreServerTest {
         assertTrue(installed)
         assertEquals(listOf("custom-addon"), dto.plugins)
     }
+
+    @Test
+    fun spacePrefixStrippedTransparently() = testApplication {
+        application {
+            configureCoreServer(
+                CoreServerConfig(
+                    version = "test-space",
+                    webDir = "virtual-web",
+                    clientConfig = ClientConfig(
+                        projectId = "ditto-proj",
+                        board = "dittospace",
+                        boardName = "dittoSPACE",
+                    ),
+                ),
+            )
+        }
+
+        val rootHealth = client.get("/api/health")
+        val spaceHealth = client.get("/space/api/health")
+        assertEquals(HttpStatusCode.OK, rootHealth.status)
+        assertEquals(HttpStatusCode.OK, spaceHealth.status)
+        assertEquals(rootHealth.bodyAsText(), spaceHealth.bodyAsText())
+
+        val spaceHealthQuery = client.get("/space/api/health?probe=1")
+        assertEquals(HttpStatusCode.OK, spaceHealthQuery.status)
+        assertEquals(rootHealth.bodyAsText(), spaceHealthQuery.bodyAsText())
+
+        val rootConfig = client.get("/config.js")
+        val spaceConfig = client.get("/space/config.js")
+        assertEquals(HttpStatusCode.OK, rootConfig.status)
+        assertEquals(HttpStatusCode.OK, spaceConfig.status)
+        assertEquals(rootConfig.bodyAsText(), spaceConfig.bodyAsText())
+        assertTrue(spaceConfig.bodyAsText().contains("window.DITTOSPACE_CONFIG"))
+
+        val nonMatchingPrefix = client.get("/spacecraft/api/health")
+        assertEquals(HttpStatusCode.NotFound, nonMatchingPrefix.status)
+    }
 }

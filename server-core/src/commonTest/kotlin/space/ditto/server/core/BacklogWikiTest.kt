@@ -43,7 +43,7 @@ class BacklogWikiTest {
         }
         val events = mutableListOf<String>()
         val backlog = BacklogService(InMemoryBacklogStore()).apply {
-            addListener { ev, item, _, _, _ -> events += "$ev:${item.id}" }
+            addListener { ev, item, _, _, _, _ -> events += "$ev:${item.id}" }
         }
         application { routing { BacklogRoutes(verifier, backlog).install(this) } }
 

@@ -149,11 +149,15 @@ fun RoadmapScreen(project: String) {
     LaunchedEffect(project) { Roadmaps.load(project); if (project != GLOBAL_ROADMAP) Roadmaps.loadGlobal() }
     val global = project == GLOBAL_ROADMAP
     Div({ classes("pagehead"); style { property("gap", "10px") } }) {
-        if (global) H1({ style { property("margin-right", "4px") } }) { Text("ditto roadmap") } else ProjectViews(Route.Roadmap)
-        // This project's roadmap, or the one for the ditto project as a whole.
+        if (global) H1({ style { property("margin-right", "4px") } }) {
+            Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }; Text(" roadmap")
+        } else ProjectViews(Route.Roadmap)
+        // This project's roadmap, or the one for the ditto. project as a whole.
         Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Which roadmap") }) {
             A(Route.Roadmap.path, { if (!global) attr("aria-current", "page") }) { ProjectMark(size = "xs"); Text(Config.projectName) }
-            A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) { Icon("hub"); Text("All of ditto") }
+            A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) {
+                Icon("hub"); Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }
+            }
         }
         Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
             Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
@@ -277,7 +281,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
         }
         if (open && e.children.isNotEmpty()) Div({ classes("rmkids") }) {
             e.children.forEach { c ->
-                A("/p/${c.project}/roadmap", { classes("chip"); attr("title", "Project roadmap entry") }) {
+                A(withBasePath("/p/${c.project}/roadmap"), { classes("chip"); attr("title", "Project roadmap entry") }) {
                     ProjectMark(Projects.byId(c.project)?.name ?: c.project, "xs", c.project); Text(c.title)
                     if (c.state == "done") Icon("check_circle", fill = true)
                 }
@@ -291,7 +295,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             e.items.forEach { it ->
                 // Items of this project open as the modal; items of other projects (ditto roadmap) open on their own page.
                 val here = it.project.isEmpty() || it.project == Config.project
-                val href = if (here) Route.Item(it.id).path else "/p/${it.project}/items/${it.id}"
+                val href = if (here) Route.Item(it.id).path else withBasePath("/p/${it.project}/items/${it.id}")
                 Div({
                     classes("it", "rowlink"); attr("data-row", it.id)
                     onClick { ev -> if (ev.button.toInt() == 0 && (ev.target as? org.w3c.dom.Element)?.closest("a") == null) { if (here) Ui.openItem(it.id) else Ui.navigate(href) } }

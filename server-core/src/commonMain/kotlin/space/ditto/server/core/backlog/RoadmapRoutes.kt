@@ -7,16 +7,26 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.git.GitHubClient
 
 @Serializable
 data class RoadmapEntry(
@@ -53,6 +63,7 @@ private data class PatchRoadmapReq(
     val section: String? = null,
     val state: String? = null,
     val target: String? = null,
+    val parent: String? = null,
     val rank: Int? = null,
     @SerialName("body_md") val bodyMd: String? = null,
     val note: String? = null,
@@ -60,12 +71,108 @@ private data class PatchRoadmapReq(
 
 class RoadmapService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val github: GitHubClient? = null,
 ) {
     private val entries = linkedMapOf<Pair<String, String>, RoadmapEntry>()
+    private val knownPaths = linkedMapOf<Pair<String, String>, String>()
+    private val hydratedProjects = mutableSetOf<String>()
+    private val hydrateMutex = Mutex()
+    private var treeLoaded = false
     private val allowedStates = setOf("planned", "active", "done", "dropped")
 
-    fun list(project: String, stateFilter: String? = null): List<RoadmapEntry> =
-        entries.values
+    private suspend fun ensureHydrated(project: String) {
+        val gh = github ?: return
+        if (project in hydratedProjects) return
+        hydrateMutex.withLock {
+            if (project in hydratedProjects) return
+            if (!treeLoaded) {
+                treeLoaded = true
+                val tree = runCatching { gh.listTree("roadmap/") }.getOrDefault(emptyList())
+                for (entry in tree) {
+                    if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
+                    val rel = entry.path.removePrefix("roadmap/").removeSuffix(".md").removeSuffix(".MD")
+                    val slash = rel.indexOf('/')
+                    if (slash <= 0 || slash >= rel.lastIndex) continue
+                    val proj = rel.substring(0, slash)
+                    val slug = rel.substring(slash + 1)
+                    if ('/' in slug) continue
+                    knownPaths[proj to slug] = entry.path
+                }
+            }
+            hydratedProjects += project
+            val paths = knownPaths.entries.filter { it.key.first == project && it.key !in entries }
+            for (batch in paths.chunked(10)) {
+                val fetched = coroutineScope {
+                    batch.map { (key, repoPath) ->
+                        async {
+                            val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
+                            key to parseRoadmapMarkdown(key.first, key.second, file.sha, file.content)
+                        }
+                    }.awaitAll()
+                }
+                for (pair in fetched) {
+                    if (pair != null) entries[pair.first] = pair.second
+                }
+            }
+        }
+    }
+
+    private fun parseRoadmapMarkdown(project: String, slug: String, sha: String, content: String): RoadmapEntry {
+        var title = slug
+        var section = "Planned"
+        var state = "planned"
+        var rank = 0
+        var target = ""
+        var parent = ""
+        var created = ""
+        var updated = ""
+        var doneAt = ""
+        var bodyMd = content.trim()
+        val lines = content.replace("\r\n", "\n").lines()
+        if (lines.firstOrNull()?.trim() == "---") {
+            val end = lines.drop(1).indexOfFirst { it.trim() == "---" }
+            if (end >= 0) {
+                val fm = lines.subList(1, end + 1)
+                for (raw in fm) {
+                    val colon = raw.indexOf(':')
+                    if (colon <= 0) continue
+                    val k = raw.substring(0, colon).trim()
+                    val v = raw.substring(colon + 1).trim().trim('"', '\'')
+                    when (k) {
+                        "title" -> if (v.isNotBlank()) title = v
+                        "section" -> if (v.isNotBlank()) section = v
+                        "state" -> if (v.isNotBlank()) state = v
+                        "rank" -> rank = v.toIntOrNull() ?: v.firstOrNull()?.code ?: 0
+                        "target" -> target = v
+                        "parent" -> parent = v
+                        "created" -> created = v
+                        "updated" -> updated = v
+                        "done_at" -> doneAt = v
+                    }
+                }
+                bodyMd = lines.drop(end + 2).joinToString("\n").trim()
+            }
+        }
+        return RoadmapEntry(
+            slug = slug,
+            project = project,
+            title = title,
+            section = section,
+            state = state,
+            rank = rank,
+            target = target,
+            parent = parent,
+            bodyMd = bodyMd,
+            sha = sha,
+            created = created,
+            updated = updated,
+            doneAt = doneAt,
+        )
+    }
+
+    suspend fun list(project: String, stateFilter: String? = null): List<RoadmapEntry> {
+        ensureHydrated(project)
+        return entries.values
             .filter { it.project == project }
             .filter {
                 when (stateFilter?.lowercase()) {
@@ -75,11 +182,14 @@ class RoadmapService(
                 }
             }
             .sortedWith(compareBy<RoadmapEntry> { it.rank }.thenBy { it.slug })
+    }
 
-    fun get(project: String, slug: String): RoadmapEntry =
-        entries[project to slug] ?: throw BacklogException("not_found", "roadmap entry $project/$slug not found")
+    suspend fun get(project: String, slug: String): RoadmapEntry {
+        ensureHydrated(project)
+        return entries[project to slug] ?: throw BacklogException("not_found", "roadmap entry $project/$slug not found")
+    }
 
-    fun create(
+    suspend fun create(
         project: String,
         slug: String,
         title: String,
@@ -89,6 +199,7 @@ class RoadmapService(
         bodyMd: String,
         actorId: String,
     ): RoadmapEntry {
+        ensureHydrated(project)
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         val derivedSlug = slug.trim().ifEmpty { cleanTitle }
@@ -118,7 +229,18 @@ class RoadmapService(
         return entry
     }
 
-    fun update(
+    suspend fun listAll(): List<RoadmapEntry> {
+        val projectsToHydrate = if (github != null && !treeLoaded) {
+            ensureHydrated("ditto")
+            knownPaths.keys.map { it.first }.distinct()
+        } else {
+            knownPaths.keys.map { it.first }.distinct()
+        }
+        for (p in projectsToHydrate) ensureHydrated(p)
+        return entries.values.toList()
+    }
+
+    suspend fun update(
         project: String,
         slug: String,
         actorId: String,
@@ -127,6 +249,7 @@ class RoadmapService(
         section: String?,
         state: String?,
         target: String?,
+        parent: String? = null,
         rank: Int?,
         bodyMd: String?,
         note: String?,
@@ -147,6 +270,7 @@ class RoadmapService(
             section = section?.trim()?.ifEmpty { cur.section } ?: cur.section,
             state = nextState,
             target = target?.trim() ?: cur.target,
+            parent = parent?.trim() ?: cur.parent,
             rank = rank ?: cur.rank,
             bodyMd = bodyMd ?: cur.bodyMd,
             doneAt = nextDoneAt,
@@ -162,17 +286,179 @@ class RoadmapService(
 class RoadmapRoutes(
     private val verifier: SessionVerifier,
     private val service: RoadmapService,
+    private val backlog: BacklogService? = null,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
+    private suspend fun projectPrivacyMap(): Map<String, Boolean> {
+        val out = linkedMapOf<String, Boolean>()
+        val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+        for (proj in projects) {
+            out[proj.id.lowercase()] = accessControl.isProjectPrivate(proj.id, proj.private)
+        }
+        for (privId in accessControl.config().privateProjects) {
+            val norm = privId.trim().lowercase()
+            if (norm.isNotEmpty() && norm !in out) {
+                out[norm] = accessControl.isProjectPrivate(norm, true)
+            }
+        }
+        return out
+    }
+
+    private suspend fun canViewProject(
+        p: MemberPrincipal,
+        projectId: String,
+        privMap: Map<String, Boolean>? = null,
+    ): Boolean {
+        val norm = projectId.trim().lowercase()
+        if (norm.isEmpty() || norm == "ditto") {
+            return accessControl.can(p.member.id, p.member.role, Permission.PROJECTS_READ)
+        }
+        val isPriv = if (privMap != null) {
+            privMap[norm] ?: accessControl.isProjectPrivate(norm, false)
+        } else {
+            val proj = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                .firstOrNull { it.id.equals(norm, ignoreCase = true) }
+            accessControl.isProjectPrivate(proj?.id ?: norm, proj?.private ?: false)
+        }
+        return accessControl.canViewProject(p.member.id, p.member.role, norm, isPriv)
+    }
+
+    private suspend fun requireRoadmapRead(p: MemberPrincipal, projectId: String) {
+        if (!canViewProject(p, projectId)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
+        }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = scope)
+    }
+
+    private suspend fun requireRoadmapWrite(p: MemberPrincipal, projectId: String) {
+        if (!canViewProject(p, projectId)) {
+            throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
+        }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        accessControl.require(p.member.id, p.member.role, Permission.ROADMAP_WRITE, project = scope)
+    }
+    private fun buildEntryJson(
+        entry: RoadmapEntry,
+        projectItems: List<ItemRecord>,
+        allEntries: List<RoadmapEntry>,
+    ): kotlinx.serialization.json.JsonObject {
+        val matchedItems = projectItems.filter { it.roadmap == entry.slug }
+        val byState = matchedItems.groupingBy { it.state }.eachCount()
+        val doneCount = matchedItems.count { it.state == "done" }
+        val openCount = matchedItems.count { it.state != "done" && it.state != "wontfix" }
+        val children = if (entry.project == "ditto") {
+            allEntries.filter { it.project != "ditto" && it.parent == entry.slug }
+        } else {
+            emptyList()
+        }
+        val doneLinks = matchedItems.filter { it.state == "done" }.flatMap { item ->
+            item.links.map { link -> item.id to link }
+        }
+        return buildJsonObject {
+            put("slug", entry.slug)
+            put("project", entry.project)
+            put("title", entry.title)
+            put("section", entry.section)
+            put("state", entry.state)
+            put("rank", entry.rank)
+            put("target", entry.target)
+            put("parent", entry.parent)
+            put("body_md", entry.bodyMd)
+            put("sha", entry.sha)
+            put("created", entry.created)
+            put("updated", entry.updated)
+            put("done_at", entry.doneAt)
+            put("log", kotlinx.serialization.json.JsonArray(entry.log.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            put("progress", buildJsonObject {
+                put("done", doneCount)
+                put("open", openCount)
+                put("total", matchedItems.size)
+                put("by_state", buildJsonObject { byState.forEach { (k, v) -> put(k, v) } })
+            })
+            put("items", kotlinx.serialization.json.buildJsonArray {
+                for (it in matchedItems) {
+                    add(buildJsonObject {
+                        put("id", it.id)
+                        put("project", it.project)
+                        put("title", it.title)
+                        put("state", it.state)
+                        put("kind", it.kind)
+                        put("links", kotlinx.serialization.json.buildJsonArray {
+                            for (l in it.links) {
+                                add(buildJsonObject {
+                                    put("type", l.type)
+                                    put("url", l.url)
+                                    put("label", l.label)
+                                    put("item", it.id)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+            put("children", kotlinx.serialization.json.buildJsonArray {
+                for (ch in children) {
+                    add(buildJsonObject {
+                        put("project", ch.project)
+                        put("slug", ch.slug)
+                        put("title", ch.title)
+                        put("state", ch.state)
+                    })
+                }
+            })
+            put("done_links", kotlinx.serialization.json.buildJsonArray {
+                for ((itemId, l) in doneLinks) {
+                    add(buildJsonObject {
+                        put("type", l.type)
+                        put("url", l.url)
+                        put("label", l.label)
+                        put("item", itemId)
+                    })
+                }
+            })
+        }
+    }
+
     fun install(routing: Routing) {
         routing.get("/api/roadmap/{project}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runRoadmap(call) {
                     val project = call.parameters["project"].orEmpty()
+                    requireRoadmapRead(p, project)
                     val state = call.request.queryParameters["state"]
                     val list = service.list(project, state)
+                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
+                    val allEntries = if (project == "ditto") {
+                        service.listAll().filter { canViewProject(p, it.project, privMap) }
+                    } else {
+                        list
+                    }
+                    val projectItems = runCatching {
+                        if (project == "ditto") {
+                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
+                        } else {
+                            backlog?.listItems(project = project, limit = 500).orEmpty()
+                        }
+                    }.getOrDefault(emptyList())
+                    val knownSlugs = service.list(project, "all").map { it.slug }.toSet()
+                    val openItems = projectItems.filter { it.state != "done" && it.state != "wontfix" }
+                    val unlinkedCounts = openItems
+                        .filter { it.roadmap.isNotBlank() && it.roadmap !in knownSlugs }
+                        .groupingBy { it.roadmap }
+                        .eachCount()
+                    val noEntry = openItems.count { it.roadmap.isBlank() }
                     val sections = list.map { it.section }.distinct()
-                    val json = """{"project":${CoreJson.encodeToString(project)},"sections":${CoreJson.encodeToString(sections)},"entries":${CoreJson.encodeToString(list)}}"""
-                    call.respondJson(HttpStatusCode.OK, json)
+                    val out = buildJsonObject {
+                        put("project", project)
+                        put("sections", kotlinx.serialization.json.JsonArray(sections.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                        put("entries", kotlinx.serialization.json.buildJsonArray {
+                            for (e in list) add(buildEntryJson(e, projectItems, allEntries))
+                        })
+                        put("unlinked", buildJsonObject { unlinkedCounts.forEach { (k, v) -> put(k, v) } })
+                        put("no_entry", noEntry)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
             }
         }
@@ -181,6 +467,7 @@ class RoadmapRoutes(
             call.requireMember(verifier) { p ->
                 runRoadmap(call) {
                     val project = call.parameters["project"].orEmpty()
+                    requireRoadmapWrite(p, project)
                     val req = decode<CreateRoadmapReq>(call)
                     val created = service.create(
                         project = project,
@@ -198,10 +485,26 @@ class RoadmapRoutes(
         }
 
         routing.get("/api/roadmap/{project}/{slug}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runRoadmap(call) {
-                    val entry = service.get(call.parameters["project"].orEmpty(), call.parameters["slug"].orEmpty())
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(entry))
+                    val project = call.parameters["project"].orEmpty()
+                    requireRoadmapRead(p, project)
+                    val slug = call.parameters["slug"].orEmpty()
+                    val entry = service.get(project, slug)
+                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
+                    val allEntries = if (project == "ditto") {
+                        service.listAll().filter { canViewProject(p, it.project, privMap) }
+                    } else {
+                        listOf(entry)
+                    }
+                    val projectItems = runCatching {
+                        if (project == "ditto") {
+                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
+                        } else {
+                            backlog?.listItems(project = project, limit = 500).orEmpty()
+                        }
+                    }.getOrDefault(emptyList())
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildEntryJson(entry, projectItems, allEntries)))
                 }
             }
         }
@@ -209,9 +512,11 @@ class RoadmapRoutes(
         routing.patch("/api/roadmap/{project}/{slug}") {
             call.requireMember(verifier) { p ->
                 runRoadmap(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireRoadmapWrite(p, project)
                     val req = decode<PatchRoadmapReq>(call)
                     val updated = service.update(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         slug = call.parameters["slug"].orEmpty(),
                         actorId = p.member.id,
                         baseSha = req.baseSha,
@@ -219,6 +524,7 @@ class RoadmapRoutes(
                         section = req.section,
                         state = req.state,
                         target = req.target,
+                        parent = req.parent,
                         rank = req.rank,
                         bodyMd = req.bodyMd,
                         note = req.note,
@@ -238,6 +544,13 @@ class RoadmapRoutes(
     private suspend fun runRoadmap(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: BacklogException) {
             val status = when (e.code) {
                 "invalid", "bad_enum" -> HttpStatusCode.BadRequest

@@ -30,15 +30,67 @@ fun connectThisPc() {
 }
 
 private val SECTIONS = listOf(
-    "s-people" to ("group" to "People"), "s-projects" to ("folder" to "Projects"), "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
-    "s-github" to ("hub" to "GitHub"), "s-limits" to ("shield" to "Limits"), "s-billing" to ("bolt" to "Spend guard"),
+    "s-people" to ("group" to "People"), "s-access" to ("shield" to "Access"), "s-projects" to ("folder" to "Projects"),
+    "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
+    "s-github" to ("hub" to "GitHub"), "s-limits" to ("tune" to "Limits"), "s-billing" to ("bolt" to "Spend guard"),
     "s-import" to ("download" to "Import"),
 )
 
-/** Settings (mockup "settings"): people, projects, devices, GitHub, limits, spend guard, import. */
+private val ROLE_ORDER = listOf("owner", "member", "robot", "default")
+
+private val PERM_LABELS = mapOf(
+    "PROJECTS_READ" to "Projects",
+    "BACKLOG_READ" to "Backlog",
+    "CHANNELS_READ_PUBLIC" to "Public chat",
+    "CHANNELS_POST_PUBLIC" to "Post chat",
+    "CHANNELS_CREATE_PRIVATE" to "Private channels",
+    "CHAT_DM_HUMAN" to "DM people",
+    "CHAT_DM_ROBOT" to "DM coordinators",
+    "ROBOTS_READ" to "View coordinators",
+    "ROBOTS_TALK" to "Talk to coordinators",
+    "DELIVERIES_READ" to "Deliveries",
+    "OVERVIEW_READ" to "Overview",
+    "ITEMS_CREATE" to "Create items",
+    "ITEMS_CREATE_APPROVED" to "Pre-approved items",
+    "ITEMS_APPROVE" to "Approve items",
+    "ITEMS_WRITE" to "Edit items",
+    "WIKI_READ_PUBLIC" to "Public wiki",
+    "WIKI_READ_PRIVATE" to "Private wiki",
+    "WIKI_WRITE" to "Edit wiki",
+    "ROADMAP_WRITE" to "Edit roadmap",
+    "ADMIN" to "Admin",
+)
+
+private fun permLabel(code: String): String =
+    PERM_LABELS[code] ?: code.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+private fun roleTone(role: String): String = when (role.lowercase()) {
+    "owner" -> "pri"
+    "robot" -> "ter"
+    "default" -> "line"
+    else -> ""
+}
+
+private fun roleLabel(role: String): String = role.replaceFirstChar { it.uppercase() }
+
+private fun stringListMapToJs(map: Map<String, List<String>>): dynamic {
+    val o = js("({})")
+    map.forEach { (k, v) -> o[k] = v.toTypedArray() }
+    return o
+}
+
+private fun projectAccessMapToJs(map: Map<String, Map<String, List<String>>>): dynamic {
+    val o = js("({})")
+    map.forEach { (proj, actors) -> o[proj] = stringListMapToJs(actors) }
+    return o
+}
+
+/** Settings (mockup "settings"): people, access, projects, devices, GitHub, limits, spend guard, import. */
 @Composable
 fun SettingsScreen() {
     var current by remember { mutableStateOf("s-people") }
+    var accessTick by remember { mutableStateOf(0) }
+    val access = useApi("/api/access", accessTick, ::parseAccessPolicy)
     PageHead("Settings")
     E("div", "settings") {
         E("nav", "snav") {
@@ -52,7 +104,10 @@ fun SettingsScreen() {
             }
         }
         E("div", "col", "gap:16px;min-width:0") {
-            People(); Projects(); Devices(); Apps(); GitHub(); Limits(); Billing(); Import()
+            People()
+            Access(access) { accessTick++ }
+            Projects(access) { accessTick++ }
+            Devices(); Apps(); GitHub(); Limits(); Billing(); Import()
         }
     }
 }
@@ -113,16 +168,253 @@ private fun <T> Loaded(l: Load<T>, what: String, body: @Composable (T) -> Unit) 
 }
 
 @Composable
-private fun Projects() {
+private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
+    val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values
+        .sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
+    var savingActor by remember { mutableStateOf<String?>(null) }
+
+    Sec("s-access", "Access") {
+        Loaded(access, "access policy") { policy ->
+            val orderedRoles = (ROLE_ORDER.filter { it in policy.roles } +
+                policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted()).ifEmpty { ROLE_ORDER }
+
+            E("div", "lab") { T("Roles") }
+            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px") {
+                orderedRoles.forEach { roleName ->
+                    val perms = policy.roles[roleName].orEmpty()
+                    val isAdmin = "ADMIN" in perms
+                    E("div", "card flat r20 col", "gap:8px") {
+                        E("div", "row sp") {
+                            E("span", "pill ${roleTone(roleName)}".trim()) { T(roleLabel(roleName)) }
+                            E("span", "small mut") { T(if (isAdmin) "Full access" else "${perms.size} permissions") }
+                        }
+                        E("div", "row wrap", "gap:6px") {
+                            if (isAdmin) {
+                                E("span", "pill line") { Icon("shield"); T("Workspace admin") }
+                            } else if (perms.isEmpty()) {
+                                E("span", "small mut") { T("No permissions") }
+                            } else {
+                                perms.forEach { code ->
+                                    E("span", "pill line") { T(permLabel(code)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (policy.canEdit) {
+                val knownIds = people.map { it.id }.toSet()
+                val extraActors = policy.actors.keys.filterNot { it in knownIds }.sorted()
+                val rows: List<Pair<String, Person?>> = people.map { it.id to it } + extraActors.map { it to null }
+
+                E("div", "lab", "margin-top:16px") { T("Member roles") }
+                if (rows.isEmpty()) {
+                    E("p", "mut small") { T("No members yet.") }
+                } else {
+                    rows.forEach { (actorId, person) ->
+                        val displayName = person?.name ?: actorId
+                        val currentRoles = policy.actors[actorId]?.takeIf { it.isNotEmpty() }
+                            ?: listOf(person?.role?.ifBlank { "default" } ?: "default")
+                        val busy = savingActor == actorId
+                        E("div", "set") {
+                            Avatar(actorId)
+                            E("div", "l") {
+                                E("b", if (person?.agent == true) "who bot" else "") { T(displayName) }
+                                E("div", "mono small") { T("@$actorId") }
+                            }
+                            E("div", "row wrap", "gap:6px") {
+                                orderedRoles.forEach { roleName ->
+                                    val selected = currentRoles.any { it.equals(roleName, ignoreCase = true) }
+                                    E(
+                                        "button",
+                                        "chip",
+                                        attrs = buildMap {
+                                            put("type", "button")
+                                            put("aria-pressed", selected.toString())
+                                            if (busy) put("disabled", "")
+                                        },
+                                        onClick = {
+                                            if (busy || selected) return@E
+                                            savingActor = actorId
+                                            kotlinx.coroutines.MainScope().launch {
+                                                try {
+                                                    val nextActors = policy.actors.toMutableMap()
+                                                    nextActors[actorId] = listOf(roleName)
+                                                    api("PUT", "/api/access", json("actors" to stringListMapToJs(nextActors)))
+                                                    onReload()
+                                                    Ui.toast("$displayName role set to ${roleLabel(roleName)}")
+                                                } catch (e: Throwable) {
+                                                    Ui.toast("Could not update role: ${e.message}")
+                                                } finally {
+                                                    savingActor = null
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        if (selected) Icon("check", "s")
+                                        T(roleLabel(roleName))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                E("div", "set", "margin-top:12px") {
+                    E("span", "av sys") { Icon("shield") }
+                    E("div", "l") {
+                        E("b") { T("Your access") }
+                        E("div", "small mut") { T("${policy.permissions.size} permissions") }
+                    }
+                    E("span", "pill ${roleTone(policy.role)}".trim()) { T(roleLabel(policy.role)) }
+                }
+            }
+        }
+    }
+}
+
+private fun editProjectAccess(
+    project: ProjectInfo,
+    policy: AccessPolicy,
+    people: List<Person>,
+    onReload: () -> Unit,
+) {
+    val existing = policy.projects[project.id] ?: policy.projects.entries
+        .firstOrNull { it.key.equals(project.id, ignoreCase = true) }?.value.orEmpty()
+    val candidateIds = (people.filter { it.role != "owner" }.map { it.id } + existing.keys).distinct().sorted()
+    val memberOptions = candidateIds.map { id ->
+        val p = people.firstOrNull { it.id == id }
+        id to (p?.let { "${it.name} (@$id)" } ?: "@$id")
+    }
+    val roleKeys = (ROLE_ORDER.filter { it in policy.roles } +
+        policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted()).ifEmpty { listOf("member", "default", "robot", "owner") }
+    val roleOptions = roleKeys.map { it to roleLabel(it) }
+    val defaultRole = existing.values.firstOrNull()?.firstOrNull()
+        ?: roleKeys.firstOrNull { it == "member" }
+        ?: roleKeys.first()
+
+    Dlg.form(
+        title = "Access · ${project.name}",
+        fields = listOf(
+            Dlg.Field(
+                key = "members",
+                label = "Allowed members",
+                value = existing.keys.joinToString(","),
+                options = memberOptions,
+                multi = true,
+                required = false,
+                hint = if (project.private) "Owners always have access." else "Extra project-scoped access grants.",
+            ),
+            Dlg.Field(
+                key = "role",
+                label = "Project role",
+                value = defaultRole,
+                options = roleOptions,
+            ),
+        ),
+        ok = "Save access",
+        okIcon = "shield",
+    ) { vals ->
+        val picked = vals["members"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val chosenRole = vals["role"].orEmpty().ifBlank { "member" }
+        val nextProjects = policy.projects.toMutableMap()
+        val existingKey = nextProjects.keys.firstOrNull { it.equals(project.id, ignoreCase = true) }
+        if (existingKey != null && existingKey != project.id) nextProjects.remove(existingKey)
+        if (picked.isEmpty()) {
+            nextProjects.remove(project.id)
+        } else {
+            nextProjects[project.id] = picked.associateWith { listOf(chosenRole) }
+        }
+        api("PUT", "/api/access", json("projects" to projectAccessMapToJs(nextProjects)))
+        onReload()
+        Ui.toast("Updated access for ${project.name}")
+    }
+}
+
+@Composable
+private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedBy { it.name }
     val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    var togglingProject by remember { mutableStateOf<String?>(null) }
+    val policy = (access as? Load.Ready)?.value
+
     Sec("s-projects", "Projects", { if (owner) E("button", "btn sm tonal", onClick = { newProjectDialog() }) { Icon("add"); T("New project") } }) {
         val list = Projects.list.filter { !it.hidden }
         if (list.isEmpty()) { E("p", "mut small") { T("No projects yet. Create one above or add it in projects.yaml in the data repo.") }; return@Sec }
         E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px") {
             list.forEach { p ->
+                val isPrivate = p.private || (policy != null && p.id.lowercase() in policy.privateProjects)
+                val projAccess = policy?.projects?.entries
+                    ?.firstOrNull { it.key.equals(p.id, ignoreCase = true) }?.value.orEmpty()
+                val busy = togglingProject == p.id
                 E("div", "card flat r20 col", "gap:10px") {
-                    E("div", "row") { E("div", "grow") { ProjectWordmark(p.name, "17px"); E("div", "small mut mono") { T(p.id) } } }
+                    E("div", "row") {
+                        E("div", "grow") {
+                            ProjectWordmark(p.name, "17px")
+                            E("div", "small mut mono") { T(p.id) }
+                        }
+                        if (isPrivate) {
+                            E("span", "pill warn") { Icon("lock"); T("Private") }
+                        }
+                    }
+                    if (owner) {
+                        E("div", "row wrap", "gap:8px") {
+                            E(
+                                "button",
+                                if (isPrivate) "btn sm tonal" else "btn sm out",
+                                title = if (isPrivate) "Switch to public project" else "Restrict project to owners and allowed members",
+                                attrs = if (busy) mapOf("disabled" to "") else emptyMap(),
+                                onClick = {
+                                    if (busy) return@E
+                                    togglingProject = p.id
+                                    kotlinx.coroutines.MainScope().launch {
+                                        try {
+                                            api("PATCH", "/api/projects/${p.id}", json("private" to !isPrivate))
+                                            Projects.reload()
+                                            onReload()
+                                            Ui.toast(if (!isPrivate) "${p.name} is now private" else "${p.name} is now public")
+                                        } catch (e: Throwable) {
+                                            Ui.toast("Could not update visibility: ${e.message}")
+                                        } finally {
+                                            togglingProject = null
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(if (isPrivate) "lock" else "visibility")
+                                T(if (isPrivate) "Private" else "Public")
+                            }
+                            if (policy != null && policy.canEdit) {
+                                E(
+                                    "button",
+                                    "btn sm tonal",
+                                    title = "Manage per-project access",
+                                    onClick = { editProjectAccess(p, policy, people, onReload) },
+                                ) {
+                                    Icon("group")
+                                    T("Access")
+                                }
+                            }
+                        }
+                    }
+                    if (isPrivate || projAccess.isNotEmpty()) {
+                        E("div", "lab") { T("Access") }
+                        if (projAccess.isEmpty()) {
+                            E("span", "mut small") { T("Owners only") }
+                        } else {
+                            E("div", "row wrap", "gap:6px") {
+                                projAccess.entries.sortedBy { it.key }.forEach { (actorId, roles) ->
+                                    E("span", "chip in") {
+                                        Avatar(actorId, "xs")
+                                        E("span") { T(actorId) }
+                                        E("span", "small mut") { T(roles.joinToString(", ")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     E("div", "lab") { T("Coordinators") }
                     Loaded(coords, "coordinators") { cs ->
                         val mine = cs.filter { it.project.equals(p.name, true) || it.project.equals(p.id, true) }

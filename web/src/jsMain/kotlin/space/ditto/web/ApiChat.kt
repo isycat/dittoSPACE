@@ -18,7 +18,7 @@ suspend fun api(method: String, path: String, body: Any? = null): dynamic {
         body = body?.let { JSON.stringify(it) },
         credentials = "same-origin".asDynamic(),
     )
-    val res = window.fetch(path, init).await()
+    val res = window.fetch(withBasePath(path), init).await()
     val text = res.text().await()
     val data: dynamic = if (text.isEmpty()) null else try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
     if (!res.ok) {

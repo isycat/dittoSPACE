@@ -16,8 +16,10 @@ data class ProjectDto(
     val repos: List<String> = emptyList(),
     val shared: Boolean = false,
     val icon: String = "",
+    @SerialName("icon_image") val iconImage: String = "",
     @SerialName("icon_url") val iconUrl: String = "",
     @SerialName("icon_emoji") val iconEmoji: String = "",
+    val private: Boolean = false,
 )
 
 @Serializable

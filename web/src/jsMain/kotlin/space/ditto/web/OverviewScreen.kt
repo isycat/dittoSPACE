@@ -26,8 +26,11 @@ fun OverviewScreen() {
     var reload by remember { mutableStateOf(0) }
     val load = useApi("/api/overview", reload) { parseOverview(it) }
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    val canSeeOverview = load is Load.Ready || Config.demo
+    HomeProjectsGrid(canSeeBacklog = canSeeOverview)
     if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }; return }
-    PageHead("Overview", sample = Config.demo)
+    val isForbidden = load is Load.Failed && (load.message.contains("forbidden", ignoreCase = true) || load.message.contains("403"))
+    if (isForbidden) return
     if (load is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading…") } }; return }
     if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
     if (load is Load.Failed && load.message != "demo") return
@@ -40,6 +43,28 @@ fun OverviewScreen() {
             Activity()
             Today()
             Devices()
+        }
+    }
+}
+
+@Composable
+private fun HomeProjectsGrid(canSeeBacklog: Boolean) {
+    val visibleProjects = Projects.list.filter { !it.hidden }
+    val targetView = if (canSeeBacklog) "items" else "wiki"
+    E("div", "wspaces", "margin-bottom:24px") {
+        E("a", "card wspace", href = "/wiki/shared") {
+            E("span", "mark md emo") { T("🌐") }
+            E("div", "col", "gap:2px;min-width:0") {
+                E("b", "ell") { T("ditto"); E("span", style = "color:var(--pri)") { T(".") } }
+            }
+        }
+        visibleProjects.forEach { p ->
+            E("a", "card wspace", href = "/p/${p.id}/$targetView") {
+                ProjectMark(p.name, "md", p.id)
+                E("div", "col", "gap:2px;min-width:0") {
+                    E("b", "ell") { T(p.name) }
+                }
+            }
         }
     }
 }
@@ -239,7 +264,6 @@ private val STATE_COLOR = mapOf(
 
 @Composable
 private fun LiveOverview(o: Overview, coords: List<Coord>, onReload: () -> Unit) {
-    PageHead("Overview", sample = false)
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
             LiveAttention(coords, o, onReload)

@@ -28,6 +28,11 @@ fun main() {
 
 @Composable
 fun App() {
+    val reportRoute = Ui.route as? Route.ReportSubmit
+    if (reportRoute != null) {
+        ReportSubmitScreen(reportRoute.token, Session.state)
+        return
+    }
     when (val s = Session.state) {
         SessionState.Loading, is SessionState.Checking -> Splash()
         SessionState.SignedOut -> SignIn(null)

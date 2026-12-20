@@ -204,6 +204,7 @@ class InfraTest {
                   - prefix: KB
                     name: Kernel
                 shared: true
+                icon: icons/examplecad.png
         """.trimIndent()
         val ds26Md = """
             ---
@@ -220,6 +221,7 @@ class InfraTest {
         val wikiPageMd = "# Architecture\n\nKotlin/Native + Cloud Run."
         val files = mapOf(
             "config/projects.yaml" to ("sha-proj" to projectsYaml),
+            "config/icons/examplecad.png" to ("sha-icon" to "PNG_BYTES"),
             "items/dittospace/DS-26.md" to ("sha-ds26" to ds26Md),
             "wiki/dittospace/arch/overview.md" to ("sha-wiki1" to wikiPageMd),
         )
@@ -276,7 +278,15 @@ class InfraTest {
         assertEquals("dittospace", projs[0].id)
         assertEquals("DS", projs[0].key)
         assertEquals(listOf("org/dittoSPACE"), projs[0].repos)
+        assertEquals("🚀", projs[0].icon)
+        assertEquals("", projs[0].iconImage)
         assertTrue(projs[1].shared)
+        assertEquals("", projs[1].icon)
+        assertEquals("data:image/png;base64,${Base64.encode("PNG_BYTES".encodeToByteArray())}", projs[1].iconImage)
+        val iconData = backlogStore.getProjectIcon("example-cad")
+        assertNotNull(iconData)
+        assertEquals("image/png", iconData.second)
+        assertEquals("PNG_BYTES", iconData.first.decodeToString())
 
         // Prefix resolution with blank project: getItem("", "DS-26") -> dittospace/DS-26
         val resolved = backlogStore.getItem("", "DS-26")

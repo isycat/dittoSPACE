@@ -10,6 +10,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -27,6 +29,7 @@ data class RuntimeInfo(
 data class CompanionDevice(
     val id: String,
     val label: String = "",
+    val name: String = label,
     val platform: String = "",
     @SerialName("last_seen") val lastSeen: String = "",
     val online: Boolean = true,
@@ -58,16 +61,23 @@ class CompanionRoutes(
     private val coordinators: CoordinatorRegistry,
     private val runtimesProvider: () -> List<RuntimeInfo> = { emptyList() },
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     fun install(routing: Routing) {
         routing.get("/api/runtimes") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
+                    return@requireMember
+                }
                 call.respondJson(HttpStatusCode.OK, """{"runtimes":${CoreJson.encodeToString(runtimesProvider())}}""")
             }
         }
 
         routing.get("/api/devices") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
+                    return@requireMember
+                }
                 val devs = coordinators.listCompanionDevices()
                 call.respondJson(HttpStatusCode.OK, """{"devices":${CoreJson.encodeToString(devs)}}""")
             }

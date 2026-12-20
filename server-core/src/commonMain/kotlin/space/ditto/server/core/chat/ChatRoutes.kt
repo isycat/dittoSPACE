@@ -11,9 +11,14 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -24,6 +29,7 @@ private data class CreateChannelReq(
     val project: String = "",
     val topic: String = "",
     val owners: List<String> = emptyList(),
+    val public: Boolean = true,
 )
 
 @Serializable
@@ -70,22 +76,27 @@ private data class OpenDmReq(
 
 @Serializable
 private data class CreateAnnouncementReq(
-    val kind: String = "info",
+    val kind: String = "message",
     val text: String = "",
     val item: String = "",
     @SerialName("ack_required") val ackRequired: Boolean = false,
     val recipients: List<String> = emptyList(),
+    val groups: List<String> = emptyList(),
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    val wake: Boolean = false,
 )
 
 class ChatRoutes(
     private val verifier: SessionVerifier,
     private val service: ChatService,
     private val extensions: ChatExtensions? = null,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     fun install(routing: Routing) {
         routing.get("/api/chat/channels") {
             call.requireMember(verifier) { p ->
                 runChat(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                     val channels = service.listChannels(p.member.id)
                     val json = """{"channels":${CoreJson.encodeToString(channels)}}"""
                     call.respondJson(HttpStatusCode.OK, json)
@@ -94,10 +105,18 @@ class ChatRoutes(
         }
 
         routing.post("/api/chat/channels") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runChat(call) {
                     val req = decode<CreateChannelReq>(call)
-                    val ch = service.createChannel(req.name, req.project, req.topic, req.owners)
+                    val ch = service.createChannel(
+                        name = req.name,
+                        project = req.project,
+                        topic = req.topic,
+                        owners = req.owners,
+                        public = req.public,
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                    )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(ch))
                 }
             }
@@ -110,6 +129,20 @@ class ChatRoutes(
                     val req = decode<PatchChannelReq>(call)
                     val view = service.patchChannel(c, p.member.id, req.topic, req.owners, req.muted, req.starred)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(view))
+                }
+            }
+        }
+
+        routing.delete("/api/chat/channels/{c}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    service.deleteChannel(c, actorRole = p.member.role)
+                    val out = buildJsonObject {
+                        put("deleted", true)
+                        put("id", c)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
             }
         }
@@ -140,6 +173,7 @@ class ChatRoutes(
         routing.get("/api/chat/channels/{c}/messages") {
             call.requireMember(verifier) { p ->
                 runChat(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                     val c = call.parameters["c"].orEmpty()
                     val q = call.request.queryParameters
                     val resp = service.readMessages(
@@ -164,7 +198,7 @@ class ChatRoutes(
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val req = decode<PostMessageReq>(call)
-                    val msg = service.postMessage(c, p.member.id, req.text, req.threadOf)
+                    val msg = service.postMessage(c, p.member.id, req.text, req.threadOf, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(msg))
                 }
             }
@@ -210,19 +244,76 @@ class ChatRoutes(
                 call.requireMember(verifier) { p ->
                     runChat(call) {
                         val req = decode<OpenDmReq>(call)
-                        val dm = extensions.openDm(p.member.id, req.users)
+                        val dm = extensions.openDm(p.member.id, req.users, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(dm))
                     }
                 }
             }
 
             routing.get("/api/chat/search") {
-                call.requireMember(verifier) {
+                call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val q = call.request.queryParameters["q"].orEmpty()
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
                         val hits = extensions.search(q, limit)
                         call.respondJson(HttpStatusCode.OK, """{"hits":${CoreJson.encodeToString(hits)}}""")
+                    }
+                }
+            }
+
+            routing.get("/api/chat/mentions") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
+                        val hits = extensions.search("@${p.member.id}", limit)
+                        val arr = kotlinx.serialization.json.buildJsonArray {
+                            for (h in hits) {
+                                add(buildJsonObject {
+                                    put("channel", h.channel)
+                                    put("seq", h.message.seq)
+                                    put("thread_of", h.message.threadOf ?: 0L)
+                                    put("author", h.message.author)
+                                    put("at", h.message.at)
+                                    put("snippet", h.message.text.take(200))
+                                })
+                            }
+                        }
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("hits", arr) }))
+                    }
+                }
+            }
+
+            routing.get("/api/chat/threads") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
+                        val channels = service.listChannels(p.member.id)
+                        val threads = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (ch in channels) {
+                            val msgs = service.readMessages(ch.id, p.member.id, limit = 200, markRead = false).messages
+                            val byRoot = msgs.filter { it.threadOf != null }.groupBy { it.threadOf!! }
+                            val bySeq = msgs.associateBy { it.seq }
+                            for ((rootSeq, replies) in byRoot) {
+                                val root = bySeq[rootSeq] ?: continue
+                                val last = replies.last()
+                                threads += buildJsonObject {
+                                    put("channel", ch.id)
+                                    put("seq", root.seq)
+                                    put("replies", replies.size)
+                                    put("author", root.author)
+                                    put("last_reply_at", last.at)
+                                    put("last_author", last.author)
+                                    put("snippet", root.text.take(200))
+                                }
+                            }
+                        }
+                        val out = buildJsonObject {
+                            put("threads", kotlinx.serialization.json.JsonArray(threads.take(limit.coerceIn(1, 100))))
+                        }
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                     }
                 }
             }
@@ -238,19 +329,70 @@ class ChatRoutes(
                 }
             }
 
+            routing.get("/api/announcements/{id}") {
+                call.requireMember(verifier) {
+                    runChat(call) {
+                        val id = call.parameters["id"].orEmpty()
+                        val rec = extensions.listAnnouncements(limit = 200).firstOrNull { it.id == id }
+                            ?: throw ChatException("not_found", "announcement $id not found")
+                        val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (target in rec.recipients) {
+                            val state = when {
+                                target in rec.ackedBy -> "acked"
+                                target in rec.readBy -> "read"
+                                else -> "sent"
+                            }
+                            val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
+                            receiptList += buildJsonObject {
+                                put("target", target)
+                                put("kind", kind)
+                                put("state", state)
+                            }
+                        }
+                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(JsonArray(receiptList))}}"""
+                        call.respondJson(HttpStatusCode.OK, out)
+                    }
+                }
+            }
+
             routing.post("/api/announcements") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
                         val req = decode<CreateAnnouncementReq>(call)
+                        val resolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
+                        if (req.dryRun) {
+                            var coordCount = 0
+                            for (target in resolved) {
+                                if (extensions.isRobotTarget(target)) coordCount++
+                            }
+                            val preview = buildJsonObject {
+                                put("recipients", JsonArray(resolved.map { JsonPrimitive(it) }))
+                                put("coordinators", coordCount)
+                                put("paused", JsonArray(emptyList()))
+                                put("too_many", resolved.size > 100)
+                            }
+                            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(preview))
+                            return@runChat
+                        }
                         val rec = extensions.createAnnouncement(
                             author = p.member.id,
                             kind = req.kind,
                             text = req.text,
                             item = req.item,
                             ackRequired = req.ackRequired,
-                            recipients = req.recipients,
+                            recipients = resolved,
                         )
-                        call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(rec))
+                        val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (target in rec.recipients) {
+                            val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
+                            receiptList += buildJsonObject {
+                                put("target", target)
+                                put("kind", kind)
+                                put("state", "sent")
+                            }
+                        }
+                        val out = """{"id":${CoreJson.encodeToString(rec.id)},"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(JsonArray(receiptList))}}"""
+                        call.respondJson(HttpStatusCode.Created, out)
                     }
                 }
             }
@@ -286,6 +428,13 @@ class ChatRoutes(
     private suspend fun runChat(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: ChatException) {
             val status = when (e.code) {
                 "not_found" -> HttpStatusCode.NotFound

@@ -25,7 +25,12 @@ import space.ditto.web.stateInfo
 
 val LocalPeople = compositionLocalOf<Map<String, Person>> { emptyMap() }
 
-private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+private fun esc(s: String) = s
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
 
 /** Server-rendered HTML (already sanitized by the backend, spec §11) or static SVG markup. */
 @Composable
@@ -98,7 +103,7 @@ fun Avatar(id: String, size: String = "") {
 /** A member's chosen picture inside an .av circle. */
 @Composable
 fun AvImg(url: String) {
-    org.jetbrains.compose.web.dom.Img(url, "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
+    org.jetbrains.compose.web.dom.Img(space.ditto.web.withBasePath(url), "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
 }
 
 /** The signed-in member's own avatar (top bar, menu): same source as everywhere else. */
@@ -161,10 +166,14 @@ fun KindBadge(kind: String) {
     Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment", fill = kind == "bug" || kind == "feature") }
 }
 
-/** Row kind mark): only bug, feature and spec get one; a plain task gets an empty slot. */
+/** Row kind mark: consistent 24px leading icon on every row; plain tasks use a subtle neutral tone so bugs/features still stand out. */
 @Composable
 fun RowKind(kind: String) {
-    if (kind == "task") Span({ classes("kind", "none"); attr("aria-hidden", "true") }) else KindBadge(kind)
+    if (kind == "task") {
+        Span({ classes("kind", "task", "subtle"); attr("title", "task") }) { Icon(KIND_ICON["task"] ?: "assignment") }
+    } else {
+        KindBadge(kind)
+    }
 }
 
 @Composable
@@ -189,9 +198,6 @@ fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean =
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
         Button({ classes("z", "addrx"); attr("title", "Add reaction"); attr("aria-label", "Add reaction"); onClick { e -> openRxPicker(e.nativeEvent) { code -> onToggle(code) } } }) { Icon("add_reaction", "s") }
-        if (compact) return@Span
-        if (off.isNotEmpty()) Span({ classes("sepv") })
-        off.forEach { (code, emoji) -> Button({ classes("z"); attr("title", emoji); onClick { onToggle(code) } }) { Span({ classes("e") }) { Text(emoji) } } }
     }
 }
 

@@ -2,6 +2,7 @@ package space.ditto.server.core
 
 import io.ktor.client.HttpClient
 import io.ktor.server.routing.Routing
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.FirebaseSessionVerifier
 import space.ditto.server.core.auth.Member
@@ -26,12 +27,14 @@ import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
+import space.ditto.server.core.git.ResyncReport
 import space.ditto.server.core.git.parseCoreSecretsYaml
 import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.ProfileRoutes
+import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.wiki.InMemoryWikiStore
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
@@ -53,20 +56,25 @@ class CoreRuntime(
     val roadmap: RoadmapService,
     val wiki: WikiService,
     val imagesRoutes: ImagesRoutes,
+    val bugReportRoutes: BugReportRoutes,
     val githubSyncRoutes: GitHubSyncRoutes,
     val overviewRoutes: OverviewRoutes,
     val firestoreClient: FirestoreClient? = null,
+    val gcpTokenProvider: GcpTokenProvider? = null,
     val githubClient: GitHubClient? = null,
     val signingKeyPem: String = "",
+    val accessControl: AccessControl = AccessControl(),
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
+        accessControl.install(routing, verifier)
         profileRoutes.install(routing)
-        ChatRoutes(verifier, chat, chatExtensions).install(routing)
-        BacklogRoutes(verifier, backlog).install(routing)
-        RoadmapRoutes(verifier, roadmap).install(routing)
-        WikiRoutes(verifier, wiki).install(routing)
+        ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
+        BacklogRoutes(verifier, backlog, accessControl).install(routing)
+        RoadmapRoutes(verifier, roadmap, backlog, accessControl).install(routing)
+        WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
         imagesRoutes.install(routing)
+        bugReportRoutes.install(routing)
         githubSyncRoutes.install(routing)
         overviewRoutes.install(routing)
     }
@@ -85,7 +93,8 @@ class CoreRuntime(
             val firebaseApiKey = env("DS_FIREBASE_API_KEY")
             val firebaseAuthDomain = env(
                 "DS_FIREBASE_AUTH_DOMAIN",
-                publicUrl.removePrefix("https://").removePrefix("http://").substringBefore('/'),
+                if (firebaseProject.isNotBlank()) "$firebaseProject.firebaseapp.com"
+                else publicUrl.removePrefix("https://").removePrefix("http://").substringBefore('/'),
             )
             val firestoreDb = env("DS_FIRESTORE_DB", "(default)")
             val gcpTokenOverride = env("DS_GCP_TOKEN").ifBlank { null }
@@ -182,10 +191,18 @@ class CoreRuntime(
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
             val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
-            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient) else InMemoryBacklogStore()
+            val accessControl = AccessControl(github = ghClient)
+            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs) else InMemoryBacklogStore()
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
-            val chatService = ChatService(chatStore)
-            val chatExtensions = ChatExtensions(chatService, chatStore)
+            val chatService = ChatService(chatStore, accessControl = accessControl)
+            val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
+                addGroupResolver { g ->
+                    when (g.lowercase()) {
+                        "all-people", "everyone" -> membersProvider().map { it.id }
+                        else -> emptyList()
+                    }
+                }
+            }
 
             val cfg = CoreServerConfig(
                 host = host,
@@ -206,8 +223,8 @@ class CoreRuntime(
                 ),
             )
 
-            val backlogService = BacklogService(backlogStore)
-            val roadmapService = RoadmapService()
+            val backlogService = BacklogService(backlogStore, accessControl = accessControl)
+            val roadmapService = RoadmapService(github = ghClient)
             val imagesBucket = env("DS_IMAGES_BUCKET")
             val imageStore = if (imagesBucket.isNotBlank()) {
                 GcsImageStore(http = http, bucket = imagesBucket, tokenProvider = tokenProvider)
@@ -215,13 +232,32 @@ class CoreRuntime(
                 InMemoryImageStore()
             }
             val imagesRoutes = ImagesRoutes(verifier, imageStore)
+            val bugReportRoutes = BugReportRoutes(
+                verifier = verifier,
+                backlog = backlogService,
+                imageStore = imageStore,
+                accessControl = accessControl,
+                publicOrigin = publicUrl,
+            )
             val githubSyncRoutes = GitHubSyncRoutes(
                 verifier = verifier,
-                webhookSecret = coreSecrets?.eventsWebhookSecret?.ifBlank { coreSecrets.dataWebhookSecret }.orEmpty(),
+                webhookSecret = coreSecrets?.eventsWebhookSecret.orEmpty(),
+                dataWebhookSecret = coreSecrets?.dataWebhookSecret.orEmpty(),
                 backlog = backlogService,
                 chat = chatService,
+                dataRepo = ghRepo,
+                dataBranch = ghBranch,
+                dataAppConfigured = ghClient != null,
+                eventsAppConfigured = coreSecrets != null && coreSecrets.eventsAppId > 0L && coreSecrets.eventsAppKeyPem.isNotBlank(),
+                publicOrigin = publicUrl,
+                onResync = { projectFilter ->
+                    (backlogStore as? GitHubBacklogStore)?.resyncAll(projectFilter) ?: ResyncReport()
+                },
+                onDataPush = { paths ->
+                    (backlogStore as? GitHubBacklogStore)?.resyncPaths(paths) ?: ResyncReport()
+                },
             )
-            val overviewRoutes = OverviewRoutes(verifier, backlogService)
+            val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 
             return CoreRuntime(
                 config = cfg,
@@ -236,11 +272,14 @@ class CoreRuntime(
                 roadmap = roadmapService,
                 wiki = WikiService(wikiStore),
                 imagesRoutes = imagesRoutes,
+                bugReportRoutes = bugReportRoutes,
                 githubSyncRoutes = githubSyncRoutes,
                 overviewRoutes = overviewRoutes,
                 firestoreClient = fs,
+                gcpTokenProvider = tokenProvider,
                 githubClient = ghClient,
                 signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
+                accessControl = accessControl,
             )
         }
     }

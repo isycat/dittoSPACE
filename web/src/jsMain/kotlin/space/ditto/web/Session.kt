@@ -50,7 +50,7 @@ object Config {
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
-    val backendOrigin: String = (c.backendOrigin as String?) ?: kotlinx.browser.window.location.origin
+    val backendOrigin: String = (c.backendOrigin as String?) ?: (kotlinx.browser.window.location.origin + basePath)
     /** The open project: starts from config, then follows /p/{project}/ in the URL and the project switcher. */
     var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?) ?: "examplecad")
     var projectName: String by androidx.compose.runtime.mutableStateOf((c.projectName as String?) ?: "exampleCAD")
@@ -85,9 +85,12 @@ object Session {
     private val next: String? = safeNext(js("new URLSearchParams(window.location.search)").get("next") as String?)
 
     private fun safeNext(raw: String?): String? {
-        if (raw == null || !(raw.startsWith("/oauth/authorize?") || raw == "/pair" || raw.startsWith("/pair?")) || raw.contains('\\')) return null
+        if (raw == null || raw.contains('\\')) return null
+        val stripped = stripBasePath(raw)
+        if (!(stripped.startsWith("/oauth/authorize?") || stripped == "/pair" || stripped.startsWith("/pair?") || stripped.startsWith("/report/"))) return null
         val u: dynamic = try { js("new URL(raw, window.location.origin)") } catch (_: Throwable) { return null }
-        return if (u.origin == window.location.origin && (u.pathname == "/oauth/authorize" || u.pathname == "/pair")) "${u.pathname}${u.search}" else null
+        val p = stripBasePath(u.pathname as String)
+        return if (u.origin == window.location.origin && (p == "/oauth/authorize" || p == "/pair" || p.startsWith("/report/"))) "${withBasePath(p)}${u.search}" else null
     }
     var busy: String? by mutableStateOf(null)
         private set
@@ -168,7 +171,7 @@ object Session {
             // Always post: this also renews the session cookie that the web API needs.
             val token = user.getIdToken().await()
             val res = window.fetch(
-                "/api/session",
+                withBasePath("/api/session"),
                 RequestInit(method = "POST", headers = json("Content-Type" to "application/json"), body = JSON.stringify(json("idToken" to token)), credentials = "same-origin".asDynamic()),
             ).await()
             when (res.status.toInt()) {

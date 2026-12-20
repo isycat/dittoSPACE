@@ -84,21 +84,24 @@ fun FollowsEditor(coordId: String, mainProject: String, subs: List<String>, onCh
     }
 }
 
-/** On a project page: who coordinates it, who follows it, and "Add coordinator" to make another one follow. */
+/** Compact M3 chip + popover for a project's coordinators and followers (replaces the full-width chip row). */
 @Composable
 fun ProjectFollowers(project: String) {
     if (Config.demo && !Config.demoApi) return
     val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (!Follows.loaded) try { Follows.refresh() } catch (_: Throwable) { } }
     if (!Follows.loaded) return
     val owners = Follows.owners(project)
     val fans = Follows.followers(project)
+    val total = owners.size + fans.size
     val isOwner = (Session.state as? SessionState.Member)?.role == "owner"
     fun change(c: String, on: Boolean) = scope.launch {
         try { Follows.set(c, project, on); Ui.toast(if (on) "$c joined ${Follows.projectName(project)}" else "$c left ${Follows.projectName(project)}") }
         catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
     }
     fun removeOwner(c: String) {
+        open = false
         Dlg.form(
             "Deregister $c?",
             listOf(
@@ -120,24 +123,61 @@ fun ProjectFollowers(project: String) {
             Follows.refresh()
         }
     }
-    E("div", "projfollow row wrap", attrs = mapOf("aria-label" to "Coordinators and followers")) {
-        if (owners.isEmpty()) E("span", "chip fixed", title = "No coordinator owns this project") { T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared, no owner" else "No coordinator") }
-        owners.forEach { c ->
-            E("span", "chip fixed", title = "${c.id} coordinates this project") {
-                Avatar(c.id, "xs"); T(c.id)
-                if (isOwner) Button({ classes("x"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}"); onClick { removeOwner(c.id) } }) { Icon("close", "s") }
+    val add = Follows.coords.filter { c -> c !in owners && c !in fans }
+    val tip = if (total == 0) "No robots on this project" else (owners + fans).joinToString(", ") { it.id }
+    E("div", "anchor") {
+        Button({
+            classes("chip", "robotsbtn"); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            attr("title", tip); attr("aria-label", "Project robots ($total)")
+            onClick { open = !open }
+        }) {
+            Icon("smart_toy", "s")
+            Span({ classes("hide-c") }) { T("Robots") }
+            E("b", "num") { T(total.toString()) }
+            Icon("expand_more")
+        }
+        if (open) {
+            E("div", "scrim-clear", onClick = { open = false })
+            E("div", "pop sheet keymenu", "right:0;top:44px;width:280px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
+                E("div", "mh") { T("Project robots") }
+                if (owners.isEmpty() && fans.isEmpty()) {
+                    E("div", "small mut", "padding:6px 12px 10px") {
+                        T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared project, no owner" else "No coordinator yet")
+                    }
+                }
+                owners.forEach { c ->
+                    E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                        Avatar(c.id, "xs")
+                        E("span", "grow ell who bot") { T(c.id) }
+                        E("span", "small mut") { T("owner") }
+                        if (isOwner) Button({
+                            classes("ib", "s"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}")
+                            onClick { e -> e.stopPropagation(); removeOwner(c.id) }
+                        }) { Icon("close", "s") }
+                    }
+                }
+                fans.forEach { c ->
+                    E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                        Avatar(c.id, "xs")
+                        E("span", "grow ell who bot") { T(c.id) }
+                        Button({
+                            classes("ib", "s"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project")
+                            onClick { e -> e.stopPropagation(); change(c.id, false) }
+                        }) { Icon("close", "s") }
+                    }
+                }
+                if (add.isNotEmpty()) {
+                    E("div", "mdiv", attrs = mapOf("role" to "separator"))
+                    E("div", "mh") { T("Add robot") }
+                    add.forEach { c ->
+                        E("div", "mi", attrs = mapOf("role" to "menuitem"), onClick = { change(c.id, true) }) {
+                            Icon("add", "s")
+                            E("span", "grow ell who bot") { T(c.id) }
+                            E("span", "small mut") { T(Follows.projectName(c.project)) }
+                        }
+                    }
+                }
             }
         }
-        fans.forEach { c ->
-            E("span", "chip", title = "${c.id} joined this project") {
-                Avatar(c.id, "xs"); T(c.id)
-                Button({ classes("x"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project"); onClick { change(c.id, false) } }) { Icon("close", "s") }
-            }
-        }
-        val add = Follows.coords.filter { c -> c !in owners && c !in fans }
-        if (add.isNotEmpty()) Button({
-            classes("chip", "add"); attr("aria-haspopup", "menu"); attr("title", "Add coordinator"); attr("aria-label", "Add coordinator")
-            onClick { e -> openMenu(e.nativeEvent, add.map { c -> MenuItem("smart_toy", "${c.id} · ${Follows.projectName(c.project)}") { change(c.id, true) } }) }
-        }) { Span({ classes("addbot"); attr("aria-hidden", "true") }) { T("🤖"); Span({ classes("plus") }) { T("+") } } }
     }
 }

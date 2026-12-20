@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 
 @Serializable
@@ -16,6 +18,7 @@ data class ChannelRecord(
     val owners: List<String> = emptyList(),
     @SerialName("head_seq") val headSeq: Long = 0L,
     val pins: List<Long> = emptyList(),
+    val public: Boolean = true,
 )
 
 @Serializable
@@ -32,6 +35,7 @@ data class ChannelView(
     val muted: Boolean = false,
     val starred: Boolean = false,
     val pins: List<Long> = emptyList(),
+    val public: Boolean = true,
 )
 
 @Serializable
@@ -57,13 +61,19 @@ class ChatException(val code: String, override val message: String) : RuntimeExc
  * Core knows nothing about AI/wakes; optional plugins (e.g. :server-ai) can subscribe.
  */
 fun interface ChatEventListener {
-    suspend fun onMessagePosted(channel: ChannelRecord, message: ChatMessageDto, mentions: List<String>)
+    suspend fun onMessagePosted(
+        channel: ChannelRecord,
+        message: ChatMessageDto,
+        mentions: List<String>,
+        authorRole: String,
+    )
 }
 
 interface ChatStore {
     suspend fun listChannels(): List<ChannelRecord>
     suspend fun getChannel(id: String): ChannelRecord?
     suspend fun saveChannel(channel: ChannelRecord)
+    suspend fun deleteChannel(id: String): Boolean
     suspend fun listMessages(channelId: String): List<ChatMessageDto>
     suspend fun saveMessage(channelId: String, message: ChatMessageDto)
     suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord
@@ -79,6 +89,12 @@ class InMemoryChatStore : ChatStore {
     override suspend fun getChannel(id: String): ChannelRecord? = channels[id]
     override suspend fun saveChannel(channel: ChannelRecord) {
         channels[channel.id] = channel
+    }
+
+    override suspend fun deleteChannel(id: String): Boolean {
+        messages.remove(id)
+        cursors.keys.removeAll { it.first == id }
+        return channels.remove(id) != null
     }
 
     override suspend fun listMessages(channelId: String): List<ChatMessageDto> =
@@ -102,6 +118,7 @@ class ChatService(
     private val store: ChatStore,
     private val listeners: MutableList<ChatEventListener> = mutableListOf(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     fun addListener(listener: ChatEventListener) {
         listeners += listener
@@ -124,6 +141,7 @@ class ChatService(
                 muted = cur.muted,
                 starred = cur.starred,
                 pins = ch.pins,
+                public = ch.public,
             )
         }
 
@@ -132,7 +150,13 @@ class ChatService(
         project: String = "",
         topic: String = "",
         owners: List<String> = emptyList(),
+        public: Boolean = true,
+        actorId: String = "",
+        actorRole: String = "owner",
     ): ChannelRecord {
+        if (!public) {
+            accessControl.require(actorId, actorRole, Permission.CHANNELS_CREATE_PRIVATE)
+        }
         val slug = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
             .trim('-')
         if (slug.isEmpty()) throw ChatException("invalid", "channel name is required")
@@ -143,6 +167,7 @@ class ChatService(
             project = project.trim(),
             topic = topic.trim(),
             owners = owners.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            public = public,
         )
         store.saveChannel(rec)
         return rec
@@ -181,6 +206,7 @@ class ChatService(
             muted = updatedCur.muted,
             starred = updatedCur.starred,
             pins = updatedCh.pins,
+            public = updatedCh.public,
         )
     }
 
@@ -189,8 +215,12 @@ class ChatService(
         author: String,
         text: String,
         threadOf: Long? = null,
+        actorRole: String = "owner",
     ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        if (ch.public) {
+            accessControl.require(author, actorRole, Permission.CHANNELS_POST_PUBLIC)
+        }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
@@ -215,7 +245,7 @@ class ChatService(
             store.saveCursor(channelId, author, cur.copy(lastReadSeq = nextSeq))
         }
         for (listener in listeners) {
-            listener.onMessagePosted(updatedCh, msg, mentions)
+            listener.onMessagePosted(updatedCh, msg, mentions, actorRole)
         }
         return msg
     }
@@ -355,6 +385,21 @@ class ChatService(
         val updated = existing.copy(reactions = map)
         store.saveMessage(channelId, updated)
         return updated
+    }
+
+    suspend fun deleteChannel(channelId: String, actorRole: String = "owner"): Boolean {
+        val role = actorRole.trim().lowercase()
+        if (role != "owner" && role != "admin") {
+            throw ChatException("forbidden", "owner or admin required to delete channels")
+        }
+        val clean = channelId.trim()
+        if (clean.equals("general", ignoreCase = true)) {
+            throw ChatException("forbidden", "cannot delete #general")
+        }
+        if (store.getChannel(clean) == null) {
+            throw ChatException("not_found", "channel $clean not found")
+        }
+        return store.deleteChannel(clean)
     }
 
     suspend fun togglePin(channelId: String, seq: Long, pin: Boolean): List<Long> {

@@ -79,6 +79,31 @@ class GitHubClient(
         return GitHubFile(path = parsed.path.ifBlank { clean }, sha = parsed.sha, content = raw)
     }
 
+    /**
+     * Fetches raw binary bytes for a file in the data repo (e.g. `config/icons/<project>.png`).
+     */
+    suspend fun getFileBytes(path: String): ByteArray? {
+        val clean = path.trimStart('/')
+        val tok = tokenProvider()
+        val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/contents/$clean") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+            parameter("ref", branch)
+        }
+        if (resp.status == HttpStatusCode.NotFound) return null
+        if (resp.status != HttpStatusCode.OK) {
+            error("GitHub getFileBytes($clean) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        val parsed = CoreJson.decodeFromString<GitHubContentResponse>(resp.bodyAsText())
+        return if (parsed.encoding.equals("base64", ignoreCase = true)) {
+            val compact = parsed.content.replace("\n", "").replace("\r", "")
+            Base64.decode(compact)
+        } else {
+            parsed.content.encodeToByteArray()
+        }
+    }
+
     suspend fun putFile(
         path: String,
         content: String,

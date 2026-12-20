@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 
 @Serializable
@@ -20,6 +22,8 @@ data class ItemLink(
     val url: String = "",
     val id: String = "",
     val label: String = "",
+    /** Live status for linked PRs (`open`, `draft`, `merged`, `closed`), blank for non-PR links. */
+    val status: String = "",
 )
 
 @Serializable
@@ -32,11 +36,14 @@ data class ItemRecord(
     val priority: String = "p2",
     val assignees: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
+    @SerialName("enum_tags") val enumTags: Map<String, String> = emptyMap(),
+    val roadmap: String = "",
     @SerialName("body_md") val bodyMd: String = "",
     val comments: List<ItemComment> = emptyList(),
     val links: List<ItemLink> = emptyList(),
     val reactions: Map<String, Map<String, List<String>>> = emptyMap(),
     val sha: String = "v1",
+    val approved: Boolean = true,
     @SerialName("created_by") val createdBy: String = "",
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
@@ -55,6 +62,7 @@ fun interface BacklogEventListener {
         actorId: String,
         mentions: List<String>,
         preview: String,
+        actorRole: String,
     )
 }
 
@@ -66,6 +74,7 @@ interface BacklogStore {
     suspend fun getItem(project: String, id: String): ItemRecord?
     suspend fun saveItem(item: ItemRecord)
     suspend fun nextSeq(projectId: String): Int
+    suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = null
 }
 
 class InMemoryBacklogStore : BacklogStore {
@@ -99,6 +108,7 @@ class BacklogService(
     private val store: BacklogStore,
     private val listeners: MutableList<BacklogEventListener> = mutableListOf(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
@@ -108,6 +118,8 @@ class BacklogService(
     }
 
     suspend fun listProjects(): List<ProjectDto> = store.listProjects()
+
+    suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = store.getProjectIcon(projectId)
 
     suspend fun createProject(
         name: String,
@@ -121,12 +133,64 @@ class BacklogService(
         val id = cleanName.lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-')
         if (id.isEmpty()) throw BacklogException("invalid", "invalid project id")
         if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
-        val derivedKey = key.trim().uppercase().ifEmpty {
-            id.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
+        val rawKey = key.trim().ifEmpty {
+            id.filter { it.isLetterOrDigit() }.take(4).ifEmpty { "PRJ" }
         }
+        val derivedKey = validateProjectPrefix(rawKey)
+        if (store.listProjects().any { it.key.equals(derivedKey, ignoreCase = true) }) {
+            throw BacklogException("invalid", "project prefix $derivedKey is already in use")
+        }
+        // Every project reserves `#<projectid>` as its primary channel handle.
         val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = icon)
         store.saveProject(dto)
         return dto
+    }
+
+    /** Returns true when [ref] (with or without leading `#`) matches a project's reserved `#<projectid>` handle. */
+    suspend fun isReservedProjectHandle(ref: String): Boolean {
+        val clean = ref.trim().removePrefix("#").lowercase()
+        if (clean.isEmpty()) return false
+        return store.listProjects().any { it.id.equals(clean, ignoreCase = true) }
+    }
+
+    suspend fun listItemsWithTotal(
+        project: String? = null,
+        q: String? = null,
+        state: String? = null,
+        kind: String? = null,
+        assignee: String? = null,
+        limit: Int = 50,
+    ): Pair<List<ItemRecord>, Int> {
+        val rawTokens = q?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        var sortBy = ""
+        val terms = mutableListOf<String>()
+        for (tok in rawTokens) {
+            if (tok.startsWith("sort:", ignoreCase = true)) {
+                sortBy = tok.substring(5).lowercase()
+            } else {
+                terms += tok.lowercase()
+            }
+        }
+        val filtered = store.listItems(project)
+            .asSequence()
+            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
+            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
+            .filter { assignee.isNullOrBlank() || assignee in it.assignees }
+            .filter { item ->
+                terms.all { term ->
+                    item.id.lowercase().contains(term) ||
+                        item.title.lowercase().contains(term) ||
+                        item.bodyMd.lowercase().contains(term) ||
+                        item.tags.any { t -> t.lowercase().contains(term) }
+                }
+            }
+            .toList()
+        val sorted = when (sortBy) {
+            "updated" -> filtered.sortedByDescending { it.updatedAt }
+            "created" -> filtered.sortedByDescending { it.createdAt }
+            else -> filtered
+        }
+        return sorted.take(limit.coerceIn(1, 200)) to sorted.size
     }
 
     suspend fun listItems(
@@ -136,22 +200,7 @@ class BacklogService(
         kind: String? = null,
         assignee: String? = null,
         limit: Int = 50,
-    ): List<ItemRecord> {
-        val query = q?.trim()?.lowercase().orEmpty()
-        return store.listItems(project)
-            .asSequence()
-            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
-            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
-            .filter { assignee.isNullOrBlank() || assignee in it.assignees }
-            .filter {
-                query.isEmpty() ||
-                    it.id.lowercase().contains(query) ||
-                    it.title.lowercase().contains(query) ||
-                    it.bodyMd.lowercase().contains(query)
-            }
-            .take(limit.coerceIn(1, 200))
-            .toList()
-    }
+    ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit).first
 
     suspend fun getItem(project: String, id: String): ItemRecord =
         store.getItem(project, id) ?: throw BacklogException("not_found", "item $project/$id not found")
@@ -166,9 +215,13 @@ class BacklogService(
         assignees: List<String> = emptyList(),
         tags: List<String> = emptyList(),
         bodyMd: String = "",
+        actorRole: String = "owner",
     ): ItemRecord {
-        val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
-        val cleanTitle = title.trim()
+        val proj = store.getProject(project)
+        val projectKey = proj?.id ?: project.trim().lowercase()
+        accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = projectKey)
+        if (proj == null) throw BacklogException("not_found", "project $project not found")
+        val cleanTitle = title.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ").trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
@@ -176,6 +229,7 @@ class BacklogService(
         val seq = store.nextSeq(proj.id)
         val id = "${proj.key}-$seq"
         val now = nowMillis().toString()
+        val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = proj.id)
         val item = ItemRecord(
             id = id,
             project = proj.id,
@@ -187,14 +241,34 @@ class BacklogService(
             tags = tags.distinct(),
             bodyMd = bodyMd,
             sha = "v1-$now",
+            approved = preApproved,
             createdBy = actorId,
             createdAt = now,
             updatedAt = now,
         )
         store.saveItem(item)
         val mentions = extractMentions(item.bodyMd)
-        notify("created", item, actorId, mentions, "${item.id}: ${item.title}")
+        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole)
         return item
+    }
+
+    suspend fun approveItem(
+        project: String,
+        id: String,
+        actorId: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
+        val cur = getItem(project, id)
+        if (cur.approved) return cur
+        val now = nowMillis().toString()
+        val next = cur.copy(
+            approved = true,
+            sha = "v-$now-${cur.comments.size}",
+            updatedAt = now,
+        )
+        store.saveItem(next)
+        return next
     }
 
     suspend fun updateItem(
@@ -207,9 +281,17 @@ class BacklogService(
         kind: String? = null,
         priority: String? = null,
         assignees: List<String>? = null,
+        assignAdd: List<String>? = null,
+        assignRemove: List<String>? = null,
         tags: List<String>? = null,
+        tagsAdd: List<String>? = null,
+        tagsRemove: List<String>? = null,
+        enumTags: Map<String, String>? = null,
+        roadmap: String? = null,
         bodyMd: String? = null,
+        actorRole: String = "owner",
     ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val cur = getItem(project, id)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
             throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
@@ -217,14 +299,42 @@ class BacklogService(
         if (state != null && state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
 
+        val nextAssignees = run {
+            val base = (assignees ?: cur.assignees).toMutableList()
+            if (!assignRemove.isNullOrEmpty()) base.removeAll(assignRemove.toSet())
+            if (!assignAdd.isNullOrEmpty()) {
+                for (a in assignAdd) if (a.isNotBlank() && a !in base) base += a
+            }
+            base.distinct()
+        }
+        val nextTags = run {
+            val base = (tags ?: cur.tags).toMutableList()
+            if (!tagsRemove.isNullOrEmpty()) base.removeAll(tagsRemove.toSet())
+            if (!tagsAdd.isNullOrEmpty()) {
+                for (t in tagsAdd) if (t.isNotBlank() && t !in base) base += t
+            }
+            base.distinct()
+        }
+        val nextEnumTags = if (enumTags != null) {
+            cur.enumTags.toMutableMap().apply {
+                for ((k, v) in enumTags) {
+                    if (v.isBlank()) remove(k) else put(k, v)
+                }
+            }
+        } else {
+            cur.enumTags
+        }
+
         val now = nowMillis().toString()
         val next = cur.copy(
             title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
             state = state ?: cur.state,
             kind = kind ?: cur.kind,
             priority = priority?.lowercase() ?: cur.priority,
-            assignees = assignees?.distinct() ?: cur.assignees,
-            tags = tags?.distinct() ?: cur.tags,
+            assignees = nextAssignees,
+            tags = nextTags,
+            enumTags = nextEnumTags,
+            roadmap = roadmap?.trim() ?: cur.roadmap,
             bodyMd = bodyMd ?: cur.bodyMd,
             sha = "v-${now}-${cur.comments.size}",
             updatedAt = now,
@@ -236,11 +346,18 @@ class BacklogService(
         } else {
             emptyList()
         }
-        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}")
+        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole)
         return next
     }
 
-    suspend fun addComment(project: String, id: String, actorId: String, textMd: String): ItemRecord {
+    suspend fun addComment(
+        project: String,
+        id: String,
+        actorId: String,
+        textMd: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val cur = getItem(project, id)
         val clean = textMd.trim()
         if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")
@@ -253,7 +370,7 @@ class BacklogService(
         )
         store.saveItem(next)
         val mentions = extractMentions(clean)
-        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}")
+        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}", actorRole)
         return next
     }
 
@@ -279,7 +396,25 @@ class BacklogService(
     suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
         val cur = getItem(project, id)
         if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
-        if (cur.links.any { it.url.isNotBlank() && it.url == link.url }) return cur
+        val existingIdx = if (link.url.isNotBlank()) {
+            cur.links.indexOfFirst { it.url.isNotBlank() && it.url == link.url }
+        } else {
+            -1
+        }
+        if (existingIdx >= 0) {
+            val prev = cur.links[existingIdx]
+            val merged = prev.copy(
+                type = link.type.ifBlank { prev.type },
+                id = link.id.ifBlank { prev.id },
+                label = link.label.ifBlank { prev.label },
+                status = link.status.ifBlank { prev.status },
+            )
+            if (merged == prev) return cur
+            val updatedLinks = cur.links.toMutableList().apply { this[existingIdx] = merged }
+            val next = cur.copy(links = updatedLinks, updatedAt = nowMillis().toString())
+            store.saveItem(next)
+            return next
+        }
         val next = cur.copy(links = cur.links + link, updatedAt = nowMillis().toString())
         store.saveItem(next)
         return next
@@ -301,12 +436,44 @@ class BacklogService(
         actorId: String,
         mentions: List<String> = emptyList(),
         preview: String = "${item.id}: ${item.title}",
+        actorRole: String = "owner",
     ) {
-        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview)
+        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview, actorRole)
     }
 
     companion object {
         private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
+        private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,5}$")
+
+        /** Generic words banned as project item-ID prefixes (DS-31). */
+        val BANNED_PROJECT_PREFIXES: Set<String> = setOf(
+            "TEST", "UX", "UI", "DEV", "APP", "WEB", "API",
+            "DOC", "DOCS", "MISC", "SHARED", "PUBLIC",
+        )
+
+        /**
+         * Validates and normalizes a project item-ID prefix (DS-31):
+         * - 2..6 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
+         * - Must not be a generic banned word (TEST, UX, UI, DEV, APP, WEB, API, DOC, DOCS, MISC, SHARED, PUBLIC)
+         */
+        fun validateProjectPrefix(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) throw BacklogException("invalid", "project prefix is required")
+            if (trimmed.any { it.isWhitespace() || it == '-' || it == '_' }) {
+                throw BacklogException("invalid", "project prefix must be a single alphanumeric word without hyphens or spaces: $trimmed")
+            }
+            val upper = trimmed.uppercase()
+            if (upper.length !in 2..6 || !PROJECT_PREFIX_RE.matches(upper)) {
+                throw BacklogException("invalid", "project prefix must be 2 to 6 uppercase alphanumeric characters starting with a letter: $upper")
+            }
+            if (upper in BANNED_PROJECT_PREFIXES) {
+                throw BacklogException("invalid", "project prefix '$upper' is too generic and not allowed")
+            }
+            return upper
+        }
+
+        /** Reserved channel handle for a project (`#<projectid>`). */
+        fun reservedChannelHandle(projectId: String): String = "#${projectId.trim().lowercase()}"
 
         fun extractMentions(text: String): List<String> =
             ChatMentions.parse(text) { raw ->

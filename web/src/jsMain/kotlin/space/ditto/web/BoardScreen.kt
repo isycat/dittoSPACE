@@ -84,7 +84,7 @@ object DoneItems {
     }
 }
 
-/** Backlog list (state groups as cards) and board (lanes), both from the one board doc. */
+/** Backlog list (M3 expressive segmented list by state) and board (lanes), both from the one board doc. */
 @Composable
 fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     BacklogPrefs.sync()
@@ -101,14 +101,14 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val doneRows = if (DoneItems.project == Config.project) DoneItems.rows else emptyList()
     val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
 
-    Div({ classes("pagehead"); style { property("gap", "10px") } }) {
+    Div({ classes("pagehead", "boardhead"); style { property("gap", "10px") } }) {
         ProjectViews(route)
         FilterInput()
         Span({ classes("grow", "hide-c") })
         data.note?.let { Span({ classes("pill", "ter"); attr("title", "The backend does not serve this project's board yet") }) { Icon("bolt"); Text(it) } }
+        ProjectFollowers(Config.project)
         SortMenu()
     }
-    ProjectFollowers(Config.project)
     if (board is BoardState.Ready) FilterChips(board.board, rows, filter)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
@@ -160,15 +160,15 @@ private fun SortMenu() {
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "40px"); property("width", "220px") } }) {
+            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "44px"); property("width", "220px") } }) {
                 Div({ classes("mh") }) { Text("Sort") }
                 Sort.entries.forEach { o ->
                     Div({
-                        classes("mi"); if (o == BacklogPrefs.sort) classes("on"); attr("role", "menuitemradio")
+                        classes("mi"); if (o == BacklogPrefs.sort) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (o == BacklogPrefs.sort).toString())
                         onClick { BacklogPrefs.setSort(o); open = false }
                     }) {
                         Span({ classes("grow") }) { Text(o.label) }
-                        if (o == BacklogPrefs.sort) Icon("check")
+                        Span({ classes("mchk") }) { if (o == BacklogPrefs.sort) Icon("check") }
                     }
                 }
             }
@@ -229,12 +229,25 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
                 counts.forEach { (v, n) ->
                     val term = "$key:${v.lowercase()}"
                     Div({
-                        classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox")
+                        classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", f.has(term).toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
                         Span({ classes("grow") }) { Text(if (people) names[v]?.name ?: v else v) }
                         Span({ classes("small", "mut", "num") }) { Text(n.toString()) }
-                        if (f.has(term)) Icon("check")
+                        Span({ classes("mchk") }) { if (f.has(term)) Icon("check") }
+                    }
+                }
+                if (active > 0) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear"); attr("role", "menuitem")
+                        onClick {
+                            var t = BacklogPrefs.filter
+                            counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
+                            BacklogPrefs.setFilter(t)
+                        }
+                    }) {
+                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                     }
                 }
             }
@@ -277,6 +290,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, done: Boolean = false
             val shut = !done && st in BacklogPrefs.collapsed
             Section({ classes("igroup"); if (shut) classes("shut") }) {
                 Header({
+                    classes("ghead")
                     attr("role", "button"); attr("tabindex", "0"); attr("aria-expanded", (!shut).toString())
                     attr("title", if (shut) "Show" else "Hide")
                     onClick { BacklogPrefs.toggleGroup(st) }
@@ -345,47 +359,147 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
     DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
-    Div({ classes("board") }) {
-        LANE_ORDER.forEach { st ->
-            val lane = ordered.filter { it.state == st }
-            Section({ classes("lane"); attr("aria-label", stateInfo(st).label) }) {
-                Header {
-                    StatePill(st)
-                    Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
-                }
-                lane.forEach { r ->
-                    // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card).
-                    Div({
-                        classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
-                        if (ordered.indexOf(r) == Ui.focus) classes("kf")
-                        onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
-                        onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
-                    }) {
-                        Div({ classes("row") }) {
-                            if (r.kind != "task") KindBadge(r.kind)
-                            Span({ classes("key") }) { Text(r.id) }
-                            Span({ classes("end") }) { Prio(r.priority, label = false) }
-                        }
-                        Div({ classes("ttl") }) { Text(r.title) }
-                        r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
-                        if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Div({ classes("tags") }) { Tags(r.enumTags, r.tags) }
-                        Footer {
-                            r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
-                            if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                            Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
+
+    var boardEl by remember { mutableStateOf<org.w3c.dom.HTMLElement?>(null) }
+    var canLeft by remember { mutableStateOf(false) }
+    var canRight by remember { mutableStateOf(false) }
+
+    val updateArrows = {
+        val b = boardEl
+        if (b == null) {
+            canLeft = false
+            canRight = false
+        } else {
+            canLeft = b.scrollLeft > 4.0
+            canRight = b.scrollLeft + b.clientWidth < b.scrollWidth - 4.0
+        }
+    }
+
+    DisposableEffect(boardEl) {
+        val b = boardEl
+        if (b == null) {
+            canLeft = false
+            canRight = false
+            onDispose { }
+        } else {
+            val onEvent: (org.w3c.dom.events.Event) -> Unit = { updateArrows() }
+            b.addEventListener("scroll", onEvent)
+            b.addEventListener("scrollend", onEvent)
+            window.addEventListener("resize", onEvent)
+            val stopResize = observeResize(b, updateArrows)
+            val raf = window.requestAnimationFrame { updateArrows() }
+            onDispose {
+                window.cancelAnimationFrame(raf)
+                stopResize()
+                b.removeEventListener("scroll", onEvent)
+                b.removeEventListener("scrollend", onEvent)
+                window.removeEventListener("resize", onEvent)
+            }
+        }
+    }
+
+    DisposableEffect(boardEl, LANE_ORDER.size, ordered.size, doneCount) {
+        val raf = window.requestAnimationFrame { updateArrows() }
+        onDispose { window.cancelAnimationFrame(raf) }
+    }
+
+    val scrollBoard: (Double) -> Unit = { dx ->
+        boardEl?.let { b ->
+            val o: dynamic = js("({})")
+            o.left = dx
+            o.behavior = "smooth"
+            b.asDynamic().scrollBy(o)
+        }
+    }
+
+    Div({ classes("boardwrap") }) {
+        Div({
+            classes("board")
+            ref { el -> boardEl = el; onDispose { boardEl = null } }
+        }) {
+            LANE_ORDER.forEach { st ->
+                val lane = ordered.filter { it.state == st }
+                Section({ classes("lane"); attr("aria-label", stateInfo(st).label) }) {
+                    Header {
+                        StatePill(st)
+                        Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
+                    }
+                    lane.forEach { r ->
+                        // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card).
+                        Div({
+                            classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
+                            if (ordered.indexOf(r) == Ui.focus) classes("kf")
+                            onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
+                            onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                        }) {
+                            Div({ classes("row") }) {
+                                if (r.kind != "task") KindBadge(r.kind)
+                                Span({ classes("key") }) { Text(r.id) }
+                                Span({ classes("end") }) { Prio(r.priority, label = false) }
+                            }
+                            Div({ classes("ttl") }) { Text(r.title) }
+                            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
+                            Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                                if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                    Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                        Tags(r.enumTags, r.tags)
+                                    }
+                                }
+                                Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
+                                    r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                    if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                    AssignButton(r.id, r.assignees)
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
-            onClick { BacklogPrefs.done = true } }) {
-            Header {
-                StatePill("done")
-                Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
+            Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
+                onClick { BacklogPrefs.done = true } }) {
+                Header {
+                    StatePill("done")
+                    Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
+                }
             }
         }
+        Div({
+            classes("boardfade", "left")
+            if (canLeft) classes("on")
+            attr("aria-hidden", (!canLeft).toString())
+        }) {
+            Button({
+                classes("boardarrow")
+                attr("type", "button")
+                attr("aria-label", "Scroll board left")
+                attr("title", "Scroll left")
+                if (!canLeft) attr("tabindex", "-1")
+                onClick { scrollBoard(-320.0) }
+            }) { Icon("chevron_left", "l") }
+        }
+        Div({
+            classes("boardfade", "right")
+            if (canRight) classes("on")
+            attr("aria-hidden", (!canRight).toString())
+        }) {
+            Button({
+                classes("boardarrow")
+                attr("type", "button")
+                attr("aria-label", "Scroll board right")
+                attr("title", "Scroll right")
+                if (!canRight) attr("tabindex", "-1")
+                onClick { scrollBoard(320.0) }
+            }) { Icon("chevron_right", "l") }
+        }
     }
+}
+
+private fun observeResize(el: org.w3c.dom.HTMLElement, onResize: () -> Unit): () -> Unit {
+    val ctor: dynamic = window.asDynamic().ResizeObserver ?: return {}
+    val make: dynamic = js("(function(C, cb) { return new C(cb); })")
+    val obs: dynamic = make(ctor, onResize)
+    obs.observe(el)
+    return { obs.disconnect() }
 }
 
 
@@ -439,24 +553,40 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
     val on = (0..4).filter { filter.has("priority:P$it") }
     Div({ classes("anchor") }) {
         Button({ classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); onClick { open = !open } }) {
-            Text("Priority: "); B { Text(if (on.isEmpty()) "all" else on.joinToString(", ") { "P$it" }) }; Icon("expand_more")
+            Text("Priority:")
+            if (on.isEmpty()) {
+                B { Text("all") }
+            } else {
+                on.forEachIndexed { idx, p ->
+                    if (idx > 0) Span({ classes("mut") }) { Text(",") }
+                    Prio(p)
+                }
+            }
+            Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({ classes("pop", "sheet", "keymenu"); attr("role", "menu"); attr("aria-label", "Priority"); style { property("left", "0"); property("top", "40px"); property("width", "240px") } }) {
                 (0..4).forEach { p ->
                     val term = "priority:P$p"
+                    val selected = filter.has(term)
                     Div({
-                        classes("mi"); if (filter.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", filter.has(term).toString())
+                        classes("mi"); if (selected) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", selected.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
                         Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
                         Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
-                        Icon(if (filter.has(term)) "check_box" else "check_box_outline_blank")
+                        Span({ classes("mchk") }) { if (selected) Icon("check") }
                     }
                 }
-                if (on.isNotEmpty()) Div({ classes("mi"); onClick { var t = BacklogPrefs.filter; on.forEach { t = Filter(t).toggle("priority:P$it") }; BacklogPrefs.setFilter(t) } }) {
-                    Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                if (on.isNotEmpty()) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear"); attr("role", "menuitem")
+                        onClick { var t = BacklogPrefs.filter; on.forEach { t = Filter(t).toggle("priority:P$it") }; BacklogPrefs.setFilter(t) }
+                    }) {
+                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                    }
                 }
             }
         }

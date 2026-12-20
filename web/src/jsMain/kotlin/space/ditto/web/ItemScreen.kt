@@ -125,14 +125,14 @@ private fun ItemDetail(item: Item, me: String?) {
                         if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
                     }
                 }
-                MentionTextArea(
+                RichMarkdownEditor(
                     value = editBody,
                     onValue = { editBody = it },
                     placeholderText = "Description",
                     ariaLabel = "Edit description",
-                    textareaClass = "inp",
-                    rowCount = 8,
                     minHeight = "140px",
+                    rowCount = 8,
+                    allowImages = true,
                     onSubmit = { saveEdit() },
                     onEscape = { editing = false },
                 )
@@ -146,7 +146,20 @@ private fun ItemDetail(item: Item, me: String?) {
                 }
             }
         } else {
-            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "flex-start"); property("margin-bottom", "12px") } }) {
+            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "center"); property("margin-bottom", "12px") } }) {
+                Button({
+                    classes("ib", "s")
+                    style { property("padding", "0"); property("width", "auto"); property("height", "auto") }
+                    attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                            space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
+                                write { data.patch(item.id, json("kind" to k)); Ui.toast("Kind updated") }
+                            }
+                        })
+                    }
+                }) { KindBadge(item.kind) }
                 H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
                 Button({
                     classes("btn", "sm", "tonal")
@@ -155,9 +168,8 @@ private fun ItemDetail(item: Item, me: String?) {
                 }) { Icon("edit", "s"); Text("Edit") }
             }
         }
-        Div({ classes("row", "wrap"); style { property("gap", "8px 10px") } }) {
+        Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
             StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
-            KindBadge(item.kind)
             Span({ classes("mut") }) {
                 Text("opened by ")
                 B({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Text(people[item.reporter]?.name ?: item.reporter) }
@@ -169,10 +181,19 @@ private fun ItemDetail(item: Item, me: String?) {
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
-                Comment(item.reporter, "${shortDate(item.created)} · ${clock(item.created)}", item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
+                fun stamp(iso: String): String {
+                    val c = clock(iso)
+                    return if (c.contains(' ')) c else "${shortDate(iso)} $c"
+                }
+                Comment(
+                    item.reporter, stamp(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
+                    isAuthor = true,
+                    onEdit = { editTitle = item.title; editBody = item.bodyMd; editing = true },
+                    onReact = react("body"),
+                )
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, "${shortDate(e.at)} · ${clock(e.at)}", e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
+                    if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
@@ -192,8 +213,9 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("left", "0"); property("top", "40px"); property("width", "220px") } }) {
                 STATES.keys.filter { it != "dropped" }.forEach { st ->
-                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); onClick { open = false; onPick(st) } }) {
-                        StateIcon(st); Span { Text(stateInfo(st).label) }
+                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (st == state).toString()); onClick { open = false; onPick(st) } }) {
+                        StateIcon(st); Span({ classes("grow") }) { Text(stateInfo(st).label) }
+                        Span({ classes("mchk") }) { if (st == state) Icon("check") }
                     }
                 }
             }
@@ -204,7 +226,7 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
 @Composable
 private fun Comment(
     author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
-    isAuthor: Boolean = false, onReact: (String) -> Unit,
+    isAuthor: Boolean = false, onEdit: (() -> Unit)? = null, onReact: (String) -> Unit,
 ) {
     val people = LocalPeople.current
     // A thumbs-up from a member (not an agent) is approval (spec §2.7).
@@ -214,23 +236,20 @@ private fun Comment(
         Header {
             Who(author, avatar = false)
             if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
-            A("#$cid", {
-                classes("time")
-                attr("title", "Copy link to comment")
-                style { property("text-decoration", "none"); property("color", "inherit") }
-                onClick { e ->
-                    val url = "${kotlinx.browser.window.location.origin}${kotlinx.browser.window.location.pathname}#$cid"
-                    kotlinx.browser.window.history.replaceState(null, "", "#$cid")
-                    kotlinx.browser.window.navigator.asDynamic().clipboard?.writeText(url)
-                    Ui.toast("Comment link copied")
-                    e.preventDefault()
-                }
-            }) { Text(whenText) }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
             if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
                 Icon("check_circle", fill = true)
                 Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
             }
+            A("#$cid", {
+                classes("time", "cmtlink", "end")
+                attr("title", "Link to comment")
+            }) { Text(whenText) }
+            if (onEdit != null) Button({
+                classes("ib", "s")
+                attr("title", "Edit description"); attr("aria-label", "Edit description")
+                onClick { onEdit() }
+            }) { Icon("edit", "s") }
         }
         Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
@@ -241,77 +260,24 @@ private fun Comment(
 private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    fun attachFiles(files: dynamic) {
-        if (files == null || (files.length as Int) == 0) return
-        val f = files[0]
-        val mime = (f?.type as? String).orEmpty()
-        if (!mime.startsWith("image/")) return
-        if (Config.demo && !Config.demoApi) { notYet("Attach image"); return }
-        uploading = true
-        scope.launch {
-            try {
-                val url = ChatImages.uploadGeneral(f)
-                val sep = if (text.isBlank() || text.endsWith("\n")) "" else "\n"
-                text += sep + ChatImages.markdown(url) + "\n"
-            } catch (e: Throwable) {
-                Ui.toast("Image upload failed: ${e.message}")
-            } finally {
-                uploading = false
-            }
-        }
-    }
 
     Div({
         classes("composer"); style { property("position", "relative") }
-        onDragOver { e -> e.preventDefault() }
-        onDrop { e ->
-            val dt = e.nativeEvent.asDynamic().dataTransfer
-            if (dt?.files != null && (dt.files.length as Int) > 0) {
-                e.preventDefault()
-                attachFiles(dt.files)
-            }
-        }
     }) {
         Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
-        MentionTextArea(
+        RichMarkdownEditor(
             value = text,
             onValue = { text = it },
-            placeholderText = "Comment, paste or drop an image, or @mention someone",
+            placeholderText = "Add a comment…",
             ariaLabel = "Comment",
-            textareaClass = "area",
-            rowCount = 3,
-            onPasteImage = { e ->
-                val items = e.nativeEvent.asDynamic().clipboardData?.items
-                if (items != null) {
-                    for (i in 0 until (items.length as Int)) {
-                        val it = items[i]
-                        if ((it.type as? String)?.startsWith("image/") == true) {
-                            e.preventDefault()
-                            attachFiles(arrayOf(it.getAsFile()))
-                            break
-                        }
-                    }
-                }
-            },
-            onSubmit = { if (text.isNotBlank()) { onSend(text.trim()); text = "" } },
+            minHeight = "88px",
+            rowCount = 4,
+            allowImages = true,
+            embedded = true,
+            onUploadingChange = { uploading = it },
+            onSubmit = { if (text.isNotBlank() && !uploading) { onSend(text.trim()); text = "" } },
         )
         Div({ classes("tools") }) {
-            Button({
-                classes("ib", "s"); attr("title", "Attach image"); attr("aria-label", "Attach image")
-                onClick {
-                    val inp = kotlinx.browser.document.createElement("input") as org.w3c.dom.HTMLInputElement
-                    inp.type = "file"
-                    inp.accept = "image/png,image/jpeg,image/webp,image/gif"
-                    inp.onchange = {
-                        val fs = inp.asDynamic().files
-                        if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
-                    }
-                    inp.click()
-                }
-            }) { Icon("image") }
-            Span({ classes("small", "faint", "hide-c") }) { Text(if (uploading) "Uploading image…" else "Markdown · paste/drop image · Ctrl+Enter") }
             Span({ classes("end", "row") }) {
                 Button({
                     classes("btn", "sm"); if (text.isBlank() || uploading) attr("disabled", "")
@@ -438,8 +404,12 @@ private fun Sidebar(item: Item) {
                                 space.ditto.web.ui.openMenu(e.nativeEvent, items)
                             }
                         }) {
-                            if (cur.isEmpty()) Span({ classes("mut", "small") }) { Text("Set…") }
-                            else cur.forEach { EnumTag(spec.key, it) }
+                            if (cur.isEmpty()) {
+                                Span({ classes("mut"); style { property("font-weight", "400") } }) { Text("None") }
+                                Icon("expand_more", "s")
+                            } else {
+                                cur.forEach { EnumTag(spec.key, it) }
+                            }
                         }
                     }
                 }
@@ -504,12 +474,45 @@ private fun Sidebar(item: Item) {
                         }
                     }
                     "depends_on", "blocks" -> if (l.id.isNotEmpty()) {
-                        val href = if (l.id.contains('/')) "/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}" else Route.Item(l.id).path
+                        val href = if (l.id.contains('/')) withBasePath("/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}") else Route.Item(l.id).path
                         A(href, { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
                             Span({ style { property("color", "var(--mut)") } }) { Icon("link") }
                             Div({ classes("grow") }) {
                                 Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: l.id) }
                                 Div({ classes("small", "mut") }) { Text(l.type.replace('_', ' ')) }
+                            }
+                        }
+                    }
+                    "pr" -> if (l.url.isNotEmpty()) {
+                        val prStatus = l.status.trim().lowercase()
+                        val (pillLabel, pillTone, iconColor) = when (prStatus) {
+                            "open" -> Triple("Open", "ok", "var(--ok)")
+                            "draft" -> Triple("Draft", "", "var(--mut)")
+                            "merged" -> Triple("Merged", "pri", "var(--pri)")
+                            "closed" -> Triple("Closed", "err", "var(--err)")
+                            else -> Triple(prStatus.replaceFirstChar { it.uppercase() }, "", "var(--ok)")
+                        }
+                        val prNum = l.id.trim().let { raw ->
+                            when {
+                                raw.startsWith("#") -> raw
+                                raw.isNotEmpty() -> "#$raw"
+                                else -> Regex("/pull/(\\d+)").find(l.url)?.let { "#${it.groupValues[1]}" }.orEmpty()
+                            }
+                        }
+                        val prTitle = l.label?.ifBlank { null } ?: githubShort(l.url)
+                        A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                            Span({ style { property("color", iconColor) } }) { Icon("merge") }
+                            Div({ classes("grow") }) {
+                                Div({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
+                                    if (prNum.isNotEmpty()) Span({ classes("mono", "small"); style { property("font-weight", "600") } }) { Text(prNum) }
+                                    if (pillLabel.isNotEmpty()) Span({
+                                        classes("pill")
+                                        if (pillTone.isNotEmpty()) classes(pillTone)
+                                        style { property("height", "20px"); property("padding", "0 8px"); property("font-size", "11px") }
+                                    }) { Text(pillLabel) }
+                                }
+                                Div({ style { property("font-weight", "500") } }) { Text(prTitle) }
+                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
                             }
                         }
                     }
@@ -530,7 +533,7 @@ private fun Sidebar(item: Item) {
         Section {
             Div({ classes("row") }) {
                 // Raw markdown for robots and agents (spec §11).
-                A("/items/${item.id}.md", { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
+                A(withBasePath("/items/${item.id}.md"), { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
             }
         }

@@ -3,13 +3,32 @@ package space.ditto.server.core.git
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.FirestoreDocument
 import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Serialized background pusher so GitHub data repo commits never block
@@ -18,16 +37,17 @@ import space.ditto.server.core.wiki.WikiStore
 private class AsyncGitPusher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
-
-    init {
-        scope.launch {
-            for (job in queue) {
-                runCatching { job() }
-            }
-        }
-    }
+    private var started = false
 
     fun enqueue(job: suspend () -> Unit) {
+        if (!started) {
+            started = true
+            scope.launch {
+                for (work in queue) {
+                    runCatching { work() }.getOrNull()
+                }
+            }
+        }
         queue.trySend(job)
     }
 }
@@ -46,21 +66,44 @@ class GitHubWikiStore(
     private val pusher = AsyncGitPusher()
     private var treeLoaded = false
 
-    private fun repoPath(space: String, path: String): String =
-        "${rootPrefix.trimEnd('/')}/${space.trim('/')}/${path.trim('/')}.md"
+    /**
+     * Public pages (`public` or `public/<subpath>`) are stored under
+     * `wiki/public/<space>/<subpath>.md` so `wiki/public` can be mounted as a
+     * standalone public wiki git submodule. Private pages live under
+     * `wiki/<space>/<path>.md`.
+     */
+    private fun repoPath(space: String, path: String): String {
+        val root = rootPrefix.trimEnd('/')
+        val sp = space.trim('/')
+        val p = path.trim('/')
+        return when {
+            p == "public" -> "$root/public/$sp/home.md"
+            p.startsWith("public/") -> "$root/public/$sp/${p.removePrefix("public/")}.md"
+            p.isEmpty() || p == "home" || p == "_home" -> "$root/$sp/_home.md"
+            else -> "$root/$sp/$p.md"
+        }
+    }
 
     private suspend fun ensureTreeLoaded() {
         if (treeLoaded) return
-        treeLoaded = true
         val prefix = "${rootPrefix.trimEnd('/')}/"
-        val entries = runCatching { gh.listTree(prefix) }.getOrDefault(emptyList())
+        val entries = runCatching { gh.listTree(prefix) }.getOrNull() ?: return
+        if (entries.isNotEmpty()) treeLoaded = true
         for (entry in entries) {
             if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
             val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
-            val slash = rel.indexOf('/')
-            if (slash <= 0 || slash >= rel.lastIndex) continue
-            val space = rel.substring(0, slash)
-            val path = rel.substring(slash + 1)
+            val (space, path) = if (rel.startsWith("public/")) {
+                val rest = rel.removePrefix("public/")
+                val slash = rest.indexOf('/')
+                if (slash <= 0 || slash >= rest.lastIndex) continue
+                val sp = rest.substring(0, slash)
+                val sub = rest.substring(slash + 1)
+                sp to (if (sub == "home") "public" else "public/$sub")
+            } else {
+                val slash = rel.indexOf('/')
+                if (slash <= 0 || slash >= rel.lastIndex) continue
+                rel.substring(0, slash) to rel.substring(slash + 1)
+            }
             val key = space to path
             if (key !in cache) {
                 val title = path.substringAfterLast('/')
@@ -87,7 +130,10 @@ class GitHubWikiStore(
     override suspend fun getPage(space: String, path: String): WikiPage? {
         val key = space to path
         if (key in cache && key !in stubPages) return cache[key]
-        val file = gh.getFile(repoPath(space, path)) ?: return null
+        val primary = repoPath(space, path)
+        val file = gh.getFile(primary)
+            ?: (if (path == "home" || path == "_home" || path.isBlank()) gh.getFile("${rootPrefix.trimEnd('/')}/${space.trim('/')}/home.md") else null)
+            ?: return null
         val title = file.content.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.startsWith("# ") }
@@ -131,6 +177,16 @@ class GitHubWikiStore(
     }
 }
 
+data class ResyncReport(
+    val projectsSynced: Int = 0,
+    val itemsSynced: Int = 0,
+    val reposChecked: Int = 0,
+    val commitsLinked: Int = 0,
+    val prsLinked: Int = 0,
+    val issuesLinked: Int = 0,
+    val errors: List<String> = emptyList(),
+)
+
 /**
  * GitHub data-repo backed [BacklogStore] (`config/projects.yaml` + `items/{project}/{id}.md`)
  * with cold-start lazy hydration, prefix-based project resolution, YAML frontmatter rendering,
@@ -139,37 +195,94 @@ class GitHubWikiStore(
 class GitHubBacklogStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "items",
+    private val firestore: FirestoreClient? = null,
 ) : BacklogStore {
     private val projects = linkedMapOf<String, ProjectDto>()
     private val projectPrefixes = mutableMapOf<String, List<String>>()
+    private val projectIconPaths = mutableMapOf<String, String>()
+    private val iconCache = mutableMapOf<String, Pair<ByteArray, String>>()
     private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+    private val stubItems = mutableSetOf<Pair<String, String>>()
     private val knownItemPaths = linkedMapOf<Pair<String, String>, String>()
     private val hydratedProjects = mutableSetOf<String>()
+    private val hydrateMutex = Mutex()
     private val counters = mutableMapOf<String, Int>()
     private val pusher = AsyncGitPusher()
     private var projectsLoaded = false
     private var treeLoaded = false
+    private var allBoardsHydrated = false
 
     private fun itemPath(project: String, id: String): String =
         "${rootPrefix.trimEnd('/')}/$project/$id.md"
 
-    private suspend fun ensureProjectsLoaded() {
-        if (projectsLoaded) return
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun ensureProjectsLoaded(forceReload: Boolean = false) {
+        if (projectsLoaded && !forceReload) return
+        val file = runCatching { gh.getFile(PROJECTS_YAML_PATH) }.getOrNull()
+        if (file == null) {
+            projectsLoaded = true
+            return
+        }
+        val parsedList = parseProjectsYaml(file.content)
+        if (forceReload) {
+            projects.clear()
+            projectPrefixes.clear()
+            projectIconPaths.clear()
+            iconCache.clear()
+        }
         projectsLoaded = true
-        val file = runCatching { gh.getFile(PROJECTS_YAML_PATH) }.getOrNull() ?: return
-        for (parsed in parseProjectsYaml(file.content)) {
-            if (parsed.dto.id !in projects) {
+        for (parsed in parsedList) {
+            if (forceReload || parsed.dto.id !in projects) {
                 projects[parsed.dto.id] = parsed.dto
             }
             projectPrefixes[parsed.dto.id] = parsed.prefixes
+            if (parsed.iconRepoPath.isNotBlank()) {
+                projectIconPaths[parsed.dto.id] = parsed.iconRepoPath
+            }
+        }
+        // Pre-warm small project icons in parallel and inline <= 32KB as data: URLs to avoid N separate fetches.
+        val iconEntries = projectIconPaths.entries.toList()
+        if (iconEntries.isNotEmpty()) {
+            val loaded = coroutineScope {
+                iconEntries.map { (projId, rawPath) ->
+                    async {
+                        val candidates = if (rawPath.startsWith("config/")) listOf(rawPath) else listOf("config/$rawPath", rawPath)
+                        val bytes = candidates.firstNotNullOfOrNull { p -> runCatching { gh.getFileBytes(p) }.getOrNull() }
+                            ?: return@async null
+                        val mime = mimeForIconPath(rawPath)
+                        Triple(projId, bytes, mime)
+                    }
+                }.awaitAll()
+            }
+            for (triple in loaded) {
+                if (triple == null) continue
+                val (projId, bytes, mime) = triple
+                iconCache[projId] = bytes to mime
+                if (bytes.size <= 32 * 1024) {
+                    val dataUrl = "data:$mime;base64,${Base64.encode(bytes)}"
+                    projects[projId]?.let { cur -> projects[projId] = cur.copy(iconImage = dataUrl) }
+                }
+            }
         }
     }
 
-    private suspend fun ensureTreeLoaded() {
-        if (treeLoaded) return
-        treeLoaded = true
+    private fun mimeForIconPath(rawPath: String): String = when {
+        rawPath.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+        rawPath.endsWith(".png", ignoreCase = true) -> "image/png"
+        rawPath.endsWith(".webp", ignoreCase = true) -> "image/webp"
+        rawPath.endsWith(".jpg", ignoreCase = true) || rawPath.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+        rawPath.endsWith(".ico", ignoreCase = true) -> "image/x-icon"
+        else -> "application/octet-stream"
+    }
+
+    private suspend fun ensureTreeLoaded(forceReload: Boolean = false) {
+        if (treeLoaded && !forceReload) return
+        if (forceReload) {
+            knownItemPaths.clear()
+        }
         val prefix = "${rootPrefix.trimEnd('/')}/"
-        val entries = runCatching { gh.listTree(prefix) }.getOrDefault(emptyList())
+        val entries = runCatching { gh.listTree(prefix) }.getOrNull() ?: return
+        if (entries.isNotEmpty()) treeLoaded = true
         for (entry in entries) {
             if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
             val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
@@ -186,22 +299,183 @@ class GitHubBacklogStore(
         }
     }
 
-    private suspend fun ensureItemsHydrated(project: String?) {
-        ensureTreeLoaded()
-        val targetProjects = if (project.isNullOrBlank()) {
-            knownItemPaths.keys.map { it.first }.distinct()
-        } else {
-            listOf(project)
-        }
-        for (proj in targetProjects) {
-            if (proj in hydratedProjects) continue
-            hydratedProjects += proj
-            val paths = knownItemPaths.entries.filter { it.key.first == proj }
-            for ((key, repoPath) in paths) {
-                if (key in items) continue
-                val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: continue
-                items[key] = parseItemMarkdown(key.first, key.second, file.sha, file.content)
+    private fun ingestBoardDoc(doc: FirestoreDocument): Boolean {
+        val proj = doc.id
+        val rows = (doc.fields["rows"] as? JsonArray) ?: (doc.fields["items"] as? JsonArray) ?: return false
+        fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        for (el in rows) {
+            val obj = el as? JsonObject ?: continue
+            val id = obj.str("id") ?: continue
+            val key = proj to id
+            val num = id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[proj] ?: 0)) {
+                counters[proj] = num
             }
+            if (key in items && key !in stubItems) continue
+            val tags = (obj["tags"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val assignees = (obj["assignees"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val enumTags = obj["enum_tags"] as? JsonObject
+            val priority = normalizePriority(
+                obj.str("priority")
+                    ?: enumTags?.str("priority"),
+            )
+            val updated = obj.str("updated")
+                ?: obj.str("updated_at")
+                ?: ""
+            items[key] = ItemRecord(
+                id = id,
+                project = proj,
+                title = obj.str("title") ?: id,
+                kind = obj.str("kind") ?: "task",
+                state = obj.str("state") ?: "backlog",
+                priority = priority,
+                assignees = assignees,
+                tags = tags,
+                roadmap = obj.str("roadmap") ?: "",
+                bodyMd = "",
+                updatedAt = updated,
+                approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,
+            )
+            stubItems += key
+        }
+        hydratedProjects += proj
+        return true
+    }
+
+    private suspend fun ensureItemsHydrated(project: String?) {
+        if (!project.isNullOrBlank() && project in hydratedProjects) return
+        if (project.isNullOrBlank() && allBoardsHydrated) return
+        hydrateMutex.withLock {
+            if (!project.isNullOrBlank() && project in hydratedProjects) return
+            if (project.isNullOrBlank() && allBoardsHydrated) return
+
+            val fs = firestore
+            if (fs != null) {
+                if (!project.isNullOrBlank()) {
+                    val doc = runCatching { fs.getDocument("boards/$project") }.getOrNull()
+                    if (doc != null && ingestBoardDoc(doc)) {
+                        hydrateDoneItemsFromFirestore(fs, project)
+                        return
+                    }
+                } else {
+                    val docs = runCatching { fs.listDocuments("boards") }.getOrDefault(emptyList())
+                    if (docs.isNotEmpty()) {
+                        for (doc in docs) ingestBoardDoc(doc)
+                        allBoardsHydrated = true
+                        return
+                    }
+                }
+            }
+
+            ensureTreeLoaded()
+            val targetProjects = if (project.isNullOrBlank()) {
+                knownItemPaths.keys.map { it.first }.distinct()
+            } else {
+                listOf(project)
+            }
+            for (proj in targetProjects) {
+                if (proj in hydratedProjects) continue
+                hydratedProjects += proj
+                val paths = knownItemPaths.entries.filter { it.key.first == proj && it.key !in items }
+                for (batch in paths.chunked(8)) {
+                    val fetched = coroutineScope {
+                        batch.map { (key, repoPath) ->
+                            async {
+                                val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
+                                key to parseItemMarkdown(key.first, key.second, file.sha, file.content)
+                            }
+                        }.awaitAll()
+                    }
+                    for (pair in fetched) {
+                        if (pair != null) {
+                            items[pair.first] = pair.second
+                            stubItems.remove(pair.first)
+                        }
+                    }
+                }
+            }
+            if (project.isNullOrBlank()) allBoardsHydrated = true
+        }
+    }
+
+    private suspend fun hydrateDoneItemsFromFirestore(fs: FirestoreClient, project: String) {
+        val query = buildJsonObject {
+            put("select", buildJsonObject {
+                put("fields", buildJsonArray {
+                    add(buildJsonObject { put("fieldPath", "id") })
+                    add(buildJsonObject { put("fieldPath", "project") })
+                    add(buildJsonObject { put("fieldPath", "front") })
+                })
+            })
+            put("from", buildJsonArray {
+                add(buildJsonObject { put("collectionId", "items") })
+            })
+            put("where", buildJsonObject {
+                put("compositeFilter", buildJsonObject {
+                    put("op", "AND")
+                    put("filters", buildJsonArray {
+                        add(buildJsonObject {
+                            put("fieldFilter", buildJsonObject {
+                                put("field", buildJsonObject { put("fieldPath", "project") })
+                                put("op", "EQUAL")
+                                put("value", buildJsonObject { put("stringValue", project) })
+                            })
+                        })
+                        add(buildJsonObject {
+                            put("fieldFilter", buildJsonObject {
+                                put("field", buildJsonObject { put("fieldPath", "front.state") })
+                                put("op", "EQUAL")
+                                put("value", buildJsonObject { put("stringValue", "done") })
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val docs = runCatching { fs.runQuery("", query) }.getOrDefault(emptyList())
+        fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        for (doc in docs) {
+            val front = doc.fields["front"] as? JsonObject ?: continue
+            val id = doc.fields.str("id") ?: front.str("id") ?: doc.id.substringAfter('~', "")
+            if (id.isBlank()) continue
+            val key = project to id
+            val num = id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[project] ?: 0)) {
+                counters[project] = num
+            }
+            if (key in items && key !in stubItems) continue
+            val tags = (front["tags"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val assignees = (front["assignees"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
+            val enumTags = (front["enum_tags"] as? JsonObject)
+                ?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() }
+                ?.filterValues { it.isNotBlank() }
+                ?: emptyMap()
+            items[key] = ItemRecord(
+                id = id,
+                project = project,
+                title = front.str("title") ?: id,
+                kind = front.str("kind") ?: "task",
+                state = front.str("state") ?: "done",
+                priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
+                assignees = assignees,
+                tags = tags,
+                enumTags = enumTags,
+                roadmap = front.str("roadmap") ?: "",
+                bodyMd = "",
+                createdBy = front.str("reporter") ?: "",
+                createdAt = front.str("created") ?: "",
+                updatedAt = front.str("updated") ?: "",
+                approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
+            )
+            stubItems += key
         }
     }
 
@@ -254,18 +528,28 @@ class GitHubBacklogStore(
         } else {
             project
         }
-        items[resolvedProject to id]?.let { return it }
-        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return null
+        val key = resolvedProject to id
+        if (key in items && key !in stubItems) return items[key]
+        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return items[key]
         val parsed = parseItemMarkdown(resolvedProject, id, file.sha, file.content)
-        items[resolvedProject to id] = parsed
+        items[key] = parsed
+        stubItems.remove(key)
         return parsed
     }
 
     override suspend fun saveItem(item: ItemRecord) {
-        val existingSha = items[item.project to item.id]?.sha
+        val key = item.project to item.id
+        val existingSha = items[key]?.sha
         val rendered = renderItemMarkdown(item)
-        items[item.project to item.id] = item
+        items[key] = item
+        stubItems.remove(key)
+        firestore?.let { fs ->
+            runCatching { syncBoardRowToFirestore(fs, item) }.getOrNull()
+        }
         pusher.enqueue {
+            firestore?.let { fs ->
+                runCatching { syncItemDocToFirestore(fs, item) }.getOrNull()
+            }
             val newSha = gh.putFile(
                 path = itemPath(item.project, item.id),
                 content = rendered,
@@ -278,17 +562,324 @@ class GitHubBacklogStore(
         }
     }
 
+    private fun isOpenState(state: String): Boolean {
+        val s = state.trim().lowercase()
+        return s != "done" && s != "wontfix" && s != "dropped"
+    }
+
+    private fun buildBoardRowJson(item: ItemRecord, prevRow: JsonObject? = null): JsonObject = buildJsonObject {
+        prevRow?.forEach { (k, v) ->
+            if (k != "roadmap") put(k, v)
+        }
+        put("id", item.id)
+        put("title", item.title)
+        put("kind", item.kind)
+        put("state", item.state)
+        put("priority", normalizePriority(item.priority))
+        put("updated", item.updatedAt)
+        if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)
+        put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
+        put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
+        if (item.enumTags.isNotEmpty() || prevRow?.get("enum_tags") != null) {
+            put("enum_tags", buildJsonObject {
+                item.enumTags.forEach { (k, v) -> put(k, v) }
+                if ("priority" !in item.enumTags && item.priority.isNotBlank()) {
+                    put("priority", normalizePriority(item.priority))
+                }
+            })
+        }
+    }
+
+    private fun computeBoardCounts(rows: List<JsonObject>): JsonObject {
+        val counts = linkedMapOf<String, Int>()
+        for (row in rows) {
+            val st = (row["state"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            counts[st] = (counts[st] ?: 0) + 1
+        }
+        return buildJsonObject { counts.forEach { (k, v) -> put(k, v) } }
+    }
+
+    private suspend fun syncBoardRowToFirestore(fs: FirestoreClient, item: ItemRecord) {
+        val doc = fs.getDocument("boards/${item.project}")
+        val existingRows = (doc?.fields?.get("rows") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        var prevRow: JsonObject? = null
+        val kept = mutableListOf<JsonObject>()
+        for (row in existingRows) {
+            val rowId = (row["id"] as? JsonPrimitive)?.contentOrNull
+            if (rowId.equals(item.id, ignoreCase = true)) {
+                prevRow = row
+            } else {
+                kept += row
+            }
+        }
+        if (isOpenState(item.state)) {
+            kept += buildBoardRowJson(item, prevRow)
+        }
+        val boardFields = buildJsonObject {
+            put("rows", JsonArray(kept))
+            put("counts", computeBoardCounts(kept))
+        }
+        fs.patchDocument("boards/${item.project}", boardFields)
+    }
+
+    private suspend fun removeBoardRowFromFirestore(fs: FirestoreClient, project: String, itemId: String) {
+        val doc = fs.getDocument("boards/$project") ?: return
+        val existingRows = (doc.fields["rows"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val kept = existingRows.filterNot { row ->
+            (row["id"] as? JsonPrimitive)?.contentOrNull.equals(itemId, ignoreCase = true)
+        }
+        val boardFields = buildJsonObject {
+            put("rows", JsonArray(kept))
+            put("counts", computeBoardCounts(kept))
+        }
+        fs.patchDocument("boards/$project", boardFields)
+    }
+
+    private suspend fun reconcileProjectBoardToFirestore(
+        fs: FirestoreClient,
+        project: String,
+        projectItems: List<ItemRecord>,
+    ) {
+        val openRows = projectItems
+            .filter { isOpenState(it.state) }
+            .map { buildBoardRowJson(it) }
+        val boardFields = buildJsonObject {
+            put("rows", JsonArray(openRows))
+            put("counts", computeBoardCounts(openRows))
+        }
+        fs.patchDocument("boards/$project", boardFields)
+    }
+
+    private suspend fun syncItemDocToFirestore(fs: FirestoreClient, item: ItemRecord) {
+        val front = buildJsonObject {
+            put("id", item.id)
+            put("project", item.project)
+            put("title", item.title)
+            put("kind", item.kind)
+            put("state", item.state)
+            put("priority", normalizePriority(item.priority))
+            put("reporter", item.createdBy)
+            put("created", item.createdAt)
+            put("updated", item.updatedAt)
+            put("roadmap", item.roadmap)
+            put("approved", item.approved)
+            put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
+            put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
+            put("enum_tags", buildJsonObject { item.enumTags.forEach { (k, v) -> put(k, v) } })
+        }
+        val fields = buildJsonObject {
+            put("id", item.id)
+            put("project", item.project)
+            put("front", front)
+            put("body_md", item.bodyMd)
+        }
+        fs.patchDocument("items/${item.project}~${item.id}", fields)
+    }
+
+    /**
+     * Full cache reload + GitHub-to-Firestore reconciliation for all projects (or a single
+     * [projectFilter]). Reloads `config/projects.yaml` and the git tree once, fetches item
+     * markdown files in bounded batches, rebuilds each project's open `boards/{project}`
+     * rows/counts (removing drifted `done`/`wontfix`/`dropped` or deleted items), and updates
+     * `items/{project}~{id}` documents.
+     */
+    suspend fun resyncAll(projectFilter: String? = null): ResyncReport = hydrateMutex.withLock {
+        val filter = projectFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val errors = mutableListOf<String>()
+
+        if (filter == null) {
+            items.clear()
+            stubItems.clear()
+            hydratedProjects.clear()
+            counters.clear()
+            allBoardsHydrated = false
+        } else {
+            val matchingKeys = items.keys.filter { it.first.equals(filter, ignoreCase = true) }
+            matchingKeys.forEach { k ->
+                items.remove(k)
+                stubItems.remove(k)
+            }
+            hydratedProjects.removeAll { it.equals(filter, ignoreCase = true) }
+            counters.keys.filter { it.equals(filter, ignoreCase = true) }.forEach { counters.remove(it) }
+        }
+
+        ensureProjectsLoaded(forceReload = true)
+        ensureTreeLoaded(forceReload = true)
+
+        val allProjects = (projects.keys + knownItemPaths.keys.map { it.first }).distinct()
+        val targetProjects = if (filter == null) {
+            allProjects
+        } else {
+            allProjects.filter { it.equals(filter, ignoreCase = true) }
+                .ifEmpty { listOf(filter) }
+        }
+
+        var itemsSynced = 0
+        for (proj in targetProjects) {
+            val paths = knownItemPaths.entries.filter { it.key.first == proj }
+            val projectItems = mutableListOf<ItemRecord>()
+            for (batch in paths.chunked(8)) {
+                val fetched = coroutineScope {
+                    batch.map { (key, repoPath) ->
+                        async {
+                            runCatching {
+                                val file = gh.getFile(repoPath) ?: return@runCatching null
+                                key to parseItemMarkdown(key.first, key.second, file.sha, file.content)
+                            }.onFailure { err ->
+                                errors += "fetch $repoPath: ${err.message ?: "unknown error"}"
+                            }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+                for (pair in fetched) {
+                    if (pair != null) {
+                        val (key, record) = pair
+                        items[key] = record
+                        stubItems.remove(key)
+                        projectItems += record
+                        itemsSynced++
+                        val num = key.second.substringAfterLast('-', "").toIntOrNull()
+                        if (num != null && num > (counters[proj] ?: 0)) {
+                            counters[proj] = num
+                        }
+                    }
+                }
+            }
+            hydratedProjects += proj
+
+            firestore?.let { fs ->
+                runCatching { reconcileProjectBoardToFirestore(fs, proj, projectItems) }
+                    .onFailure { err -> errors += "reconcile board $proj: ${err.message ?: "unknown error"}" }
+                for (batch in projectItems.chunked(8)) {
+                    coroutineScope {
+                        batch.map { record ->
+                            async {
+                                runCatching { syncItemDocToFirestore(fs, record) }
+                                    .onFailure { err ->
+                                        errors += "sync item ${record.project}~${record.id}: ${err.message ?: "unknown error"}"
+                                    }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
+        }
+        if (filter == null) allBoardsHydrated = true
+
+        ResyncReport(
+            projectsSynced = targetProjects.size,
+            itemsSynced = itemsSynced,
+            errors = errors,
+        )
+    }
+
+    /**
+     * Lightweight incremental refresh for touched repo paths from a data-repo `push` webhook.
+     * Reloads `config/projects.yaml` if touched, refreshes modified/added item files, removes
+     * deleted items, and updates Firestore `boards/{project}` + `items/{project}~{id}` immediately.
+     */
+    suspend fun resyncPaths(paths: List<String>): ResyncReport = hydrateMutex.withLock {
+        val cleanPaths = paths.map { it.trimStart('/') }.filter { it.isNotBlank() }.distinct()
+        if (cleanPaths.isEmpty()) return@withLock ResyncReport()
+
+        val errors = mutableListOf<String>()
+        if (cleanPaths.any { it == PROJECTS_YAML_PATH || it.startsWith("config/icons/") }) {
+            ensureProjectsLoaded(forceReload = true)
+        }
+
+        val prefix = "${rootPrefix.trimEnd('/')}/"
+        val touchedProjects = mutableSetOf<String>()
+        var itemsSynced = 0
+
+        for (repoPath in cleanPaths) {
+            if (!repoPath.startsWith(prefix) || !repoPath.endsWith(".md", ignoreCase = true)) continue
+            val rel = repoPath.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
+            val slash = rel.indexOf('/')
+            if (slash <= 0 || slash >= rel.lastIndex) continue
+            val proj = rel.substring(0, slash)
+            val id = rel.substring(slash + 1)
+            if ('/' in id) continue
+
+            val key = proj to id
+            touchedProjects += proj
+            val fileResult = runCatching { gh.getFile(repoPath) }
+            if (fileResult.isFailure) {
+                errors += "fetch $repoPath: ${fileResult.exceptionOrNull()?.message ?: "unknown error"}"
+                continue
+            }
+            val file = fileResult.getOrNull()
+            if (file != null) {
+                val parsed = parseItemMarkdown(proj, id, file.sha, file.content)
+                items[key] = parsed
+                stubItems.remove(key)
+                knownItemPaths[key] = repoPath
+                val num = id.substringAfterLast('-', "").toIntOrNull()
+                if (num != null && num > (counters[proj] ?: 0)) {
+                    counters[proj] = num
+                }
+                itemsSynced++
+                firestore?.let { fs ->
+                    runCatching { syncBoardRowToFirestore(fs, parsed) }
+                        .onFailure { err -> errors += "sync board $proj/$id: ${err.message ?: "unknown error"}" }
+                    runCatching { syncItemDocToFirestore(fs, parsed) }
+                        .onFailure { err -> errors += "sync item $proj~$id: ${err.message ?: "unknown error"}" }
+                }
+            } else {
+                items.remove(key)
+                stubItems.remove(key)
+                knownItemPaths.remove(key)
+                itemsSynced++
+                firestore?.let { fs ->
+                    runCatching { removeBoardRowFromFirestore(fs, proj, id) }
+                        .onFailure { err -> errors += "remove board row $proj/$id: ${err.message ?: "unknown error"}" }
+                    runCatching { fs.deleteDocument("items/$proj~$id") }
+                        .onFailure { err -> errors += "delete item $proj~$id: ${err.message ?: "unknown error"}" }
+                }
+            }
+        }
+
+        ResyncReport(
+            projectsSynced = touchedProjects.size,
+            itemsSynced = itemsSynced,
+            errors = errors,
+        )
+    }
+
     override suspend fun nextSeq(projectId: String): Int {
+        ensureItemsHydrated(projectId)
         ensureTreeLoaded()
         val next = (counters[projectId] ?: 0) + 1
         counters[projectId] = next
         return next
     }
 
+    override suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? {
+        iconCache[projectId]?.let { return it }
+        ensureProjectsLoaded()
+        val rawPath = projectIconPaths[projectId]?.takeIf { it.isNotBlank() } ?: return null
+        val candidates = if (rawPath.startsWith("config/")) listOf(rawPath) else listOf("config/$rawPath", rawPath)
+        val bytes = candidates.firstNotNullOfOrNull { p -> runCatching { gh.getFileBytes(p) }.getOrNull() }
+            ?: return null
+        val mime = when {
+            rawPath.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+            rawPath.endsWith(".png", ignoreCase = true) -> "image/png"
+            rawPath.endsWith(".webp", ignoreCase = true) -> "image/webp"
+            rawPath.endsWith(".jpg", ignoreCase = true) || rawPath.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+            rawPath.endsWith(".ico", ignoreCase = true) -> "image/x-icon"
+            else -> "application/octet-stream"
+        }
+        val pair = bytes to mime
+        iconCache[projectId] = pair
+        return pair
+    }
+
     data class ParsedProject(
         val dto: ProjectDto,
         val prefixes: List<String>,
         val hidden: Boolean = false,
+        /** Parsed from `private: true` in `config/projects.yaml`; wire to `ProjectDto.private` during integration. */
+        val isPrivate: Boolean = false,
+        val iconRepoPath: String = "",
     )
 
     companion object {
@@ -319,9 +910,21 @@ class GitHubBacklogStore(
                     val inlineRepos = m["repos"]?.let(::parseInlineList).orEmpty()
                     val allRepos = (inlineRepos + repos).distinct()
                     val allPrefixes = (prefixes + key).map { it.uppercase() }.distinct()
-                    val icon = m["icon"].orEmpty().trim()
+                    val rawIcon = m["icon"].orEmpty().trim()
+                    val isImageIcon = rawIcon.isNotEmpty() && (
+                        '/' in rawIcon ||
+                            rawIcon.endsWith(".png", ignoreCase = true) ||
+                            rawIcon.endsWith(".svg", ignoreCase = true) ||
+                            rawIcon.endsWith(".webp", ignoreCase = true) ||
+                            rawIcon.endsWith(".jpg", ignoreCase = true) ||
+                            rawIcon.endsWith(".jpeg", ignoreCase = true) ||
+                            rawIcon.endsWith(".ico", ignoreCase = true)
+                        )
+                    val icon = if (isImageIcon) "" else rawIcon
+                    val iconImage = if (isImageIcon) "/api/projects/$id/icon" else ""
                     val iconUrl = m["icon_url"].orEmpty().trim()
                     val iconEmoji = m["icon_emoji"].orEmpty().trim()
+                    val isPrivateFlag = m["private"]?.trim()?.equals("true", ignoreCase = true) ?: false
                     out += ParsedProject(
                         dto = ProjectDto(
                             id = id,
@@ -329,12 +932,16 @@ class GitHubBacklogStore(
                             name = m["name"].orEmpty().trim().ifEmpty { id },
                             repos = allRepos,
                             shared = m["shared"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                            private = isPrivateFlag,
                             icon = icon,
+                            iconImage = iconImage,
                             iconUrl = iconUrl,
                             iconEmoji = iconEmoji,
                         ),
                         prefixes = allPrefixes,
                         hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
+                        isPrivate = isPrivateFlag,
+                        iconRepoPath = if (isImageIcon) rawIcon else "",
                     )
                 }
                 current = null
@@ -416,10 +1023,76 @@ class GitHubBacklogStore(
             return line
         }
 
-        private fun unquote(raw: String): String = when {
-            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') -> raw.substring(1, raw.length - 1)
-            raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'') -> raw.substring(1, raw.length - 1)
-            else -> raw
+        internal fun unquote(raw: String): String {
+            val s = raw.trim()
+            if (s.length >= 2 && s.startsWith('\'') && s.endsWith('\'')) {
+                return s.substring(1, s.length - 1).replace("''", "'")
+            }
+            if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+                val inner = s.substring(1, s.length - 1)
+                val sb = StringBuilder(inner.length)
+                var i = 0
+                while (i < inner.length) {
+                    val c = inner[i]
+                    if (c == '\\' && i + 1 < inner.length) {
+                        when (val next = inner[i + 1]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            else -> {
+                                sb.append('\\')
+                                sb.append(next)
+                            }
+                        }
+                        i += 2
+                    } else {
+                        sb.append(c)
+                        i++
+                    }
+                }
+                return sb.toString()
+            }
+            return s
+        }
+
+        internal fun normalizePriority(raw: String?): String {
+            val t = raw.orEmpty().trim()
+            if (t.isEmpty()) return "P2"
+            return if (t.length == 2 && (t[0] == 'p' || t[0] == 'P') && t[1] in '0'..'4') {
+                t.uppercase()
+            } else {
+                t
+            }
+        }
+
+        internal fun yamlQuoteIfNeeded(raw: String): String {
+            if (raw.isEmpty()) return "''"
+            val hasControl = raw.any { it == '\n' || it == '\r' || it == '\t' }
+            val needsQuote = hasControl ||
+                raw.first().isWhitespace() ||
+                raw.last().isWhitespace() ||
+                raw.first() in "-?[]{},&*!|>%@`'\"" ||
+                raw.any { it == ':' || it == '\'' || it == '"' || it == '#' } ||
+                raw.lowercase() in setOf("true", "false", "null", "~")
+            if (!needsQuote) return raw
+            if (hasControl) {
+                val escaped = buildString(raw.length + 4) {
+                    for (c in raw) {
+                        when (c) {
+                            '\\' -> append("\\\\")
+                            '"' -> append("\\\"")
+                            '\n' -> append("\\n")
+                            '\r' -> append("\\r")
+                            '\t' -> append("\\t")
+                            else -> append(c)
+                        }
+                    }
+                }
+                return "\"$escaped\""
+            }
+            return "'${raw.replace("'", "''")}'"
         }
 
         private fun parseKeyValue(line: String): Pair<String, String>? {
@@ -433,22 +1106,82 @@ class GitHubBacklogStore(
         private fun parseInlineList(raw: String): List<String> {
             val t = raw.trim()
             if (!t.startsWith('[') || !t.endsWith(']')) return emptyList()
-            return t.substring(1, t.length - 1)
-                .split(',')
-                .map { unquote(it.trim()) }
-                .filter { it.isNotEmpty() }
+            val inner = t.substring(1, t.length - 1)
+            if (inner.isBlank()) return emptyList()
+            val parts = mutableListOf<String>()
+            val cur = StringBuilder()
+            var inSingle = false
+            var inDouble = false
+            var i = 0
+            while (i < inner.length) {
+                val c = inner[i]
+                when {
+                    c == '\'' && !inDouble -> {
+                        cur.append(c)
+                        if (inSingle && i + 1 < inner.length && inner[i + 1] == '\'') {
+                            cur.append(inner[i + 1])
+                            i++
+                        } else {
+                            inSingle = !inSingle
+                        }
+                    }
+                    c == '"' && !inSingle -> {
+                        cur.append(c)
+                        inDouble = !inDouble
+                    }
+                    c == '\\' && inDouble && i + 1 < inner.length -> {
+                        cur.append(c).append(inner[i + 1])
+                        i++
+                    }
+                    c == ',' && !inSingle && !inDouble -> {
+                        parts += unquote(cur.toString().trim())
+                        cur.clear()
+                    }
+                    else -> cur.append(c)
+                }
+                i++
+            }
+            parts += unquote(cur.toString().trim())
+            return parts.filter { it.isNotEmpty() }
         }
+
+        private fun sanitizeFrontmatterScalar(raw: String): String =
+            raw.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ").trim()
+
+        private fun sanitizeFrontmatterListItem(raw: String): String =
+            sanitizeFrontmatterScalar(raw).replace(",", "").replace("[", "").replace("]", "").trim()
 
         fun renderItemMarkdown(item: ItemRecord): String = buildString {
             appendLine("---")
-            appendLine("id: ${item.id}")
-            appendLine("project: ${item.project}")
-            appendLine("title: ${item.title}")
-            appendLine("kind: ${item.kind}")
-            appendLine("state: ${item.state}")
-            appendLine("priority: ${item.priority}")
-            if (item.assignees.isNotEmpty()) appendLine("assignees: [${item.assignees.joinToString(", ")}]")
-            if (item.tags.isNotEmpty()) appendLine("tags: [${item.tags.joinToString(", ")}]")
+            appendLine("id: ${sanitizeFrontmatterScalar(item.id)}")
+            appendLine("project: ${sanitizeFrontmatterScalar(item.project)}")
+            appendLine("title: ${yamlQuoteIfNeeded(sanitizeFrontmatterScalar(item.title))}")
+            appendLine("kind: ${sanitizeFrontmatterScalar(item.kind)}")
+            appendLine("state: ${sanitizeFrontmatterScalar(item.state)}")
+            appendLine("priority: ${normalizePriority(sanitizeFrontmatterScalar(item.priority))}")
+            val safeRoadmap = sanitizeFrontmatterScalar(item.roadmap)
+            if (safeRoadmap.isNotBlank()) appendLine("roadmap: ${yamlQuoteIfNeeded(safeRoadmap)}")
+            if (!item.approved) appendLine("approved: false")
+            val safeCreatedBy = sanitizeFrontmatterScalar(item.createdBy)
+            if (safeCreatedBy.isNotBlank()) appendLine("created_by: ${yamlQuoteIfNeeded(safeCreatedBy)}")
+            val safeCreatedAt = sanitizeFrontmatterScalar(item.createdAt)
+            if (safeCreatedAt.isNotBlank()) appendLine("created_at: ${yamlQuoteIfNeeded(safeCreatedAt)}")
+            val safeUpdatedAt = sanitizeFrontmatterScalar(item.updatedAt)
+            if (safeUpdatedAt.isNotBlank()) appendLine("updated_at: ${yamlQuoteIfNeeded(safeUpdatedAt)}")
+            val safeAssignees = item.assignees.map(::sanitizeFrontmatterListItem).filter { it.isNotEmpty() }
+            if (safeAssignees.isNotEmpty()) appendLine("assignees: [${safeAssignees.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
+            val safeTags = item.tags.map(::sanitizeFrontmatterListItem).filter { it.isNotEmpty() }
+            if (safeTags.isNotEmpty()) appendLine("tags: [${safeTags.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
+            if (item.enumTags.isNotEmpty()) {
+                appendLine("enum_tags:")
+                for ((k, v) in item.enumTags) {
+                    val sk = sanitizeFrontmatterScalar(k).replace(":", "").trim()
+                    val sv = sanitizeFrontmatterScalar(v)
+                    if (sk.isNotBlank() && sv.isNotBlank()) {
+                        appendLine("  $sk: ${yamlQuoteIfNeeded(sv)}")
+                    }
+                }
+            }
             appendLine("---")
             appendLine()
             append(item.bodyMd)
@@ -464,31 +1197,73 @@ class GitHubBacklogStore(
                 return ItemRecord(id = id, project = project, title = id, bodyMd = raw, sha = sha)
             }
             val meta = mutableMapOf<String, String>()
+            val blockLists = mutableMapOf<String, MutableList<String>>()
+            val enumTags = linkedMapOf<String, String>()
+            var activeBlockKey = ""
+
             for (line in lines.subList(1, endIdx + 1)) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
+                val indent = line.takeWhile { it == ' ' || it == '\t' }.length
+                if (indent > 0 && activeBlockKey.isNotEmpty()) {
+                    if (activeBlockKey == "enum_tags") {
+                        val c = trimmed.indexOf(':')
+                        if (c > 0) {
+                            val ek = trimmed.substring(0, c).trim()
+                            val ev = unquote(trimmed.substring(c + 1).trim())
+                            if (ek.isNotEmpty() && ev.isNotEmpty()) enumTags[ek] = ev
+                        }
+                        continue
+                    }
+                    if (trimmed.startsWith("- ")) {
+                        val item = unquote(trimmed.removePrefix("- ").trim())
+                        if (item.isNotEmpty()) {
+                            blockLists.getOrPut(activeBlockKey) { mutableListOf() }.add(item)
+                        }
+                        continue
+                    }
+                }
+                activeBlockKey = ""
                 val c = line.indexOf(':')
                 if (c > 0) {
-                    meta[line.substring(0, c).trim()] = line.substring(c + 1).trim()
+                    val key = line.substring(0, c).trim()
+                    val rawVal = line.substring(c + 1).trim()
+                    if (rawVal.isEmpty()) {
+                        activeBlockKey = key
+                    } else {
+                        meta[key] = rawVal
+                    }
                 }
             }
             val body = lines.drop(endIdx + 2).joinToString("\n").trimStart('\n')
-            fun parseList(v: String?): List<String> =
-                v?.trim()?.removePrefix("[")?.removeSuffix("]")
-                    ?.split(',')
-                    ?.map { it.trim().trim('"', '\'') }
-                    ?.filter { it.isNotEmpty() }
-                    ?: emptyList()
+            fun parseList(key: String): List<String> {
+                val inline = meta[key]?.let(::parseInlineList).orEmpty()
+                val block = blockLists[key].orEmpty()
+                return (inline + block).distinct()
+            }
+            fun scalar(key: String): String = meta[key]?.let(::unquote).orEmpty()
+
+            val canonicalId = id.trim().ifBlank { scalar("id") }
+            val canonicalProject = project.trim().ifBlank { scalar("project") }
+            val priority = normalizePriority(scalar("priority").ifBlank { enumTags["priority"] })
 
             return ItemRecord(
-                id = meta["id"].orEmpty().ifBlank { id },
-                project = meta["project"].orEmpty().ifBlank { project },
-                title = meta["title"].orEmpty().ifBlank { id },
-                kind = meta["kind"].orEmpty().ifBlank { "task" },
-                state = meta["state"].orEmpty().ifBlank { "backlog" },
-                priority = meta["priority"].orEmpty().ifBlank { "p2" },
-                assignees = parseList(meta["assignees"]),
-                tags = parseList(meta["tags"]),
+                id = canonicalId,
+                project = canonicalProject,
+                title = scalar("title").ifBlank { canonicalId },
+                kind = scalar("kind").ifBlank { "task" },
+                state = scalar("state").ifBlank { "backlog" },
+                priority = priority,
+                assignees = parseList("assignees"),
+                tags = parseList("tags"),
+                enumTags = enumTags,
+                roadmap = scalar("roadmap"),
                 bodyMd = body,
                 sha = sha,
+                approved = scalar("approved").lowercase().let { if (it.isEmpty()) true else it != "false" },
+                createdBy = scalar("created_by").ifBlank { scalar("reporter") },
+                createdAt = scalar("created_at").ifBlank { scalar("created") },
+                updatedAt = scalar("updated_at").ifBlank { scalar("updated") },
             )
         }
     }

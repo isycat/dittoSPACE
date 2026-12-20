@@ -1,9 +1,12 @@
 package space.ditto.server.core.backlog
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.delete
@@ -16,7 +19,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import space.ditto.core.ProjectDto
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.AccessDeniedException
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.Permission
+import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
@@ -27,7 +36,20 @@ private data class CreateProjectReq(
     val key: String = "",
     val repos: List<String> = emptyList(),
     val shared: Boolean = false,
+    val private: Boolean = false,
     val icon: String = "",
+)
+
+@Serializable
+private data class PatchProjectReq(
+    val name: String? = null,
+    val repos: List<String>? = null,
+    val private: Boolean? = null,
+)
+
+private data class ProjectMetaPatch(
+    val name: String? = null,
+    val repos: List<String>? = null,
 )
 
 @Serializable
@@ -50,7 +72,13 @@ private data class PatchItemReq(
     val kind: String? = null,
     val priority: String? = null,
     val assignees: List<String>? = null,
+    @SerialName("assign_add") val assignAdd: List<String>? = null,
+    @SerialName("assign_remove") val assignRemove: List<String>? = null,
     val tags: List<String>? = null,
+    @SerialName("tags_add") val tagsAdd: List<String>? = null,
+    @SerialName("tags_remove") val tagsRemove: List<String>? = null,
+    @SerialName("enum_tags") val enumTags: Map<String, String>? = null,
+    val roadmap: String? = null,
     @SerialName("body_md") val bodyMd: String? = null,
 )
 
@@ -69,36 +97,146 @@ private data class ItemReactionReq(
 class BacklogRoutes(
     private val verifier: SessionVerifier,
     private val service: BacklogService,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
+    private val projectMetaPatches = mutableMapOf<String, ProjectMetaPatch>()
+
+    private suspend fun resolveProject(dto: ProjectDto): ProjectDto {
+        val norm = dto.id.trim().lowercase()
+        val patch = projectMetaPatches[norm]
+        val isPriv = accessControl.isProjectPrivate(dto.id, dto.private)
+        return dto.copy(
+            name = patch?.name ?: dto.name,
+            repos = patch?.repos ?: dto.repos,
+            private = isPriv,
+        )
+    }
+
+    private suspend fun findProject(projectId: String): ProjectDto? {
+        val clean = projectId.trim()
+        if (clean.isEmpty()) return null
+        val raw = service.listProjects().firstOrNull {
+            it.id.equals(clean, ignoreCase = true) || it.key.equals(clean, ignoreCase = true)
+        } ?: return null
+        return resolveProject(raw)
+    }
+
+    private suspend fun requireProjectAccess(p: MemberPrincipal, projectId: String) {
+        val clean = projectId.trim()
+        if (clean.isEmpty()) return
+        val proj = findProject(clean)
+        val resolvedId = proj?.id ?: clean
+        val isPriv = accessControl.isProjectPrivate(resolvedId, proj?.private ?: false)
+        accessControl.requireProjectView(p.member.id, p.member.role, resolvedId, isPriv)
+    }
+
+    private suspend fun canViewProjectId(
+        p: MemberPrincipal,
+        projectId: String,
+        projectsById: Map<String, ProjectDto>,
+    ): Boolean {
+        val norm = projectId.trim().lowercase()
+        val proj = projectsById[norm]
+        val resolvedId = proj?.id ?: norm
+        val isPriv = accessControl.isProjectPrivate(resolvedId, proj?.private ?: false)
+        return accessControl.canViewProject(p.member.id, p.member.role, resolvedId, isPriv)
+    }
+
     fun install(routing: Routing) {
         routing.get("/api/projects") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
                     val projects = service.listProjects()
+                        .map { resolveProject(it) }
+                        .filter { accessControl.canViewProject(p.member.id, p.member.role, it.id, it.private) }
                     call.respondJson(HttpStatusCode.OK, """{"projects":${CoreJson.encodeToString(projects)}}""")
+                }
+            }
+        }
+
+        routing.get("/api/projects/{id}/icon") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val id = call.parameters["id"].orEmpty()
+                    requireProjectAccess(p, id)
+                    val icon = service.getProjectIcon(id)
+                    if (icon == null) {
+                        call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                    } else {
+                        val etag = "\"${Rs256Verifier.sha256(icon.first).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }.take(16)}\""
+                        call.response.header(HttpHeaders.CacheControl, "private, max-age=86400, immutable")
+                        call.response.header(HttpHeaders.ETag, etag)
+                        if (call.request.headers[HttpHeaders.IfNoneMatch] == etag) {
+                            call.respondText("", status = HttpStatusCode.NotModified)
+                        } else {
+                            call.respondBytes(icon.first, ContentType.parse(icon.second), HttpStatusCode.OK)
+                        }
+                    }
                 }
             }
         }
 
         routing.post("/api/projects") {
             call.requireMember(verifier) { p ->
-                if (p.member.role != "owner") {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                if (!accessControl.can(p.member.id, p.member.role, Permission.ADMIN)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","permission":"ADMIN","message":"owner required"}""")
                     return@requireMember
                 }
                 runBacklog(call) {
                     val req = decode<CreateProjectReq>(call)
                     val proj = service.createProject(req.name, req.key, req.repos, req.shared, req.icon)
-                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(proj))
+                    if (req.private) {
+                        accessControl.setProjectPrivate(proj.id, true, p.member.id)
+                    }
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(resolveProject(proj)))
+                }
+            }
+        }
+
+        routing.patch("/api/projects/{id}") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.can(p.member.id, p.member.role, Permission.ADMIN)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","permission":"ADMIN","message":"owner required"}""")
+                    return@requireMember
+                }
+                runBacklog(call) {
+                    val id = call.parameters["id"].orEmpty()
+                    val existing = findProject(id) ?: throw BacklogException("not_found", "project $id not found")
+                    val req = decode<PatchProjectReq>(call)
+                    if (req.private != null) {
+                        accessControl.setProjectPrivate(existing.id, req.private, p.member.id)
+                    }
+                    if (req.name != null || req.repos != null) {
+                        val cleanName = req.name?.trim()?.also {
+                            if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
+                        }
+                        val norm = existing.id.lowercase()
+                        val prev = projectMetaPatches[norm]
+                        projectMetaPatches[norm] = ProjectMetaPatch(
+                            name = cleanName ?: prev?.name,
+                            repos = req.repos ?: prev?.repos,
+                        )
+                    }
+                    val updated = resolveProject(existing)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(updated))
                 }
             }
         }
 
         routing.get("/api/tags") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
-                    val project = call.request.queryParameters["project"]
-                    val tags = service.listItems(project = project, limit = 200)
+                    val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project)
+                    val items = if (project != null) {
+                        requireProjectAccess(p, project)
+                        service.listItems(project = project, limit = 200)
+                    } else {
+                        val projectsById = service.listProjects().associateBy { it.id.lowercase() }
+                        service.listItems(project = null, limit = 200)
+                            .filter { canViewProjectId(p, it.project, projectsById) }
+                    }
+                    val tags = items
                         .flatMap { it.tags }
                         .distinct()
                         .sorted()
@@ -108,18 +246,37 @@ class BacklogRoutes(
         }
 
         routing.get("/api/items") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
                     val q = call.request.queryParameters
-                    val items = service.listItems(
-                        project = q["project"],
-                        q = q["q"],
-                        state = q["state"],
-                        kind = q["kind"],
-                        assignee = q["assignee"],
-                        limit = q["limit"]?.toIntOrNull() ?: 50,
-                    )
-                    call.respondJson(HttpStatusCode.OK, """{"items":${CoreJson.encodeToString(items)}}""")
+                    val project = q["project"]?.takeIf { it.isNotBlank() }
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project)
+                    val requestedLimit = q["limit"]?.toIntOrNull() ?: 50
+                    val (items, total) = if (project != null) {
+                        requireProjectAccess(p, project)
+                        service.listItemsWithTotal(
+                            project = project,
+                            q = q["q"],
+                            state = q["state"],
+                            kind = q["kind"],
+                            assignee = q["assignee"],
+                            limit = requestedLimit,
+                        )
+                    } else {
+                        val projectsById = service.listProjects().associateBy { it.id.lowercase() }
+                        val allCandidate = service.listItemsWithTotal(
+                            project = null,
+                            q = q["q"],
+                            state = q["state"],
+                            kind = q["kind"],
+                            assignee = q["assignee"],
+                            limit = 200,
+                        ).first
+                        val visible = allCandidate.filter { canViewProjectId(p, it.project, projectsById) }
+                        visible.take(requestedLimit.coerceIn(1, 200)) to visible.size
+                    }
+                    val encoded = CoreJson.encodeToString(items)
+                    call.respondJson(HttpStatusCode.OK, """{"items":$encoded,"rows":$encoded,"total":$total}""")
                 }
             }
         }
@@ -128,6 +285,7 @@ class BacklogRoutes(
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
                     val req = decode<CreateItemReq>(call)
+                    requireProjectAccess(p, req.project)
                     val item = service.createItem(
                         project = req.project,
                         title = req.title,
@@ -138,6 +296,7 @@ class BacklogRoutes(
                         assignees = req.assignees,
                         tags = req.tags,
                         bodyMd = req.bodyMd,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -145,9 +304,14 @@ class BacklogRoutes(
         }
 
         routing.get("/api/items/{project}/{id}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
-                    val item = service.getItem(call.parameters["project"].orEmpty(), call.parameters["id"].orEmpty())
+                    val project = call.parameters["project"].orEmpty()
+                    val id = call.parameters["id"].orEmpty()
+                    if (project.isNotBlank()) requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
+                    val item = service.getItem(project, id)
+                    requireProjectAccess(p, item.project)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
             }
@@ -156,9 +320,11 @@ class BacklogRoutes(
         routing.patch("/api/items/{project}/{id}") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
                     val req = decode<PatchItemReq>(call)
                     val item = service.updateItem(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         id = call.parameters["id"].orEmpty(),
                         actorId = p.member.id,
                         baseSha = req.baseSha,
@@ -167,8 +333,31 @@ class BacklogRoutes(
                         kind = req.kind,
                         priority = req.priority,
                         assignees = req.assignees,
+                        assignAdd = req.assignAdd,
+                        assignRemove = req.assignRemove,
                         tags = req.tags,
+                        tagsAdd = req.tagsAdd,
+                        tagsRemove = req.tagsRemove,
+                        enumTags = req.enumTags,
+                        roadmap = req.roadmap,
                         bodyMd = req.bodyMd,
+                        actorRole = p.member.role,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/approve") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    val item = service.approveItem(
+                        project = project,
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -178,12 +367,15 @@ class BacklogRoutes(
         routing.post("/api/items/{project}/{id}/comments") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
                     val req = decode<CommentReq>(call)
                     val item = service.addComment(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         id = call.parameters["id"].orEmpty(),
                         actorId = p.member.id,
                         textMd = req.textMd,
+                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -193,9 +385,12 @@ class BacklogRoutes(
         routing.post("/api/items/{project}/{id}/reactions") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
                     val req = decode<ItemReactionReq>(call)
                     val item = service.toggleReaction(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         id = call.parameters["id"].orEmpty(),
                         actorId = p.member.id,
                         part = req.part,
@@ -208,11 +403,14 @@ class BacklogRoutes(
         }
 
         routing.post("/api/items/{project}/{id}/links") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.ITEMS_WRITE, project = project.takeIf { it.isNotBlank() })
                     val link = decode<ItemLink>(call)
                     val item = service.addLink(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         id = call.parameters["id"].orEmpty(),
                         link = link,
                     )
@@ -222,11 +420,14 @@ class BacklogRoutes(
         }
 
         routing.delete("/api/items/{project}/{id}/links") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.ITEMS_WRITE, project = project.takeIf { it.isNotBlank() })
                     val link = decode<ItemLink>(call)
                     val item = service.removeLink(
-                        project = call.parameters["project"].orEmpty(),
+                        project = project,
                         id = call.parameters["id"].orEmpty(),
                         url = link.url,
                     )
@@ -236,10 +437,14 @@ class BacklogRoutes(
         }
 
         routing.get("/items/{project}/{id}") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    if (project.isNotBlank()) requireProjectAccess(p, project)
+                    accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
                     val rawId = call.parameters["id"].orEmpty().removeSuffix(".md")
-                    val item = service.getItem(call.parameters["project"].orEmpty(), rawId)
+                    val item = service.getItem(project, rawId)
+                    requireProjectAccess(p, item.project)
                     call.respondText(GitHubBacklogStore.renderItemMarkdown(item), ContentType.Text.Plain, HttpStatusCode.OK)
                 }
             }
@@ -255,6 +460,13 @@ class BacklogRoutes(
     private suspend fun runBacklog(call: ApplicationCall, block: suspend () -> Unit) {
         try {
             block()
+        } catch (e: AccessDeniedException) {
+            val err = buildJsonObject {
+                put("error", "forbidden")
+                put("permission", e.permission.name)
+                put("message", e.message)
+            }
+            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         } catch (e: BacklogException) {
             val status = when (e.code) {
                 "invalid", "bad_enum" -> HttpStatusCode.BadRequest

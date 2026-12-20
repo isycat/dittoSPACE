@@ -37,21 +37,26 @@ private data class AnnPreview(
 )
 
 private fun parseAnn(a: dynamic): AnnItem {
-    val c = a.counts
+    val c = a?.counts
+    val rawAt = (a?.at as? String) ?: (a?.created_at as? String) ?: ""
+    val isoAt = if (rawAt.isNotEmpty() && rawAt.all { it.isDigit() }) {
+        val ms = rawAt.toDoubleOrNull()
+        if (ms != null) js("new Date(ms).toISOString()") as String else rawAt
+    } else rawAt
     return AnnItem(
-        id = (a.id as? String) ?: "",
-        author = (a.author as? String) ?: "",
-        kind = (a.kind as? String) ?: "message",
-        text = (a.text as? String) ?: "",
-        item = (a.item as? String) ?: "",
-        ackRequired = a.ack_required == true,
-        recipients = (a.recipients as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
-        groups = (a.groups as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+        id = (a?.id as? String) ?: "",
+        author = (a?.author as? String) ?: "",
+        kind = (a?.kind as? String) ?: "message",
+        text = (a?.text as? String) ?: "",
+        item = (a?.item as? String) ?: "",
+        ackRequired = a?.ack_required == true,
+        recipients = (a?.recipients as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
+        groups = (a?.groups as? Array<dynamic>)?.map { it.toString() }.orEmpty(),
         sent = (c?.sent as? Number)?.toInt() ?: 0,
         read = (c?.read as? Number)?.toInt() ?: 0,
         acked = (c?.acked as? Number)?.toInt() ?: 0,
         skipped = (c?.skipped as? Number)?.toInt() ?: 0,
-        at = (a.at as? String) ?: "",
+        at = isoAt,
     )
 }
 
@@ -311,7 +316,7 @@ fun AnnounceView(s: SessionState.Member) {
                                     "recipients" to selUsers.sorted().toTypedArray(),
                                     "groups" to selGroups.sorted().toTypedArray(),
                                 ))
-                                val created = parseAnn(res.announcement)
+                                val created = parseAnn(res.announcement ?: res)
                                 val rcpts = (res.receipts as? Array<dynamic>).orEmpty().map(::parseReceipt)
                                 receiptsByAnn = receiptsByAnn + (created.id to rcpts)
                                 expanded = expanded + created.id

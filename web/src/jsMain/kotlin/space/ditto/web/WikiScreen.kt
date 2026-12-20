@@ -49,10 +49,18 @@ data class WPage(
 
 private fun strs(a: dynamic): List<String> = if (a == null || a == undefined) emptyList() else (a as Array<dynamic>).map { it as String }
 
-private fun parseSpace(s: dynamic) = WSpace(
-    s.id as String, (s.name as String?) ?: (s.id as String), (s.icon as String?) ?: "",
-    ((s.icon_image as String?) ?: "").takeIf { it.startsWith("data:image/") } ?: "", s.shared == true, (s.pages as Number?)?.toInt() ?: 0,
-)
+private fun parseSpace(s: dynamic): WSpace {
+    val rawImg = (s.icon_image as String?) ?: ""
+    val img = when {
+        rawImg.startsWith("data:image/") -> rawImg
+        rawImg.startsWith("/api/") -> withBasePath(rawImg)
+        else -> ""
+    }
+    return WSpace(
+        s.id as String, (s.name as String?) ?: (s.id as String), (s.icon as String?) ?: "",
+        img, s.shared == true, (s.pages as Number?)?.toInt() ?: 0,
+    )
+}
 
 private fun parseEntry(e: dynamic) = WEntry(
     e.path as String, (e.title as String?) ?: (e.path as String), (e.kind as String?) ?: "", e.folder == true,
@@ -81,7 +89,10 @@ private fun parsePage(p: dynamic): WPage {
 /** Wiki dates are "2026-12-16 22:00Z" (like items); make them ISO so every browser parses them. */
 fun wikiIso(s: String): String = if (Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}Z$").matches(s)) s.replace(" ", "T").removeSuffix("Z") + ":00Z" else s
 
-fun wikiUrl(space: String, path: String = ""): String = "/wiki/" + (if (space == SHARED) "shared" else space) + (if (path.isEmpty()) "" else "/$path")
+fun wikiUrl(space: String, path: String = ""): String = withBasePath(
+    if (space == SHARED || space == "shared") "/wiki/shared" + (if (path.isEmpty()) "" else "/$path")
+    else "/p/$space/wiki" + (if (path.isEmpty()) "" else "/$path")
+)
 
 private fun apiSpace(space: String) = if (space == "shared") SHARED else space
 
@@ -121,7 +132,7 @@ fun WikiScreen(r: Route.Wiki) {
     LaunchedEffect(WikiUi.reload) {
         try { WikiUi.spaces = (api("GET", "/api/wiki/spaces").spaces as Array<dynamic>).map(::parseSpace) } catch (_: Throwable) { }
     }
-    if (r.space == null) WikiHome() else WikiSpaceView(apiSpace(r.space), r.page)
+    WikiSpaceView(apiSpace(r.space ?: Config.project), r.page)
 }
 
 // ---------------------------------------------------------------- /wiki: spaces and recent changes
@@ -133,7 +144,6 @@ private fun WikiHome() {
     E("div", "row wrap whead", "align-items:center;justify-content:space-between;gap:12px 20px;margin:0 0 18px") {
         E("div", "pagehead", "margin:0") {
             E("h1") { T("Wiki") }
-            E("span", "mut") { T("Every project has a space. Pages nest like directories.") }
         }
         E("div", style = "flex:1 1 260px;max-width:360px;margin-left:auto") {
             WikiSearchBox(q, null) { q = it }
@@ -146,7 +156,7 @@ private fun WikiHome() {
             E("a", "card wspace", href = wikiUrl(s.id)) {
                 SpaceMark(s, "md")
                 E("div", "col", "gap:2px;min-width:0") {
-                    E("b", "ell") { T(s.name) }
+                    E("b", "ell") { SpaceName(s) }
                     E("span", "small mut") { T(if (s.pages == 0) "No pages yet" else "${s.pages} page${if (s.pages == 1) "" else "s"}") }
                 }
             }
@@ -159,17 +169,30 @@ private fun WikiHome() {
         is Load.Ready -> if (recent.value.isEmpty()) E("div", "card empty") {
             E("span", "kind spec big-kind") { Icon("menu_book", "l") }
             E("p", "mut") { T("No wiki pages yet. Open a space and write its first page.") }
-        } else E("div", "card wlist") {
+        } else E("div", "wlist") {
             recent.value.forEach { h ->
                 val sp = h.space as String
                 E("a", "wrow", href = wikiUrl(sp, h.path as String)) {
                     Icon(KIND_ICON_W[(h.kind as String?) ?: ""] ?: "article")
                     E("span", "grow ell") { T(h.title as String) }
-                    E("span", "small mut hide-c") { T(WikiUi.spaces.firstOrNull { it.id == sp }?.name ?: sp) }
+                    E("span", "small mut hide-c") { SpaceName(WikiUi.spaces.firstOrNull { it.id == sp }, sp) }
                     E("span", "small faint") { T(ago(wikiIso((h.updated as String?) ?: ""))) }
                 }
             }
         }
+    }
+}
+
+private fun WSpace.displayName(): String = if (id == SHARED) "ditto." else name
+
+@Composable
+private fun SpaceName(s: WSpace?, fallback: String = "") {
+    val isDitto = s?.id == SHARED || s?.name == "ditto." || (s == null && (fallback == SHARED || fallback == "shared"))
+    if (isDitto) {
+        T("ditto")
+        E("span", style = "color:var(--pri);font-weight:700") { T(".") }
+    } else {
+        T(s?.name ?: fallback)
     }
 }
 
@@ -179,6 +202,7 @@ private fun SpaceMark(s: WSpace?, size: String = "sm") {
         s == null -> E("span", "mark $size") { Icon("menu_book", "s") }
         s.iconImage.isNotEmpty() -> E("span", "mark $size pic") { Img(s.iconImage, alt = "") { attr("draggable", "false") } }
         s.icon.isNotEmpty() -> E("span", "mark $size emo") { T(s.icon) }
+        s.id == SHARED -> E("span", "mark $size emo") { T("🌐") }
         else -> E("span", "mark $size") { E("b") { T(s.name.removePrefix("ditto").take(1).uppercase()) } }
     }
 }
@@ -189,7 +213,7 @@ private fun WikiSearchBox(q: String, space: WSpace?, onQ: (String) -> Unit) {
         Icon("search")
         Input(InputType.Search) {
             classes("grow"); value(q); attr("autocomplete", "off")
-            attr("placeholder", if (space == null) "Search all wiki pages" else "Search ${space.name}")
+            attr("placeholder", if (space == null) "Search all wiki pages" else "Search ${space.displayName()}")
             onInput { onQ(it.value) }
             onKeyDown { if (it.key == "Escape") onQ("") }
         }
@@ -210,14 +234,14 @@ private fun WikiSearchResults(q: String, space: String?) {
     err?.let { E("div", "banner err") { Icon("error", fill = true); E("span") { T(it) } }; return }
     val hs = hits ?: run { E("div", "mut small") { T("Searching…") }; return }
     if (hs.isEmpty()) { E("div", "card empty") { E("p", "mut") { T("No page matches “${q.trim()}”.") } }; return }
-    E("div", "card wlist") {
+    E("div", "wlist") {
         hs.forEach { h ->
             val sp = h.space as String
             E("a", "wrow col", href = wikiUrl(sp, h.path as String), style = "align-items:stretch;gap:2px") {
                 E("span", "row", "gap:8px") {
                     Icon(KIND_ICON_W[(h.kind as String?) ?: ""] ?: "article")
                     E("b", "grow ell") { T(h.title as String) }
-                    if (space == null) E("span", "small mut") { T(WikiUi.spaces.firstOrNull { it.id == sp }?.name ?: sp) }
+                    if (space == null) E("span", "small mut") { SpaceName(WikiUi.spaces.firstOrNull { it.id == sp }, sp) }
                 }
                 (h.snippet as String?)?.takeIf { it.isNotBlank() }?.let { E("span", "small mut snip") { T(it) } }
             }
@@ -252,10 +276,10 @@ private fun WikiSpaceView(space: String, path: String) {
                     classes("row", "wspacepick"); attr("title", "Switch space"); attr("aria-haspopup", "menu")
                     onClick { e ->
                         openMenu(e.nativeEvent, WikiUi.spaces.map { s ->
-                            MenuItem("folder", s.name, lead = { SpaceMark(s, "xs") }, checked = s.id == space) { Ui.navigate(wikiUrl(s.id)) }
+                            MenuItem("folder", s.displayName(), lead = { SpaceMark(s, "xs") }, labelContent = { SpaceName(s) }, checked = s.id == space) { Ui.navigate(wikiUrl(s.id)) }
                         })
                     }
-                }) { SpaceMark(sp); E("b", "ell grow", "text-align:left") { T(sp?.name ?: space) }; Icon("expand_more") }
+                }) { SpaceMark(sp); E("b", "ell grow", "text-align:left") { SpaceName(sp, space) }; Icon("expand_more") }
                 E("button", "ib wnarrow", title = "Close", onClick = { treeOpen = false }) { Icon("close") }
             }
             E("a", "wnode" + if (path.isEmpty()) " on" else "", href = wikiUrl(space), onClick = { treeOpen = false }) {
@@ -274,7 +298,7 @@ private fun WikiSpaceView(space: String, path: String) {
                 E("button", "ib wnarrow", title = "Pages", onClick = { treeOpen = true }) { Icon("account_tree") }
                 E("a", "row wcrumbs", href = "/wiki") { Icon("menu_book", "s"); E("span", "hide-c") { T("Wiki") } }
                 E("span", "faint") { T("/") }
-                E("a", "row wcrumbs", href = wikiUrl(space)) { SpaceMark(sp, "xs"); E("span") { T(sp?.name ?: space) } }
+                E("a", "row wcrumbs", href = wikiUrl(space)) { SpaceMark(sp, "xs"); E("span") { SpaceName(sp, space) } }
                 (load as? PageLoad.Ready)?.page?.crumbs?.forEach { c ->
                     E("span", "faint") { T("/") }
                     E("a", "wcrumbs ell", href = wikiUrl(space, c.path)) { T(c.title) }
@@ -361,7 +385,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
     if (!p.exists) {
         // A directory: child pages but no page of its own, or a space without a home page.
         E("div", "wpage") {
-            E("h1", "wtitle") { T(if (p.path.isEmpty()) (sp?.name ?: p.space) else p.title) }
+            E("h1", "wtitle") { if (p.path.isEmpty()) SpaceName(sp, p.space) else T(p.title) }
             E("div", "card empty", "margin-top:12px") {
                 E("p", "mut") { T(if (p.path.isEmpty()) "This space has no home page yet." else "This page only holds child pages so far.") }
                 E("button", "btn tonal", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (p.path.isEmpty()) "Write the home page" else "Write this page") }
@@ -373,7 +397,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
     E("div", "wcols") {
         E("article", "wpage") {
             E("div", "row wrap", "gap:8px;align-items:flex-start") {
-                E("h1", "wtitle grow") { T(if (p.path.isEmpty() && p.title == "Home") (sp?.name ?: p.space) else p.title) }
+                E("h1", "wtitle grow") { if (p.path.isEmpty() && p.title == "Home") SpaceName(sp, p.space) else T(p.title) }
                 E("div", "row", "gap:4px") {
                     E("button", "btn tonal", title = "Edit  E", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T("Edit") }
                     E("button", "ib", title = "History", attrs = mapOf("aria-pressed" to WikiUi.history.toString()), onClick = { WikiUi.history = !WikiUi.history }) { Icon("history") }
@@ -399,7 +423,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             }
             if (p.invalid.isNotEmpty()) E("div", "banner warn", "margin:8px 0") { Icon("warning", fill = true); E("span") { T("This file's front matter doesn't parse (${p.invalid}); it is shown as is.") } }
             if (p.body.isBlank()) E("p", "mut", "margin-top:16px") { T("This page is empty.") }
-            else RawHtml(p.html) { classes("wbody") }
+            else RawHtml(rewriteBaseHtml(p.html)) { classes("wbody") }
             ChildPages(p)
             if (p.backlinks.isNotEmpty() || p.itemBacklinks.isNotEmpty()) {
                 E("h3", "wsub") { T("Linked from") }
@@ -741,7 +765,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 }
             }
             E("div", "wbody wprev card") {
-                if (body.isBlank()) E("span", "mut") { T("Preview") } else RawHtml(preview)
+                if (body.isBlank()) E("span", "mut") { T("Preview") } else RawHtml(rewriteBaseHtml(preview))
             }
         }
     }
