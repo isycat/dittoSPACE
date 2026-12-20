@@ -37,6 +37,36 @@ class LawbookService(
         /** AI-specific data lives under ai/ in the data repo, isolated from core data. */
         const val LAWBOOK_PATH = "ai/lawbook.md"
         const val LEGACY_LAWBOOK_PATH = "lawbook.md"
+
+        /**
+         * Strips optional YAML frontmatter (`---\n...\n---\n`) from a lawbook markdown file
+         * and extracts `(bodyMd, updatedBy, updatedAt)`.
+         */
+        fun parseFrontmatter(raw: String): Triple<String, String, String> {
+            val normalized = raw.replace("\r\n", "\n").trimStart()
+            if (!normalized.startsWith("---\n")) {
+                return Triple(raw.trim(), "", "")
+            }
+            val lines = normalized.lines()
+            val endIdx = lines.drop(1).indexOfFirst { it.trim() == "---" }
+            if (endIdx < 0) {
+                return Triple(raw.trim(), "", "")
+            }
+            var updatedBy = ""
+            var updatedAt = ""
+            for (line in lines.subList(1, endIdx + 1)) {
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val key = line.substring(0, colon).trim().lowercase()
+                val value = line.substring(colon + 1).trim().trim('"', '\'')
+                when (key) {
+                    "updated_by" -> updatedBy = value
+                    "updated", "updated_at" -> updatedAt = value
+                }
+            }
+            val body = lines.drop(endIdx + 2).joinToString("\n").trim()
+            return Triple(body, updatedBy, updatedAt)
+        }
     }
 
     private var doc: LawbookDocument = LawbookDocument()
@@ -59,9 +89,12 @@ class LawbookService(
         cachedAtMillis = now
         if (fetched != null) {
             loadedPath = fetched.path
+            val (cleanBody, fmUpdatedBy, fmUpdatedAt) = parseFrontmatter(fetched.content)
             doc = doc.copy(
-                bodyMd = fetched.content.trim(),
+                bodyMd = cleanBody,
                 sha = fetched.sha,
+                updatedBy = fmUpdatedBy.ifBlank { doc.updatedBy },
+                updatedAt = fmUpdatedAt.ifBlank { doc.updatedAt },
             )
         } else {
             loadedPath = ""

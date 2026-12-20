@@ -160,9 +160,9 @@ button:disabled { cursor: default; }
 
 /* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends (owner 13:47-13:48). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
-.page[data-screen="board"] { display: flex; flex-direction: column; min-height: calc(100dvh - 68px); }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; }
-.page[data-screen="board"] .board > .lane { min-height: 100%; }
+.page[data-screen="board"] { display: flex; flex-direction: column; height: calc(100dvh - 68px); overflow: hidden; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
 .board .tc { cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 

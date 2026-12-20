@@ -13,6 +13,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -25,6 +26,13 @@ data class GitHubFile(
     val path: String,
     val sha: String,
     val content: String,
+)
+
+@Serializable
+data class GitHubTreeEntry(
+    val path: String,
+    val type: String,
+    val sha: String,
 )
 
 @Serializable
@@ -98,5 +106,35 @@ class GitHubClient(
         }
         val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
         return root["content"]?.jsonObject?.get("sha")?.jsonPrimitive?.content.orEmpty()
+    }
+
+    /**
+     * Lists repository paths via GitHub's recursive Git Trees API in a single HTTP request,
+     * optionally filtered to entries whose path starts with [prefix].
+     */
+    suspend fun listTree(prefix: String = ""): List<GitHubTreeEntry> {
+        val cleanPrefix = prefix.trimStart('/')
+        val tok = tokenProvider()
+        val resp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/git/trees/$branch") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+            parameter("recursive", "1")
+        }
+        if (resp.status == HttpStatusCode.NotFound) return emptyList()
+        if (resp.status != HttpStatusCode.OK) {
+            error("GitHub listTree($cleanPrefix) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
+        val arr = root["tree"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val obj = el.jsonObject
+            val path = obj["path"]?.jsonPrimitive?.content.orEmpty()
+            val type = obj["type"]?.jsonPrimitive?.content.orEmpty()
+            val sha = obj["sha"]?.jsonPrimitive?.content.orEmpty()
+            if (path.isBlank()) null
+            else if (cleanPrefix.isEmpty() || path.startsWith(cleanPrefix)) GitHubTreeEntry(path, type, sha)
+            else null
+        }
     }
 }

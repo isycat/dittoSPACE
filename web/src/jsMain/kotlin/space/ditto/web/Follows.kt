@@ -99,12 +99,21 @@ fun ProjectFollowers(project: String) {
         catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
     }
     fun removeOwner(c: String) {
-        Dlg.confirm(
+        Dlg.form(
             "Deregister $c?",
-            "Stops wakes for $c, releases its active claims, leaves joined channels, and removes it from coordinators.yaml.",
+            listOf(
+                Dlg.Field(
+                    "confirm",
+                    "Type $c to confirm",
+                    placeholder = c,
+                    mono = true,
+                    hint = "Stops wakes for $c, releases its active claims, leaves joined channels, and removes it from coordinators.yaml.",
+                ),
+            ),
             "Deregister",
             danger = true,
-        ) {
+        ) { v ->
+            if (v["confirm"].orEmpty().trim() != c) error("Type $c exactly to confirm")
             api("DELETE", "/api/coordinators/$c")
             Ui.toast("Deregistered $c")
             RuntimeRefresh.now()

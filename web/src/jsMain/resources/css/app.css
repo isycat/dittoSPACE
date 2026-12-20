@@ -257,8 +257,10 @@ pre { margin: 0; background: var(--sc-lo); padding: 12px 14px; border-radius: 16
 .tl { position: relative; padding-left: 44px; display: flex; flex-direction: column; gap: 14px; }
 .tl::before { content: ""; position: absolute; left: 15px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--line); }
 .tl > * { position: relative; }
-.tl .tav { position: absolute; left: -44px; top: 6px; display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 4px var(--bg); }
+.tl .tav { position: absolute; left: -44px; top: 6px; display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 4px var(--bg); z-index: 2; }
+.tl > .composer::before { content: ""; position: absolute; left: -36px; top: 34px; bottom: -16px; width: 16px; background: var(--bg); z-index: 1; pointer-events: none; }
 .itemmodal .tl .tav, .itemmodal .tl .ev .evi { box-shadow: 0 0 0 4px var(--sc-low); }
+.itemmodal .tl > .composer::before { background: var(--sc-low); }
 .tl .ev { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; color: var(--mut); min-height: 28px; }
 .tl .ev .evi { position: absolute; left: -43px; top: 0; width: 30px; height: 28px; border-radius: 999px; background: var(--sc-h); color: var(--mut); display: grid; place-items: center; box-shadow: 0 0 0 4px var(--bg); }
 .tl .ev .evi .i { width: 16px; height: 16px; }
@@ -278,7 +280,7 @@ pre { margin: 0; background: var(--sc-lo); padding: 12px 14px; border-radius: 16
 .snip .code { overflow-x: auto; padding: 8px 0; }
 .kw { color: #c59bff; } .fn { color: #8ab4ff; } .ty { color: #6fd0c5; } .cm { color: #7d8494; font-style: italic; } .st { color: #a8d88a; }
 .composer { background: var(--sc-l); border-radius: 24px; padding: 8px; }
-.composer .area { min-height: 72px; padding: 10px 12px; color: var(--mut); font-size: 15px; }
+.composer .area { min-height: 72px; padding: 10px 12px; color: var(--ink); font-size: 15px; }
 .composer .tools { display: flex; align-items: center; gap: 2px; padding: 0 4px 2px; }
 
 /* ---------- Chat ---------- */

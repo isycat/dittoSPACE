@@ -13,9 +13,11 @@ import io.ktor.http.headersOf
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -24,7 +26,9 @@ import kotlinx.serialization.json.put
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.GcpTokenProvider
 import space.ditto.server.core.gcp.TokenProvider
+import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubWikiStore
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -180,5 +184,122 @@ class InfraTest {
 
         val newSha = gh.putFile("config/members.yaml", rawYaml + "  - id: bob\n", "add bob", sha = file.sha)
         assertEquals("def456", newSha)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun gitHubBacklogAndWikiStoresHydrateColdStartFromTreeAndProjectsYaml() = runTest {
+        val projectsYaml = """
+            projects:
+              - id: dittospace
+                key: DS
+                name: dittoSPACE
+                repos:
+                  - org/dittoSPACE
+                icon: 🚀
+              - id: ditto-cad
+                key: CAD
+                name: dittoCAD
+                id_prefixes:
+                  - prefix: KB
+                    name: Kernel
+                shared: true
+        """.trimIndent()
+        val ds26Md = """
+            ---
+            id: DS-26
+            project: dittospace
+            title: Kotlin Native Cutover
+            kind: feature
+            state: in_progress
+            priority: p1
+            ---
+
+            Ship 100% live traffic.
+        """.trimIndent()
+        val wikiPageMd = "# Architecture\n\nKotlin/Native + Cloud Run."
+        val files = mapOf(
+            "config/projects.yaml" to ("sha-proj" to projectsYaml),
+            "items/dittospace/DS-26.md" to ("sha-ds26" to ds26Md),
+            "wiki/dittospace/arch/overview.md" to ("sha-wiki1" to wikiPageMd),
+        )
+        val mock = HttpClient(MockEngine { req ->
+            val path = req.url.encodedPath
+            when {
+                path.endsWith("/git/trees/main") -> {
+                    val tree = buildJsonObject {
+                        put("tree", buildJsonArray {
+                            for ((p, pair) in files) {
+                                add(buildJsonObject {
+                                    put("path", p)
+                                    put("type", "blob")
+                                    put("sha", pair.first)
+                                })
+                            }
+                        })
+                    }
+                    respond(
+                        content = CoreJson.encodeToString(tree),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                path.contains("/contents/") -> {
+                    val rel = path.substringAfter("/contents/")
+                    val entry = files[rel]
+                    if (entry == null) {
+                        respond("{}", HttpStatusCode.NotFound)
+                    } else {
+                        val b64 = Base64.encode(entry.second.encodeToByteArray())
+                        val body = buildJsonObject {
+                            put("path", rel)
+                            put("sha", entry.first)
+                            put("encoding", "base64")
+                            put("content", b64)
+                        }
+                        respond(
+                            content = CoreJson.encodeToString(body),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        })
+        val gh = GitHubClient(http = mock, owner = "org", repo = "data", tokenProvider = { "tok" })
+
+        // Backlog hydration on cold start
+        val backlogStore = GitHubBacklogStore(gh)
+        val projs = backlogStore.listProjects()
+        assertEquals(2, projs.size)
+        assertEquals("dittospace", projs[0].id)
+        assertEquals("DS", projs[0].key)
+        assertEquals(listOf("org/dittoSPACE"), projs[0].repos)
+        assertTrue(projs[1].shared)
+
+        // Prefix resolution with blank project: getItem("", "DS-26") -> dittospace/DS-26
+        val resolved = backlogStore.getItem("", "DS-26")
+        assertNotNull(resolved)
+        assertEquals("dittospace", resolved.project)
+        assertEquals("Kotlin Native Cutover", resolved.title)
+
+        // listItems hydrates from tree
+        val allItems = backlogStore.listItems("dittospace")
+        assertEquals(1, allItems.size)
+        assertEquals("DS-26", allItems[0].id)
+
+        // Wiki hydration on cold start
+        val wikiStore = GitHubWikiStore(gh)
+        val pages = wikiStore.listPages()
+        assertEquals(1, pages.size)
+        assertEquals("dittospace", pages[0].space)
+        assertEquals("arch/overview", pages[0].path)
+
+        // getPage fetches full body lazily
+        val fullPage = wikiStore.getPage("dittospace", "arch/overview")
+        assertNotNull(fullPage)
+        assertEquals("Architecture", fullPage.title)
+        assertTrue(fullPage.bodyMd.contains("Kotlin/Native"))
     }
 }

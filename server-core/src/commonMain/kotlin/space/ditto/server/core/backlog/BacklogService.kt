@@ -101,7 +101,7 @@ class BacklogService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
-    private val allowedKinds = setOf("task", "bug", "feature", "epic", "chore", "spike", "decision")
+    private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
 
     fun addListener(listener: BacklogEventListener) {
         listeners += listener

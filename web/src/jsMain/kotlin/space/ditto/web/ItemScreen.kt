@@ -169,10 +169,10 @@ private fun ItemDetail(item: Item, me: String?) {
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
-                Comment(item.reporter, shortDate(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
+                Comment(item.reporter, "${shortDate(item.created)} · ${clock(item.created)}", item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me, isAuthor = true, onReact = react("body"))
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, clock(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
+                    if (e.bodyHtml != null) Comment(e.actor, "${shortDate(e.at)} · ${clock(e.at)}", e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
@@ -214,13 +214,23 @@ private fun Comment(
         Header {
             Who(author, avatar = false)
             if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
-            Span({ classes("time") }) { Text(whenText) }
+            A("#$cid", {
+                classes("time")
+                attr("title", "Copy link to comment")
+                style { property("text-decoration", "none"); property("color", "inherit") }
+                onClick { e ->
+                    val url = "${kotlinx.browser.window.location.origin}${kotlinx.browser.window.location.pathname}#$cid"
+                    kotlinx.browser.window.history.replaceState(null, "", "#$cid")
+                    kotlinx.browser.window.navigator.asDynamic().clipboard?.writeText(url)
+                    Ui.toast("Comment link copied")
+                    e.preventDefault()
+                }
+            }) { Text(whenText) }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
             if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
                 Icon("check_circle", fill = true)
                 Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
             }
-            Span({ classes("mono", "faint", "small", "end") }) { Text(cid) }
         }
         Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
         Footer { Reactions(rx, me, onToggle = onReact) }
@@ -232,7 +242,6 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var fileInput: org.w3c.dom.HTMLInputElement? = null
 
     fun attachFiles(files: dynamic) {
         if (files == null || (files.length as Int) == 0) return
@@ -288,20 +297,19 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
             },
             onSubmit = { if (text.isNotBlank()) { onSend(text.trim()); text = "" } },
         )
-        Input(InputType.File) {
-            attr("accept", "image/png,image/jpeg,image/webp,image/gif")
-            style { property("display", "none") }
-            ref { el -> fileInput = el; onDispose { fileInput = null } }
-            onChange {
-                val fs = it.target.asDynamic().files
-                if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
-                it.target.value = ""
-            }
-        }
         Div({ classes("tools") }) {
             Button({
                 classes("ib", "s"); attr("title", "Attach image"); attr("aria-label", "Attach image")
-                onClick { fileInput?.click() }
+                onClick {
+                    val inp = kotlinx.browser.document.createElement("input") as org.w3c.dom.HTMLInputElement
+                    inp.type = "file"
+                    inp.accept = "image/png,image/jpeg,image/webp,image/gif"
+                    inp.onchange = {
+                        val fs = inp.asDynamic().files
+                        if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
+                    }
+                    inp.click()
+                }
             }) { Icon("image") }
             Span({ classes("small", "faint", "hide-c") }) { Text(if (uploading) "Uploading image…" else "Markdown · paste/drop image · Ctrl+Enter") }
             Span({ classes("end", "row") }) {
@@ -381,7 +389,7 @@ private fun Sidebar(item: Item) {
                         onClick { e ->
                             e.stopPropagation()
                             space.ditto.web.ui.openMenu(e.nativeEvent, (0..4).map { p ->
-                                space.ditto.web.ui.MenuItem(if (p == item.priority) "check" else PRIO_ICON[p], "P$p · ${PRIO_NAME[p]}") {
+                                space.ditto.web.ui.MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == item.priority) {
                                     patchField("Priority", json("priority" to "P$p"))
                                 }
                             })
@@ -397,7 +405,7 @@ private fun Sidebar(item: Item) {
                         onClick { e ->
                             e.stopPropagation()
                             space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
-                                space.ditto.web.ui.MenuItem(if (k == item.kind) "check" else (KIND_ICON[k] ?: "assignment"), k.replaceFirstChar { it.uppercase() }) {
+                                space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
                                     patchField("Kind", json("kind" to k))
                                 }
                             })

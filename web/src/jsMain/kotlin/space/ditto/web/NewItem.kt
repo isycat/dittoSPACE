@@ -85,10 +85,11 @@ fun NewItemDialog(s: SessionState.Member) {
                         onClick { e ->
                             e.stopPropagation()
                             openMenu(e.nativeEvent, projectChoices.map { p ->
-                                MenuItem(if (p.id == targetProject) "check" else "workspaces", p.name) { targetProject = p.id }
+                                MenuItem("workspaces", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == targetProject) { targetProject = p.id }
                             })
                         }
                     }) {
+                        ProjectMark(chosenName, "xs", targetProject)
                         T(chosenName)
                         Icon("expand_more", "s")
                     }
@@ -99,7 +100,7 @@ fun NewItemDialog(s: SessionState.Member) {
                         onClick { e ->
                             e.stopPropagation()
                             openMenu(e.nativeEvent, (0..4).map { p ->
-                                MenuItem(if (p == prio) "check" else PRIO_ICON[p], "P$p · ${PRIO_NAME[p]}") { prio = p }
+                                MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == prio) { prio = p }
                             })
                         }
                     }) {

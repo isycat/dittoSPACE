@@ -182,12 +182,23 @@ class AiPersistenceTest {
     @Test
     fun lawbookFallsBackToLegacyCaches60sAndWritesAiPath() = runTest {
         var now = 10_000L
-        val ghMock = InMemoryGitHubMock(mapOf("lawbook.md" to "Legacy law #1"))
+        val legacyWithFrontmatter = """
+            ---
+            updated: 2026-04-18T10:00:00Z
+            updated_by: isy
+            signature: sig-abc
+            ---
+
+            Legacy law #1
+        """.trimIndent()
+        val ghMock = InMemoryGitHubMock(mapOf("lawbook.md" to legacyWithFrontmatter))
         val svc = LawbookService(github = ghMock.client(), cacheTtlMillis = 60_000L, nowMillis = { now })
 
-        // First read falls back to legacy lawbook.md
+        // First read falls back to legacy lawbook.md, strips YAML frontmatter, and populates metadata
         val first = svc.current()
         assertEquals("Legacy law #1", first.bodyMd)
+        assertEquals("isy", first.updatedBy)
+        assertEquals("2026-04-18T10:00:00Z", first.updatedAt)
         val callsAfterFirst = ghMock.getCalls
 
         // Second read within 60s uses cache

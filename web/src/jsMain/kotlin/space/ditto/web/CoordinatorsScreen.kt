@@ -125,12 +125,21 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     val dismiss = { r: AgentRow -> write("Dismiss ${r.id}", "/api/coordinators/${r.id}/dismiss") }
     val removeCoord = { r: AgentRow ->
         if (!live) notYet("Deregister ${r.id}")
-        else Dlg.confirm(
+        else Dlg.form(
             "Deregister ${r.id}?",
-            "Stops wakes for ${r.id}, releases its active claims, leaves joined channels, and removes it from coordinators.yaml. You can then safely delete its thread, project, or runtime account.",
+            listOf(
+                Dlg.Field(
+                    "confirm",
+                    "Type ${r.id} to confirm",
+                    placeholder = r.id,
+                    mono = true,
+                    hint = "Stops wakes for ${r.id}, releases its active claims, leaves joined channels, and removes it from coordinators.yaml. You can then safely delete its thread, project, or runtime account.",
+                ),
+            ),
             "Deregister",
             danger = true,
-        ) {
+        ) { v ->
+            if (v["confirm"].orEmpty().trim() != r.id) error("Type ${r.id} exactly to confirm")
             api("DELETE", "/api/coordinators/${r.id}")
             Ui.toast("Deregistered ${r.id}")
             reload++

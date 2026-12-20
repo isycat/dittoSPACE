@@ -368,7 +368,7 @@ class McpHandler(
             CoreJson.encodeToString(item)
         }
 
-        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","epic","chore","spike","decision"]}"""
+        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","epic","chore","spike","decision"]}"""
 
         "wake_relay" -> {
             val wakeId = args["wake_id"]?.jsonPrimitive?.content.orEmpty()
