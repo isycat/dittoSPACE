@@ -25,7 +25,9 @@ fun main() {
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
         chat = runtime.chat,
+        chatExtensions = runtime.chatExtensions,
         backlog = runtime.backlog,
+        overview = runtime.overviewRoutes,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)
 

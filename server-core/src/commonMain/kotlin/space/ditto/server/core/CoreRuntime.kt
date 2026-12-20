@@ -10,6 +10,8 @@ import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.backlog.RoadmapRoutes
+import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatRoutes
 import space.ditto.server.core.chat.ChatService
@@ -21,8 +23,12 @@ import space.ditto.server.core.gcp.GcpTokenProvider
 import space.ditto.server.core.git.GitHubAppTokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
 import space.ditto.server.core.git.parseCoreSecretsYaml
+import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.wiki.InMemoryWikiStore
@@ -43,14 +49,22 @@ class CoreRuntime(
     val chat: ChatService,
     val chatExtensions: ChatExtensions,
     val backlog: BacklogService,
+    val roadmap: RoadmapService,
     val wiki: WikiService,
+    val imagesRoutes: ImagesRoutes,
+    val githubSyncRoutes: GitHubSyncRoutes,
+    val overviewRoutes: OverviewRoutes,
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions).install(routing)
         BacklogRoutes(verifier, backlog).install(routing)
+        RoadmapRoutes(verifier, roadmap).install(routing)
         WikiRoutes(verifier, wiki).install(routing)
+        imagesRoutes.install(routing)
+        githubSyncRoutes.install(routing)
+        overviewRoutes.install(routing)
     }
 
     companion object {
@@ -164,6 +178,21 @@ class CoreRuntime(
                 ),
             )
 
+            val backlogService = BacklogService(backlogStore)
+            val roadmapService = RoadmapService()
+            val imagesBucket = env("DS_IMAGES_BUCKET")
+            val imageStore = if (imagesBucket.isNotBlank()) {
+                GcsImageStore(http = http, bucket = imagesBucket, tokenProvider = tokenProvider)
+            } else {
+                InMemoryImageStore()
+            }
+            val imagesRoutes = ImagesRoutes(verifier, imageStore)
+            val githubSyncRoutes = GitHubSyncRoutes(
+                verifier = verifier,
+                webhookSecret = coreSecrets?.dataWebhookSecret.orEmpty(),
+            )
+            val overviewRoutes = OverviewRoutes(verifier, backlogService)
+
             return CoreRuntime(
                 config = cfg,
                 http = http,
@@ -173,8 +202,12 @@ class CoreRuntime(
                 profileRoutes = ProfileRoutes(verifier, { members }, profileStore),
                 chat = chatService,
                 chatExtensions = chatExtensions,
-                backlog = BacklogService(backlogStore),
+                backlog = backlogService,
+                roadmap = roadmapService,
                 wiki = WikiService(wikiStore),
+                imagesRoutes = imagesRoutes,
+                githubSyncRoutes = githubSyncRoutes,
+                overviewRoutes = overviewRoutes,
             )
         }
     }

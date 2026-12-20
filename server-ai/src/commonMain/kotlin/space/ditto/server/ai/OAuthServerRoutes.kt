@@ -1,0 +1,218 @@
+package space.ditto.server.ai
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
+import io.ktor.http.parseUrlEncodedParameters
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.post
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.Rs256Verifier
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.requireMember
+import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.currentEpochMillis
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
+@Serializable
+private data class OAuthRegisterReq(
+    @SerialName("client_name") val clientName: String = "",
+    @SerialName("redirect_uris") val redirectUris: List<String> = emptyList(),
+)
+
+@Serializable
+private data class OAuthAuthorizeReq(
+    @SerialName("client_id") val clientId: String = "",
+    @SerialName("redirect_uri") val redirectUri: String = "",
+    @SerialName("code_challenge") val codeChallenge: String = "",
+    @SerialName("coordinator") val coordinator: String = "",
+)
+
+private data class OAuthClient(
+    val clientId: String,
+    val clientName: String,
+    val redirectUris: List<String>,
+)
+
+private data class AuthCodeGrant(
+    val code: String,
+    val clientId: String,
+    val redirectUri: String,
+    val codeChallenge: String,
+    val coordinatorId: String,
+    val expiresAtMillis: Long,
+)
+
+private data class IssuedToken(
+    val accessToken: String,
+    val refreshToken: String,
+    val coordinatorId: String,
+    val clientId: String,
+    val expiresAtMillis: Long,
+)
+
+/**
+ * Full OAuth 2.1 + PKCE S256 authorization server for MCP clients, isolated
+ * strictly inside :server-ai. Implements [McpAuthenticator] directly.
+ */
+@OptIn(ExperimentalEncodingApi::class)
+class OAuthServer(
+    private val sessionVerifier: SessionVerifier,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) : McpAuthenticator {
+    private val clients = mutableMapOf<String, OAuthClient>()
+    private val codes = mutableMapOf<String, AuthCodeGrant>()
+    private val tokens = mutableMapOf<String, IssuedToken>()
+    private val refreshIndex = mutableMapOf<String, String>()
+    private var seq = 0
+
+    override suspend fun authenticate(bearerToken: String): String? {
+        val tok = tokens[bearerToken] ?: return null
+        if (nowMillis() > tok.expiresAtMillis) {
+            tokens.remove(bearerToken)
+            return null
+        }
+        return tok.coordinatorId
+    }
+
+    fun install(routing: Routing) {
+        routing.post("/oauth/register") {
+            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val req = runCatching { CoreJson.decodeFromString<OAuthRegisterReq>(raw) }.getOrNull()
+            if (req == null || req.redirectUris.isEmpty()) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client_metadata"}""")
+                return@post
+            }
+            val id = nextSecret("cli")
+            clients[id] = OAuthClient(id, req.clientName.ifBlank { id }, req.redirectUris)
+            val out = buildJsonObject {
+                put("client_id", id)
+                put("client_name", req.clientName.ifBlank { id })
+                put("token_endpoint_auth_method", "none")
+            }
+            call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(out))
+        }
+
+        routing.post("/oauth/authorize") {
+            call.requireMember(sessionVerifier) {
+                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val req = runCatching { CoreJson.decodeFromString<OAuthAuthorizeReq>(raw) }.getOrNull()
+                if (req == null || req.clientId.isBlank() || req.codeChallenge.isBlank() || req.coordinator.isBlank()) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
+                    return@requireMember
+                }
+                val client = clients[req.clientId]
+                if (client == null || (req.redirectUri.isNotBlank() && req.redirectUri !in client.redirectUris)) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client"}""")
+                    return@requireMember
+                }
+                val code = nextSecret("code")
+                codes[code] = AuthCodeGrant(
+                    code = code,
+                    clientId = req.clientId,
+                    redirectUri = req.redirectUri,
+                    codeChallenge = req.codeChallenge,
+                    coordinatorId = req.coordinator,
+                    expiresAtMillis = nowMillis() + 5 * 60 * 1000L,
+                )
+                call.respondJson(HttpStatusCode.OK, """{"code":"$code"}""")
+            }
+        }
+
+        routing.post("/oauth/token") {
+            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val ct = call.request.headers["Content-Type"].orEmpty()
+            val params: Map<String, String> = if (ct.contains("application/json", ignoreCase = true)) {
+                runCatching {
+                    val obj = CoreJson.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+                    obj.mapValues { it.value.toString().trim('"') }
+                }.getOrDefault(emptyMap())
+            } else {
+                val parsed: Parameters = raw.parseUrlEncodedParameters()
+                parsed.names().associateWith { parsed[it].orEmpty() }
+            }
+
+            when (params["grant_type"]) {
+                "authorization_code" -> {
+                    val code = params["code"].orEmpty()
+                    val verifier = params["code_verifier"].orEmpty()
+                    val grant = codes.remove(code)
+                    if (grant == null || nowMillis() > grant.expiresAtMillis) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                        return@post
+                    }
+                    if (s256Challenge(verifier) != grant.codeChallenge) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"pkce mismatch"}""")
+                        return@post
+                    }
+                    val issued = issueToken(grant.coordinatorId, grant.clientId)
+                    call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
+                }
+                "refresh_token" -> {
+                    val rt = params["refresh_token"].orEmpty()
+                    val oldAccess = refreshIndex.remove(rt)
+                    val old = oldAccess?.let { tokens.remove(it) }
+                    if (old == null) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
+                        return@post
+                    }
+                    val issued = issueToken(old.coordinatorId, old.clientId)
+                    call.respondJson(HttpStatusCode.OK, tokenResponseJson(issued))
+                }
+                else -> call.respondJson(HttpStatusCode.BadRequest, """{"error":"unsupported_grant_type"}""")
+            }
+        }
+
+        routing.post("/oauth/revoke") {
+            val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+            val params = raw.parseUrlEncodedParameters()
+            val tok = params["token"].orEmpty()
+            tokens.remove(tok)?.let { refreshIndex.remove(it.refreshToken) }
+            refreshIndex.remove(tok)?.let { tokens.remove(it) }
+            call.respondJson(HttpStatusCode.OK, """{"revoked":true}""")
+        }
+    }
+
+    private fun issueToken(coordinatorId: String, clientId: String): IssuedToken {
+        val access = nextSecret("ds_at")
+        val refresh = nextSecret("ds_rt")
+        val tok = IssuedToken(
+            accessToken = access,
+            refreshToken = refresh,
+            coordinatorId = coordinatorId,
+            clientId = clientId,
+            expiresAtMillis = nowMillis() + 3600_000L,
+        )
+        tokens[access] = tok
+        refreshIndex[refresh] = access
+        return tok
+    }
+
+    private fun tokenResponseJson(tok: IssuedToken): String = CoreJson.encodeToString(
+        buildJsonObject {
+            put("access_token", tok.accessToken)
+            put("refresh_token", tok.refreshToken)
+            put("token_type", "Bearer")
+            put("expires_in", 3600)
+        },
+    )
+
+    private fun nextSecret(prefix: String): String {
+        seq++
+        val seed = "$prefix:${nowMillis()}:$seq".encodeToByteArray()
+        val digest = Rs256Verifier.sha256(seed)
+        return "${prefix}_${Base64.UrlSafe.encode(digest).trimEnd('=').take(24)}"
+    }
+
+    companion object {
+        fun s256Challenge(verifier: String): String =
+            Base64.UrlSafe.encode(Rs256Verifier.sha256(verifier.encodeToByteArray())).trimEnd('=')
+    }
+}

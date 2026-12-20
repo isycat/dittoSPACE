@@ -19,12 +19,14 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 
 private const val MCP_CHAT_BUDGET_BYTES = 10_000
@@ -53,6 +55,7 @@ class McpHandler(
     private val coordinators: CoordinatorRegistry,
     private val lawbook: LawbookService,
     private val chat: ChatService?,
+    private val chatExtensions: ChatExtensions? = null,
     private val backlog: BacklogService?,
 ) {
     fun install(routing: Routing) {
@@ -108,9 +111,12 @@ class McpHandler(
 
             "tools/list" -> {
                 val tools = listOf(
-                    "whoami", "lawbook_read", "inbox_read", "deregister",
-                    "chat_channels", "chat_read", "chat_post",
-                    "task_list", "task_get",
+                    "whoami", "register", "deregister", "lawbook_read", "inbox_read", "wake_relay",
+                    "project_list", "people_list", "tag_schema",
+                    "chat_channels", "chat_read", "chat_post", "chat_search",
+                    "reaction_add", "reaction_remove", "announcement_ack",
+                    "task_list", "task_get", "task_create", "task_assign",
+                    "task_comment", "task_set_state", "task_set_fields", "task_set_body",
                 )
                 val result = buildJsonObject {
                     put("tools", buildJsonArray {
@@ -241,6 +247,127 @@ class McpHandler(
             val project = args["project"]?.jsonPrimitive?.content.orEmpty()
             val id = args["id"]?.jsonPrimitive?.content.orEmpty()
             CoreJson.encodeToString(svc.getItem(project, id))
+        }
+
+        "project_list" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            CoreJson.encodeToString(svc.listProjects())
+        }
+
+        "people_list" -> CoreJson.encodeToString(coordinators.list())
+
+        "register" -> {
+            val project = args["project"]?.jsonPrimitive?.content.orEmpty()
+            val runtime = args["runtime"]?.jsonPrimitive?.content.orEmpty().ifBlank { "mcp" }
+            val where = args["where"]?.jsonPrimitive?.content.orEmpty().ifBlank { "local" }
+            val rec = coordinators.register(
+                CoordinatorRecord(id = coordinatorId, project = project, runtime = runtime, where = where),
+            )
+            CoreJson.encodeToString(rec)
+        }
+
+        "chat_search" -> {
+            val ext = chatExtensions ?: return "chat search unavailable"
+            val q = args["q"]?.jsonPrimitive?.content.orEmpty()
+            val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 15)
+            CoreJson.encodeToString(ext.search(q, limit))
+        }
+
+        "reaction_add", "reaction_remove" -> {
+            val svc = chat ?: return "chat unavailable"
+            val channel = args["channel"]?.jsonPrimitive?.content.orEmpty()
+            val seq = args["seq"]?.jsonPrimitive?.longOrNull ?: return "missing seq"
+            val emoji = args["emoji"]?.jsonPrimitive?.content.orEmpty()
+            svc.toggleReaction(channel, seq, coordinatorId, emoji, add = name == "reaction_add")
+            "ok"
+        }
+
+        "announcement_ack" -> {
+            val ext = chatExtensions ?: return "announcements unavailable"
+            val id = args["id"]?.jsonPrimitive?.content.orEmpty()
+            ext.markAnnouncement(id, coordinatorId, ack = true)
+            "acked $id"
+        }
+
+        "task_create" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val item = svc.createItem(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                title = args["title"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                kind = args["kind"]?.jsonPrimitive?.content.orEmpty().ifBlank { "task" },
+                state = args["state"]?.jsonPrimitive?.content.orEmpty().ifBlank { "backlog" },
+                priority = args["priority"]?.jsonPrimitive?.content.orEmpty().ifBlank { "p2" },
+                bodyMd = args["body_md"]?.jsonPrimitive?.content.orEmpty(),
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "task_set_state" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val item = svc.updateItem(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                state = args["state"]?.jsonPrimitive?.content,
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "task_assign" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val assignees = args["assignees"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+            val item = svc.updateItem(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                assignees = assignees,
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "task_comment" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val item = svc.addComment(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                textMd = args["text_md"]?.jsonPrimitive?.content.orEmpty(),
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "task_set_body" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val item = svc.updateItem(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                bodyMd = args["body_md"]?.jsonPrimitive?.content,
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "task_set_fields" -> {
+            val svc = backlog ?: return "backlog unavailable"
+            val item = svc.updateItem(
+                project = args["project"]?.jsonPrimitive?.content.orEmpty(),
+                id = args["id"]?.jsonPrimitive?.content.orEmpty(),
+                actorId = coordinatorId,
+                title = args["title"]?.jsonPrimitive?.content,
+                priority = args["priority"]?.jsonPrimitive?.content,
+                kind = args["kind"]?.jsonPrimitive?.content,
+            )
+            CoreJson.encodeToString(item)
+        }
+
+        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","epic","chore","spike","decision"]}"""
+
+        "wake_relay" -> {
+            val wakeId = args["wake_id"]?.jsonPrimitive?.content.orEmpty()
+            val target = args["coordinator"]?.jsonPrimitive?.content.orEmpty().ifBlank { coordinatorId }
+            val session = args["session"]?.jsonPrimitive?.content.orEmpty()
+            CompanionRoutes.buildClaudeRelayHeader(wakeId, target, session)
         }
 
         else -> "unknown tool: $name"
