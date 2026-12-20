@@ -1,12 +1,16 @@
 package space.ditto.server.core.backlog
 
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import space.ditto.server.core.git.GitHubBacklogStore
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -199,6 +203,44 @@ class BacklogRoutes(
                         on = req.on,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/links") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val link = decode<ItemLink>(call)
+                    val item = service.addLink(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        link = link,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.delete("/api/items/{project}/{id}/links") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val link = decode<ItemLink>(call)
+                    val item = service.removeLink(
+                        project = call.parameters["project"].orEmpty(),
+                        id = call.parameters["id"].orEmpty(),
+                        url = link.url,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.get("/items/{project}/{id}") {
+            call.requireMember(verifier) {
+                runBacklog(call) {
+                    val rawId = call.parameters["id"].orEmpty().removeSuffix(".md")
+                    val item = service.getItem(call.parameters["project"].orEmpty(), rawId)
+                    call.respondText(GitHubBacklogStore.renderItemMarkdown(item), ContentType.Text.Plain, HttpStatusCode.OK)
                 }
             }
         }

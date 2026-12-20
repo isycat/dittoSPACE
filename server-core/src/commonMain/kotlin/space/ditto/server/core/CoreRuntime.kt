@@ -189,7 +189,9 @@ class CoreRuntime(
             val imagesRoutes = ImagesRoutes(verifier, imageStore)
             val githubSyncRoutes = GitHubSyncRoutes(
                 verifier = verifier,
-                webhookSecret = coreSecrets?.dataWebhookSecret.orEmpty(),
+                webhookSecret = coreSecrets?.eventsWebhookSecret?.ifBlank { coreSecrets.dataWebhookSecret }.orEmpty(),
+                backlog = backlogService,
+                chat = chatService,
             )
             val overviewRoutes = OverviewRoutes(verifier, backlogService)
 

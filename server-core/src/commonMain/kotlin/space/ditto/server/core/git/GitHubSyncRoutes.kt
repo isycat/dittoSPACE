@@ -6,22 +6,35 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.ItemLink
+import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 
 /**
  * Core GitHub sync status, manual resync, and HMAC-SHA256 webhook receiver
  * (`GET /api/github/status`, `POST /api/github/resync`, `POST /webhooks/github`).
+ *
+ * Implements DS-21 Slack-style GitHub integration using the existing Events GitHub App:
+ * - Auto-links PRs referencing backlog item IDs (e.g. `DS-21`) onto matching items.
+ * - Posts a formatted CI failure alert in the project's chat channel ONLY when a
+ *   standard branch `push` workflow run fails (ignoring PR checks, manual runs, etc.).
  */
 class GitHubSyncRoutes(
     private val verifier: SessionVerifier,
     private val webhookSecret: String = "",
+    private val backlog: BacklogService? = null,
+    private val chat: ChatService? = null,
     private val onResync: suspend () -> Unit = {},
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
@@ -65,11 +78,79 @@ class GitHubSyncRoutes(
             }
             lastEventAt = nowMillis().toString()
             lastDeliveryId = call.request.headers["X-GitHub-Delivery"].orEmpty()
+            val eventType = call.request.headers["X-GitHub-Event"].orEmpty()
+            val payload = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
+            if (payload != null) {
+                when (eventType) {
+                    "pull_request" -> handlePullRequest(payload)
+                    "workflow_run" -> handleWorkflowRun(payload)
+                }
+            }
             call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
         }
     }
 
+    private suspend fun handlePullRequest(payload: JsonObject) {
+        val svc = backlog ?: return
+        val pr = payload["pull_request"]?.jsonObject ?: return
+        val prUrl = pr["html_url"]?.jsonPrimitive?.content.orEmpty()
+        val prTitle = pr["title"]?.jsonPrimitive?.content.orEmpty()
+        val prBody = pr["body"]?.jsonPrimitive?.content.orEmpty()
+        val prNumber = pr["number"]?.jsonPrimitive?.content.orEmpty()
+        val headRef = pr["head"]?.jsonObject?.get("ref")?.jsonPrimitive?.content.orEmpty()
+        if (prUrl.isBlank()) return
+
+        val refs = extractItemIds("$prTitle\n$headRef\n$prBody")
+        for (itemId in refs) {
+            val item = svc.findItemById(itemId) ?: continue
+            svc.addLink(
+                project = item.project,
+                id = item.id,
+                link = ItemLink(
+                    type = "pr",
+                    url = prUrl,
+                    id = if (prNumber.isNotBlank()) "#$prNumber" else "",
+                    label = prTitle.ifBlank { "PR #$prNumber" },
+                ),
+            )
+        }
+    }
+
+    private suspend fun handleWorkflowRun(payload: JsonObject) {
+        val chatSvc = chat ?: return
+        val action = payload["action"]?.jsonPrimitive?.content.orEmpty()
+        if (action != "completed") return
+        val run = payload["workflow_run"]?.jsonObject ?: return
+        val conclusion = run["conclusion"]?.jsonPrimitive?.content.orEmpty()
+        val triggerEvent = run["event"]?.jsonPrimitive?.content.orEmpty()
+        // ONLY yell on standard branch push CI failures — never PRs, manual runs, or cancelled runs.
+        if (conclusion != "failure" || triggerEvent != "push") return
+
+        val repoName = payload["repository"]?.jsonObject?.get("full_name")?.jsonPrimitive?.content.orEmpty()
+        val workflowName = run["name"]?.jsonPrimitive?.content.orEmpty().ifBlank { "CI" }
+        val branch = run["head_branch"]?.jsonPrimitive?.content.orEmpty()
+        val runUrl = run["html_url"]?.jsonPrimitive?.content.orEmpty()
+        val commitMsg = run["head_commit"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+            ?.lineSequence()?.firstOrNull().orEmpty()
+
+        val project = backlog?.listProjects()?.firstOrNull { p ->
+            p.repos.any { it.equals(repoName, ignoreCase = true) }
+        }
+        val channelId = project?.id ?: repoName.substringAfterLast('/').lowercase()
+        val msg = buildString {
+            append("CI build failed on `$repoName` (`$branch`) — **$workflowName**")
+            if (commitMsg.isNotBlank()) append(": $commitMsg")
+            if (runUrl.isNotBlank()) append("\n$runUrl")
+        }
+        runCatching { chatSvc.postMessage(channelId, "github", msg) }
+    }
+
     companion object {
+        private val ITEM_ID_REGEX = Regex("""\b([A-Z][A-Z0-9]{1,5}-\d+)\b""")
+
+        fun extractItemIds(text: String): List<String> =
+            ITEM_ID_REGEX.findAll(text).map { it.groupValues[1] }.distinct().toList()
+
         fun hmacSha256Hex(secret: ByteArray, message: ByteArray): String {
             val blockSize = 64
             val key = if (secret.size > blockSize) Rs256Verifier.sha256(secret) else secret

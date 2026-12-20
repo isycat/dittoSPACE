@@ -43,7 +43,7 @@ class AuthProfileTest {
                 role: owner
                 google: isy@example.com
                 github_id: 12345
-                github: isycat
+                github: example-user
               - id: alex
                 role: member
                 google: alex@example.com # inline comment
@@ -91,7 +91,7 @@ class AuthProfileTest {
         })
         val handler = SessionHandler(
             http = mockHttp,
-            projectId = "isycat",
+            projectId = "example-project",
             apiKey = "pk-test",
             membersProvider = { members },
             tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
@@ -119,7 +119,7 @@ class AuthProfileTest {
 
     @Test
     fun profileEndpointsEnforceAuthCsrfAndPersistPatch() = testApplication {
-        val isy = Member(id = "isy", name = "Isy", role = "owner", google = "isy@example.com", githubId = 42L, github = "isycat")
+        val isy = Member(id = "isy", name = "Isy", role = "owner", google = "isy@example.com", githubId = 42L, github = "example-user")
         val verifier = SessionVerifier { cookie ->
             if (cookie == "valid-cookie") {
                 MemberPrincipal(isy, SignInInfo(providers = listOf("google.com"), email = "isy@example.com"))

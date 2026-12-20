@@ -46,9 +46,9 @@ class InfraTest {
                 installStaticWeb(
                     webDir = "/web",
                     clientConfig = ClientConfig(
-                        projectId = "isycat",
+                        projectId = "example-project",
                         apiKey = "pk-test",
-                        authDomain = "dittospace.isy.cat",
+                        authDomain = "dittospace.example.com",
                         database = "dittospace",
                         providers = listOf("google.com"),
                         board = "dittospace",
@@ -63,7 +63,7 @@ class InfraTest {
         val cfg = client.get("/config.js")
         assertEquals(HttpStatusCode.OK, cfg.status)
         assertTrue(cfg.bodyAsText().contains("window.DITTOSPACE_CONFIG ="))
-        assertTrue(cfg.bodyAsText().contains("dittospace.isy.cat"))
+        assertTrue(cfg.bodyAsText().contains("dittospace.example.com"))
 
         val gz = client.get("/app.js") {
             header(HttpHeaders.AcceptEncoding, "gzip, deflate")
@@ -126,7 +126,7 @@ class InfraTest {
             assertEquals("Bearer test-tok", req.headers[HttpHeaders.Authorization])
             if (req.url.encodedPath.endsWith("/chat/general")) {
                 respond(
-                    content = """{"name":"projects/isycat/databases/(default)/documents/chat/general","fields":{"head_seq":{"integerValue":"54"}}}""",
+                    content = """{"name":"projects/example-project/databases/(default)/documents/chat/general","fields":{"head_seq":{"integerValue":"54"}}}""",
                     status = HttpStatusCode.OK,
                     headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
                 )
@@ -137,7 +137,7 @@ class InfraTest {
         val fs = FirestoreClient(
             http = mock,
             tokenProvider = object : TokenProvider { override suspend fun accessToken() = "test-tok" },
-            projectId = "isycat",
+            projectId = "example-project",
         )
         val doc = fs.getDocument("chat/general")
         assertNotNull(doc)
@@ -169,7 +169,7 @@ class InfraTest {
         })
         val gh = GitHubClient(
             http = mock,
-            owner = "isycat",
+            owner = "example-org",
             repo = "dittoSPACE-data",
             tokenProvider = { "gh-tok" },
         )

@@ -261,6 +261,25 @@ class BacklogService(
         return next
     }
 
+    suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
+        val cur = getItem(project, id)
+        if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
+        if (cur.links.any { it.url.isNotBlank() && it.url == link.url }) return cur
+        val next = cur.copy(links = cur.links + link, updatedAt = nowMillis().toString())
+        store.saveItem(next)
+        return next
+    }
+
+    suspend fun removeLink(project: String, id: String, url: String): ItemRecord {
+        val cur = getItem(project, id)
+        val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = nowMillis().toString())
+        store.saveItem(next)
+        return next
+    }
+
+    suspend fun findItemById(id: String): ItemRecord? =
+        store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }
+
     private suspend fun notify(event: String, item: ItemRecord, actorId: String) {
         for (l in listeners) l.onItemChanged(event, item, actorId)
     }
