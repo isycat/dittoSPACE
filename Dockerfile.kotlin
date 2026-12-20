@@ -47,12 +47,13 @@ COPY web-ai/src ./web-ai/src
 COPY web-app-core/src ./web-app-core/src
 COPY web/src ./web/src
 
-RUN ./gradlew --no-daemon --console=plain \
+RUN ./gradlew --no-daemon --console=plain --max-workers=2 \
+    :web:jsBrowserDistribution \
+    && ./gradlew --no-daemon --console=plain --max-workers=2 \
     :shared-core:linuxX64Test \
     :shared-ai:linuxX64Test \
     :server-core:linuxX64Test \
     :server-ai:linuxX64Test \
-    :web:jsBrowserDistribution \
     :server-app:linkReleaseExecutableLinuxX64
 
 RUN mkdir -p /out/web \
