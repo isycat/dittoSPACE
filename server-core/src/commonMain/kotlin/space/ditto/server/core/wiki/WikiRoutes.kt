@@ -131,8 +131,8 @@ class WikiRoutes(
                         byId[SHARED_SPACE] = WikiSpaceView(
                             id = SHARED_SPACE,
                             space = SHARED_SPACE,
-                            name = "Shared",
-                            icon = "",
+                            name = "ditto.",
+                            icon = "🌐",
                             iconImage = "",
                             shared = true,
                             pages = sharedCount,
@@ -146,7 +146,8 @@ class WikiRoutes(
                             byId[sp] = WikiSpaceView(
                                 id = sp,
                                 space = sp,
-                                name = if (sp == SHARED_SPACE) "Shared" else sp,
+                                name = if (sp == SHARED_SPACE) "ditto." else sp,
+                                icon = if (sp == SHARED_SPACE) "🌐" else "",
                                 shared = sp == SHARED_SPACE,
                                 pages = count,
                                 pageCount = count,

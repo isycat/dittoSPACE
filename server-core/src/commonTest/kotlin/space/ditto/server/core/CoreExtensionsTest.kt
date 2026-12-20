@@ -104,7 +104,8 @@ class CoreExtensionsTest {
             setBody("""{"kind":"release","text":"Kotlin core ready","ack_required":true}""")
         }
         assertEquals(HttpStatusCode.Created, ann.status)
-        val annId = CoreJson.parseToJsonElement(ann.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+        val annJson = CoreJson.parseToJsonElement(ann.bodyAsText()).jsonObject
+        val annId = (annJson["announcement"]?.jsonObject ?: annJson)["id"]!!.jsonPrimitive.content
         val acked = client.post("/api/announcements/$annId/ack") {
             cookie("__session", "bob")
             contentType(ContentType.Application.Json)

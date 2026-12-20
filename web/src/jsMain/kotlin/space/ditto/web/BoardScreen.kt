@@ -359,53 +359,147 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
     DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
-    Div({ classes("board") }) {
-        LANE_ORDER.forEach { st ->
-            val lane = ordered.filter { it.state == st }
-            Section({ classes("lane"); attr("aria-label", stateInfo(st).label) }) {
-                Header {
-                    StatePill(st)
-                    Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
-                }
-                lane.forEach { r ->
-                    // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card (owner 13:47).
-                    Div({
-                        classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
-                        if (ordered.indexOf(r) == Ui.focus) classes("kf")
-                        onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
-                        onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
-                    }) {
-                        Div({ classes("row") }) {
-                            if (r.kind != "task") KindBadge(r.kind)
-                            Span({ classes("key") }) { Text(r.id) }
-                            Span({ classes("end") }) { Prio(r.priority, label = false) }
-                        }
-                        Div({ classes("ttl") }) { Text(r.title) }
-                        r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
-                        Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
-                            if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
-                                Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
-                                    Tags(r.enumTags, r.tags)
-                                }
+
+    var boardEl by remember { mutableStateOf<org.w3c.dom.HTMLElement?>(null) }
+    var canLeft by remember { mutableStateOf(false) }
+    var canRight by remember { mutableStateOf(false) }
+
+    val updateArrows = {
+        val b = boardEl
+        if (b == null) {
+            canLeft = false
+            canRight = false
+        } else {
+            canLeft = b.scrollLeft > 4.0
+            canRight = b.scrollLeft + b.clientWidth < b.scrollWidth - 4.0
+        }
+    }
+
+    DisposableEffect(boardEl) {
+        val b = boardEl
+        if (b == null) {
+            canLeft = false
+            canRight = false
+            onDispose { }
+        } else {
+            val onEvent: (org.w3c.dom.events.Event) -> Unit = { updateArrows() }
+            b.addEventListener("scroll", onEvent)
+            b.addEventListener("scrollend", onEvent)
+            window.addEventListener("resize", onEvent)
+            val stopResize = observeResize(b, updateArrows)
+            val raf = window.requestAnimationFrame { updateArrows() }
+            onDispose {
+                window.cancelAnimationFrame(raf)
+                stopResize()
+                b.removeEventListener("scroll", onEvent)
+                b.removeEventListener("scrollend", onEvent)
+                window.removeEventListener("resize", onEvent)
+            }
+        }
+    }
+
+    DisposableEffect(boardEl, LANE_ORDER.size, ordered.size, doneCount) {
+        val raf = window.requestAnimationFrame { updateArrows() }
+        onDispose { window.cancelAnimationFrame(raf) }
+    }
+
+    val scrollBoard: (Double) -> Unit = { dx ->
+        boardEl?.let { b ->
+            val o: dynamic = js("({})")
+            o.left = dx
+            o.behavior = "smooth"
+            b.asDynamic().scrollBy(o)
+        }
+    }
+
+    Div({ classes("boardwrap") }) {
+        Div({
+            classes("board")
+            ref { el -> boardEl = el; onDispose { boardEl = null } }
+        }) {
+            LANE_ORDER.forEach { st ->
+                val lane = ordered.filter { it.state == st }
+                Section({ classes("lane"); attr("aria-label", stateInfo(st).label) }) {
+                    Header {
+                        StatePill(st)
+                        Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
+                    }
+                    lane.forEach { r ->
+                        // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card (owner 13:47).
+                        Div({
+                            classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
+                            if (ordered.indexOf(r) == Ui.focus) classes("kf")
+                            onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) window.open(Route.Item(r.id).path, "_blank") else Ui.openItem(r.id) }
+                            onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                        }) {
+                            Div({ classes("row") }) {
+                                if (r.kind != "task") KindBadge(r.kind)
+                                Span({ classes("key") }) { Text(r.id) }
+                                Span({ classes("end") }) { Prio(r.priority, label = false) }
                             }
-                            Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
-                                r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
-                                if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                                AssignButton(r.id, r.assignees)
+                            Div({ classes("ttl") }) { Text(r.title) }
+                            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
+                            Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                                if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                    Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                        Tags(r.enumTags, r.tags)
+                                    }
+                                }
+                                Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
+                                    r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                    if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                    AssignButton(r.id, r.assignees)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
-            onClick { BacklogPrefs.done = true } }) {
-            Header {
-                StatePill("done")
-                Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
+            Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
+                onClick { BacklogPrefs.done = true } }) {
+                Header {
+                    StatePill("done")
+                    Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
+                }
             }
         }
+        Div({
+            classes("boardfade", "left")
+            if (canLeft) classes("on")
+            attr("aria-hidden", (!canLeft).toString())
+        }) {
+            Button({
+                classes("boardarrow")
+                attr("type", "button")
+                attr("aria-label", "Scroll board left")
+                attr("title", "Scroll left")
+                if (!canLeft) attr("tabindex", "-1")
+                onClick { scrollBoard(-320.0) }
+            }) { Icon("chevron_left", "l") }
+        }
+        Div({
+            classes("boardfade", "right")
+            if (canRight) classes("on")
+            attr("aria-hidden", (!canRight).toString())
+        }) {
+            Button({
+                classes("boardarrow")
+                attr("type", "button")
+                attr("aria-label", "Scroll board right")
+                attr("title", "Scroll right")
+                if (!canRight) attr("tabindex", "-1")
+                onClick { scrollBoard(320.0) }
+            }) { Icon("chevron_right", "l") }
+        }
     }
+}
+
+private fun observeResize(el: org.w3c.dom.HTMLElement, onResize: () -> Unit): () -> Unit {
+    val ctor: dynamic = window.asDynamic().ResizeObserver ?: return {}
+    val make: dynamic = js("(function(C, cb) { return new C(cb); })")
+    val obs: dynamic = make(ctor, onResize)
+    obs.observe(el)
+    return { obs.disconnect() }
 }
 
 
@@ -459,7 +553,16 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
     val on = (0..4).filter { filter.has("priority:P$it") }
     Div({ classes("anchor") }) {
         Button({ classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); onClick { open = !open } }) {
-            Text("Priority: "); B { Text(if (on.isEmpty()) "all" else on.joinToString(", ") { "P$it" }) }; Icon("expand_more")
+            Text("Priority:")
+            if (on.isEmpty()) {
+                B { Text("all") }
+            } else {
+                on.forEachIndexed { idx, p ->
+                    if (idx > 0) Span({ classes("mut") }) { Text(",") }
+                    Prio(p)
+                }
+            }
+            Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })

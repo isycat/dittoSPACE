@@ -11,6 +11,8 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
@@ -319,21 +321,21 @@ class ChatRoutes(
                         val id = call.parameters["id"].orEmpty()
                         val rec = extensions.listAnnouncements(limit = 200).firstOrNull { it.id == id }
                             ?: throw ChatException("not_found", "announcement $id not found")
-                        val receipts = buildJsonArray {
-                            rec.recipients.forEach { target ->
-                                val state = when {
-                                    target in rec.ackedBy -> "acked"
-                                    target in rec.readBy -> "read"
-                                    else -> "sent"
-                                }
-                                add(buildJsonObject {
-                                    put("target", target)
-                                    put("kind", if (target.contains("-")) "coordinator" else "member")
-                                    put("state", state)
-                                })
+                        val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (target in rec.recipients) {
+                            val state = when {
+                                target in rec.ackedBy -> "acked"
+                                target in rec.readBy -> "read"
+                                else -> "sent"
+                            }
+                            val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
+                            receiptList += buildJsonObject {
+                                put("target", target)
+                                put("kind", kind)
+                                put("state", state)
                             }
                         }
-                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(receipts)}}"""
+                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(JsonArray(receiptList))}}"""
                         call.respondJson(HttpStatusCode.OK, out)
                     }
                 }
@@ -345,11 +347,14 @@ class ChatRoutes(
                         val req = decode<CreateAnnouncementReq>(call)
                         val resolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
                         if (req.dryRun) {
-                            val coordCount = resolved.count { extensions.isRobotTarget(it) }
+                            var coordCount = 0
+                            for (target in resolved) {
+                                if (extensions.isRobotTarget(target)) coordCount++
+                            }
                             val preview = buildJsonObject {
-                                put("recipients", buildJsonArray { resolved.forEach { add(JsonPrimitive(it)) } })
+                                put("recipients", JsonArray(resolved.map { JsonPrimitive(it) }))
                                 put("coordinators", coordCount)
-                                put("paused", buildJsonArray {})
+                                put("paused", JsonArray(emptyList()))
                                 put("too_many", resolved.size > 100)
                             }
                             call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(preview))
@@ -363,16 +368,16 @@ class ChatRoutes(
                             ackRequired = req.ackRequired,
                             recipients = resolved,
                         )
-                        val receipts = buildJsonArray {
-                            rec.recipients.forEach { target ->
-                                add(buildJsonObject {
-                                    put("target", target)
-                                    put("kind", if (extensions.isRobotTarget(target)) "coordinator" else "member")
-                                    put("state", "sent")
-                                })
+                        val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                        for (target in rec.recipients) {
+                            val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
+                            receiptList += buildJsonObject {
+                                put("target", target)
+                                put("kind", kind)
+                                put("state", "sent")
                             }
                         }
-                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(receipts)}}"""
+                        val out = """{"id":${CoreJson.encodeToString(rec.id)},"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(JsonArray(receiptList))}}"""
                         call.respondJson(HttpStatusCode.Created, out)
                     }
                 }

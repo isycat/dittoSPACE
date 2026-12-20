@@ -149,11 +149,15 @@ fun RoadmapScreen(project: String) {
     LaunchedEffect(project) { Roadmaps.load(project); if (project != GLOBAL_ROADMAP) Roadmaps.loadGlobal() }
     val global = project == GLOBAL_ROADMAP
     Div({ classes("pagehead"); style { property("gap", "10px") } }) {
-        if (global) H1({ style { property("margin-right", "4px") } }) { Text("ditto roadmap") } else ProjectViews(Route.Roadmap)
-        // This project's roadmap, or the one for the ditto project as a whole.
+        if (global) H1({ style { property("margin-right", "4px") } }) {
+            Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }; Text(" roadmap")
+        } else ProjectViews(Route.Roadmap)
+        // This project's roadmap, or the one for the ditto. project as a whole.
         Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Which roadmap") }) {
             A(Route.Roadmap.path, { if (!global) attr("aria-current", "page") }) { ProjectMark(size = "xs"); Text(Config.projectName) }
-            A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) { Icon("hub"); Text("All of ditto") }
+            A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) {
+                Icon("hub"); Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }
+            }
         }
         Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
             Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {

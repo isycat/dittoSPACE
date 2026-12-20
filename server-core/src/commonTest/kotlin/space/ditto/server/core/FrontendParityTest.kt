@@ -87,7 +87,7 @@ class FrontendParityTest {
         assertEquals(false, dsSpace["shared"]?.jsonPrimitive?.boolean)
         assertEquals(2, dsSpace["pages"]?.jsonPrimitive?.int)
         val sharedSpace = spaces.first { it.jsonObject["id"]?.jsonPrimitive?.content == "_shared" }.jsonObject
-        assertEquals("Shared", sharedSpace["name"]?.jsonPrimitive?.content)
+        assertEquals("ditto.", sharedSpace["name"]?.jsonPrimitive?.content)
         assertEquals(true, sharedSpace["shared"]?.jsonPrimitive?.boolean)
 
         // 2. GET /api/wiki/{space}/tree -> folder + entries with updated/kind/children

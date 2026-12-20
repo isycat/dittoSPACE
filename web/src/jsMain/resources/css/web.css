@@ -165,10 +165,62 @@ button:disabled { cursor: default; }
 /* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends (owner 13:47-13:48). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
 .page[data-screen="board"] { display: flex; flex-direction: column; height: calc(100dvh - 68px); overflow: hidden; }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+.boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.page[data-screen="board"] .boardwrap { flex: 1 1 auto; min-height: 0; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
 .board .tc { cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+
+/* Horizontal scroll handles on the board, modeled on dittoCAD's faded scroll arrows. */
+.boardfade {
+  position: absolute;
+  top: 0;
+  bottom: 8px;
+  width: 48px;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  z-index: 4;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .18s var(--std), visibility 0s .18s;
+}
+.boardfade.on {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity .18s var(--std), visibility 0s;
+}
+.boardfade.left {
+  left: 0;
+  justify-content: flex-start;
+  background: linear-gradient(to right, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 48%, transparent 100%);
+}
+.boardfade.right {
+  right: 0;
+  justify-content: flex-end;
+  background: linear-gradient(to left, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 48%, transparent 100%);
+}
+.boardarrow {
+  pointer-events: none;
+  width: 32px;
+  height: 44px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 12px;
+  color: var(--mut);
+  cursor: pointer;
+  transition: color .15s var(--std), transform .2s var(--spring);
+}
+.boardfade.on .boardarrow { pointer-events: auto; }
+.boardarrow:hover { color: var(--pri); transform: scale(1.12); }
+.boardarrow:active { transform: scale(.94); }
+.boardarrow:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .boardarrow { width: 40px; height: 48px; }
+}
 
 .kind.none { background: none !important; }
 .kind.task.subtle { background: var(--sc-hh); color: var(--mut); }

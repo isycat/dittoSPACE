@@ -371,6 +371,8 @@ fun RichMarkdownEditor(
     onEscape: (() -> Unit)? = null,
 ) {
     var mode by remember { mutableStateOf(RichEditorMode.Rich) }
+    var lockedHeight by remember { mutableStateOf<String?>(null) }
+    var bodyHost by remember { mutableStateOf<HTMLElement?>(null) }
     var richEl by remember { mutableStateOf<HTMLDivElement?>(null) }
     val syncState = remember { RichSyncState(lastMd = "\u0000__init__") }
     syncState.currentValue = value
@@ -677,22 +679,26 @@ fun RichMarkdownEditor(
                     attr("aria-pressed", (mode == RichEditorMode.Rich).toString())
                     onClick {
                         if (mode != RichEditorMode.Rich) {
+                            val h = bodyHost?.offsetHeight ?: 0
+                            if (h > 0) lockedHeight = "${h}px"
                             linkOpen = false
                             mode = RichEditorMode.Rich
                         }
                     }
-                }) { Text("Rich") }
+                }) { Text("Live") }
                 Button({
                     type(ButtonType.Button)
                     attr("aria-pressed", (mode == RichEditorMode.Markdown).toString())
                     onClick {
                         if (mode != RichEditorMode.Markdown) {
+                            val h = richEl?.offsetHeight ?: bodyHost?.offsetHeight ?: 0
+                            if (h > 0) lockedHeight = "${h}px"
                             emitFromRich()
                             linkOpen = false
                             mode = RichEditorMode.Markdown
                         }
                     }
-                }) { Text("Markdown") }
+                }) { Text("Source") }
             }
         }
 
@@ -715,6 +721,11 @@ fun RichMarkdownEditor(
             }
         }
 
+        val effHeight = lockedHeight ?: minHeight
+        Div({
+            style { property("width", "100%") }
+            ref { el -> bodyHost = el; onDispose { bodyHost = null } }
+        }) {
         if (mode == RichEditorMode.Rich) {
             Div({
                 classes("rme-rich")
@@ -723,7 +734,10 @@ fun RichMarkdownEditor(
                 attr("aria-multiline", "true")
                 attr("aria-label", ariaLabel)
                 attr("data-placeholder", placeholderText)
-                style { property("min-height", minHeight) }
+                style {
+                    property("min-height", minHeight)
+                    if (lockedHeight != null) property("height", effHeight)
+                }
                 ref { el ->
                     richEl = el
                     el.innerHTML = RichMarkdownCodec.markdownToRichHtml(value)
@@ -766,11 +780,12 @@ fun RichMarkdownEditor(
                 ariaLabel = ariaLabel,
                 textareaClass = "rme-md",
                 rowCount = rowCount,
-                minHeight = minHeight,
+                minHeight = effHeight,
                 onPasteImage = if (allowImages) { e -> handlePasteEvent(e, richMode = false) } else null,
                 onSubmit = onSubmit,
                 onEscape = onEscape,
             )
+        }
         }
     }
 }

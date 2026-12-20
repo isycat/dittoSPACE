@@ -55,7 +55,7 @@ private fun HomeProjectsGrid(canSeeBacklog: Boolean) {
         E("a", "card wspace", href = "/wiki/shared") {
             E("span", "mark md emo") { T("🌐") }
             E("div", "col", "gap:2px;min-width:0") {
-                E("b", "ell") { T("ditto") }
+                E("b", "ell") { T("ditto"); E("span", style = "color:var(--pri)") { T(".") } }
             }
         }
         visibleProjects.forEach { p ->

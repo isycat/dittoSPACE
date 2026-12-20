@@ -381,8 +381,8 @@ class RoadmapRoutes(
                     val knownSlugs = service.list(project, "all").map { it.slug }.toSet()
                     val openItems = projectItems.filter { it.state != "done" && it.state != "wontfix" }
                     val unlinkedCounts = openItems
-                        .filter { it.roadmap.isBlank() || it.roadmap !in knownSlugs }
-                        .groupingBy { it.state }
+                        .filter { it.roadmap.isNotBlank() && it.roadmap !in knownSlugs }
+                        .groupingBy { it.roadmap }
                         .eachCount()
                     val noEntry = openItems.count { it.roadmap.isBlank() }
                     val sections = list.map { it.section }.distinct()

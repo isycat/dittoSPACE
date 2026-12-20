@@ -310,6 +310,7 @@ class GitHubBacklogStore(
                 priority = priority,
                 assignees = assignees,
                 tags = tags,
+                roadmap = obj.str("roadmap") ?: "",
                 bodyMd = "",
                 updatedAt = updated,
                 approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,

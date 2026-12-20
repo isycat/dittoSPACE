@@ -97,7 +97,7 @@ class ProfileRoutes(
                 val nextPhotoFrom = patch.photoFrom ?: patch.provider ?: cur.photoFrom
                 val nextPhoto = when {
                     nextPhotoFrom == "github.com" && githubPhoto(principal.member).isNotBlank() -> githubPhoto(principal.member)
-                    nextPhotoFrom == "google.com" && principal.signIn.photo.isNotBlank() -> principal.signIn.photo
+                    nextPhotoFrom == "google.com" && principal.signIn.picture.isNotBlank() -> principal.signIn.picture
                     else -> cur.photo
                 }
                 val updated = cur.copy(

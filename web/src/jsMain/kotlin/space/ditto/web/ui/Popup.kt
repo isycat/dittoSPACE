@@ -105,6 +105,8 @@ class MenuItem(
     val icon: String, val label: String, val danger: Boolean = false,
     /** Drawn instead of [icon] when set (e.g. a project's own icon). */
     val lead: (@Composable () -> Unit)? = null,
+    /** Drawn instead of [label] text when set (e.g. styled wordmarks like ditto.). */
+    val labelContent: (@Composable () -> Unit)? = null,
     /** A trailing check mark: the current choice. */
     val checked: Boolean = false,
     val action: () -> Unit,
@@ -135,7 +137,8 @@ fun MenuLayer() {
             E("div", "mi" + (if (it.checked) " on" else "") + (if (it.danger) " danger" else ""), attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
                 val lead = it.lead
                 if (lead != null) lead() else Icon(it.icon)
-                T(it.label)
+                val labelContent = it.labelContent
+                if (labelContent != null) labelContent() else T(it.label)
                 if (it.checked) E("span", "mchk", "margin-left:auto") { Icon("check") }
             }
         }

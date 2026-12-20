@@ -404,8 +404,12 @@ private fun Sidebar(item: Item) {
                                 space.ditto.web.ui.openMenu(e.nativeEvent, items)
                             }
                         }) {
-                            if (cur.isEmpty()) Span({ classes("mut", "small") }) { Text("Set…") }
-                            else cur.forEach { EnumTag(spec.key, it) }
+                            if (cur.isEmpty()) {
+                                Span({ classes("mut"); style { property("font-weight", "400") } }) { Text("None") }
+                                Icon("expand_more", "s")
+                            } else {
+                                cur.forEach { EnumTag(spec.key, it) }
+                            }
                         }
                     }
                 }
