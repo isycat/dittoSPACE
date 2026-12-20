@@ -4,11 +4,15 @@ import space.ditto.web.ui.AssignButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
+import kotlinx.coroutines.launch
+import kotlin.js.json
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.A
@@ -129,7 +133,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                 ListView(shown, filter, done = true)
             }
             listView -> ListView(shown, filter)
-            else -> LanesView(shown, DoneItems.total.takeIf { DoneItems.project == Config.project })
+            else -> LanesView(shown, DoneItems.total.takeIf { DoneItems.project == Config.project }, me)
         }
     }
 }
@@ -394,15 +398,216 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
     }
 }
 
+/**
+ * Computes the live preview priority (0..4) when dropping a card with [origPrio] at [dropIndex] among [others]
+ * (the non-dragged cards in the hovered lane). Only changes priority across real priority boundaries when sorted
+ * by priority; in other sort orders or empty lanes, keeps [origPrio].
+ */
+private fun computePreviewPrio(origPrio: Int, others: List<BoardRow>, dropIndex: Int, sort: Sort): Int {
+    if (sort != Sort.Priority || others.isEmpty()) return origPrio
+    val idx = dropIndex.coerceIn(0, others.size)
+    val above = others.getOrNull(idx - 1)?.priority
+    val below = others.getOrNull(idx)?.priority
+    return when {
+        above == null && below == null -> origPrio
+        above == null -> minOf(origPrio, below!!)
+        below == null -> maxOf(origPrio, above)
+        else -> origPrio.coerceIn(minOf(above, below), maxOf(above, below))
+    }
+}
+
+/**
+ * Computes the insertion index (0..nonDraggedCount) for a pointer at viewport Y [clientY] inside [laneEl].
+ * Keeps [currentDropIndex] steady when the pointer is already inside the live `.tc-drop` preview slot so
+ * inserting the slot never causes vertical oscillation.
+ */
+private fun computeDropIndex(laneEl: org.w3c.dom.HTMLElement, clientY: Double, currentDropIndex: Int?): Int {
+    if (currentDropIndex != null) {
+        val previewEl = laneEl.querySelector(".tc-drop") as? org.w3c.dom.HTMLElement
+        if (previewEl != null) {
+            val pr = previewEl.getBoundingClientRect()
+            if (clientY >= pr.top && clientY <= pr.bottom) return currentDropIndex
+        }
+    }
+    val cards = laneEl.querySelectorAll(".tc:not(.drag)")
+    for (i in 0 until cards.length) {
+        val el = cards.item(i) as? org.w3c.dom.HTMLElement ?: continue
+        val rect = el.getBoundingClientRect()
+        val mid = rect.top + rect.height * 0.5
+        if (clientY < mid) return i
+    }
+    return cards.length
+}
+
 @Composable
-private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
+private fun DropPreviewCard(row: BoardRow, origPrio: Int, previewPrio: Int, pulseKey: Int) {
+    val changed = previewPrio != origPrio
+    val pulseClass = when {
+        pulseKey <= 0 -> null
+        pulseKey % 2 == 1 -> "pulse-a"
+        else -> "pulse-b"
+    }
+    Div({
+        classes("tc-drop", "p$previewPrio")
+        if (changed) classes("prio-changed")
+        if (pulseClass != null) classes(pulseClass)
+        attr("aria-live", "polite")
+    }) {
+        Div({ classes("row", "tc-drop-top") }) {
+            Span({ classes("key") }) { Text(row.id) }
+            if (changed) {
+                Span({ classes("end", "tc-drop-delta") }) {
+                    Span({ classes("tc-drop-from") }) { Text("P$origPrio") }
+                    Span({ classes("tc-drop-arrow") }) { Text("→") }
+                    Prio(previewPrio, label = true)
+                    Span({ classes("tc-drop-pname") }) { Text(PRIO_NAME[previewPrio]) }
+                }
+            } else {
+                Span({ classes("end", "tc-drop-prio") }) {
+                    Prio(previewPrio, label = true)
+                    Span({ classes("tc-drop-pname") }) { Text(PRIO_NAME[previewPrio]) }
+                }
+            }
+        }
+        Div({ classes("tc-drop-ttl") }) { Text(row.title) }
+    }
+}
+
+@Composable
+private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
     val people = LocalPeople.current
+    val data = LocalData.current
+    val scope = rememberCoroutineScope()
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
 
     var boardEl by remember { mutableStateOf<org.w3c.dom.HTMLElement?>(null) }
     var canLeft by remember { mutableStateOf(false) }
     var canRight by remember { mutableStateOf(false) }
+
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragOrigState by remember { mutableStateOf<String?>(null) }
+    var dragOrigPrio by remember { mutableStateOf<Int?>(null) }
+    var dropLane by remember { mutableStateOf<String?>(null) }
+    var dropIndex by remember { mutableStateOf(0) }
+    var previewPrio by remember { mutableStateOf<Int?>(null) }
+    var pulseKey by remember { mutableStateOf(0) }
+    // Tracks whether the most recent mousedown started inside an interactive child (e.g. AssignButton),
+    // since HTML5 dragstart always reports e.target == the draggable card element itself.
+    val dragFromControl = remember { BooleanArray(1) }
+
+    fun clearDrag() {
+        dragId = null
+        dragOrigState = null
+        dragOrigPrio = null
+        dropLane = null
+        dropIndex = 0
+        previewPrio = null
+        pulseKey = 0
+        dragFromControl[0] = false
+    }
+
+    fun handleLaneDragOver(
+        st: String,
+        others: List<BoardRow>,
+        e: androidx.compose.web.events.SyntheticDragEvent,
+    ) {
+        if (dragId == null) return
+        val origPrio = dragOrigPrio ?: return
+        e.preventDefault()
+        e.nativeEvent.asDynamic().dataTransfer?.dropEffect = "move"
+        val laneEl = e.currentTarget as? org.w3c.dom.HTMLElement ?: return
+        val curIdx = if (dropLane == st) dropIndex else null
+        val nextIdx = computeDropIndex(laneEl, e.clientY.toDouble(), curIdx).coerceIn(0, others.size)
+        val nextPrio = computePreviewPrio(origPrio, others, nextIdx, BacklogPrefs.sort)
+        val prevPrio = previewPrio ?: origPrio
+        if (nextPrio != prevPrio) {
+            pulseKey += 1
+        }
+        dropLane = st
+        dropIndex = nextIdx
+        previewPrio = nextPrio
+    }
+
+    fun handleLaneDragLeave(st: String, e: androidx.compose.web.events.SyntheticDragEvent) {
+        if (dragId == null || dropLane != st) return
+        val laneEl = e.currentTarget as? org.w3c.dom.HTMLElement ?: return
+        val rel = e.nativeEvent.asDynamic().relatedTarget as? org.w3c.dom.Node
+        if (rel != null && laneEl.contains(rel)) return
+        if (rel == null) {
+            val rect = laneEl.getBoundingClientRect()
+            val x = e.clientX.toDouble()
+            val y = e.clientY.toDouble()
+            if (x > rect.left && x < rect.right && y > rect.top && y < rect.bottom) return
+        }
+        dropLane = null
+    }
+
+    fun handleLaneDrop(
+        st: String,
+        others: List<BoardRow>,
+        e: androidx.compose.web.events.SyntheticDragEvent,
+    ) {
+        val id = dragId ?: return
+        val origState = dragOrigState ?: return
+        val origPrio = dragOrigPrio ?: return
+        e.preventDefault()
+        val laneEl = e.currentTarget as? org.w3c.dom.HTMLElement
+        val targetPrio = if (dropLane == st && previewPrio != null) {
+            previewPrio!!
+        } else if (laneEl != null) {
+            val idx = computeDropIndex(laneEl, e.clientY.toDouble(), null).coerceIn(0, others.size)
+            computePreviewPrio(origPrio, others, idx, BacklogPrefs.sort)
+        } else {
+            origPrio
+        }
+        clearDrag()
+
+        val stateChanged = st != origState
+        val prioChanged = targetPrio != origPrio
+        if (!stateChanged && !prioChanged) return
+
+        val stateLabel = stateInfo(st).label
+        val toastMsg = when {
+            stateChanged && prioChanged -> "$id moved to $stateLabel · P$targetPrio ${PRIO_NAME[targetPrio]}"
+            stateChanged -> "$id moved to $stateLabel"
+            else -> "$id → P$targetPrio ${PRIO_NAME[targetPrio]}"
+        }
+
+        scope.launch {
+            try {
+                if (data === SampleData) {
+                    if (stateChanged) data.setState(id, st, me ?: "")
+                    if (prioChanged) data.patch(id, json("priority" to "P$targetPrio"))
+                } else {
+                    val body: dynamic = js("({})")
+                    if (stateChanged) body.state = st
+                    if (prioChanged) body.priority = "P$targetPrio"
+                    data.patch(id, body)
+                }
+                Ui.toast(toastMsg)
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Ui.toast("Could not update $id: ${t.message ?: "the server refused"}")
+            }
+        }
+    }
+
+    DisposableEffect(dragId != null) {
+        if (dragId == null) {
+            onDispose { }
+        } else {
+            val onKey: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if ((ev as org.w3c.dom.events.KeyboardEvent).key == "Escape") {
+                    clearDrag()
+                }
+            }
+            window.addEventListener("keydown", onKey)
+            onDispose { window.removeEventListener("keydown", onKey) }
+        }
+    }
+
+    val draggedRow = dragId?.let { id -> ordered.firstOrNull { it.id == id } }
 
     val updateArrows = {
         val b = boardEl
@@ -471,56 +676,131 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
     Div({ classes("boardwrap") }) {
         Div({
             classes("board")
+            if (dragId != null) classes("dragging")
             ref { el -> boardEl = el; onDispose { boardEl = null } }
         }) {
             LANE_ORDER.forEach { st ->
                 val lane = ordered.filter { it.state == st }
-                Section({ classes("lane"); attr("aria-label", stateInfo(st).label) }) {
+                val others = if (dragId != null) lane.filter { it.id != dragId } else lane
+                val isOverLane = dragId != null && draggedRow != null && dropLane == st
+                val effectivePreviewPrio = previewPrio ?: dragOrigPrio ?: draggedRow?.priority ?: 2
+                Section({
+                    classes("lane")
+                    if (isOverLane) classes("over")
+                    attr("aria-label", stateInfo(st).label)
+                    onDragOver { e -> handleLaneDragOver(st, others, e) }
+                    onDragLeave { e -> handleLaneDragLeave(st, e) }
+                    onDrop { e -> handleLaneDrop(st, others, e) }
+                }) {
                     Header {
                         StatePill(st)
                         Span({ classes("small", "mut", "num", "cnt") }) { Text(lane.size.toString()) }
                     }
+                    var otherIdx = 0
                     lane.forEach { r ->
-                        // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card (owner 13:47).
-                        val hasFooter = r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
-                        Div({
-                            classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
-                            if (!hasFooter) classes("no-foot")
-                            if (ordered.indexOf(r) == Ui.focus) classes("kf")
-                            onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id) }
-                            onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
-                        }) {
-                            Div({ classes("row") }) {
-                                if (r.kind != "task") KindBadge(r.kind)
-                                Span({ classes("key") }) { Text(r.id) }
-                                Span({ classes("end") }) { Prio(r.priority, label = false) }
+                        val isDragged = r.id == dragId
+                        if (!isDragged) {
+                            if (isOverLane && draggedRow != null && dropIndex == otherIdx) {
+                                key("__drop_preview__") {
+                                    DropPreviewCard(draggedRow, dragOrigPrio ?: draggedRow.priority, effectivePreviewPrio, pulseKey)
+                                }
                             }
-                            Div({ classes("ttl") }) { Text(r.title) }
-                            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
-                            if (hasFooter) {
-                                Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
-                                    if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
-                                        Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
-                                            Tags(r.enumTags, r.tags)
+                            otherIdx++
+                        }
+                        key(r.id) {
+                            // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card (owner 13:47).
+                            val hasFooter = r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
+                            Div({
+                                classes("tc")
+                                attr("data-row", r.id)
+                                attr("role", "link")
+                                attr("tabindex", "0")
+                                attr("data-href", Route.Item(r.id).path)
+                                attr("draggable", "true")
+                                if (!hasFooter) classes("no-foot")
+                                if (ordered.indexOf(r) == Ui.focus) classes("kf")
+                                if (isDragged) classes("drag")
+                                onMouseDown { e ->
+                                    dragFromControl[0] = (e.target as? org.w3c.dom.Element)?.closest("button, a, input, textarea, select") != null
+                                }
+                                onDragStart { e ->
+                                    val fromCtrl = dragFromControl[0] ||
+                                        (e.target as? org.w3c.dom.Element)?.closest("button, a, input, textarea, select") != null
+                                    dragFromControl[0] = false
+                                    if (fromCtrl) {
+                                        e.preventDefault()
+                                        return@onDragStart
+                                    }
+                                    val dt = e.nativeEvent.asDynamic().dataTransfer
+                                    dt?.effectAllowed = "move"
+                                    dt?.setData("text/plain", r.id)
+                                    dragId = r.id
+                                    dragOrigState = r.state
+                                    dragOrigPrio = r.priority
+                                    dropLane = null
+                                    dropIndex = 0
+                                    previewPrio = r.priority
+                                    pulseKey = 0
+                                }
+                                onDragEnd { clearDrag() }
+                                onClick { e ->
+                                    if (dragId != null) return@onClick
+                                    if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id)
+                                }
+                                onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                            }) {
+                                Div({ classes("row") }) {
+                                    if (r.kind != "task") KindBadge(r.kind)
+                                    Span({ classes("key") }) { Text(r.id) }
+                                    Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                }
+                                Div({ classes("ttl") }) { Text(r.title) }
+                                r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
+                                if (hasFooter) {
+                                    Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                                        if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                            Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                                Tags(r.enumTags, r.tags)
+                                            }
+                                        }
+                                        Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
+                                            r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                            if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                            AssignButton(r.id, r.assignees)
                                         }
                                     }
-                                    Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
-                                        r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
-                                        if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                                        AssignButton(r.id, r.assignees)
-                                    }
+                                } else {
+                                    Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
                                 }
-                            } else {
-                                Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
                             }
+                        }
+                    }
+                    if (isOverLane && draggedRow != null && dropIndex >= otherIdx) {
+                        key("__drop_preview__") {
+                            DropPreviewCard(draggedRow, dragOrigPrio ?: draggedRow.priority, effectivePreviewPrio, pulseKey)
                         }
                     }
                 }
             }
-            Section({ classes("lane"); style { property("min-height", "0") }; attr("aria-label", "Done") }) {
+            val isOverDone = dragId != null && draggedRow != null && dropLane == "done"
+            Section({
+                classes("lane")
+                if (isOverDone) classes("over")
+                style { property("min-height", "0") }
+                attr("aria-label", "Done")
+                onDragOver { e -> handleLaneDragOver("done", emptyList(), e) }
+                onDragLeave { e -> handleLaneDragLeave("done", e) }
+                onDrop { e -> handleLaneDrop("done", emptyList(), e) }
+            }) {
                 Header {
                     StatePill("done")
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
+                }
+                if (isOverDone && draggedRow != null) {
+                    key("__drop_preview__") {
+                        val orig = dragOrigPrio ?: draggedRow.priority
+                        DropPreviewCard(draggedRow, orig, orig, 0)
+                    }
                 }
             }
         }

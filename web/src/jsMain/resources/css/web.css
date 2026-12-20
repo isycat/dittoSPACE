@@ -176,8 +176,134 @@ button:disabled { cursor: default; }
 .page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 0 20px 8px 4px; box-sizing: border-box; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 20px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
-.board .tc { position: relative; cursor: pointer; }
+.board .tc { position: relative; cursor: grab; }
+.board .tc:active { cursor: grabbing; }
+.board .tc button { cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.board.dragging { user-select: none; }
+.board .tc.drag { opacity: .38; cursor: grabbing; transform: scale(.985); box-shadow: none; }
+.board .tc.drag:hover { background: var(--sc-h); border-radius: 16px; }
+
+/* Board drag-and-drop live preview slot & boundary priority pulse (DS-40). */
+.tc-drop {
+  --dp-accent: var(--pri);
+  --dp-bg: var(--pri-c);
+  --dp-ink: var(--on-pri-c);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--pri) 10%, var(--sc-h));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--pri) 46%, transparent);
+  color: var(--ink);
+  transition: background .18s var(--std), box-shadow .2s var(--std), border-radius .28s var(--spring);
+  animation: tc-drop-in .22s var(--spring);
+}
+.tc-drop.p0 { --dp-accent: var(--err); --dp-bg: var(--err-c); --dp-ink: var(--on-err-c); }
+.tc-drop.p1 { --dp-accent: var(--warn); --dp-bg: var(--warn-c); --dp-ink: var(--warn); }
+.tc-drop.p2 { --dp-accent: var(--pri); --dp-bg: var(--pri-c); --dp-ink: var(--on-pri-c); }
+.tc-drop.p3, .tc-drop.p4 { --dp-accent: var(--ter); --dp-bg: var(--ter-c); --dp-ink: var(--on-ter-c); }
+.tc-drop.prio-changed {
+  background: color-mix(in srgb, var(--dp-bg) 52%, var(--sc-h));
+  box-shadow: inset 0 0 0 2px var(--dp-accent);
+  border-radius: 20px;
+}
+.tc-drop-top { gap: 6px; min-height: 24px; }
+.tc-drop-ttl {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--mut);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tc-drop.prio-changed .tc-drop-ttl { color: var(--ink); }
+.tc-drop-prio {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sc-hh);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mut);
+  white-space: nowrap;
+}
+.tc-drop-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--dp-bg);
+  color: var(--dp-ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dp-accent) 45%, transparent);
+}
+.tc-drop-delta .prio { color: inherit; }
+.tc-drop-from { opacity: .76; font-variant-numeric: tabular-nums; }
+.tc-drop-arrow { opacity: .72; font-weight: 500; }
+.tc-drop-pname { font-weight: 600; }
+
+/* Alternating keyframe pairs guarantee a fresh pulse-flash restart on every priority boundary crossing. */
+.tc-drop.pulse-a { animation: tc-drop-pulse-a .52s var(--spring); }
+.tc-drop.pulse-b { animation: tc-drop-pulse-b .52s var(--spring); }
+.tc-drop.pulse-a .tc-drop-delta,
+.tc-drop.pulse-a .tc-drop-prio { animation: tc-badge-pulse-a .48s var(--spring); }
+.tc-drop.pulse-b .tc-drop-delta,
+.tc-drop.pulse-b .tc-drop-prio { animation: tc-badge-pulse-b .48s var(--spring); }
+
+@keyframes tc-drop-in {
+  from { opacity: 0; transform: scale(.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes tc-drop-pulse-a {
+  0% {
+    transform: scale(1.028);
+    background: color-mix(in srgb, var(--dp-bg) 88%, var(--dp-accent) 12%);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 6px color-mix(in srgb, var(--dp-accent) 36%, transparent);
+  }
+  45% {
+    transform: scale(.994);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 2px color-mix(in srgb, var(--dp-accent) 18%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 0 transparent;
+  }
+}
+@keyframes tc-drop-pulse-b {
+  0% {
+    transform: scale(1.028);
+    background: color-mix(in srgb, var(--dp-bg) 88%, var(--dp-accent) 12%);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 6px color-mix(in srgb, var(--dp-accent) 36%, transparent);
+  }
+  45% {
+    transform: scale(.994);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 2px color-mix(in srgb, var(--dp-accent) 18%, transparent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: inset 0 0 0 2px var(--dp-accent), 0 0 0 0 transparent;
+  }
+}
+@keyframes tc-badge-pulse-a {
+  0% { transform: scale(1.16); filter: brightness(1.12); }
+  55% { transform: scale(.97); filter: brightness(1); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+@keyframes tc-badge-pulse-b {
+  0% { transform: scale(1.16); filter: brightness(1.12); }
+  55% { transform: scale(.97); filter: brightness(1); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
 .board .tc.no-foot .tc-asg-float { position: absolute; right: 6px; bottom: 6px; pointer-events: none; }
 .board .tc.no-foot:hover .tc-asg-float,
 .board .tc.no-foot:focus-within .tc-asg-float { pointer-events: auto; }
