@@ -152,14 +152,35 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String, project: String): String {
+    override suspend fun create(
+        kind: String,
+        title: String,
+        priority: Int,
+        me: String,
+        bodyMd: String,
+        project: String,
+        roadmap: String,
+    ): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
         val at = Date().toISOString()
         val html = if (bodyMd.isNotBlank()) Markdown.toHtml(bodyMd) else ""
-        items[id] = Item(id, kind, "dittocad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at, html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(), bodyMd = bodyMd)
+        items[id] = Item(
+            id, kind, "dittocad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at,
+            html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(),
+            roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd,
+        )
         changed(id)
         return id
+    }
+
+    override suspend fun migrateItem(id: String, roadmap: String): String {
+        val cur = items[id] ?: items.values.firstOrNull { id in it.aliases } ?: return id
+        val slug = roadmap.trim()
+        val updated = cur.copy(roadmap = slug.ifEmpty { cur.roadmap }, updated = Date().toISOString())
+        items[cur.id] = updated
+        changed(cur.id)
+        return cur.id
     }
 
     override suspend fun edit(itemId: String, title: String, bodyMd: String) {

@@ -203,8 +203,13 @@ class CoreRuntime(
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
             val accessControl = AccessControl(github = ghClient)
+            val roadmapService = RoadmapService(github = ghClient)
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs, accessControl = accessControl) else InMemoryBacklogStore()
-            val backlogService = BacklogService(backlogStore, accessControl = accessControl)
+            val backlogService = BacklogService(
+                backlogStore,
+                accessControl = accessControl,
+                roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
+            )
             val projectPrivateResolver: suspend (String) -> Boolean = { projId ->
                 val dtoPriv = runCatching { backlogService.listProjects().firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
                 accessControl.isProjectPrivate(projId, dtoPriv)
@@ -251,7 +256,6 @@ class CoreRuntime(
                 ),
             )
 
-            val roadmapService = RoadmapService(github = ghClient)
             val imagesBucket = resolveImagesBucket(
                 imagesBucketEnv = env("DS_IMAGES_BUCKET"),
                 stateGcsEnv = env("DS_STATE_GCS"),

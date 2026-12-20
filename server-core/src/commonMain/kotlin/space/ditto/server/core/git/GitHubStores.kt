@@ -336,6 +336,9 @@ class GitHubBacklogStore(
             val tags = (obj["tags"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
                 ?: emptyList()
+            val aliases = (obj["aliases"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
             val assignees = (obj["assignees"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
                 ?: emptyList()
@@ -359,6 +362,7 @@ class GitHubBacklogStore(
                 assignees = assignees,
                 tags = tags,
                 roadmap = obj.str("roadmap") ?: "",
+                aliases = aliases,
                 bodyMd = "",
                 updatedAt = updated,
                 approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,
@@ -474,6 +478,9 @@ class GitHubBacklogStore(
             val tags = (front["tags"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
                 ?: emptyList()
+            val aliases = (front["aliases"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?: emptyList()
             val assignees = (front["assignees"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
                 ?: emptyList()
@@ -492,6 +499,7 @@ class GitHubBacklogStore(
                 tags = tags,
                 enumTags = enumTags,
                 roadmap = front.str("roadmap") ?: "",
+                aliases = aliases,
                 bodyMd = "",
                 createdBy = front.str("reporter") ?: front.str("created_by") ?: "",
                 createdAt = normalizeTimestamp(front.str("created") ?: front.str("created_at") ?: ""),
@@ -504,13 +512,19 @@ class GitHubBacklogStore(
 
     private suspend fun resolveProjectByItemId(id: String): String? {
         ensureProjectsLoaded()
-        val dash = id.lastIndexOf('-')
-        if (dash <= 0) return null
-        val prefix = id.substring(0, dash).uppercase()
+        val lastDash = id.lastIndexOf('-')
+        if (lastDash <= 0) return null
+        val fullPrefix = id.substring(0, lastDash).uppercase()
+        val firstDash = id.indexOf('-')
+        val basePrefix = if (firstDash > 0) id.substring(0, firstDash).uppercase() else fullPrefix
         for (proj in projects.values) {
-            if (proj.key.equals(prefix, ignoreCase = true)) return proj.id
+            if (proj.key.equals(fullPrefix, ignoreCase = true) || proj.key.equals(basePrefix, ignoreCase = true)) {
+                return proj.id
+            }
             val extra = projectPrefixes[proj.id].orEmpty()
-            if (extra.any { it.equals(prefix, ignoreCase = true) }) return proj.id
+            if (extra.any { it.equals(fullPrefix, ignoreCase = true) || it.equals(basePrefix, ignoreCase = true) }) {
+                return proj.id
+            }
         }
         return null
     }
@@ -539,27 +553,151 @@ class GitHubBacklogStore(
         else items.values.filter { it.project == project }
     }
 
-    override suspend fun getItem(project: String, id: String): ItemRecord? {
-        val safeId = SecurityValidators.safePathSegment(id.trim()) ?: return null
-        val resolvedProject = if (project.isBlank()) {
-            resolveProjectByItemId(safeId)
-                ?: items.values.firstOrNull { it.id.equals(safeId, ignoreCase = true) }?.project
-                ?: run {
-                    ensureTreeLoaded()
-                    knownItemPaths.keys.firstOrNull { it.second.equals(safeId, ignoreCase = true) }?.first
-                }
-                ?: return null
-        } else {
-            SecurityValidators.safePathSegment(project.trim()) ?: return null
-        }
-        val key = resolvedProject to safeId
-        if (key in items && key !in stubItems) return items[key]
-        val file = gh.getFile(itemPath(resolvedProject, safeId)) ?: return items[key]
-        val parsed = parseItemMarkdown(resolvedProject, safeId, file.sha, file.content)
-        items[key] = parsed
-        stubItems.remove(key)
+    private suspend fun hydrateCanonicalRecord(record: ItemRecord): ItemRecord {
+        val canonKey = record.project to record.id
+        if (canonKey !in stubItems) return record
+        val file = runCatching { gh.getFile(itemPath(record.project, record.id)) }.getOrNull() ?: return record
+        val parsed = parseItemMarkdown(record.project, record.id, file.sha, file.content)
+        items[canonKey] = parsed
+        stubItems.remove(canonKey)
         return parsed
     }
+
+    private fun findCachedMatch(project: String?, safeId: String): ItemRecord? =
+        items.values.firstOrNull { item ->
+            (project == null || item.project.equals(project, ignoreCase = true)) && (
+                item.id.equals(safeId, ignoreCase = true) ||
+                    item.aliases.any { a -> a.equals(safeId, ignoreCase = true) }
+                )
+        }
+
+    override suspend fun getItem(project: String, id: String): ItemRecord? {
+        val safeId = SecurityValidators.safePathSegment(id.trim()) ?: return null
+        if (project.isBlank()) {
+            return findItem(safeId)
+        }
+        val resolvedProject = SecurityValidators.safePathSegment(project.trim()) ?: return null
+        val key = resolvedProject to safeId
+        if (key in items && key !in stubItems) return items[key]
+        findCachedMatch(resolvedProject, safeId)?.let { return hydrateCanonicalRecord(it) }
+
+        val file = runCatching { gh.getFile(itemPath(resolvedProject, safeId)) }.getOrNull()
+        if (file != null) {
+            val parsed = parseItemMarkdown(resolvedProject, safeId, file.sha, file.content)
+            items[key] = parsed
+            stubItems.remove(key)
+            return parsed
+        }
+        ensureItemsHydrated(resolvedProject)
+        findCachedMatch(resolvedProject, safeId)?.let { return hydrateCanonicalRecord(it) }
+        return null
+    }
+
+    override suspend fun findItem(id: String): ItemRecord? {
+        val safeId = SecurityValidators.safePathSegment(id.trim()) ?: return null
+        findCachedMatch(null, safeId)?.let { return hydrateCanonicalRecord(it) }
+        val byPrefix = resolveProjectByItemId(safeId)
+        if (byPrefix != null) {
+            getItem(byPrefix, safeId)?.let { return it }
+        }
+        ensureTreeLoaded()
+        knownItemPaths.keys.firstOrNull { it.second.equals(safeId, ignoreCase = true) }?.let { (p, canonicalId) ->
+            getItem(p, canonicalId)?.let { return it }
+        }
+        ensureItemsHydrated(null)
+        findCachedMatch(null, safeId)?.let { return hydrateCanonicalRecord(it) }
+        return null
+    }
+
+    override suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
+        ensureItemsHydrated(project)
+        ensureTreeLoaded()
+        val upperPrefix = prefix.trim().uppercase()
+        val re = Regex("^${Regex.escape(upperPrefix)}-(\\d+)$", RegexOption.IGNORE_CASE)
+        var maxSeq = 0
+        for ((key, item) in items) {
+            if (!key.first.equals(project, ignoreCase = true)) continue
+            re.matchEntire(item.id)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                if (n > maxSeq) maxSeq = n
+            }
+            for (alias in item.aliases) {
+                re.matchEntire(alias)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                    if (n > maxSeq) maxSeq = n
+                }
+            }
+        }
+        for (key in knownItemPaths.keys) {
+            if (!key.first.equals(project, ignoreCase = true)) continue
+            re.matchEntire(key.second)?.groupValues?.get(1)?.toIntOrNull()?.let { n ->
+                if (n > maxSeq) maxSeq = n
+            }
+        }
+        val counterKey = "${project.lowercase()}:$upperPrefix"
+        val next = maxOf(maxSeq, counters[counterKey] ?: 0) + 1
+        counters[counterKey] = next
+        return next
+    }
+
+    override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
+        val mergedAliases = (updated.aliases + oldId)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(updated.id, ignoreCase = true) }
+            .distinctBy { it.uppercase() }
+        val finalItem = updated.copy(aliases = mergedAliases)
+
+        val oldKey = items.keys.firstOrNull { (p, existingId) ->
+            p.equals(project, ignoreCase = true) && existingId.equals(oldId, ignoreCase = true)
+        } ?: (project to oldId)
+        val oldRecord = items.remove(oldKey)
+        stubItems.remove(oldKey)
+        knownItemPaths.remove(oldKey)
+
+        val newKey = finalItem.project to finalItem.id
+        val existingNewSha = items[newKey]?.sha?.takeIf(::isGitBlobSha)
+        val rendered = renderItemMarkdown(finalItem)
+        items[newKey] = finalItem
+        stubItems.remove(newKey)
+        knownItemPaths[newKey] = itemPath(finalItem.project, finalItem.id)
+
+        firestore?.let { fs ->
+            runCatching {
+                removeBoardRowFromFirestore(fs, project, oldId)
+                syncBoardRowToFirestore(fs, finalItem)
+            }.getOrNull()
+        }
+        val oldPath = itemPath(project, oldId)
+        val newPath = itemPath(finalItem.project, finalItem.id)
+        val oldShaHint = oldRecord?.sha?.takeIf(::isGitBlobSha).orEmpty()
+        pusher.enqueue {
+            firestore?.let { fs ->
+                runCatching { syncItemDocToFirestore(fs, finalItem) }.getOrNull()
+                runCatching { fs.deleteDocument("items/$project~$oldId") }.getOrNull()
+            }
+            val newSha = gh.putFile(
+                path = newPath,
+                content = rendered,
+                message = "backlog(${finalItem.project}): migrate $oldId -> ${finalItem.id}",
+                sha = existingNewSha,
+            )
+            if (newSha.isNotBlank()) {
+                items[newKey] = finalItem.copy(sha = newSha)
+            }
+            val shaToDelete = oldShaHint.ifBlank { runCatching { gh.getFile(oldPath)?.sha }.getOrNull().orEmpty() }
+            if (shaToDelete.isNotBlank()) {
+                runCatching {
+                    gh.deleteFile(
+                        path = oldPath,
+                        message = "backlog(${finalItem.project}): remove migrated $oldId (now ${finalItem.id})",
+                        sha = shaToDelete,
+                    )
+                }
+            }
+        }
+        return finalItem
+    }
+
+    private fun isGitBlobSha(sha: String): Boolean =
+        sha.length == 40 && sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     override suspend fun saveItem(item: ItemRecord) {
         val key = item.project to item.id
@@ -602,6 +740,7 @@ class GitHubBacklogStore(
         put("priority", normalizePriority(item.priority))
         put("updated", normalizeTimestamp(item.updatedAt))
         if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)
+        if (item.aliases.isNotEmpty()) put("aliases", buildJsonArray { item.aliases.forEach { add(JsonPrimitive(it)) } })
         put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
         put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
         if (item.enumTags.isNotEmpty() || prevRow?.get("enum_tags") != null) {
@@ -703,6 +842,7 @@ class GitHubBacklogStore(
             put("created", normalizeTimestamp(item.createdAt))
             put("updated", normalizeTimestamp(item.updatedAt))
             put("roadmap", item.roadmap)
+            put("aliases", buildJsonArray { item.aliases.forEach { add(JsonPrimitive(it)) } })
             put("approved", item.approved)
             put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
             put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
@@ -1202,6 +1342,8 @@ class GitHubBacklogStore(
             appendLine("priority: ${normalizePriority(sanitizeFrontmatterScalar(item.priority))}")
             val safeRoadmap = sanitizeFrontmatterScalar(item.roadmap)
             if (safeRoadmap.isNotBlank()) appendLine("roadmap: ${yamlQuoteIfNeeded(safeRoadmap)}")
+            val safeAliases = item.aliases.map(::sanitizeFrontmatterListItem).filter { it.isNotEmpty() }.distinct()
+            if (safeAliases.isNotEmpty()) appendLine("aliases: [${safeAliases.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
             if (!item.approved) appendLine("approved: false")
             val safeCreatedBy = sanitizeFrontmatterScalar(item.createdBy)
             if (safeCreatedBy.isNotBlank()) appendLine("created_by: ${yamlQuoteIfNeeded(safeCreatedBy)}")
@@ -1299,6 +1441,7 @@ class GitHubBacklogStore(
                 tags = parseList("tags"),
                 enumTags = enumTags,
                 roadmap = scalar("roadmap"),
+                aliases = parseList("aliases"),
                 bodyMd = body,
                 sha = sha,
                 approved = scalar("approved").lowercase().let { if (it.isEmpty()) true else it != "false" },

@@ -12,6 +12,7 @@ data class ProjectInfo(
     /** Set by the project's coordinator (project_set_icon): an emoji, or an image as a data: URL. */
     val icon: String = "", val iconImage: String = "",
     val private: Boolean = false,
+    val key: String = "",
 )
 
 /** The project list for the switcher. Loaded once; the open project lives in [Config.project]. */
@@ -48,6 +49,7 @@ object Projects {
                     icon = (p.icon as String?) ?: "",
                     iconImage = img,
                     private = p.private == true,
+                    key = ((p.key as String?)?.trim()?.uppercase()).orEmpty(),
                 )
             }.filter { it.id.isNotEmpty() }
             list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
@@ -57,6 +59,10 @@ object Projects {
     }
 
     fun byId(id: String): ProjectInfo? = list.firstOrNull { it.id == id }
+
+    fun keyOf(id: String): String =
+        byId(id)?.key?.takeIf { it.isNotBlank() }
+            ?: id.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
 
     /** Switch the open project (from the URL or the switcher). */
     fun select(id: String) {

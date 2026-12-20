@@ -1,6 +1,7 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,17 +31,32 @@ fun NewItemDialog(s: SessionState.Member) {
     val projectChoices = Projects.list.filter { !it.hidden || it.id == Config.project }
         .ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }
     var targetProject by remember { mutableStateOf(Config.project) }
+    var epics by remember { mutableStateOf<List<RoadmapEntry>>(emptyList()) }
+    var selectedEpic by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("task") }
     var prio by remember { mutableStateOf(2) }
     var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(targetProject, Ui.newItem) {
+        selectedEpic = ""
+        if (Config.demo && !Config.demoApi) {
+            epics = emptyList()
+            return@LaunchedEffect
+        }
+        epics = try {
+            parseRoadmapData(api("GET", "/api/roadmap/$targetProject")).entries
+                .filter { it.state != "done" && it.state != "dropped" }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
     fun create() {
         if (title.isBlank() || busy) return
         busy = true
         scope.launch {
             try {
-                val id = data.create(kind, title.trim(), prio, me, body.trim(), targetProject)
+                val id = data.create(kind, title.trim(), prio, me, body.trim(), targetProject, selectedEpic)
                 if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
                 Ui.go(Route.Item(id))
@@ -87,6 +103,10 @@ fun NewItemDialog(s: SessionState.Member) {
             }
             E("div", "newitem-foot row wrap") {
                 val chosenName = projectChoices.firstOrNull { it.id == targetProject }?.name ?: targetProject
+                val projKey = Projects.keyOf(targetProject)
+                val activeEpic = epics.firstOrNull { it.slug == selectedEpic }
+                val activeSub = activeEpic?.subPrefix?.takeIf { it.isNotBlank() }
+                val previewPrefix = if (activeSub != null) "$projKey-$activeSub" else projKey
                 Button({
                     classes("chip")
                     attr("aria-label", "Project")
@@ -101,6 +121,28 @@ fun NewItemDialog(s: SessionState.Member) {
                     ProjectMark(chosenName, "xs", targetProject)
                     T(chosenName)
                     Icon("expand_more", "s")
+                }
+                Button({
+                    classes("chip")
+                    attr("aria-label", "Epic")
+                    attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        val epicItems = listOf(
+                            MenuItem("flag", "No epic", checked = selectedEpic.isEmpty()) { selectedEpic = "" },
+                        ) + epics.map { ep ->
+                            val suffix = if (ep.subPrefix.isNotEmpty()) " ($projKey-${ep.subPrefix})" else ""
+                            MenuItem("flag", "${ep.title}$suffix", checked = ep.slug == selectedEpic) { selectedEpic = ep.slug }
+                        }
+                        openMenu(e.nativeEvent, epicItems)
+                    }
+                }) {
+                    Icon("flag", "s")
+                    T(activeEpic?.title ?: "No epic")
+                    Icon("expand_more", "s")
+                }
+                E("span", "pill line mono", "font-size:11.5px", title = "Auto-assigned item ID prefix") {
+                    T("$previewPrefix-#")
                 }
                 Button({
                     classes("chip")

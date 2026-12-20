@@ -229,6 +229,26 @@ object Ui {
         if (modalPushed) { modalPushed = false; window.history.back() } else window.history.replaceState(null, "", window.location.pathname)
     }
 
+    /**
+     * Silently replaces a legacy proxy alias ID with [canonicalId] in the browser URL and
+     * active modal/route state via `history.replaceState` with zero extra navigation.
+     */
+    fun replaceItemId(oldId: String, canonicalId: String, inModal: Boolean = false) {
+        if (canonicalId.isBlank() || oldId == canonicalId) return
+        if (inModal || (modalItem != null && modalItem.equals(oldId, ignoreCase = true))) {
+            val url = window.location.pathname + "?item=" + encodeURIComponent(canonicalId)
+            window.history.replaceState(null, "", url)
+            modalItem = canonicalId
+            return
+        }
+        val curRoute = route
+        if (curRoute is Route.Item && curRoute.id.equals(oldId, ignoreCase = true)) {
+            val nextRoute = Route.Item(canonicalId)
+            window.history.replaceState(null, "", nextRoute.path + window.location.search)
+            route = nextRoute
+        }
+    }
+
     fun compact() = window.matchMedia("(max-width: 599px)").matches
 
     /** The `[ ]` logo and the `[` hotkey: on compact screens a drawer, otherwise the rail. */

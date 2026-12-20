@@ -204,7 +204,7 @@ class McpHandler(
                             add(buildJsonObject {
                                 put("name", name)
                                 put("description", "dittoSPACE $name tool")
-                                put("inputSchema", buildJsonObject { put("type", "object") })
+                                put("inputSchema", toolInputSchema(name))
                             })
                         }
                     })
@@ -483,6 +483,7 @@ class McpHandler(
                 tags = strListArg(args, "tags") ?: emptyList(),
                 bodyMd = strArg(args, "body_md"),
                 actorRole = "robot",
+                roadmap = strArg(args, "roadmap"),
             )
             CoreJson.encodeToString(item)
         }
@@ -684,6 +685,7 @@ class McpHandler(
                         put("rank", e.rank)
                         put("target", e.target)
                         put("parent", e.parent)
+                        put("sub_prefix", e.subPrefix)
                         put("body_md", e.bodyMd)
                         put("sha", e.sha)
                         put("created", e.created)
@@ -740,6 +742,7 @@ class McpHandler(
         val state = optStrArg(args, "state")
         val target = optStrArg(args, "target")
         val parent = optStrArg(args, "parent")
+        val subPrefix = optStrArg(args, "sub_prefix")
         val bodyMd = optStrArg(args, "body_md")
         val note = optStrArg(args, "note")
         val explicitRank = args["rank"]?.jsonPrimitive?.intOrNull
@@ -769,6 +772,7 @@ class McpHandler(
                 rank = computedRank,
                 bodyMd = bodyMd,
                 note = note,
+                subPrefix = subPrefix,
             )
         } else {
             val created = svc.create(
@@ -780,6 +784,7 @@ class McpHandler(
                 parent = parent.orEmpty(),
                 bodyMd = bodyMd.orEmpty(),
                 actorId = coordinatorId,
+                subPrefix = subPrefix.orEmpty(),
             )
             if ((state != null && state != created.state) || computedRank != null) {
                 svc.update(
@@ -1211,10 +1216,13 @@ class McpHandler(
         } else {
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE)
         }
-        if (backlog != null && project.isNotEmpty()) {
-            backlog.getItem(project, id)
+        val svc = backlog
+        val canonicalId = if (svc != null && project.isNotEmpty()) {
+            svc.getItem(project, id).id
+        } else {
+            id
         }
-        val key = project to id
+        val key = project to canonicalId
         val now = nowMillis()
         val ttl = claimTtlMinutes(args)
         var conflict: ItemClaim? = null
@@ -1226,7 +1234,7 @@ class McpHandler(
             } else {
                 claim = ItemClaim(
                     project = project,
-                    id = id,
+                    id = canonicalId,
                     holder = coordinatorId,
                     acquiredAtMs = existing?.acquiredAtMs ?: now,
                     expiresAtMs = now + ttl * 60_000L,
@@ -1239,7 +1247,7 @@ class McpHandler(
                 buildJsonObject {
                     put("error", "claim_conflict")
                     put("project", project)
-                    put("id", id)
+                    put("id", canonicalId)
                     put("held_by", existing.holder)
                     put("until", existing.expiresAtMs)
                 },
@@ -1249,7 +1257,7 @@ class McpHandler(
             buildJsonObject {
                 put("claimed", true)
                 put("project", project)
-                put("id", id)
+                put("id", canonicalId)
                 put("holder", coordinatorId)
                 put("ttl_minutes", ttl)
                 put("until", claim.expiresAtMs)
@@ -1267,7 +1275,13 @@ class McpHandler(
         } else {
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE)
         }
-        val key = project to id
+        val svc = backlog
+        val canonicalId = if (svc != null && project.isNotEmpty()) {
+            runCatching { svc.getItem(project, id).id }.getOrDefault(id)
+        } else {
+            id
+        }
+        val key = project to canonicalId
         val ttl = claimTtlMinutes(args)
         var existing: ItemClaim? = null
         var updated: ItemClaim? = null
@@ -1282,7 +1296,7 @@ class McpHandler(
             ?: return CoreJson.encodeToString(
                 buildJsonObject {
                     put("error", "not_found")
-                    put("message", "no active claim on $project/$id")
+                    put("message", "no active claim on $project/$canonicalId")
                 },
             )
         if (cur.holder != coordinatorId) {
@@ -1290,7 +1304,7 @@ class McpHandler(
                 buildJsonObject {
                     put("error", "claim_conflict")
                     put("project", project)
-                    put("id", id)
+                    put("id", canonicalId)
                     put("held_by", cur.holder)
                     put("until", cur.expiresAtMs)
                 },
@@ -1300,7 +1314,7 @@ class McpHandler(
             buildJsonObject {
                 put("renewed", true)
                 put("project", project)
-                put("id", id)
+                put("id", canonicalId)
                 put("holder", coordinatorId)
                 put("ttl_minutes", ttl)
                 put("until", updated!!.expiresAtMs)
@@ -1318,7 +1332,13 @@ class McpHandler(
         } else {
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE)
         }
-        val key = project to id
+        val svc = backlog
+        val canonicalId = if (svc != null && project.isNotEmpty()) {
+            runCatching { svc.getItem(project, id).id }.getOrDefault(id)
+        } else {
+            id
+        }
+        val key = project to canonicalId
         val conflict = stateMutex.withLock {
             val existing = claims[key]
             if (existing != null && existing.holder != coordinatorId) {
@@ -1340,7 +1360,7 @@ class McpHandler(
             buildJsonObject {
                 put("released", true)
                 put("project", project)
-                put("id", id)
+                put("id", canonicalId)
             },
         )
     }
@@ -1755,6 +1775,60 @@ class McpHandler(
         private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
         private val YEAR_RE = Regex("""^\d{4}$""")
         private val SAFE_IMAGE_NAME_RE = Regex("""^[A-Za-z0-9._-]{1,128}\.(png|jpe?g|webp|gif)$""", RegexOption.IGNORE_CASE)
+
+        fun toolInputSchema(name: String): JsonObject = when (name) {
+            "task_create" -> buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("project", buildJsonObject { put("type", "string") })
+                    put("title", buildJsonObject { put("type", "string") })
+                    put("kind", buildJsonObject { put("type", "string") })
+                    put("state", buildJsonObject { put("type", "string") })
+                    put("priority", buildJsonObject { put("type", "string") })
+                    put("assignees", buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                    })
+                    put("tags", buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                    })
+                    put("roadmap", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional roadmap epic slug; item ID prefix is auto-derived server-side.")
+                    })
+                    put("body_md", buildJsonObject { put("type", "string") })
+                })
+                put("required", buildJsonArray {
+                    add(JsonPrimitive("project"))
+                    add(JsonPrimitive("title"))
+                })
+            }
+            "roadmap_set" -> buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("project", buildJsonObject { put("type", "string") })
+                    put("slug", buildJsonObject { put("type", "string") })
+                    put("title", buildJsonObject { put("type", "string") })
+                    put("section", buildJsonObject { put("type", "string") })
+                    put("state", buildJsonObject { put("type", "string") })
+                    put("target", buildJsonObject { put("type", "string") })
+                    put("parent", buildJsonObject { put("type", "string") })
+                    put("sub_prefix", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional epic sub-ID token (2..8 uppercase alphanumeric chars, no hyphens).")
+                    })
+                    put("rank", buildJsonObject { put("type", "integer") })
+                    put("rank_before", buildJsonObject { put("type", "string") })
+                    put("rank_after", buildJsonObject { put("type", "string") })
+                    put("base_sha", buildJsonObject { put("type", "string") })
+                    put("body_md", buildJsonObject { put("type", "string") })
+                    put("note", buildJsonObject { put("type", "string") })
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("project")) })
+            }
+            else -> buildJsonObject { put("type", "object") }
+        }
 
         val ALL_TOOL_NAMES: List<String> = listOf(
             // Identity, lawbook, wakes, agent status

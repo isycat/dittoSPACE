@@ -389,12 +389,12 @@ class GitHubSyncRoutes(
     }
 
     companion object {
-        // Matches `#KEY-123` (case-insensitive) or bare uppercase `KEY-123`.
+        // Matches `#KEY-123` / `#KEY-SUB-123` (case-insensitive) or bare uppercase `KEY-123` / `KEY-SUB-123`.
         private val ITEM_ID_REGEX =
-            Regex("""(?<![A-Za-z0-9])(?:#([A-Za-z][A-Za-z0-9]{1,5}-\d+)|([A-Z][A-Z0-9]{1,5}-\d+))(?![A-Za-z0-9])""")
-        // Branch names are often lowercase (e.g. `feat/ds-31-auto-link` or `refs/heads/fix/bla-123`).
+            Regex("""(?<![A-Za-z0-9])(?:#([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z][A-Za-z0-9]{1,7})?-\d+)|([A-Z][A-Z0-9]{1,11}(?:-[A-Z][A-Z0-9]{1,7})?-\d+))(?![A-Za-z0-9])""")
+        // Branch names are often lowercase (e.g. `feat/ds-31-auto-link` or `refs/heads/fix/code-perf-12`).
         private val BRANCH_ITEM_ID_REGEX =
-            Regex("""(?<![A-Za-z0-9])#?([A-Za-z][A-Za-z0-9]{1,5}-\d+)(?![A-Za-z0-9])""")
+            Regex("""(?<![A-Za-z0-9])#?([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z][A-Za-z0-9]{1,7})?-\d+)(?![A-Za-z0-9])""")
 
         fun isTrackedCiBranch(branch: String, defaultBranch: String = ""): Boolean {
             val b = branch.trim()
