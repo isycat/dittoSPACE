@@ -40,10 +40,10 @@ private const val H = 380.0
  */
 @Composable
 fun AssignLayer() {
+    val scope = rememberCoroutineScope()
     val p = AssignPick.req ?: return
     val people = LocalPeople.current
     val data = LocalData.current
-    val scope = rememberCoroutineScope()
     var q by remember(p) { mutableStateOf("") }
     var chosen by remember(p) { mutableStateOf(p.current.toSet()) }
     var busy by remember(p) { mutableStateOf<String?>(null) }
@@ -58,14 +58,21 @@ fun AssignLayer() {
     fun toggle(id: String) {
         if (busy != null) return
         val on = id !in chosen
+        val targetReq = p
+        val personName = people[id]?.name ?: id
         busy = id
         scope.launch {
             try {
-                data.assign(p.itemId, if (on) listOf(id) else emptyList(), if (on) emptyList() else listOf(id))
-                chosen = if (on) chosen + id else chosen - id
+                data.assign(targetReq.itemId, if (on) listOf(id) else emptyList(), if (on) emptyList() else listOf(id))
+                if (AssignPick.req == targetReq) {
+                    chosen = if (on) chosen + id else chosen - id
+                }
             } catch (t: Throwable) {
-                Ui.toast("Couldn't ${if (on) "assign" else "unassign"} ${people[id]?.name ?: id}: ${t.message ?: "the server refused"}")
-            } finally { busy = null }
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                Ui.toast("Couldn't ${if (on) "assign" else "unassign"} $personName: ${t.message ?: "the server refused"}")
+            } finally {
+                if (AssignPick.req == targetReq) busy = null
+            }
         }
     }
     E("div", "pickscrim", onClick = { AssignPick.req = null })

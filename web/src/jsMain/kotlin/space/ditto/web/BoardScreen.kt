@@ -397,7 +397,6 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
 @Composable
 private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
     val people = LocalPeople.current
-    DisposableEffect(Unit) { onDispose(settleSnap()) }
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
     FocusRows(ordered.map { it.id })
 
@@ -444,12 +443,28 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
         onDispose { window.cancelAnimationFrame(raf) }
     }
 
-    val scrollBoard: (Double) -> Unit = { dx ->
+    val scrollBoard: (Int) -> Unit = { dir ->
         boardEl?.let { b ->
+            val lanes = b.querySelectorAll(".lane")
+            val max = (b.scrollWidth - b.clientWidth).toDouble().coerceAtLeast(0.0)
+            val cur = b.scrollLeft
+            val targets = buildList {
+                for (i in 0 until lanes.length) {
+                    val el = lanes.item(i) as org.w3c.dom.HTMLElement
+                    val raw = el.offsetLeft.toDouble() - b.offsetLeft - b.clientLeft
+                    val x = if (i == 0) 0.0 else (raw - 32.0).coerceIn(0.0, max)
+                    add(x)
+                }
+            }.distinct()
+            val next = if (dir > 0) {
+                targets.firstOrNull { it > cur + 8.0 } ?: max
+            } else {
+                targets.lastOrNull { it < cur - 8.0 } ?: 0.0
+            }
             val o: dynamic = js("({})")
-            o.left = dx
+            o.left = next
             o.behavior = "smooth"
-            b.asDynamic().scrollBy(o)
+            b.asDynamic().scrollTo(o)
         }
     }
 
@@ -467,8 +482,10 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
                     }
                     lane.forEach { r ->
                         // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card (owner 13:47).
+                        val hasFooter = r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
                         Div({
                             classes("tc"); attr("data-row", r.id); attr("role", "link"); attr("tabindex", "0"); attr("data-href", Route.Item(r.id).path)
+                            if (!hasFooter) classes("no-foot")
                             if (ordered.indexOf(r) == Ui.focus) classes("kf")
                             onClick { e -> if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id) }
                             onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
@@ -480,57 +497,56 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?) {
                             }
                             Div({ classes("ttl") }) { Text(r.title) }
                             r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
-                            Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
-                                if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
-                                    Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
-                                        Tags(r.enumTags, r.tags)
+                            if (hasFooter) {
+                                Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                                    if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                        Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                            Tags(r.enumTags, r.tags)
+                                        }
+                                    }
+                                    Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
+                                        r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                        if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                        AssignButton(r.id, r.assignees)
                                     }
                                 }
-                                Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
-                                    r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
-                                    if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                                    AssignButton(r.id, r.assignees)
-                                }
+                            } else {
+                                Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
                             }
                         }
                     }
                 }
             }
-            Section({ classes("lane"); style { property("min-height", "0"); property("cursor", "pointer") }; attr("aria-label", "Done"); attr("title", "Show done items")
-                onClick { BacklogPrefs.done = true } }) {
+            Section({ classes("lane"); style { property("min-height", "0") }; attr("aria-label", "Done") }) {
                 Header {
                     StatePill("done")
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
                 }
             }
         }
-        Div({
+        Button({
             classes("boardfade", "left")
             if (canLeft) classes("on")
+            attr("type", "button")
+            attr("aria-label", "Scroll board left")
+            attr("title", "Scroll left")
             attr("aria-hidden", (!canLeft).toString())
+            if (!canLeft) attr("tabindex", "-1")
+            onClick { scrollBoard(-1) }
         }) {
-            Button({
-                classes("boardarrow")
-                attr("type", "button")
-                attr("aria-label", "Scroll board left")
-                attr("title", "Scroll left")
-                if (!canLeft) attr("tabindex", "-1")
-                onClick { scrollBoard(-320.0) }
-            }) { Icon("chevron_left", "l") }
+            Span({ classes("boardarrow") }) { Icon("chevron_left") }
         }
-        Div({
+        Button({
             classes("boardfade", "right")
             if (canRight) classes("on")
+            attr("type", "button")
+            attr("aria-label", "Scroll board right")
+            attr("title", "Scroll right")
             attr("aria-hidden", (!canRight).toString())
+            if (!canRight) attr("tabindex", "-1")
+            onClick { scrollBoard(1) }
         }) {
-            Button({
-                classes("boardarrow")
-                attr("type", "button")
-                attr("aria-label", "Scroll board right")
-                attr("title", "Scroll right")
-                if (!canRight) attr("tabindex", "-1")
-                onClick { scrollBoard(320.0) }
-            }) { Icon("chevron_right", "l") }
+            Span({ classes("boardarrow") }) { Icon("chevron_right") }
         }
     }
 }
@@ -541,50 +557,6 @@ private fun observeResize(el: org.w3c.dom.HTMLElement, onResize: () -> Unit): ()
     val obs: dynamic = make(ctor, onResize)
     obs.observe(el)
     return { obs.disconnect() }
-}
-
-
-/**
- * Lane snapping that never cuts a scroll short (owner 13:47-13:48): no CSS scroll-snap (mandatory snap stops a
- * fling at the next column). The scroll runs freely; once it comes to rest, it eases to the nearest lane start.
- * Returns the cleanup.
- */
-private fun settleSnap(): () -> Unit {
-    var el: org.w3c.dom.HTMLElement? = null
-    var timer = 0
-    var settling = false
-    val settle = {
-        el?.let { b ->
-            val lanes = b.querySelectorAll(".lane")
-            val left = b.scrollLeft
-            var best = left; var bestD = Double.MAX_VALUE
-            for (i in 0 until lanes.length) {
-                val x = (lanes.item(i) as org.w3c.dom.HTMLElement).offsetLeft.toDouble() - b.offsetLeft - b.clientLeft
-                val d = kotlin.math.abs(x - left)
-                if (d < bestD) { bestD = d; best = x }
-            }
-            val max = (b.scrollWidth - b.clientWidth).toDouble()
-            val target = best.coerceIn(0.0, max)
-            if (kotlin.math.abs(target - left) > 2 && left < max - 2) {
-                settling = true
-                val o: dynamic = js("({})"); o.left = target; o.behavior = "smooth"
-                b.asDynamic().scrollTo(o)
-            }
-        }
-    }
-    val onScroll: (org.w3c.dom.events.Event) -> Unit = {
-        if (!settling) { window.clearTimeout(timer); timer = window.setTimeout({ settle() }, 140) }
-    }
-    val onEnd: (org.w3c.dom.events.Event) -> Unit = { if (settling) settling = false else { window.clearTimeout(timer); settle() } }
-    val attach = window.setTimeout({
-        el = kotlinx.browser.document.querySelector(".board") as? org.w3c.dom.HTMLElement
-        el?.addEventListener("scroll", onScroll)
-        el?.addEventListener("scrollend", onEnd)
-    }, 0)
-    return {
-        window.clearTimeout(attach); window.clearTimeout(timer)
-        el?.removeEventListener("scroll", onScroll); el?.removeEventListener("scrollend", onEnd)
-    }
 }
 
 /** Priority filter as a compact dropdown (owner 14:20): "Priority: all" or "Priority: P0, P1"; multi-select rows with icon, colour and count. */

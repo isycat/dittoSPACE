@@ -167,25 +167,35 @@ button:disabled { cursor: default; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
-/* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends (owner 13:47-13:48). */
+/* Board: free horizontal scroll with zero post-scroll snap whiplash. */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
 .page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -20px 0 -4px; }
+.app.rail-closed .boardwrap { margin-left: -20px; }
 .page[data-screen="board"] .boardwrap { flex: 1 1 auto; min-height: 0; }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 0 20px 8px 4px; box-sizing: border-box; }
+.app.rail-closed .page[data-screen="board"] .board { padding-left: 20px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
-.board .tc { cursor: pointer; }
+.board .tc { position: relative; cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.board .tc.no-foot .tc-asg-float { position: absolute; right: 6px; bottom: 6px; pointer-events: none; }
+.board .tc.no-foot:hover .tc-asg-float,
+.board .tc.no-foot:focus-within .tc-asg-float { pointer-events: auto; }
+.board .tc.no-foot .tc-asg-float .asgbtn.none { background: color-mix(in srgb, var(--sc-hh) 92%, transparent); }
+@media (hover: none), (pointer: coarse) { .board .tc.no-foot .tc-asg-float { display: none; } }
 
-/* Horizontal scroll handles on the board, modeled on dittoCAD's faded scroll arrows. */
+/* Horizontal scroll handles on the board: full-height clickable edge strip + tight fade that never obscures card text. */
 .boardfade {
   position: absolute;
   top: 0;
   bottom: 8px;
-  width: 48px;
+  width: 28px;
+  padding: 0;
+  border: 0;
   display: flex;
   align-items: center;
   pointer-events: none;
+  cursor: pointer;
   z-index: 4;
   opacity: 0;
   visibility: hidden;
@@ -194,37 +204,40 @@ button:disabled { cursor: default; }
 .boardfade.on {
   opacity: 1;
   visibility: visible;
+  pointer-events: auto;
   transition: opacity .18s var(--std), visibility 0s;
 }
+.boardfade:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; border-radius: 12px; }
 .boardfade.left {
   left: 0;
   justify-content: flex-start;
-  background: linear-gradient(to right, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 48%, transparent 100%);
+  background: linear-gradient(to right, var(--bg) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 36%, transparent 100%);
 }
 .boardfade.right {
   right: 0;
   justify-content: flex-end;
-  background: linear-gradient(to left, var(--bg) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 48%, transparent 100%);
+  background: linear-gradient(to left, var(--bg) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 36%, transparent 100%);
 }
 .boardarrow {
-  pointer-events: none;
-  width: 32px;
+  width: 24px;
   height: 44px;
   display: inline-grid;
   place-items: center;
   background: transparent;
-  border: 0;
   border-radius: 12px;
   color: var(--mut);
-  cursor: pointer;
-  transition: color .15s var(--std), transform .2s var(--spring);
+  transition: color .15s var(--std), background .15s var(--std), transform .2s var(--spring);
 }
-.boardfade.on .boardarrow { pointer-events: auto; }
-.boardarrow:hover { color: var(--pri); transform: scale(1.12); }
-.boardarrow:active { transform: scale(.94); }
-.boardarrow:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.boardfade:hover .boardarrow { color: var(--pri); background: color-mix(in srgb, var(--sc-h) 88%, transparent); transform: scale(1.08); }
+.boardfade:active .boardarrow { transform: scale(.94); }
+@media (max-width: 599px) {
+  .boardwrap { margin: 0 -10px; }
+  .page[data-screen="board"] .board { padding: 0 10px 8px; }
+  .boardfade { width: 26px; }
+}
 @media (pointer: coarse) {
-  .boardarrow { width: 40px; height: 48px; }
+  .boardfade { width: 32px; }
+  .boardarrow { width: 32px; height: 48px; }
 }
 
 .kind.none { background: none !important; }
