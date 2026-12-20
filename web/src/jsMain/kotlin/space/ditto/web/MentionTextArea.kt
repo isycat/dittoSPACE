@@ -35,6 +35,7 @@ fun MentionTextArea(
     onPasteImage: ((SyntheticEvent<*>) -> Unit)? = null,
     onSubmit: (() -> Unit)? = null,
     onEscape: (() -> Unit)? = null,
+    onTextareaRef: ((HTMLTextAreaElement?) -> Unit)? = null,
 ) {
     val people = LocalPeople.current
     val cands = remember(people) {
@@ -87,7 +88,14 @@ fun MentionTextArea(
                     if (height != null) property("height", height)
                 }
             }
-            ref { el -> elRef = el; onDispose { elRef = null } }
+            ref { el ->
+                elRef = el
+                onTextareaRef?.invoke(el)
+                onDispose {
+                    elRef = null
+                    onTextareaRef?.invoke(null)
+                }
+            }
             onInput {
                 onValue(it.value)
                 caret = it.target.selectionStart ?: it.value.length
