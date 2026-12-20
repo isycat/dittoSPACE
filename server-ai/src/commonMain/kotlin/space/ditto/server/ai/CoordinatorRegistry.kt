@@ -103,6 +103,17 @@ class CoordinatorRegistry(
         return acked
     }
 
+    fun dismiss(id: String): Boolean {
+        if (id !in coordinators) return false
+        for (i in deliveries.indices) {
+            val d = deliveries[i]
+            if (d.coordinator == id && d.state in setOf("unread", "failed", "queued")) {
+                deliveries[i] = d.copy(state = "skipped")
+            }
+        }
+        return true
+    }
+
     fun pendingFor(coordinatorId: String): List<WakeDelivery> =
         deliveries.filter { it.coordinator == coordinatorId && it.state == "queued" }
 
@@ -182,6 +193,21 @@ class CoordinatorRegistry(
                     call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 } else {
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(updated))
+                }
+            }
+        }
+
+        routing.post("/api/coordinators/{id}/dismiss") {
+            call.requireMember(verifier) { p ->
+                if (p.member.role != "owner") {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty()
+                if (!dismiss(id)) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                } else {
+                    call.respondJson(HttpStatusCode.OK, """{"dismissed":true,"id":"$id"}""")
                 }
             }
         }

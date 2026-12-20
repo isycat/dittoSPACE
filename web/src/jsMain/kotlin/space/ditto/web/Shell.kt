@@ -94,7 +94,6 @@ fun Workspace(s: SessionState.Member) {
 private data class Dest(val route: Route, val icon: String, val label: String, val key: String? = null)
 
 private val CORE_RAIL = listOf(
-    Dest(Route.Later("overview"), "home", "Overview"),
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
@@ -102,7 +101,7 @@ private val CORE_RAIL = listOf(
     Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
-private val CORE_BOTTOM = listOf(CORE_RAIL[0], CORE_RAIL[1], CORE_RAIL[4])
+private val CORE_BOTTOM = listOf(Dest(Route.Later("overview"), "home", "Home"), CORE_RAIL[0], CORE_RAIL[3])
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
@@ -121,9 +120,6 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         if (Ui.toggled) classes("toggled")
     }) {
         Nav({ classes("rail"); attr("aria-label", "Main") }) {
-            Button({ classes("fab"); attr("title", "New item  C"); onClick { newItem() } }) {
-                Icon("add", "l"); Span({ classes("fabl") }) { Text("New item") }
-            }
             rail.forEach { DestLink(it, it.route == navRoute) }
             Span({ classes("gap") })
             DestLink(SETTINGS, SETTINGS.route == navRoute)
@@ -131,7 +127,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         Div({ classes("scrim"); onClick { Ui.drawer = false } })
         Header({ classes("top") }) {
             LogoButton("Toggle sidebar", sidebarOpen) { Ui.toggleSidebar() }
-            A(Route.Backlog.path, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
+            A(Route.Later("overview").path, { classes("wordmark", "brand", "hide-c") }) { Text("ditto"); B { Text("SPACE") } }
             TopLeft(route)
             Div({
                 classes("searchbar"); attr("role", "search"); attr("tabindex", "0"); attr("title", "Search and commands (Ctrl+Space)")
@@ -141,6 +137,15 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Icon("search")
                 Span({ classes("grow") }) { Text("Search or run a command") }
                 Span({ classes("kbds") }) { Kbd("Ctrl", "Space") }
+            }
+            Button({
+                classes("btn", "sm", "tonal")
+                attr("title", "New item  C")
+                attr("aria-label", "New item")
+                onClick { newItem() }
+            }) {
+                Icon("add", "s")
+                Span({ classes("hide-c") }) { Text("Create") }
             }
             UserMenu(s)
         }

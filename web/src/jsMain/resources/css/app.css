@@ -20,6 +20,11 @@ body {
 a { color: var(--pri); text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
 button, input, textarea, select { font: inherit; color: inherit; }
+.in { background: var(--sc); border: 1px solid var(--line); border-radius: 14px; color: var(--on-s); font: inherit; outline: none; transition: border-color .15s, background .15s; }
+.in:focus { border-color: var(--pri); background: var(--sc-lo); }
+.in::placeholder { color: var(--mut); }
+.cmdk-box.newitem { overflow: visible; }
+.newitem .mentionpick { top: calc(100% + 6px); bottom: auto; transform-origin: top; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
 :focus-visible { outline: 3px solid var(--pri); outline-offset: 2px; }
 h1, h2, h3, h4 { margin: 0; font-weight: 600; font-variation-settings: "wdth" 110; line-height: 1.2; }
@@ -126,8 +131,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .bdg { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--err); color: var(--md-sys-color-on-error); font: 700 11px/18px var(--md-sys-typescale-font); text-align: center; display: inline-block; }
 .bdg.q { background: var(--sc-hh); color: var(--mut); }
 .key { font: 500 12.5px/1 var(--md-sys-typescale-mono); color: var(--mut); white-space: nowrap; }
-.prio { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; color: var(--mut); white-space: nowrap; }
-.prio .i { width: 18px; height: 18px; }
+.prio { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 600; line-height: 1; vertical-align: middle; color: var(--mut); white-space: nowrap; }
+.prio .i { width: 16px; height: 16px; font-size: 16px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .prio.p0 { color: var(--err); } .prio.p1 { color: var(--warn); } .prio.p3, .prio.p4 { color: var(--ter); }
 .kind { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; flex: none; }
 .kind .i { width: 16px; height: 16px; } .kind .i.l { width: 24px; height: 24px; }
@@ -251,7 +256,8 @@ pre { margin: 0; background: var(--sc-lo); padding: 12px 14px; border-radius: 16
 .tl { position: relative; padding-left: 44px; display: flex; flex-direction: column; gap: 14px; }
 .tl::before { content: ""; position: absolute; left: 15px; top: 8px; bottom: 8px; width: 2px; border-radius: 1px; background: var(--line); }
 .tl > * { position: relative; }
-.tl .tav { position: absolute; left: -44px; top: 6px; box-shadow: 0 0 0 4px var(--bg); }
+.tl .tav { position: absolute; left: -44px; top: 6px; display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 4px var(--bg); }
+.itemmodal .tl .tav, .itemmodal .tl .ev .evi { box-shadow: 0 0 0 4px var(--sc-low); }
 .tl .ev { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; color: var(--mut); min-height: 28px; }
 .tl .ev .evi { position: absolute; left: -43px; top: 0; width: 30px; height: 28px; border-radius: 999px; background: var(--sc-h); color: var(--mut); display: grid; place-items: center; box-shadow: 0 0 0 4px var(--bg); }
 .tl .ev .evi .i { width: 16px; height: 16px; }

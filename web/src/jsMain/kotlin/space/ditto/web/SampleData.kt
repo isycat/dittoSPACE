@@ -152,7 +152,7 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
-    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String): String {
+    override suspend fun create(kind: String, title: String, priority: Int, me: String, bodyMd: String, project: String): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
         val at = Date().toISOString()

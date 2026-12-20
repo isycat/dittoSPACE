@@ -684,6 +684,9 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                         acSel = 0
                     }
                     onClick { caret = taEl?.selectionStart ?: body.length }
+                    onKeyDown { e ->
+                        if (MarkdownShortcuts.handle(e, body) { body = it }) return@onKeyDown
+                    }
                     onKeyUp { caret = taEl?.selectionStart ?: body.length }
                     onDragOver { e -> e.preventDefault() }
                     onDrop { e ->

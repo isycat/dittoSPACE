@@ -79,7 +79,16 @@ private fun Coord.toRow(): AgentRow {
  * then one coordinator's details. Live from /api/coordinators and /api/runtimes; the sample shows in demo mode.
  */
 @Composable
-fun CoordinatorsScreen() {
+fun CoordinatorsScreen(initialTab: String = "coordinators") {
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
+    E("div", "seg sm", "margin-bottom:14px", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
+        E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to (tab == "coordinators").toString()), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
+        E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to (tab == "lawbook").toString()), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
+    }
+    if (tab == "lawbook") {
+        LawbookScreen()
+        return
+    }
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
@@ -97,7 +106,7 @@ fun CoordinatorsScreen() {
         if (wake != null && c != null) {
             WakeSetup.forCoordinator(c, c, wake)
             q.delete("wake")
-            val rest = q.toString() as String
+            val rest = q.toString()
             kotlinx.browser.window.history.replaceState(null, "", kotlinx.browser.window.location.pathname + if (rest.isEmpty()) "" else "?$rest")
         }
     }
@@ -113,6 +122,7 @@ fun CoordinatorsScreen() {
     val pause = { r: AgentRow -> write("Pause ${r.id}", "/api/coordinators/${r.id}/pause", json("reason" to "Paused from the web")) }
     val resume = { r: AgentRow -> write("Resume ${r.id}", "/api/coordinators/${r.id}/resume") }
     val resend = { r: AgentRow -> write("Resend wake to ${r.id}", "/api/coordinators/${r.id}/resend") }
+    val dismiss = { r: AgentRow -> write("Dismiss ${r.id}", "/api/coordinators/${r.id}/dismiss") }
     val removeCoord = { r: AgentRow ->
         if (!live) notYet("Deregister ${r.id}")
         else Dlg.confirm(
@@ -164,7 +174,7 @@ fun CoordinatorsScreen() {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
                 E("div", "dg codg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
-                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { removeCoord(r) }) }
+                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }) }
                 }
             }
             }
@@ -181,7 +191,7 @@ fun CoordinatorsScreen() {
 }
 
 @Composable
-private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onRemove: () -> Unit = {}) {
+private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px") {
             E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
@@ -211,6 +221,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
                 classes("ib", "s"); attr("title", "More actions"); attr("aria-label", "More actions for ${r.id}"); attr("aria-haspopup", "menu")
                 onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
                     if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
+                    if (owner && r.action == "Resend") space.ditto.web.ui.MenuItem("close", "Dismiss alert") { onDismiss() } else null,
                     space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
                     if (owner) space.ditto.web.ui.MenuItem("delete", "Deregister…", danger = true) { onRemove() } else null,
                 )) }

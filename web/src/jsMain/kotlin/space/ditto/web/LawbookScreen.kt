@@ -94,6 +94,7 @@ fun LawbookScreen() {
                 placeholder("1. The first law.\n2. The second law.")
                 onInput { draft = it.value }
                 onKeyDown { e ->
+                    if (MarkdownShortcuts.handle(e, draft) { draft = it }) return@onKeyDown
                     if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save() }
                     if (e.key == "Escape" && !saving) { e.preventDefault(); editing = false }
                 }

@@ -30,6 +30,12 @@ private data class PutLawbookReq(
 class LawbookService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    companion object {
+        /** AI-specific data lives under ai/ in the data repo, isolated from core data. */
+        const val LAWBOOK_PATH = "ai/lawbook.md"
+        const val LEGACY_LAWBOOK_PATH = "lawbook.md"
+    }
+
     private var doc: LawbookDocument = LawbookDocument()
 
     fun current(): LawbookDocument = doc

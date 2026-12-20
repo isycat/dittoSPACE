@@ -45,9 +45,10 @@ object Projects {
 
     /** Switch the open project (from the URL or the switcher). */
     fun select(id: String) {
-        if (id.isBlank() || id == Config.project) return
-        Config.project = id
-        Config.projectName = list.firstOrNull { it.id == id }?.name ?: id
+        val norm = id.trim().lowercase()
+        if (norm.isBlank() || norm == Config.project) return
+        Config.project = norm
+        Config.projectName = list.firstOrNull { it.id == norm }?.name ?: id
         Ui.focus = -1
     }
 }

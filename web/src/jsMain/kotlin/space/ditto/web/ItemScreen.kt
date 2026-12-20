@@ -125,18 +125,17 @@ private fun ItemDetail(item: Item, me: String?) {
                         if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
                     }
                 }
-                TextArea(editBody) {
-                    classes("in")
-                    placeholder("Description (Markdown)")
-                    attr("aria-label", "Edit description")
-                    attr("rows", "8")
-                    style { property("width", "100%"); property("resize", "vertical"); property("min-height", "140px"); property("padding", "10px 12px"); property("font-family", "inherit") }
-                    onInput { editBody = it.value }
-                    onKeyDown { e ->
-                        if (e.key == "Escape") { e.preventDefault(); editing = false }
-                        if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
-                    }
-                }
+                MentionTextArea(
+                    value = editBody,
+                    onValue = { editBody = it },
+                    placeholderText = "Description (Markdown · @mention · Ctrl+B/I/E/K)",
+                    ariaLabel = "Edit description",
+                    textareaClass = "in",
+                    rowCount = 8,
+                    minHeight = "140px",
+                    onSubmit = { saveEdit() },
+                    onEscape = { editing = false },
+                )
                 Div({ classes("row"); style { property("gap", "8px") } }) {
                     Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
                         Text(if (saving) "Saving…" else "Save changes")
@@ -267,10 +266,14 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
         }
     }) {
         Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
-        TextArea(text) {
-            classes("area"); attr("aria-label", "Comment"); placeholder("Comment, paste or drop an image, or @mention someone")
-            onInput { text = it.value }
-            onPaste { e ->
+        MentionTextArea(
+            value = text,
+            onValue = { text = it },
+            placeholderText = "Comment, paste or drop an image, or @mention someone",
+            ariaLabel = "Comment",
+            textareaClass = "area",
+            rowCount = 3,
+            onPasteImage = { e ->
                 val items = e.nativeEvent.asDynamic().clipboardData?.items
                 if (items != null) {
                     for (i in 0 until (items.length as Int)) {
@@ -282,9 +285,9 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
                         }
                     }
                 }
-            }
-            onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && text.isNotBlank()) { e.preventDefault(); onSend(text.trim()); text = "" } }
-        }
+            },
+            onSubmit = { if (text.isNotBlank()) { onSend(text.trim()); text = "" } },
+        )
         Input(InputType.File) {
             attr("accept", "image/png,image/jpeg,image/webp,image/gif")
             style { property("display", "none") }
