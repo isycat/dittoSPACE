@@ -31,6 +31,7 @@ fun MentionTextArea(
     textareaClass: String = "inp",
     rowCount: Int = 4,
     minHeight: String? = null,
+    height: String? = null,
     onPasteImage: ((SyntheticEvent<*>) -> Unit)? = null,
     onSubmit: (() -> Unit)? = null,
     onEscape: (() -> Unit)? = null,
@@ -77,11 +78,14 @@ fun MentionTextArea(
     E("div", "anchor", "width:100%") {
         TextArea(value) {
             classes(textareaClass)
-            rows(rowCount)
+            rows(if (height != null) 1 else rowCount)
             placeholder(placeholderText)
             attr("aria-label", ariaLabel)
-            if (minHeight != null) {
-                style { property("min-height", minHeight) }
+            if (minHeight != null || height != null) {
+                style {
+                    if (minHeight != null) property("min-height", minHeight)
+                    if (height != null) property("height", height)
+                }
             }
             ref { el -> elRef = el; onDispose { elRef = null } }
             onInput {
