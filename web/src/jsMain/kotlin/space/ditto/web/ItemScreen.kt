@@ -361,21 +361,110 @@ private fun Sidebar(item: Item) {
             }
         }
         Section {
+            val data = LocalData.current
+            val scope = rememberCoroutineScope()
+            val allEnums = CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags
+            fun patchField(what: String, body: dynamic) {
+                scope.launch {
+                    try { data.patch(item.id, body); Ui.toast("$what updated") }
+                    catch (e: Throwable) { Ui.toast(e.message ?: "Could not update $what") }
+                }
+            }
             H4 { Text("Details") }
             DList({ classes("kv") }) {
-                DTerm { Text("Priority") }; DDescription { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
-                DTerm { Text("Kind") }; DDescription({ classes("row") }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
-                ENUM_ORDER.forEach { k ->
-                    val v = item.enumTags[k] ?: return@forEach
-                    DTerm { Text(k.replaceFirstChar { it.uppercase() }) }
+                DTerm { Text("Priority") }
+                DDescription {
+                    Button({
+                        classes("btn", "sm", "txt")
+                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        attr("title", "Change priority"); attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            space.ditto.web.ui.openMenu(e.nativeEvent, (0..4).map { p ->
+                                space.ditto.web.ui.MenuItem(if (p == item.priority) "check" else PRIO_ICON[p], "P$p · ${PRIO_NAME[p]}") {
+                                    patchField("Priority", json("priority" to "P$p"))
+                                }
+                            })
+                        }
+                    }) { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
+                }
+                DTerm { Text("Kind") }
+                DDescription {
+                    Button({
+                        classes("btn", "sm", "txt")
+                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                                space.ditto.web.ui.MenuItem(if (k == item.kind) "check" else (KIND_ICON[k] ?: "assignment"), k.replaceFirstChar { it.uppercase() }) {
+                                    patchField("Kind", json("kind" to k))
+                                }
+                            })
+                        }
+                    }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
+                }
+                allEnums.forEach { spec ->
+                    val cur = item.enumTags[spec.key].orEmpty()
+                    DTerm { Text(spec.label) }
                     DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) {
-                        if (k == "cheap") Span({ classes(if (v.firstOrNull() == "yes") "ok" else "mut") }) { Text(v.joinToString()) }
-                        else v.forEach { EnumTag(k, it) }
+                        Button({
+                            classes("btn", "sm", "txt")
+                            style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                            attr("title", "Change ${spec.label}"); attr("aria-haspopup", "menu")
+                            onClick { e ->
+                                e.stopPropagation()
+                                val items = spec.values.map { v ->
+                                    space.ditto.web.ui.MenuItem(if (v in cur) "check" else "label", v) {
+                                        val m = js("{}")
+                                        m[spec.key] = v
+                                        patchField(spec.label, json("enum_tags" to m))
+                                    }
+                                } + if (cur.isNotEmpty()) listOf(
+                                    space.ditto.web.ui.MenuItem("close", "Clear ${spec.label}") {
+                                        val m = js("{}")
+                                        m[spec.key] = null
+                                        patchField(spec.label, json("enum_tags" to m))
+                                    },
+                                ) else emptyList()
+                                space.ditto.web.ui.openMenu(e.nativeEvent, items)
+                            }
+                        }) {
+                            if (cur.isEmpty()) Span({ classes("mut", "small") }) { Text("Set…") }
+                            else cur.forEach { EnumTag(spec.key, it) }
+                        }
                     }
                 }
-                if (item.tags.isNotEmpty()) {
-                    DTerm { Text("Tags") }
-                    DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) { item.tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } } }
+                DTerm { Text("Tags") }
+                DDescription({ classes("row", "wrap"); style { property("gap", "4px"); property("align-items", "center") } }) {
+                    item.tags.forEach { t ->
+                        Span({ classes("ftag", "row"); style { property("gap", "2px"); property("align-items", "center") } }) {
+                            Text(t)
+                            Button({
+                                classes("ib", "s")
+                                style { property("width", "16px"); property("height", "16px"); property("padding", "0") }
+                                attr("title", "Remove tag $t"); attr("aria-label", "Remove tag $t")
+                                onClick { patchField("Tag", json("tags_remove" to arrayOf(t))) }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    Button({
+                        classes("ib", "s")
+                        attr("title", "Add tag"); attr("aria-label", "Add tag")
+                        onClick {
+                            Dlg.form(
+                                "Add tag",
+                                listOf(Dlg.Field("tag", "Tag", placeholder = "e.g. ui, perf, migration")),
+                                "Add",
+                            ) { v ->
+                                val tag = v["tag"].orEmpty().trim().lowercase()
+                                if (tag.isNotEmpty()) {
+                                    data.patch(item.id, json("tags_add" to arrayOf(tag)))
+                                    Ui.toast("Tag added")
+                                }
+                            }
+                        }
+                    }) { Icon("add", "s") }
                 }
                 if (item.area.isNotEmpty()) { DTerm { Text("Area") }; DDescription { Lbl(item.area) } }
                 item.goal?.let { DTerm { Text("Goal") }; DDescription { Text(it) } }

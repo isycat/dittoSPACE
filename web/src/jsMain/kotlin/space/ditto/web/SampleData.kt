@@ -169,6 +169,21 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun patch(itemId: String, body: dynamic) {
+        val i = items[itemId] ?: return
+        val at = Date().toISOString()
+        var next = i.copy(updated = at)
+        (body.priority as? String)?.removePrefix("P")?.toIntOrNull()?.let { next = next.copy(priority = it) }
+        (body.kind as? String)?.let { next = next.copy(kind = it) }
+        val add = (body.tags_add as? Array<String>)?.toList().orEmpty()
+        val rem = (body.tags_remove as? Array<String>)?.toSet().orEmpty()
+        if (add.isNotEmpty() || rem.isNotEmpty()) {
+            next = next.copy(tags = (next.tags.filter { it !in rem } + add).distinct())
+        }
+        items[itemId] = next
+        changed(itemId)
+    }
+
     private const val CAD142_BODY =
         "<p>Filleting an edge whose two faces are coplanar after a boolean throws <code>ErrDegenerateRollingBall</code>. " +
             "Repro: <code>tests/fillet/regress/bracket-07.ditto</code>.</p>" +

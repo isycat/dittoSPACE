@@ -130,11 +130,15 @@ fun WikiScreen(r: Route.Wiki) {
 private fun WikiHome() {
     var q by remember { mutableStateOf("") }
     val recent = useApi("/api/wiki/recent?limit=12", WikiUi.reload) { (it.pages as Array<dynamic>).map { h -> h } }
-    E("div", "pagehead") {
-        E("h1") { T("Wiki") }
-        E("span", "mut") { T("Every project has a space. Pages nest like folders.") }
+    E("div", "row wrap whead", "align-items:center;justify-content:space-between;gap:12px 20px;margin:0 0 18px") {
+        E("div", "pagehead", "margin:0") {
+            E("h1") { T("Wiki") }
+            E("span", "mut") { T("Every project has a space. Pages nest like directories.") }
+        }
+        E("div", style = "flex:1 1 260px;max-width:360px;margin-left:auto") {
+            WikiSearchBox(q, null) { q = it }
+        }
     }
-    WikiSearchBox(q, null) { q = it }
     if (q.isNotBlank()) { WikiSearchResults(q, null); return }
     val spaces = WikiUi.spaces
     E("div", "wspaces") {
@@ -329,7 +333,7 @@ private fun newPage(space: String, current: String, tree: List<WEntry>) {
     Dlg.form("New page", listOf(
         Dlg.Field("title", "Title", placeholder = "Constraint solver design"),
         Dlg.Field("parent", "Put it under", value = current, options = parents, required = false,
-            hint = "Pages nest like folders: a page under Design gets the path design/…"),
+            hint = "Pages nest like directories: a page under Design gets the path design/…"),
     ), "Write it", okIcon = "edit") { v ->
         val title = v["title"].orEmpty()
         val slug = wikiSlug(title).ifEmpty { error("Use some letters or digits in the title") }
@@ -355,7 +359,7 @@ private fun MissingPage(space: String, path: String) {
 private fun WikiPageView(sp: WSpace?, p: WPage) {
     val people = LocalPeople.current
     if (!p.exists) {
-        // A folder: child pages but no page of its own, or a space without a home page.
+        // A directory: child pages but no page of its own, or a space without a home page.
         E("div", "wpage") {
             E("h1", "wtitle") { T(if (p.path.isEmpty()) (sp?.name ?: p.space) else p.title) }
             E("div", "card empty", "margin-top:12px") {

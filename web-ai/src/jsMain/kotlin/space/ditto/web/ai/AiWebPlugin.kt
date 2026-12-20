@@ -1,6 +1,7 @@
 package space.ditto.web.ai
 
 import androidx.compose.runtime.Composable
+import space.ditto.web.core.EnumTagSpec
 import space.ditto.web.core.WebNavItem
 import space.ditto.web.core.WebPlugin
 
@@ -18,6 +19,10 @@ class AiWebPlugin(
     override val navItems: List<WebNavItem> = listOf(
         WebNavItem(id = "coordinators", label = "Robots", route = "/coordinators", icon = "smart_toy", section = "Robots", showInBottomNav = true),
         WebNavItem(id = "deliveries", label = "Deliveries", route = "/deliveries", icon = "send", section = "Robots"),
+    )
+
+    override val itemEnumTags: List<EnumTagSpec> = listOf(
+        EnumTagSpec("model", "Model", listOf("haiku", "sonnet", "opus", "gpt", "gemini")),
     )
 
     override fun matchesRoute(routeId: String): Boolean =

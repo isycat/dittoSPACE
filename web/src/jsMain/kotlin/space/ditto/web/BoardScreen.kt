@@ -193,13 +193,10 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
             }
         }
         ToggleChip("assignee:me", "Assigned to me", "person")
-        ToggleChip("coordinator:yes", "🤖 Coordinators", null)
-        ToggleChip("cheap:yes", "Cheap", null)
         KeyMenu("kind", "Kind", ok.map { it.kind })
-        KeyMenu("model", "Model", ok.flatMap { it.enumTags["model"].orEmpty() })
-        KeyMenu("difficulty", "Difficulty", ok.flatMap { it.enumTags["difficulty"].orEmpty() })
-        KeyMenu("risk", "Risk", ok.flatMap { it.enumTags["risk"].orEmpty() })
-        KeyMenu("waiting", "Waiting", ok.flatMap { it.enumTags["waiting"].orEmpty() })
+        (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags).forEach { spec ->
+            KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() })
+        }
         KeyMenu("tag", "Tags", ok.flatMap { it.tags })
         KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
     }

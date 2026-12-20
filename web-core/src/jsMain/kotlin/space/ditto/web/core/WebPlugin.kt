@@ -16,6 +16,13 @@ data class WebNavItem(
     val showInBottomNav: Boolean = false,
 )
 
+/** Item enum-tag definition contributed by core or an optional plugin (e.g. :web-ai contributes "model"). */
+data class EnumTagSpec(
+    val key: String,
+    val label: String,
+    val values: List<String>,
+)
+
 /**
  * Extension point for optional dittoSPACE web modules.
  * A core-only frontend (:web-app-core) ships with an empty plugin list and never
@@ -24,6 +31,7 @@ data class WebNavItem(
 interface WebPlugin {
     val name: String
     val navItems: List<WebNavItem> get() = emptyList()
+    val itemEnumTags: List<EnumTagSpec> get() = emptyList()
 
     /** Returns true if this plugin owns [routeId] (e.g. "coordinators", "lawbook", "deliveries"). */
     fun matchesRoute(routeId: String): Boolean = navItems.any { it.id == routeId }
@@ -51,6 +59,7 @@ class WebPluginRegistry(
     val directory: DirectoryHook = DefaultDirectoryHook,
 ) {
     val navItems: List<WebNavItem> = plugins.flatMap { it.navItems }
+    val itemEnumTags: List<EnumTagSpec> = plugins.flatMap { it.itemEnumTags }
 
     fun findOwner(routeId: String): WebPlugin? = plugins.firstOrNull { it.matchesRoute(routeId) }
 }

@@ -152,13 +152,17 @@ button:disabled { cursor: default; }
    below the table before the table gets too narrow, and the table scrolls sideways as a last resort. */
 .dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
 .dg .pill { max-width: none; overflow: visible; }
-.dg > .r > * { min-width: 0; }
+.dg > .r > * { min-width: 0; overflow: hidden; }
+.dg.dlg { grid-template-columns: max-content max-content minmax(160px, 1fr) max-content max-content max-content max-content !important; }
 .card.tight:has(> .dg) { overflow-x: auto; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
 /* Board: no CSS snap at all; BoardScreen settles on the nearest lane after the scroll ends (owner 13:47-13:48). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
+.page[data-screen="board"] { display: flex; flex-direction: column; min-height: calc(100dvh - 68px); }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; }
+.page[data-screen="board"] .board > .lane { min-height: 100%; }
 .board .tc { cursor: pointer; }
 .board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 
@@ -601,6 +605,7 @@ a.at { text-decoration: none; }
 .wnode.on { background: var(--sec-c, var(--pri-c)); color: var(--on-pri-c); }
 .wnode a { text-align: left !important; color: inherit; font-weight: inherit; text-decoration: none; padding: 8px 0; }
 .wnode.folder a { font-style: italic; }
+.whead .wsearch { margin: 0; }
 a.wnode { padding-left: 12px; gap: 10px; }
 .wtw { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 8px; color: inherit; flex: none; cursor: pointer; transition: transform .35s var(--spring); }
 .wtw.open { transform: rotate(90deg); }
