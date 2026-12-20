@@ -28,6 +28,7 @@ data class BoardRow(
     val rank: String? = null,
     /** When the claim lease ends (ISO), if the server says. */
     val claimUntil: String? = null,
+    val aliases: List<String> = emptyList(),
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -66,6 +67,7 @@ data class Item(
     val claim: String? = null,
     val claimUntil: String? = null,
     val bodyMd: String = "",
+    val aliases: List<String> = emptyList(),
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -104,6 +106,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             updated = str(r.updated, str(r.updated_at)), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
+            aliases = strList(r.aliases),
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -130,6 +133,7 @@ fun parseItem(d: dynamic): Item {
         bodyHtml = str(d.body_html), log = log, reactions = rx,
         enumTags = parseEnumTags(d.enum_tags), tags = strList(d.tags), roadmap = strOrNull(d.roadmap), thread = strOrNull(d.thread),
         claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
+        aliases = strList(d.aliases),
     )
 }
 
@@ -301,6 +305,7 @@ fun parseApiItem(d: dynamic): Item {
         enumTags = part("enum_tags", emptyMap()) { parseEnumTags(f.enum_tags) }, tags = part("tags", emptyList()) { strList(f.tags) }, roadmap = strOrNull(f.roadmap)?.ifEmpty { null },
         thread = strOrNull(f.thread)?.ifEmpty { null }, claim = part("claim", null) { parseClaim(d.claim) }, claimUntil = part("claim", null) { parseClaimUntil(d.claim) },
         bodyMd = rawBody,
+        aliases = part("aliases", emptyList()) { strList(f.aliases ?: d.aliases) },
     )
 }
 

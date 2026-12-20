@@ -290,7 +290,15 @@ class WikiRoutes(
             val page = service.getPage(space, rawPath)
             val allInSpace = service.tree(space).filter { canPrivate || isPublicPath(it.path) }
             val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
-            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
+            val pageObj = buildPageJson(
+                page,
+                allInSpace,
+                allPages,
+                canViewProject = { projId -> canViewSpace(p, projId, privMap) },
+                canReadBacklog = { projId ->
+                    p != null && accessControl.can(p.member.id, p.member.role, Permission.BACKLOG_READ, project = projId)
+                },
+            )
             val out = buildJsonObject {
                 put("page", pageObj)
                 put("space", page.space)
@@ -338,7 +346,15 @@ class WikiRoutes(
             val privMap = projectPrivacyMap()
             val allInSpace = service.tree(space)
             val allPages = service.allPages().filter { canReadPage(p, it, privMap) }
-            val pageObj = buildPageJson(page, allInSpace, allPages) { projId -> canViewSpace(p, projId, privMap) }
+            val pageObj = buildPageJson(
+                page,
+                allInSpace,
+                allPages,
+                canViewProject = { projId -> canViewSpace(p, projId, privMap) },
+                canReadBacklog = { projId ->
+                    p != null && accessControl.can(p.member.id, p.member.role, Permission.BACKLOG_READ, project = projId)
+                },
+            )
             val out = buildJsonObject {
                 put("page", pageObj)
                 put("space", page.space)
@@ -552,6 +568,7 @@ class WikiRoutes(
         allInSpace: List<WikiPage>,
         allPages: List<WikiPage>,
         canViewProject: suspend (String) -> Boolean = { true },
+        canReadBacklog: suspend (String) -> Boolean = { true },
     ): JsonObject {
         val (html, toc) = renderMarkdown(page.space, page.bodyMd)
         val byPath = allInSpace.associateBy { it.path }
@@ -605,7 +622,7 @@ class WikiRoutes(
         val itemBacklinks = buildJsonArray {
             val items = runCatching { backlog?.listItems(limit = 200).orEmpty() }.getOrDefault(emptyList())
             for (item in items) {
-                if (!canViewProject(item.project)) continue
+                if (!canViewProject(item.project) || !canReadBacklog(item.project)) continue
                 val linked = item.links.any { l ->
                     l.type == "wiki" && (
                         l.id.trim('/') == targetFull ||
@@ -696,8 +713,8 @@ class WikiRoutes(
 
     companion object {
         private const val SHARED_SPACE = "_shared"
-        private val WIKI_LINK_RE = Regex("\\[\\[([^\\]\\n]+)]]")
-        private val MD_LINK_RE = Regex("\\[([^\\]\\n]+)]\\(([^)\\s]+)\\)")
+        private val WIKI_LINK_RE = Regex("\\[\\[([^\\[\\]\\n]+)]]")
+        private val MD_LINK_RE = Regex("\\[([^\\[\\]\\n]+)]\\(([^)\\s]+)\\)")
         private val BOLD_RE = Regex("\\*\\*([^*\\n]+)\\*\\*")
         private val ITALIC_RE = Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
         private val CODE_RE = Regex("`([^`\\n]+)`")

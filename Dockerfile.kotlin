@@ -59,6 +59,7 @@ RUN ./gradlew --no-daemon --console=plain --max-workers=2 \
 RUN mkdir -p /out/web \
     && cp server-app/build/bin/linuxX64/releaseExecutable/dittospace-server.kexe /out/dittospace-server \
     && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
+    && rm -f /out/web/*.map /out/web/config.js \
     && gzip -k -9 /out/web/app.js \
     && chmod +x /out/dittospace-server \
     && ldd /out/dittospace-server

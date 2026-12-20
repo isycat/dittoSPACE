@@ -121,6 +121,8 @@ class ChatService(
     private val listeners: MutableList<ChatEventListener> = mutableListOf(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
+    private val projectPrivateResolver: suspend (String) -> Boolean = { false },
+    private val robotTargetResolver: suspend (String) -> Boolean = { false },
 ) {
     private fun normalizeMessage(m: ChatMessageDto): ChatMessageDto {
         val normAt = normalizeTimestamp(m.at)
@@ -137,18 +139,30 @@ class ChatService(
         listeners += listener
     }
 
-    fun canAccessChannel(ch: ChannelRecord, actorId: String): Boolean =
-        ch.public || (actorId.isNotBlank() && actorId in ch.owners)
+    suspend fun canAccessChannel(ch: ChannelRecord, actorId: String, actorRole: String = "owner"): Boolean {
+        if (!ch.public) {
+            return actorId.isNotBlank() && actorId in ch.owners
+        }
+        if (ch.project.isNotBlank()) {
+            val isPriv = accessControl.isProjectPrivate(ch.project, projectPrivateResolver(ch.project))
+            if (isPriv) {
+                return accessControl.canViewProject(actorId, actorRole, ch.project, true)
+            }
+        }
+        return true
+    }
 
-    private fun requireChannelAccess(ch: ChannelRecord, actorId: String) {
-        if (!canAccessChannel(ch, actorId)) {
+    private suspend fun requireChannelAccess(ch: ChannelRecord, actorId: String, actorRole: String = "owner") {
+        if (!canAccessChannel(ch, actorId, actorRole)) {
             throw ChatException("forbidden", "cannot access private channel ${ch.id}")
         }
     }
 
-    suspend fun listChannels(actorId: String): List<ChannelView> =
+    suspend fun getChannel(id: String): ChannelRecord? = store.getChannel(id)
+
+    suspend fun listChannels(actorId: String, actorRole: String = "owner"): List<ChannelView> =
         store.listChannels()
-            .filter { canAccessChannel(it, actorId) }
+            .filter { canAccessChannel(it, actorId, actorRole) }
             .map { ch ->
             val cur = store.getCursor(ch.id, actorId)
             val unread = (ch.headSeq - cur.lastReadSeq).coerceAtLeast(0L)
@@ -212,13 +226,34 @@ class ChatService(
         actorRole: String = "owner",
     ): ChannelView {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, actorId)
+        requireChannelAccess(ch, actorId, actorRole)
+        if (ch.public) {
+            accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
+        }
         if (topic != null || owners != null) {
             if (ch.public) {
                 accessControl.require(actorId, actorRole, Permission.CHANNELS_POST_PUBLIC)
             }
-            if (owners != null && actorId !in ch.owners && !accessControl.can(actorId, actorRole, Permission.ADMIN)) {
-                throw ChatException("forbidden", "only channel owners or admins can update channel owners")
+            if (owners != null) {
+                if (ch.kind == "dm") {
+                    throw ChatException("forbidden", "cannot modify 1-on-1 DM participants")
+                }
+                val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
+                if (actorId !in ch.owners && !isAdmin) {
+                    throw ChatException("forbidden", "only channel owners or admins can update channel owners")
+                }
+                val nextOwners = owners.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (ch.kind == "group_dm") {
+                    if (!isAdmin && ch.owners.any { it !in nextOwners }) {
+                        throw ChatException("forbidden", "only admins can remove group DM participants")
+                    }
+                    val added = nextOwners.filter { it !in ch.owners && it != actorId }
+                    for (target in added) {
+                        val isRobot = accessControl.hasRole(target, "robot") || robotTargetResolver(target)
+                        val perm = if (isRobot) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
+                        accessControl.require(actorId, actorRole, perm)
+                    }
+                }
             }
         }
         val updatedCh = ch.copy(
@@ -257,7 +292,7 @@ class ChatService(
         actorRole: String = "owner",
     ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, author)
+        requireChannelAccess(ch, author, actorRole)
         if (ch.public) {
             accessControl.require(author, actorRole, Permission.CHANNELS_POST_PUBLIC)
         }
@@ -301,9 +336,10 @@ class ChatService(
         limit: Int = 50,
         unreadOnly: Boolean = false,
         markRead: Boolean = true,
+        actorRole: String = "owner",
     ): ChatReadResponse {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, actorId)
+        requireChannelAccess(ch, actorId, actorRole)
         val cur = store.getCursor(channelId, actorId)
         val all = store.listMessages(channelId).map(::normalizeMessage).sortedBy { it.seq }
         val boundedLimit = limit.coerceIn(1, 200)
@@ -375,9 +411,18 @@ class ChatService(
         )
     }
 
-    suspend fun markRead(channelId: String, actorId: String, seq: Long? = null, unread: Boolean = false): Long {
+    suspend fun markRead(
+        channelId: String,
+        actorId: String,
+        seq: Long? = null,
+        unread: Boolean = false,
+        actorRole: String = "owner",
+    ): Long {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, actorId)
+        requireChannelAccess(ch, actorId, actorRole)
+        if (ch.public) {
+            accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
+        }
         val cur = store.getCursor(channelId, actorId)
         val target = when {
             unread && seq != null -> (seq - 1L).coerceAtLeast(0L)
@@ -391,9 +436,15 @@ class ChatService(
         return next
     }
 
-    suspend fun editMessage(channelId: String, seq: Long, actorId: String, newText: String): ChatMessageDto {
+    suspend fun editMessage(
+        channelId: String,
+        seq: Long,
+        actorId: String,
+        newText: String,
+        actorRole: String = "owner",
+    ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, actorId)
+        requireChannelAccess(ch, actorId, actorRole)
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         if (existing.author != actorId) throw ChatException("forbidden", "only the author can edit")
@@ -405,12 +456,19 @@ class ChatService(
         return updated
     }
 
-    suspend fun deleteMessage(channelId: String, seq: Long, actorId: String, isOwner: Boolean): ChatMessageDto {
+    suspend fun deleteMessage(
+        channelId: String,
+        seq: Long,
+        actorId: String,
+        isOwner: Boolean = false,
+        actorRole: String = if (isOwner) "owner" else "member",
+    ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        if (!isOwner) requireChannelAccess(ch, actorId)
+        val isAdmin = isOwner || accessControl.can(actorId, actorRole, Permission.ADMIN)
+        if (!isAdmin) requireChannelAccess(ch, actorId, actorRole)
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
-        if (existing.author != actorId && !isOwner) throw ChatException("forbidden", "cannot delete another member's message")
+        if (existing.author != actorId && !isAdmin) throw ChatException("forbidden", "cannot delete another member's message")
         val updated = existing.copy(text = "", deleted = true)
         store.saveMessage(channelId, updated)
         return updated
@@ -425,7 +483,7 @@ class ChatService(
         actorRole: String = "owner",
     ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-        requireChannelAccess(ch, actorId)
+        requireChannelAccess(ch, actorId, actorRole)
         if (ch.public) {
             accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
         }
@@ -446,10 +504,15 @@ class ChatService(
         return updated
     }
 
-    suspend fun deleteChannel(channelId: String, actorRole: String = "owner"): Boolean {
-        val role = actorRole.trim().lowercase()
-        if (role != "owner" && role != "admin") {
-            throw ChatException("forbidden", "owner or admin required to delete channels")
+    suspend fun deleteChannel(channelId: String, actorRole: String = "owner", actorId: String = ""): Boolean {
+        val isAdmin = if (actorId.isNotBlank()) {
+            accessControl.can(actorId, actorRole, Permission.ADMIN)
+        } else {
+            val role = actorRole.trim().lowercase()
+            role == "owner" || role == "admin"
+        }
+        if (!isAdmin) {
+            throw ChatException("forbidden", "admin permission required to delete channels")
         }
         val clean = channelId.trim()
         if (clean.equals("general", ignoreCase = true)) {

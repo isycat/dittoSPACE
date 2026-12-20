@@ -1,43 +1,59 @@
 rules_version = '2';
-// Rules of the "dittospace" database (docs/spec.md §3.5), limited to the documents that exist today.
-// Clients only read; the backend writes with its service account, which bypasses rules.
+// Strict zero-trust rules for the "dittospace" Firestore database.
+// Clients ONLY read via scoped queries; the Kotlin server writes with its service account.
 service cloud.firestore {
   match /databases/{db}/documents {
     function member() { return request.auth != null && request.auth.token.member == true; }
-
-    match /boards/{id}  { allow read: if member(); }
-    match /items/{id}   { allow read: if member(); }
-    match /sys/people   { allow read: if member(); }
-
-    // Chat (spec §2.11): open channels for every member; DMs (ids dm~... and
-    // gdm~...) only for the members listed on the channel.
+    function isFullMember() { return member() && request.auth.token.role != "default"; }
+    function isOwner() { return member() && request.auth.token.role == "owner"; }
     function me() { return request.auth.token.mid; }
+
+    function canReadBoard(data) {
+      return isOwner()
+        || (isFullMember() && (
+             data.private != true
+             || (data.allowed_members is list && me() in data.allowed_members)
+           ));
+    }
+
+    // Channel access is strictly governed by document metadata (never by channel ID prefix regexes).
+    // DMs and group DMs are strictly restricted to their explicit members/owners (even owners cannot read other people's DMs).
+    function canReadChannel(data) {
+      return (data.kind == "channel" && data.public_visible == true && isFullMember())
+        || (member() && (
+             (data.members is list && me() in data.members)
+             || (data.owners is list && me() in data.owners)
+           ))
+        || (isOwner() && data.kind == "channel");
+    }
+
+    match /boards/{id} { allow read: if canReadBoard(resource.data); }
+    match /sys/people  { allow read: if isFullMember(); }
+
     match /channels/{c} {
-      allow read: if member() && (resource.data.kind == "channel" || me() in resource.data.members);
-      // Messages, about 200 per chunk doc. DM members come from the id
-      // (dm~a~b), so no extra get() read per request.
+      allow read: if canReadChannel(resource.data);
       match /chunks/{n} {
-        allow read: if member() && (!c.matches("g?dm~.*") || me() in c.split("~"));
+        allow read: if canReadChannel(get(/databases/$(db)/documents/channels/$(c)).data);
       }
-      // Old layout (one doc per message), kept until the web reads chunks.
-      match /msgs/{m} {
-        allow read: if member() && (!c.matches("g?dm~.*")
-          || me() in get(/databases/$(db)/documents/channels/$(c)).data.members);
-      }
+      // Legacy layout disabled for direct client reads.
+      match /msgs/{m} { allow read: if false; }
     }
-    match /chat_state/{u}   { allow read: if member() && u == me(); }
-    // Announcements and their delivery log (spec §2.9).
+
+    match /chat_state/{u} { allow read: if isFullMember() && u == me(); }
+
+    // Items, announcements, deliveries, OAuth state, and pairings are strictly server-only
+    // so full AccessControl RBAC and private-project rules are enforced on every read.
+    match /items/{id} { allow read: if false; }
     match /announcements/{a} {
-      allow read: if member();
-      match /receipts/{u} { allow read: if member(); }
+      allow read: if false;
+      match /receipts/{u} { allow read: if false; }
     }
-    // Companion deliveries (spec §2.5, §3.5): a paired companion reads only
-    // its own device's deliveries; members read all. pairings/ and devices/
-    // stay backend-only.
-    match /deliveries/{w} {
-      allow read: if member()
-        || (request.auth != null && request.auth.token.companion == true
-            && resource.data.device == request.auth.token.device);
-    }
+    match /deliveries/{w} { allow read: if false; }
+    match /wake_deliveries/{w} { allow read: if false; }
+    match /oauth_clients/{id} { allow read: if false; }
+    match /oauth_tokens/{id} { allow read: if false; }
+    match /oauth_refresh/{id} { allow read: if false; }
+    match /oauth_revoked/{id} { allow read: if false; }
+    match /oauth_legacy_consumed/{id} { allow read: if false; }
   }
 }

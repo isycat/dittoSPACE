@@ -63,7 +63,14 @@ private data class CreateItemReq(
     val priority: String = "p2",
     val assignees: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
+    val roadmap: String = "",
     @SerialName("body_md") val bodyMd: String = "",
+)
+
+@Serializable
+private data class MigrateItemReq(
+    val roadmap: String? = null,
+    val prefix: String? = null,
 )
 
 @Serializable
@@ -301,6 +308,32 @@ class BacklogRoutes(
                         tags = req.tags,
                         bodyMd = req.bodyMd,
                         actorRole = p.member.role,
+                        roadmap = req.roadmap,
+                    )
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val pathProject = call.parameters["project"].orEmpty().trim()
+                    val req = decode<CreateItemReq>(call)
+                    val targetProject = pathProject.ifEmpty { req.project }
+                    requireProjectAccess(p, targetProject)
+                    val item = service.createItem(
+                        project = targetProject,
+                        title = req.title,
+                        actorId = p.member.id,
+                        kind = req.kind,
+                        state = req.state,
+                        priority = req.priority,
+                        assignees = req.assignees,
+                        tags = req.tags,
+                        bodyMd = req.bodyMd,
+                        actorRole = p.member.role,
+                        roadmap = req.roadmap,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -367,6 +400,34 @@ class BacklogRoutes(
                         actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/migrate") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    val id = call.parameters["id"].orEmpty()
+                    if (SecurityValidators.safePathSegment(id.trim()) == null) {
+                        throw BacklogException("invalid", "invalid item id")
+                    }
+                    requireProjectAccess(p, project)
+                    val req = decode<MigrateItemReq>(call)
+                    val (oldId, migrated) = service.migrateItemId(
+                        project = project.trim(),
+                        id = id.trim(),
+                        roadmap = req.roadmap,
+                        explicitPrefix = req.prefix,
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                    )
+                    val resp = buildJsonObject {
+                        put("old_id", oldId)
+                        put("id", migrated.id)
+                        put("item", CoreJson.encodeToJsonElement(ItemRecord.serializer(), migrated))
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resp))
                 }
             }
         }

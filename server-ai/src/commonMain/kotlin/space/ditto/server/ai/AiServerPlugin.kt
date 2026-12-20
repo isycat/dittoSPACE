@@ -13,6 +13,7 @@ import space.ditto.ai.AiStatusDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.OverviewRoutes
 import space.ditto.server.core.ServerPlugin
+import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
@@ -46,7 +47,16 @@ class AiServerPlugin(
     private val signingKeyPem: String = "",
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(github = github),
-    val coordinators: CoordinatorRegistry = CoordinatorRegistry(github = github, firestore = firestore, accessControl = accessControl),
+    private val dnsResolver: (String) -> List<String> = ::resolveHostIps,
+    val coordinators: CoordinatorRegistry = CoordinatorRegistry(
+        github = github,
+        firestore = firestore,
+        accessControl = accessControl,
+        chat = chat,
+        projectPrivateResolver = { projId ->
+            runCatching { backlog?.listProjects()?.firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
+        },
+    ),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
 ) : ServerPlugin {
     override val name: String = "ai"
@@ -108,6 +118,7 @@ class AiServerPlugin(
                 signingKeyPem = signingKeyPem,
                 legacyStateLoader = legacyStateLoader,
                 accessControl = accessControl,
+                publicOrigin = publicOrigin,
             ).also { it.install(routing) }
         } else {
             null
@@ -137,6 +148,7 @@ class AiServerPlugin(
                 http = http,
                 firestore = firestore,
                 accessControl = accessControl,
+                dnsResolver = dnsResolver,
             ).install(routing)
         }
     }

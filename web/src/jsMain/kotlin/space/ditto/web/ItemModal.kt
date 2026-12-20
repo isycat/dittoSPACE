@@ -21,6 +21,6 @@ fun ItemModal(s: SessionState.Member) {
             E("a", "btn sm tonal end", href = Route.Item(id).path, title = "Open full page") { Icon("open_in_full"); T("Open full page") }
             E("button", "ib", title = "Close  Esc", onClick = { Ui.closeItem() }) { Icon("close") }
         }
-        E("div", "imbody") { ItemScreen(id, s) }
+        E("div", "imbody") { ItemScreen(id, s, inModal = true) }
     }
 }

@@ -25,9 +25,12 @@ import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.receiveBoundedBytes
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.TokenProvider
@@ -99,12 +102,23 @@ class ImagesRoutes(
     private val verifier: SessionVerifier,
     private val store: ImageStore,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
+    private val chat: ChatService? = null,
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
             val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            val principal = cookie?.takeIf { it.isNotBlank() }?.let { verifier.verify(it) }
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+                return@post
+            }
+            val canUpload = accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_WRITE) ||
+                accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_CREATE) ||
+                accessControl.can(principal.member.id, principal.member.role, Permission.WIKI_WRITE) ||
+                accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)
+            if (!canUpload) {
+                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"upload permission required"}""")
                 return@post
             }
             handleUpload(call, prefix = "/img/")
@@ -134,13 +148,33 @@ class ImagesRoutes(
 
         routing.post("/api/chat/channels/{c}/images") {
             val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            val principal = cookie?.takeIf { it.isNotBlank() }?.let { verifier.verify(it) }
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@post
             }
             val channel = call.parameters["c"].orEmpty()
             if (SecurityValidators.safePathSegment(channel) == null) {
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid channel id"}""")
+                return@post
+            }
+            val chatSvc = chat
+            if (chatSvc != null) {
+                val ch = chatSvc.getChannel(channel)
+                if (ch == null) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"channel not found"}""")
+                    return@post
+                }
+                if (!chatSvc.canAccessChannel(ch, principal.member.id, principal.member.role)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access channel"}""")
+                    return@post
+                }
+                if (ch.public && !accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
+                    return@post
+                }
+            } else if (!accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)) {
+                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
                 return@post
             }
             handleUpload(call, prefix = "/api/chat/images/")

@@ -21,36 +21,44 @@ tasks.register("literalCheck") {
                 .joinToString("") { "%02x".format(it) }
 
         val bannedFile = rootProject.file("tools/literalcheck/banned.txt")
+        if (!bannedFile.isFile) {
+            throw GradleException("literalCheck: missing required ${bannedFile.path}")
+        }
         val banned = mutableSetOf<String>()
-        if (bannedFile.exists()) {
-            bannedFile.readLines().forEach { raw ->
-                val line = raw.trim()
-                if (line.isNotEmpty() && !line.startsWith("#")) {
-                    banned += line.split(Regex("\\s+")).first()
-                }
+        bannedFile.readLines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isNotEmpty() && !line.startsWith("#")) {
+                banned += line.split(Regex("\\s+")).first()
             }
+        }
+        if (banned.isEmpty()) {
+            throw GradleException("literalCheck: ${bannedFile.path} contains no hashes")
         }
         val deployFileProp = project.findProperty("deployFile")?.toString()
         if (!deployFileProp.isNullOrBlank()) {
             file(deployFileProp).readLines().forEach { line ->
                 val idx = line.indexOf(':')
                 if (idx > 0 && !line.substring(0, idx).trim().startsWith("#")) {
-                    val v = line.substring(idx + 1).trim().trim('"', '\'')
+                    val v = line.substring(idx + 1).substringBefore('#').trim().trim('"', '\'')
                     if (v.length >= 6) banned += sha256Hex(v.lowercase())
                 }
             }
         }
 
-        val proc = ProcessBuilder("git", "ls-files", "--cached", "--others", "--exclude-standard")
+        val proc = ProcessBuilder("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
             .directory(rootProject.projectDir)
             .redirectErrorStream(false)
             .start()
-        val tracked = proc.inputStream.bufferedReader().readLines().filter { it.isNotBlank() }
+        val rawList = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+        val tracked = rawList.split('\u0000').filter { it.isNotBlank() }
         val exit = proc.waitFor()
         if (exit != 0) throw GradleException("git ls-files failed with exit $exit")
 
         val splitAlnum = Regex("[^a-z0-9]+")
         val splitHost = Regex("[^a-z0-9.@-]+")
+        val splitDomain = Regex("[^a-z0-9.-]+")
+        val splitLabel = Regex("[^a-z0-9-]+")
+        val tokenizers = listOf(splitAlnum, splitHost, splitDomain, splitLabel)
         val hits = mutableListOf<String>()
 
         for (rel in tracked) {
@@ -62,19 +70,22 @@ tasks.register("literalCheck") {
             if (bytes.indexOf(0.toByte()) >= 0) continue
             bytes.toString(Charsets.UTF_8).lineSequence().forEachIndexed { i, rawLine ->
                 val line = rawLine.lowercase()
-                var matched: String? = null
-                for (re in listOf(splitAlnum, splitHost)) {
+                var matchedHash: String? = null
+                for (re in tokenizers) {
                     for (tok in re.split(line)) {
                         val w = tok.trim('.', '-', '@')
-                        if (w.isNotEmpty() && sha256Hex(w) in banned) {
-                            matched = w
-                            break
+                        if (w.isNotEmpty()) {
+                            val h = sha256Hex(w)
+                            if (h in banned) {
+                                matchedHash = h.take(12)
+                                break
+                            }
                         }
                     }
-                    if (matched != null) break
+                    if (matchedHash != null) break
                 }
-                if (matched != null) {
-                    hits += "$path:${i + 1}: deployment value \"$matched\""
+                if (matchedHash != null) {
+                    hits += "$path:${i + 1}: banned deployment literal (sha256:${matchedHash}...)"
                 }
             }
         }

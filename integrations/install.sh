@@ -24,9 +24,19 @@ url=${DITTOSPACE_MCP_URL:-}
 if [ -z "$url" ] && [ -f "$HOME/.dittospace/deploy.yaml" ]; then
   url=$(sed -n 's/^mcp_url:[[:space:]]*\([^#[:space:]]*\).*/\1/p' "$HOME/.dittospace/deploy.yaml" | tr -d '\r"' | head -1)
 fi
-case "$url" in https://*/mcp) ;; *)
+case "$url" in https://*/mcp)
+  if [[ ! "$url" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._~/-]*)?/mcp$ ]]; then
+    echo "install: invalid DITTOSPACE_MCP_URL '$url'" >&2; exit 1
+  fi
+  ;; *)
   echo "install: set DITTOSPACE_MCP_URL or mcp_url in ~/.dittospace/deploy.yaml (https://.../mcp); got '$url'" >&2; exit 1;;
 esac
+
+validate_rt() {
+  if [[ ! "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    echo "install: invalid runtime id '$1'" >&2; exit 1
+  fi
+}
 
 # json_set FILE VALUE KEY...: sets FILE[KEY1][KEY2]... = VALUE (a string),
 # creating objects on the way and keeping everything else. node, else PowerShell, else jq.
@@ -65,8 +75,11 @@ install_claude() {
   [ -z "$claude" ] && [ -x "$HOME/.local/bin/claude.exe" ] && claude="$HOME/.local/bin/claude.exe"
   [ -z "$claude" ] && [ -x "$HOME/.local/bin/claude" ] && claude="$HOME/.local/bin/claude"
   [ -n "$claude" ] || { echo "install: claude CLI not found" >&2; return 1; }
+  set -f
   for e in ${DITTOSPACE_CLAUDE_DIRS:-default=claude-1}; do
+    set +f
     local d=${e%%=*} rt=claude-1; [ "$e" != "$d" ] && rt=${e#*=}
+    validate_rt "$rt"
     echo "Claude Code ($d, runtime $rt):"
     ( if [ "$d" = default ]; then unset CLAUDE_CONFIG_DIR; cfg="$HOME/.claude"; else d=${d/#\~/$HOME}; export CLAUDE_CONFIG_DIR="$d"; cfg="$d"; fi
       mkdir -p "$cfg"
@@ -84,6 +97,7 @@ install_claude() {
 
 install_codex() {
   local rt=${DITTOSPACE_CODEX_RUNTIME:-codex-local}
+  validate_rt "$rt"
   echo "Codex (runtime $rt):"
   copy_skills "$HOME/.agents/skills"
   local f="$HOME/.codex/AGENTS.md" c="$HOME/.codex/config.toml" t; mkdir -p "$HOME/.codex"; touch "$f" "$c"; t=$(mktemp)
@@ -107,6 +121,7 @@ install_codex() {
 
 install_antigravity() {
   local rt=${DITTOSPACE_AG_RUNTIME:-antigravity}
+  validate_rt "$rt"
   echo "Antigravity (runtime $rt):"
   local g="$HOME/.gemini/config"; mkdir -p "$g/rules"
   copy_skills "$g/skills"

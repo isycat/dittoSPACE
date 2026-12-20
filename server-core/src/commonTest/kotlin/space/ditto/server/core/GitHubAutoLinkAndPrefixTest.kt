@@ -175,7 +175,7 @@ class GitHubAutoLinkAndPrefixTest {
         }
 
         // Overly long, too short, hyphenated, multi-word, or numeric-leading prefixes are rejected
-        for (bad in listOf("", "A", "TOOLONG", "MY-PRJ", "MY PRJ", "MY_PRJ", "123", "A-1")) {
+        for (bad in listOf("", "A", "TOOLONGPREFIX", "MY-PRJ", "MY PRJ", "MY_PRJ", "123", "A-1")) {
             assertFailsWith<BacklogException>("Expected '$bad' to be rejected") {
                 BacklogService.validateProjectPrefix(bad)
             }
@@ -198,7 +198,7 @@ class GitHubAutoLinkAndPrefixTest {
         val longResp = client.post("/api/projects") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"name":"Long Prefix","key":"TOOLONG"}""")
+            setBody("""{"name":"Long Prefix","key":"TOOLONGPREFIX"}""")
         }
         assertEquals(HttpStatusCode.BadRequest, longResp.status)
 

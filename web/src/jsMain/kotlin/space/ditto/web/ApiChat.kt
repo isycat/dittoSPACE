@@ -198,7 +198,15 @@ object ApiChat : ChatSource {
             refresh()
         }
         sidebarStops = listOf(
-            space.ditto.web.fb.onQuerySnapshot(space.ditto.web.fb.query(col, space.ditto.web.fb.where("kind", "==", "channel")), onDocs, fail),
+            space.ditto.web.fb.onQuerySnapshot(
+                space.ditto.web.fb.query(
+                    col,
+                    space.ditto.web.fb.where("kind", "==", "channel"),
+                    space.ditto.web.fb.where("public_visible", "==", true),
+                ),
+                onDocs,
+                fail,
+            ),
             space.ditto.web.fb.onQuerySnapshot(space.ditto.web.fb.query(col, space.ditto.web.fb.where("members", "array-contains", mid)), onDocs, fail),
             space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "chat_state", mid), { snap ->
                 val cs = snap.data()?.channels

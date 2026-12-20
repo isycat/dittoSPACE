@@ -100,13 +100,20 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
     val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
-    // Direct link from a coordinator's setup message: /coordinators?c=<id>&wake=<trig_...> opens its paste box.
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    // Direct link from a coordinator's setup message: /coordinators?c=<id>&wake=<trig_...> opens its paste box
+    // ONLY when `c` is a valid, known coordinator from `/api/coordinators` (prevents client-side path traversal
+    // and attacker-prefilled trigger URLs).
+    androidx.compose.runtime.LaunchedEffect(coords) {
+        val loaded = (coords as? Load.Ready)?.value ?: return@LaunchedEffect
         val q = js("new URLSearchParams(window.location.search)")
         val wake = q.get("wake") as String?
         val c = q.get("c") as String?
         if (wake != null && c != null) {
-            WakeSetup.forCoordinator(c, c, wake)
+            val matched = loaded.firstOrNull { it.id == c }
+            if (matched != null) {
+                val trustedTrigger = matched.wakeTrigger?.takeIf { it.isNotBlank() && it == wake }
+                WakeSetup.forCoordinator(matched.id, matched.project.ifBlank { matched.id }, trustedTrigger)
+            }
             q.delete("wake")
             val rest = q.toString()
             kotlinx.browser.window.history.replaceState(null, "", kotlinx.browser.window.location.pathname + if (rest.isEmpty()) "" else "?$rest")

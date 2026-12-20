@@ -117,7 +117,11 @@ class CompanionRoutes(
             }
 
             routing.post("/companion/ack") {
-                if (authDevice(call.request.headers[HttpHeaders.Authorization]) == null) {
+                val devId = authDevice(call.request.headers[HttpHeaders.Authorization]) ?: run {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@post
+                }
+                val safeDevId = SecurityValidators.safePathSegment(devId.trim()) ?: run {
                     call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
                     return@post
                 }
@@ -130,6 +134,11 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@post
                 }
+                val targetCoord = coordinators.get(req.coordinator)
+                if (targetCoord == null || !isCoordinatorOwnedByDevice(targetCoord, safeDevId)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"coordinator does not belong to this device"}""")
+                    return@post
+                }
                 val acked = coordinators.ackWake(req.wakeId, req.coordinator)
                 if (acked == null) {
                     call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
@@ -139,13 +148,25 @@ class CompanionRoutes(
             }
 
             routing.get("/companion/coordinators") {
-                if (authDevice(call.request.headers[HttpHeaders.Authorization]) == null) {
+                val devId = authDevice(call.request.headers[HttpHeaders.Authorization]) ?: run {
                     call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
                     return@get
                 }
-                call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(coordinators.list())}}""")
+                val safeDevId = SecurityValidators.safePathSegment(devId.trim()) ?: run {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@get
+                }
+                val owned = coordinators.list().filter { isCoordinatorOwnedByDevice(it, safeDevId) }
+                call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(owned)}}""")
             }
         }
+    }
+
+    private fun isCoordinatorOwnedByDevice(c: CoordinatorRecord, devId: String): Boolean {
+        if (c.where.equals(devId, ignoreCase = true)) return true
+        if (c.addressId.equals(devId, ignoreCase = true)) return true
+        if (c.runtime.equals(devId, ignoreCase = true)) return true
+        return false
     }
 
     private suspend fun authDevice(header: String?): String? {

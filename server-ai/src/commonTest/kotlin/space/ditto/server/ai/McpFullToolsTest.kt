@@ -109,6 +109,7 @@ class McpFullToolsTest {
             imageStore = imageStore,
             publicOrigin = "https://dittospace.example.com",
             http = mockHttp,
+            dnsResolver = { host -> if (host == "cdn.example.com") listOf("93.184.216.34") else emptyList() },
         )
         plugin.coordinators.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
         plugin.coordinators.register(CoordinatorRecord(id = "ds-codex", project = "dittospace", runtime = "codex"))

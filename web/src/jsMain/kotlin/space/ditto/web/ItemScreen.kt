@@ -52,11 +52,29 @@ private sealed interface ItemLoad {
 
 /** Item detail: one read of `items/{id}` when opened (no listener; the board listener carries live changes). */
 @Composable
-fun ItemScreen(id: String, s: SessionState.Member) {
-    var load: ItemLoad by remember(id) { mutableStateOf(ItemLoad.Loading) }
+fun ItemScreen(id: String, s: SessionState.Member, inModal: Boolean = false) {
+    var load: ItemLoad by remember { mutableStateOf(ItemLoad.Loading) }
     val data = LocalData.current
     DisposableEffect(id, data) {
-        val stop = data.watchItem(id, { i -> load = if (i == null) ItemLoad.Missing else ItemLoad.Ready(i) }, { m -> load = ItemLoad.Failed(m) })
+        val curReady = (load as? ItemLoad.Ready)?.item
+        val alreadyCanonical = curReady != null && curReady.id.equals(id, ignoreCase = true)
+        if (!alreadyCanonical) {
+            load = ItemLoad.Loading
+        }
+        val stop = data.watchItem(
+            id,
+            { i ->
+                if (i == null) {
+                    load = ItemLoad.Missing
+                } else {
+                    load = ItemLoad.Ready(i)
+                    if (i.id.isNotBlank() && i.id != id) {
+                        Ui.replaceItemId(id, i.id, inModal)
+                    }
+                }
+            },
+            { m -> if (!alreadyCanonical) load = ItemLoad.Failed(m) },
+        )
         onDispose { stop() }
     }
     val ready = load as? ItemLoad.Ready
@@ -68,7 +86,7 @@ fun ItemScreen(id: String, s: SessionState.Member) {
         ItemLoad.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading $id…") } }
         ItemLoad.Missing -> Div({ classes("card", "empty") }) { P { Text("$id does not exist or was removed.") } }
         is ItemLoad.Failed -> Div({ classes("banner", "err"); attr("role", "alert") }) { Icon("error", fill = true); Span { Text(l.message) } }
-        is ItemLoad.Ready -> ItemDetail(l.item, me(s))
+        is ItemLoad.Ready -> ItemDetail(l.item, me(s), inModal)
     }
 }
 
@@ -82,7 +100,7 @@ fun me(s: SessionState.Member): String? {
 }
 
 @Composable
-private fun ItemDetail(item: Item, me: String?) {
+private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
     val data = LocalData.current
     val scope = rememberCoroutineScope()
     /** Runs a write; until the web API exists the real source refuses with a plain message. */
@@ -202,7 +220,7 @@ private fun ItemDetail(item: Item, me: String?) {
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
             }
         }
-        Sidebar(item)
+        Sidebar(item, inModal)
     }
 }
 
@@ -315,7 +333,7 @@ private fun Event(e: LogEntry) {
 }
 
 @Composable
-private fun Sidebar(item: Item) {
+private fun Sidebar(item: Item, inModal: Boolean = false) {
     val people = LocalPeople.current
     Aside({ classes("card", "r20", "sb"); style { property("padding", "4px 16px") } }) {
         Section {
@@ -452,7 +470,7 @@ private fun Sidebar(item: Item) {
                 item.thread?.let { DTerm { Text("Thread") }; DDescription { Text(it) } }
             }
         }
-        Section { H4 { Text("Roadmap") }; ItemRoadmapField(item) }
+        Section { H4 { Text("Roadmap") }; ItemRoadmapField(item, inModal) }
         item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13.5px") } }) { Text(it) } } }
         Section {
             Div({ classes("row", "sbhead") }) {
