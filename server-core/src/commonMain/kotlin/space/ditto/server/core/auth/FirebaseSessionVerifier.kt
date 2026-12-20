@@ -49,7 +49,7 @@ private data class FirebaseSessionClaims(
 class FirebaseSessionVerifier(
     private val http: HttpClient,
     private val projectId: String,
-    private val membersProvider: () -> List<Member>,
+    private val membersProvider: suspend () -> List<Member>,
     private val keysUrl: String = "https://www.googleapis.com/identitytoolkit/v3/relyingparty/publicKeys",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : SessionVerifier {
@@ -126,7 +126,10 @@ class FirebaseSessionVerifier(
             ?: emptySet()
         val hasGoogle = !cl.firebase.identities["google.com"].isNullOrEmpty()
         for (m in members) {
-            if (m.google.isNotBlank() && cl.emailVerified && m.google.equals(cl.email, ignoreCase = true) && (hasGoogle || ghIds.isNotEmpty())) {
+            if (m.firebaseUid.isNotBlank() && m.firebaseUid == cl.sub) {
+                return m
+            }
+            if (cl.emailVerified && m.matchesEmail(cl.email) && (hasGoogle || ghIds.isNotEmpty() || cl.email.isNotBlank())) {
                 return m
             }
             if (m.githubId != 0L && m.githubId.toString() in ghIds) {

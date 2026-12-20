@@ -1,6 +1,7 @@
 package space.ditto.server.core.auth
 
 import kotlinx.serialization.Serializable
+import space.ditto.server.core.currentEpochMillis
 
 @Serializable
 data class Member(
@@ -10,7 +11,15 @@ data class Member(
     val google: String = "",
     val githubId: Long = 0L,
     val github: String = "",
-)
+    val emails: List<String> = emptyList(),
+    val firebaseUid: String = "",
+) {
+    fun matchesEmail(candidate: String): Boolean {
+        if (candidate.isBlank()) return false
+        if (google.isNotBlank() && google.equals(candidate, ignoreCase = true)) return true
+        return emails.any { it.isNotBlank() && it.equals(candidate, ignoreCase = true) }
+    }
+}
 
 data class SignInInfo(
     val providers: List<String> = emptyList(),
@@ -24,27 +33,90 @@ data class MemberPrincipal(
 )
 
 /**
+ * 60-second TTL cache around a lazy `config/members.yaml` loader (e.g. GitHub data repo
+ * or local file). Never caches an empty list when the remote loader fails transiently,
+ * and supports `DS_OWNER_GOOGLE` / `DS_OWNER_GITHUB_ID` env overrides.
+ */
+class CachedMembersProvider(
+    private val loader: suspend () -> List<Member>?,
+    private val ownerGoogle: String = "",
+    private val ownerGithubId: Long = 0L,
+    private val cacheTtlMillis: Long = 60_000L,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) {
+    private var cached: List<Member> = emptyList()
+    private var loadedAtMillis: Long = 0L
+    private var hasLoaded: Boolean = false
+
+    suspend fun getMembers(): List<Member> {
+        val now = nowMillis()
+        if (hasLoaded && cached.isNotEmpty() && (now - loadedAtMillis) < cacheTtlMillis) {
+            return cached
+        }
+        val fresh = runCatching { loader() }.getOrNull()
+        if (!fresh.isNullOrEmpty()) {
+            cached = applyOwnerOverrides(fresh)
+            loadedAtMillis = now
+            hasLoaded = true
+        }
+        return cached
+    }
+
+    private fun applyOwnerOverrides(list: List<Member>): List<Member> {
+        if (ownerGoogle.isBlank() && ownerGithubId <= 0L) return list
+        return list.map { m ->
+            if (m.role == "owner") {
+                m.copy(
+                    google = if (m.google.isBlank() && ownerGoogle.isNotBlank()) ownerGoogle else m.google,
+                    githubId = if (m.githubId == 0L && ownerGithubId > 0L) ownerGithubId else m.githubId,
+                )
+            } else {
+                m
+            }
+        }
+    }
+}
+
+/**
  * Parses `config/members.yaml` into a list of [Member] records without pulling in
- * a heavy JVM YAML library. Supports standard YAML sequence-of-mappings format.
+ * a heavy JVM YAML library. Supports standard YAML sequence-of-mappings format,
+ * including `google`, `email`, `emails` (inline or block list), `firebase_uid`,
+ * `github_id`, and `github`.
  */
 fun parseMembersYaml(yaml: String): List<Member> {
     val members = mutableListOf<Member>()
     var current: MutableMap<String, String>? = null
+    var blockEmails = mutableListOf<String>()
+    var inEmailsList = false
+    var emailsKeyIndent = 0
 
     fun flush() {
         val m = current ?: return
         val id = m["id"].orEmpty().trim()
         if (id.isNotEmpty()) {
+            val inlineEmails = m["emails"]?.let(::parseInlineList).orEmpty()
+            val singleEmail = m["email"].orEmpty().trim()
+            val google = m["google"].orEmpty().trim().ifBlank { singleEmail }
+            val allEmails = buildList {
+                if (singleEmail.isNotEmpty()) add(singleEmail)
+                addAll(inlineEmails)
+                addAll(blockEmails)
+            }.distinct()
             members += Member(
                 id = id,
                 name = m["name"].orEmpty().trim(),
                 role = m["role"].orEmpty().trim().ifEmpty { "member" },
-                google = m["google"].orEmpty().trim(),
+                google = google,
                 githubId = m["github_id"]?.trim()?.toLongOrNull() ?: 0L,
                 github = m["github"].orEmpty().trim(),
+                emails = allEmails,
+                firebaseUid = m["firebase_uid"].orEmpty().trim(),
             )
         }
         current = null
+        blockEmails = mutableListOf()
+        inEmailsList = false
+        emailsKeyIndent = 0
     }
 
     for (rawLine in yaml.lineSequence()) {
@@ -52,17 +124,40 @@ fun parseMembersYaml(yaml: String): List<Member> {
         val trimmed = noComment.trim()
         if (trimmed.isEmpty() || trimmed == "members:" || trimmed == "members: []") continue
 
-        if (trimmed.startsWith("- ")) {
+        val indent = rawLine.takeWhile { it == ' ' }.length
+        if (inEmailsList && (indent > emailsKeyIndent || (indent == emailsKeyIndent && trimmed.startsWith("- ")))) {
+            if (trimmed.startsWith("- ")) {
+                val item = unquote(trimmed.removePrefix("- ").trim())
+                if (item.isNotEmpty()) blockEmails += item
+                continue
+            }
+        } else if (inEmailsList) {
+            inEmailsList = false
+        }
+
+        if (trimmed.startsWith("- ") && indent <= 2) {
             flush()
             current = mutableMapOf()
             val rest = trimmed.removePrefix("- ").trim()
-            parseKeyValue(rest)?.let { (k, v) -> current!![k] = v }
-        } else if (trimmed == "-") {
+            parseKeyValue(rest)?.let { (k, v) ->
+                current!![k] = v
+                if (k == "emails" && v.isEmpty()) {
+                    inEmailsList = true
+                    emailsKeyIndent = indent + 2
+                }
+            }
+        } else if (trimmed == "-" && indent <= 2) {
             flush()
             current = mutableMapOf()
         } else {
             val map = current ?: continue
-            parseKeyValue(trimmed)?.let { (k, v) -> map[k] = v }
+            parseKeyValue(trimmed)?.let { (k, v) ->
+                map[k] = v
+                if (k == "emails" && v.isEmpty()) {
+                    inEmailsList = true
+                    emailsKeyIndent = indent
+                }
+            }
         }
     }
     flush()
@@ -83,17 +178,27 @@ private fun stripYamlComment(line: String): String {
     return line
 }
 
+private fun unquote(rawVal: String): String = when {
+    rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"') ->
+        rawVal.substring(1, rawVal.length - 1)
+    rawVal.length >= 2 && rawVal.startsWith('\'') && rawVal.endsWith('\'') ->
+        rawVal.substring(1, rawVal.length - 1)
+    else -> rawVal
+}
+
 private fun parseKeyValue(line: String): Pair<String, String>? {
     val colon = line.indexOf(':')
     if (colon <= 0) return null
     val key = line.substring(0, colon).trim()
     val rawVal = line.substring(colon + 1).trim()
-    val unquoted = when {
-        rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"') ->
-            rawVal.substring(1, rawVal.length - 1)
-        rawVal.length >= 2 && rawVal.startsWith('\'') && rawVal.endsWith('\'') ->
-            rawVal.substring(1, rawVal.length - 1)
-        else -> rawVal
-    }
-    return key to unquoted
+    return key to unquote(rawVal)
+}
+
+private fun parseInlineList(raw: String): List<String> {
+    val t = raw.trim()
+    if (!t.startsWith('[') || !t.endsWith(']')) return emptyList()
+    return t.substring(1, t.length - 1)
+        .split(',')
+        .map { unquote(it.trim()) }
+        .filter { it.isNotEmpty() }
 }
