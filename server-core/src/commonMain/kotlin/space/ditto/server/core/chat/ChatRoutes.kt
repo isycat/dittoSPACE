@@ -74,11 +74,14 @@ private data class OpenDmReq(
 
 @Serializable
 private data class CreateAnnouncementReq(
-    val kind: String = "info",
+    val kind: String = "message",
     val text: String = "",
     val item: String = "",
     @SerialName("ack_required") val ackRequired: Boolean = false,
     val recipients: List<String> = emptyList(),
+    val groups: List<String> = emptyList(),
+    @SerialName("dry_run") val dryRun: Boolean = false,
+    val wake: Boolean = false,
 )
 
 class ChatRoutes(
@@ -310,19 +313,67 @@ class ChatRoutes(
                 }
             }
 
+            routing.get("/api/announcements/{id}") {
+                call.requireMember(verifier) {
+                    runChat(call) {
+                        val id = call.parameters["id"].orEmpty()
+                        val rec = extensions.listAnnouncements(limit = 200).firstOrNull { it.id == id }
+                            ?: throw ChatException("not_found", "announcement $id not found")
+                        val receipts = buildJsonArray {
+                            rec.recipients.forEach { target ->
+                                val state = when {
+                                    target in rec.ackedBy -> "acked"
+                                    target in rec.readBy -> "read"
+                                    else -> "sent"
+                                }
+                                add(buildJsonObject {
+                                    put("target", target)
+                                    put("kind", if (target.contains("-")) "coordinator" else "member")
+                                    put("state", state)
+                                })
+                            }
+                        }
+                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(receipts)}}"""
+                        call.respondJson(HttpStatusCode.OK, out)
+                    }
+                }
+            }
+
             routing.post("/api/announcements") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
                         val req = decode<CreateAnnouncementReq>(call)
+                        val resolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
+                        if (req.dryRun) {
+                            val coordCount = resolved.count { extensions.isRobotTarget(it) }
+                            val preview = buildJsonObject {
+                                put("recipients", buildJsonArray { resolved.forEach { add(JsonPrimitive(it)) } })
+                                put("coordinators", coordCount)
+                                put("paused", buildJsonArray {})
+                                put("too_many", resolved.size > 100)
+                            }
+                            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(preview))
+                            return@runChat
+                        }
                         val rec = extensions.createAnnouncement(
                             author = p.member.id,
                             kind = req.kind,
                             text = req.text,
                             item = req.item,
                             ackRequired = req.ackRequired,
-                            recipients = req.recipients,
+                            recipients = resolved,
                         )
-                        call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(rec))
+                        val receipts = buildJsonArray {
+                            rec.recipients.forEach { target ->
+                                add(buildJsonObject {
+                                    put("target", target)
+                                    put("kind", if (extensions.isRobotTarget(target)) "coordinator" else "member")
+                                    put("state", "sent")
+                                })
+                            }
+                        }
+                        val out = """{"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(receipts)}}"""
+                        call.respondJson(HttpStatusCode.Created, out)
                     }
                 }
             }

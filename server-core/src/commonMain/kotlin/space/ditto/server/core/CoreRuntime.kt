@@ -33,6 +33,7 @@ import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.ProfileRoutes
+import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.wiki.InMemoryWikiStore
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
@@ -54,6 +55,7 @@ class CoreRuntime(
     val roadmap: RoadmapService,
     val wiki: WikiService,
     val imagesRoutes: ImagesRoutes,
+    val bugReportRoutes: BugReportRoutes,
     val githubSyncRoutes: GitHubSyncRoutes,
     val overviewRoutes: OverviewRoutes,
     val firestoreClient: FirestoreClient? = null,
@@ -71,6 +73,7 @@ class CoreRuntime(
         RoadmapRoutes(verifier, roadmap, backlog).install(routing)
         WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
         imagesRoutes.install(routing)
+        bugReportRoutes.install(routing)
         githubSyncRoutes.install(routing)
         overviewRoutes.install(routing)
     }
@@ -191,7 +194,14 @@ class CoreRuntime(
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs) else InMemoryBacklogStore()
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
             val chatService = ChatService(chatStore, accessControl = accessControl)
-            val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl)
+            val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
+                addGroupResolver { g ->
+                    when (g.lowercase()) {
+                        "all-people", "everyone" -> membersProvider().map { it.id }
+                        else -> emptyList()
+                    }
+                }
+            }
 
             val cfg = CoreServerConfig(
                 host = host,
@@ -221,6 +231,13 @@ class CoreRuntime(
                 InMemoryImageStore()
             }
             val imagesRoutes = ImagesRoutes(verifier, imageStore)
+            val bugReportRoutes = BugReportRoutes(
+                verifier = verifier,
+                backlog = backlogService,
+                imageStore = imageStore,
+                accessControl = accessControl,
+                publicOrigin = publicUrl,
+            )
             val githubSyncRoutes = GitHubSyncRoutes(
                 verifier = verifier,
                 webhookSecret = coreSecrets?.eventsWebhookSecret?.ifBlank { coreSecrets.dataWebhookSecret }.orEmpty(),
@@ -242,6 +259,7 @@ class CoreRuntime(
                 roadmap = roadmapService,
                 wiki = WikiService(wikiStore),
                 imagesRoutes = imagesRoutes,
+                bugReportRoutes = bugReportRoutes,
                 githubSyncRoutes = githubSyncRoutes,
                 overviewRoutes = overviewRoutes,
                 firestoreClient = fs,

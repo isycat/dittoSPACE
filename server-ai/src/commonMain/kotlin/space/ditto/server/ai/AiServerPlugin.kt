@@ -47,6 +47,21 @@ class AiServerPlugin(
         chat?.addListener(coordinators)
         backlog?.addListener(coordinators)
         chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
+        chatExtensions?.addGroupResolver { g ->
+            val all = coordinators.list().filter { it.enabled }
+            when {
+                g.equals("all-agents", ignoreCase = true) || g.equals("everyone", ignoreCase = true) -> all.map { it.id }
+                g.startsWith("participants:", ignoreCase = true) -> {
+                    val proj = g.substringAfter(':').trim()
+                    all.filter { it.project.equals(proj, ignoreCase = true) }.map { it.id }
+                }
+                g.startsWith("runtime:", ignoreCase = true) -> {
+                    val rt = g.substringAfter(':').trim()
+                    all.filter { it.runtime.equals(rt, ignoreCase = true) }.map { it.id }
+                }
+                else -> emptyList()
+            }
+        }
         overview?.addContributor {
             val coords = coordinators.list()
             val delivs = coordinators.listDeliveries(limit = 50)

@@ -218,7 +218,8 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         val proj = store.getProject(project)
-        accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE)
+        val projectKey = proj?.id ?: project.trim().lowercase()
+        accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = projectKey)
         if (proj == null) throw BacklogException("not_found", "project $project not found")
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
@@ -228,7 +229,7 @@ class BacklogService(
         val seq = store.nextSeq(proj.id)
         val id = "${proj.key}-$seq"
         val now = nowMillis().toString()
-        val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED)
+        val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = proj.id)
         val item = ItemRecord(
             id = id,
             project = proj.id,
@@ -257,7 +258,7 @@ class BacklogService(
         actorId: String,
         actorRole: String = "owner",
     ): ItemRecord {
-        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE)
+        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
         val cur = getItem(project, id)
         if (cur.approved) return cur
         val now = nowMillis().toString()
@@ -290,7 +291,7 @@ class BacklogService(
         bodyMd: String? = null,
         actorRole: String = "owner",
     ): ItemRecord {
-        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE)
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val cur = getItem(project, id)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
             throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
@@ -356,7 +357,7 @@ class BacklogService(
         textMd: String,
         actorRole: String = "owner",
     ): ItemRecord {
-        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE)
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val cur = getItem(project, id)
         val clean = textMd.trim()
         if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")

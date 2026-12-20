@@ -94,11 +94,18 @@ class ProfileRoutes(
                         return@requireMember
                     }
                 }
+                val nextPhotoFrom = patch.photoFrom ?: patch.provider ?: cur.photoFrom
+                val nextPhoto = when {
+                    nextPhotoFrom == "github.com" && githubPhoto(principal.member).isNotBlank() -> githubPhoto(principal.member)
+                    nextPhotoFrom == "google.com" && principal.signIn.photo.isNotBlank() -> principal.signIn.photo
+                    else -> cur.photo
+                }
                 val updated = cur.copy(
                     name = nextName,
                     status = nextStatus,
                     avatar = nextAvatar,
-                    photoFrom = patch.photoFrom ?: patch.provider ?: cur.photoFrom,
+                    photoFrom = nextPhotoFrom,
+                    photo = nextPhoto,
                 )
                 store.saveProfile(principal.member.id, updated)
                 val body = buildMeView(principal, updated)
@@ -128,8 +135,9 @@ class ProfileRoutes(
         var kind = p.avatar
         val url = when {
             kind == "upload" && p.avatarHash.length >= 12 -> "/api/avatars/${m.id}?v=${p.avatarHash.take(12)}"
-            kind == "provider" && p.photoFrom.isBlank() && githubPhoto(m).isNotBlank() -> githubPhoto(m)
+            kind == "provider" && p.photoFrom == "github.com" && githubPhoto(m).isNotBlank() -> githubPhoto(m)
             kind == "provider" && p.photo.isNotBlank() -> p.photo
+            kind == "provider" && githubPhoto(m).isNotBlank() -> githubPhoto(m)
             else -> {
                 kind = "initial"
                 ""

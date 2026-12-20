@@ -517,7 +517,13 @@ class GitHubBacklogStore(
         val rendered = renderItemMarkdown(item)
         items[key] = item
         stubItems.remove(key)
+        firestore?.let { fs ->
+            runCatching { syncBoardRowToFirestore(fs, item) }
+        }
         pusher.enqueue {
+            firestore?.let { fs ->
+                runCatching { syncItemDocToFirestore(fs, item) }
+            }
             val newSha = gh.putFile(
                 path = itemPath(item.project, item.id),
                 content = rendered,
@@ -528,6 +534,81 @@ class GitHubBacklogStore(
                 items[item.project to item.id] = item.copy(sha = newSha)
             }
         }
+    }
+
+    private suspend fun syncBoardRowToFirestore(fs: FirestoreClient, item: ItemRecord) {
+        val doc = fs.getDocument("boards/${item.project}")
+        val existingRows = (doc?.fields?.get("rows") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        var prevRow: JsonObject? = null
+        val kept = mutableListOf<JsonObject>()
+        for (row in existingRows) {
+            val rowId = (row["id"] as? JsonPrimitive)?.contentOrNull
+            if (rowId.equals(item.id, ignoreCase = true)) {
+                prevRow = row
+            } else {
+                kept += row
+            }
+        }
+        val isOpen = item.state != "done" && item.state != "wontfix" && item.state != "dropped"
+        if (isOpen) {
+            val merged = buildJsonObject {
+                prevRow?.forEach { (k, v) -> put(k, v) }
+                put("id", item.id)
+                put("title", item.title)
+                put("kind", item.kind)
+                put("state", item.state)
+                put("priority", item.priority)
+                put("updated", item.updatedAt)
+                if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)
+                put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
+                put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
+                if (item.enumTags.isNotEmpty() || prevRow?.get("enum_tags") != null) {
+                    put("enum_tags", buildJsonObject {
+                        item.enumTags.forEach { (k, v) -> put(k, v) }
+                        if ("priority" !in item.enumTags && item.priority.isNotBlank()) {
+                            put("priority", item.priority)
+                        }
+                    })
+                }
+            }
+            kept += merged
+        }
+        val counts = linkedMapOf<String, Int>()
+        for (row in kept) {
+            val st = (row["state"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            counts[st] = (counts[st] ?: 0) + 1
+        }
+        val boardFields = buildJsonObject {
+            put("rows", JsonArray(kept))
+            put("counts", buildJsonObject { counts.forEach { (k, v) -> put(k, v) } })
+        }
+        fs.patchDocument("boards/${item.project}", boardFields)
+    }
+
+    private suspend fun syncItemDocToFirestore(fs: FirestoreClient, item: ItemRecord) {
+        val front = buildJsonObject {
+            put("id", item.id)
+            put("project", item.project)
+            put("title", item.title)
+            put("kind", item.kind)
+            put("state", item.state)
+            put("priority", item.priority)
+            put("reporter", item.createdBy)
+            put("created", item.createdAt)
+            put("updated", item.updatedAt)
+            put("roadmap", item.roadmap)
+            put("approved", item.approved)
+            put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
+            put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
+            put("enum_tags", buildJsonObject { item.enumTags.forEach { (k, v) -> put(k, v) } })
+        }
+        val fields = buildJsonObject {
+            put("id", item.id)
+            put("project", item.project)
+            put("front", front)
+            put("body_md", item.bodyMd)
+        }
+        fs.patchDocument("items/${item.project}~${item.id}", fields)
     }
 
     override suspend fun nextSeq(projectId: String): Int {

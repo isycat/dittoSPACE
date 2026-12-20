@@ -53,13 +53,31 @@ class ChatExtensions(
 ) {
     private val announcements = mutableListOf<AnnouncementRecord>()
     private val robotTargetResolvers = mutableListOf<suspend (String) -> Boolean>()
+    private val groupResolvers = mutableListOf<suspend (String) -> List<String>>()
     private var annSeq = 0
 
     fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
         robotTargetResolvers += resolver
     }
 
-    private suspend fun isRobotTarget(actorId: String): Boolean {
+    fun addGroupResolver(resolver: suspend (String) -> List<String>) {
+        groupResolvers += resolver
+    }
+
+    suspend fun resolveAnnouncementRecipients(recipients: List<String>, groups: List<String>): List<String> {
+        val out = linkedSetOf<String>()
+        recipients.map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += it }
+        for (rawGroup in groups) {
+            val g = rawGroup.trim()
+            if (g.isEmpty()) continue
+            for (resolver in groupResolvers) {
+                resolver(g).map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += it }
+            }
+        }
+        return out.toList()
+    }
+
+    suspend fun isRobotTarget(actorId: String): Boolean {
         if (accessControl.hasRole(actorId, "robot")) return true
         return robotTargetResolvers.any { it(actorId) }
     }

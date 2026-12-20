@@ -54,6 +54,7 @@ data class RolePolicy(
 data class AccessConfig(
     val roles: Map<String, Set<Permission>>,
     val actors: Map<String, List<String>> = emptyMap(),
+    val projects: Map<String, Map<String, List<String>>> = emptyMap(),
 ) {
     companion object {
         val DEFAULT = AccessConfig(
@@ -105,6 +106,7 @@ data class AccessConfig(
 private data class PutAccessReq(
     val roles: Map<String, List<String>>? = null,
     val actors: Map<String, List<String>>? = null,
+    val projects: Map<String, Map<String, List<String>>>? = null,
     val yaml: String? = null,
 )
 
@@ -148,6 +150,17 @@ class AccessControl(
         val normalized = AccessConfig(
             roles = mergedRoles,
             actors = newConfig.actors.mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() },
+            projects = newConfig.projects
+                .mapKeys { (proj, _) -> proj.trim().lowercase() }
+                .filterKeys { it.isNotEmpty() }
+                .mapValues { (_, actorMap) ->
+                    actorMap
+                        .mapKeys { (actor, _) -> actor.trim() }
+                        .filterKeys { it.isNotEmpty() }
+                        .mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+                        .filterValues { it.isNotEmpty() }
+                }
+                .filterValues { it.isNotEmpty() },
         )
         val gh = github
         if (gh != null) {
@@ -167,19 +180,30 @@ class AccessControl(
         return normalized
     }
 
-    suspend fun hasRole(actorId: String, roleName: String): Boolean {
+    suspend fun hasRole(actorId: String, roleName: String, project: String? = null): Boolean {
         val cfg = config()
-        return cfg.actors[actorId]?.any { it.equals(roleName, ignoreCase = true) } == true
+        if (cfg.actors[actorId]?.any { it.equals(roleName, ignoreCase = true) } == true) return true
+        val projRoles = projectRolesFor(cfg, actorId, project)
+        return projRoles.any { it.equals(roleName, ignoreCase = true) }
     }
 
-    suspend fun effectivePermissions(actorId: String, role: String = "default"): Set<Permission> {
+    private fun projectRolesFor(cfg: AccessConfig, actorId: String, project: String?): List<String> {
+        val cleanProject = project?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val projectEntry = cfg.projects[cleanProject]
+            ?: cfg.projects.entries.firstOrNull { it.key.equals(cleanProject, ignoreCase = true) }?.value
+            ?: return emptyList()
+        return projectEntry[actorId].orEmpty()
+    }
+
+    suspend fun effectivePermissions(actorId: String, role: String = "default", project: String? = null): Set<Permission> {
         val cfg = config()
         val assigned = cfg.actors[actorId].orEmpty()
-        val roleNames = if (assigned.isNotEmpty()) {
+        val globalRoles = if (assigned.isNotEmpty()) {
             assigned
         } else {
             listOf(role.trim().ifEmpty { "default" })
         }
+        val roleNames = globalRoles + projectRolesFor(cfg, actorId, project)
         val out = linkedSetOf<Permission>()
         for (r in roleNames) {
             val perms = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
@@ -188,14 +212,15 @@ class AccessControl(
         return out
     }
 
-    suspend fun can(actorId: String, role: String = "default", permission: Permission): Boolean {
-        val perms = effectivePermissions(actorId, role)
+    suspend fun can(actorId: String, role: String = "default", permission: Permission, project: String? = null): Boolean {
+        val perms = effectivePermissions(actorId, role, project)
         return permission in perms || Permission.ADMIN in perms
     }
 
-    suspend fun require(actorId: String, role: String = "default", permission: Permission) {
-        if (!can(actorId, role, permission)) {
-            throw AccessDeniedException(permission, "actor '$actorId' lacks permission ${permission.name}")
+    suspend fun require(actorId: String, role: String = "default", permission: Permission, project: String? = null) {
+        if (!can(actorId, role, permission, project)) {
+            val scope = project?.takeIf { it.isNotBlank() }?.let { " on project '$it'" }.orEmpty()
+            throw AccessDeniedException(permission, "actor '$actorId' lacks permission ${permission.name}$scope")
         }
     }
 
@@ -204,11 +229,13 @@ class AccessControl(
         actorId: String,
         role: String = "default",
         permission: Permission,
+        project: String? = null,
     ): Boolean {
-        if (can(actorId, role, permission)) return true
+        if (can(actorId, role, permission, project)) return true
+        val scope = project?.takeIf { it.isNotBlank() }?.let { " on project '$it'" }.orEmpty()
         call.respondJson(
             HttpStatusCode.Forbidden,
-            """{"error":"forbidden","permission":"${permission.name}","message":"actor '$actorId' lacks permission ${permission.name}"}""",
+            """{"error":"forbidden","permission":"${permission.name}","message":"actor '$actorId' lacks permission ${permission.name}$scope"}""",
         )
         return false
     }
@@ -216,12 +243,14 @@ class AccessControl(
     fun install(routing: Routing, verifier: SessionVerifier) {
         routing.get("/api/access") {
             call.requireMember(verifier) { p ->
-                val perms = effectivePermissions(p.member.id, p.member.role)
+                val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
+                val perms = effectivePermissions(p.member.id, p.member.role, project)
                 val isAdmin = Permission.ADMIN in perms
                 val cfg = if (isAdmin) config() else null
                 val out = buildJsonObject {
                     put("actor", p.member.id)
                     put("role", p.member.role)
+                    if (project != null) put("project", project)
                     put("permissions", buildJsonArray { perms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
                     if (cfg != null) {
                         put("config", encodeConfigJson(cfg))
@@ -268,6 +297,7 @@ class AccessControl(
                         AccessConfig(
                             roles = parsedRoles,
                             actors = req.actors ?: config().actors,
+                            projects = req.projects ?: config().projects,
                         )
                     }
                     else -> {
@@ -300,6 +330,17 @@ class AccessControl(
                     put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
                 }
             })
+            if (cfg.projects.isNotEmpty()) {
+                put("projects", buildJsonObject {
+                    for ((projId, actorMap) in cfg.projects) {
+                        put(projId, buildJsonObject {
+                            for ((actorId, roles) in actorMap) {
+                                put(actorId, buildJsonArray { roles.forEach { add(JsonPrimitive(it)) } })
+                            }
+                        })
+                    }
+                })
+            }
         }
 
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
@@ -314,17 +355,29 @@ class AccessControl(
                     appendLine("  $actorId: [${roles.joinToString(", ")}]")
                 }
             }
+            if (cfg.projects.isNotEmpty()) {
+                appendLine("projects:")
+                for ((projId, actorMap) in cfg.projects) {
+                    appendLine("  $projId:")
+                    for ((actorId, roles) in actorMap) {
+                        appendLine("    $actorId: [${roles.joinToString(", ")}]")
+                    }
+                }
+            }
         }
 
         /**
          * Parses `config/access.yaml` into an [AccessConfig] without a JVM YAML library.
-         * Supports both inline `[A, B]` and block `- A` sequences under `roles:` and `actors:`.
+         * Supports both inline `[A, B]` and block `- A` sequences under `roles:`, `actors:`, and `projects:`.
          */
         fun parseAccessYaml(yaml: String): AccessConfig {
             val roles = linkedMapOf<String, MutableSet<Permission>>()
             val actors = linkedMapOf<String, MutableList<String>>()
-            var section = "" // "roles" | "actors"
+            val projects = linkedMapOf<String, MutableMap<String, MutableList<String>>>()
+            var section = "" // "roles" | "actors" | "projects"
             var currentKey = ""
+            var currentProject = ""
+            var projectIndent = -1
 
             for (rawLine in yaml.lineSequence()) {
                 val noComment = stripYamlComment(rawLine)
@@ -334,9 +387,10 @@ class AccessControl(
                 val indent = rawLine.takeWhile { it == ' ' }.length
                 if (indent == 0) {
                     when {
-                        trimmed == "roles:" -> { section = "roles"; currentKey = ""; continue }
-                        trimmed == "actors:" -> { section = "actors"; currentKey = ""; continue }
-                        else -> { section = ""; currentKey = ""; continue }
+                        trimmed == "roles:" -> { section = "roles"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
+                        trimmed == "actors:" -> { section = "actors"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
+                        trimmed == "projects:" -> { section = "projects"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
+                        else -> { section = ""; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                     }
                 }
 
@@ -346,6 +400,11 @@ class AccessControl(
                     when (section) {
                         "roles" -> parsePermission(item)?.let { roles.getOrPut(currentKey) { linkedSetOf() }.add(it) }
                         "actors" -> actors.getOrPut(currentKey) { mutableListOf() }.add(item)
+                        "projects" -> if (currentProject.isNotEmpty()) {
+                            projects.getOrPut(currentProject) { linkedMapOf() }
+                                .getOrPut(currentKey) { mutableListOf() }
+                                .add(item)
+                        }
                     }
                     continue
                 }
@@ -354,17 +413,31 @@ class AccessControl(
                 if (colon > 0) {
                     val k = unquote(trimmed.substring(0, colon).trim())
                     val v = trimmed.substring(colon + 1).trim()
-                    currentKey = k
                     when (section) {
                         "roles" -> {
+                            currentKey = k
                             val set = roles.getOrPut(k) { linkedSetOf() }
                             for (tok in parseInlineList(v)) {
                                 parsePermission(tok)?.let { set += it }
                             }
                         }
                         "actors" -> {
+                            currentKey = k
                             val list = actors.getOrPut(k) { mutableListOf() }
                             list += parseInlineList(v)
+                        }
+                        "projects" -> {
+                            if (v.isEmpty() && (projectIndent < 0 || indent <= projectIndent)) {
+                                projectIndent = indent
+                                currentProject = k.lowercase()
+                                currentKey = ""
+                                projects.getOrPut(currentProject) { linkedMapOf() }
+                            } else if (currentProject.isNotEmpty()) {
+                                currentKey = k
+                                val list = projects.getOrPut(currentProject) { linkedMapOf() }
+                                    .getOrPut(k) { mutableListOf() }
+                                list += parseInlineList(v)
+                            }
                         }
                     }
                 }
@@ -372,6 +445,7 @@ class AccessControl(
             return AccessConfig(
                 roles = roles.mapValues { it.value.toSet() },
                 actors = actors.mapValues { it.value.distinct() },
+                projects = projects.mapValues { (_, m) -> m.mapValues { (_, l) -> l.distinct() } },
             )
         }
 
