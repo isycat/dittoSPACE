@@ -128,8 +128,9 @@ fun LawbookScreen() {
     }
     E("section", "card lawbook") {
         E("div", "md lawbody") { RawHtml(Markdown.toHtml(l.text)) }
-        if (l.updated.isNotEmpty()) E("div", "small faint", "margin-top:16px") {
-            T("Updated " + (if (l.updatedBy.isNotEmpty()) "by @${l.updatedBy} " else "") + ago(l.updated))
+        val updAgo = ago(l.updated)
+        if (updAgo.isNotEmpty()) E("div", "small faint", "margin-top:16px") {
+            T("Updated " + (if (l.updatedBy.isNotEmpty()) "by @${l.updatedBy} " else "") + updAgo)
         }
     }
 }

@@ -21,6 +21,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.gcp.FirestoreClient
@@ -258,7 +260,7 @@ class GitHubBacklogStore(
                 if (triple == null) continue
                 val (projId, bytes, mime) = triple
                 iconCache[projId] = bytes to mime
-                if (bytes.size <= 32 * 1024) {
+                if (bytes.size <= 32 * 1024 && space.ditto.server.core.SecurityValidators.isAllowedImageMime(mime)) {
                     val dataUrl = "data:$mime;base64,${Base64.encode(bytes)}"
                     projects[projId]?.let { cur -> projects[projId] = cur.copy(iconImage = dataUrl) }
                 }
@@ -323,9 +325,11 @@ class GitHubBacklogStore(
                 obj.str("priority")
                     ?: enumTags?.str("priority"),
             )
-            val updated = obj.str("updated")
-                ?: obj.str("updated_at")
-                ?: ""
+            val updated = normalizeTimestamp(
+                obj.str("updated")
+                    ?: obj.str("updated_at")
+                    ?: "",
+            )
             items[key] = ItemRecord(
                 id = id,
                 project = proj,
@@ -470,9 +474,9 @@ class GitHubBacklogStore(
                 enumTags = enumTags,
                 roadmap = front.str("roadmap") ?: "",
                 bodyMd = "",
-                createdBy = front.str("reporter") ?: "",
-                createdAt = front.str("created") ?: "",
-                updatedAt = front.str("updated") ?: "",
+                createdBy = front.str("reporter") ?: front.str("created_by") ?: "",
+                createdAt = normalizeTimestamp(front.str("created") ?: front.str("created_at") ?: ""),
+                updatedAt = normalizeTimestamp(front.str("updated") ?: front.str("updated_at") ?: ""),
                 approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
             )
             stubItems += key
@@ -517,21 +521,22 @@ class GitHubBacklogStore(
     }
 
     override suspend fun getItem(project: String, id: String): ItemRecord? {
+        val safeId = SecurityValidators.safePathSegment(id.trim()) ?: return null
         val resolvedProject = if (project.isBlank()) {
-            resolveProjectByItemId(id)
-                ?: items.values.firstOrNull { it.id.equals(id, ignoreCase = true) }?.project
+            resolveProjectByItemId(safeId)
+                ?: items.values.firstOrNull { it.id.equals(safeId, ignoreCase = true) }?.project
                 ?: run {
                     ensureTreeLoaded()
-                    knownItemPaths.keys.firstOrNull { it.second.equals(id, ignoreCase = true) }?.first
+                    knownItemPaths.keys.firstOrNull { it.second.equals(safeId, ignoreCase = true) }?.first
                 }
                 ?: return null
         } else {
-            project
+            SecurityValidators.safePathSegment(project.trim()) ?: return null
         }
-        val key = resolvedProject to id
+        val key = resolvedProject to safeId
         if (key in items && key !in stubItems) return items[key]
-        val file = gh.getFile(itemPath(resolvedProject, id)) ?: return items[key]
-        val parsed = parseItemMarkdown(resolvedProject, id, file.sha, file.content)
+        val file = gh.getFile(itemPath(resolvedProject, safeId)) ?: return items[key]
+        val parsed = parseItemMarkdown(resolvedProject, safeId, file.sha, file.content)
         items[key] = parsed
         stubItems.remove(key)
         return parsed
@@ -576,7 +581,7 @@ class GitHubBacklogStore(
         put("kind", item.kind)
         put("state", item.state)
         put("priority", normalizePriority(item.priority))
-        put("updated", item.updatedAt)
+        put("updated", normalizeTimestamp(item.updatedAt))
         if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)
         put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
         put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
@@ -659,8 +664,8 @@ class GitHubBacklogStore(
             put("state", item.state)
             put("priority", normalizePriority(item.priority))
             put("reporter", item.createdBy)
-            put("created", item.createdAt)
-            put("updated", item.updatedAt)
+            put("created", normalizeTimestamp(item.createdAt))
+            put("updated", normalizeTimestamp(item.updatedAt))
             put("roadmap", item.roadmap)
             put("approved", item.approved)
             put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
@@ -1164,9 +1169,9 @@ class GitHubBacklogStore(
             if (!item.approved) appendLine("approved: false")
             val safeCreatedBy = sanitizeFrontmatterScalar(item.createdBy)
             if (safeCreatedBy.isNotBlank()) appendLine("created_by: ${yamlQuoteIfNeeded(safeCreatedBy)}")
-            val safeCreatedAt = sanitizeFrontmatterScalar(item.createdAt)
+            val safeCreatedAt = sanitizeFrontmatterScalar(normalizeTimestamp(item.createdAt))
             if (safeCreatedAt.isNotBlank()) appendLine("created_at: ${yamlQuoteIfNeeded(safeCreatedAt)}")
-            val safeUpdatedAt = sanitizeFrontmatterScalar(item.updatedAt)
+            val safeUpdatedAt = sanitizeFrontmatterScalar(normalizeTimestamp(item.updatedAt))
             if (safeUpdatedAt.isNotBlank()) appendLine("updated_at: ${yamlQuoteIfNeeded(safeUpdatedAt)}")
             val safeAssignees = item.assignees.map(::sanitizeFrontmatterListItem).filter { it.isNotEmpty() }
             if (safeAssignees.isNotEmpty()) appendLine("assignees: [${safeAssignees.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
@@ -1262,8 +1267,8 @@ class GitHubBacklogStore(
                 sha = sha,
                 approved = scalar("approved").lowercase().let { if (it.isEmpty()) true else it != "false" },
                 createdBy = scalar("created_by").ifBlank { scalar("reporter") },
-                createdAt = scalar("created_at").ifBlank { scalar("created") },
-                updatedAt = scalar("updated_at").ifBlank { scalar("updated") },
+                createdAt = normalizeTimestamp(scalar("created_at").ifBlank { scalar("created") }),
+                updatedAt = normalizeTimestamp(scalar("updated_at").ifBlank { scalar("updated") }),
             )
         }
     }

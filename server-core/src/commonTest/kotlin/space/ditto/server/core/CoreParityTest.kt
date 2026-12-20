@@ -119,7 +119,7 @@ class CoreParityTest {
         val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
         val chat = ChatService(InMemoryChatStore())
-        backlog.createProject("dittoSPACE", "DS", repos = listOf("isycat/dittoSPACE"))
+        backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
         backlog.createItem("dittospace", "Test PR auto-link", "remy")
         chat.createChannel("dittospace", project = "dittospace")
 
@@ -127,7 +127,7 @@ class CoreParityTest {
         application { routing { ghSync.install(this) } }
 
         // 1. PR webhook referencing DS-1 auto-links PR onto DS-1
-        val prPayload = """{"action":"opened","pull_request":{"number":42,"title":"Fix DS-1 cleanly","html_url":"https://github.com/isycat/dittoSPACE/pull/42","body":"","head":{"ref":"fix/ds-1"}}}"""
+        val prPayload = """{"action":"opened","pull_request":{"number":42,"title":"Fix DS-1 cleanly","html_url":"https://github.com/example-org/dittoSPACE/pull/42","body":"","head":{"ref":"fix/ds-1"}}}"""
         val prSig = "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), prPayload.encodeToByteArray())
         val prResp = client.post("/webhooks/github") {
             header("X-GitHub-Event", "pull_request")
@@ -137,16 +137,16 @@ class CoreParityTest {
         assertEquals(HttpStatusCode.OK, prResp.status)
         val item = backlog.getItem("dittospace", "DS-1")
         assertEquals(1, item.links.size)
-        assertEquals("https://github.com/isycat/dittoSPACE/pull/42", item.links[0].url)
+        assertEquals("https://github.com/example-org/dittoSPACE/pull/42", item.links[0].url)
 
         // 2. PR CI failure & manual workflow_dispatch failure must NOT post to chat
-        val prCi = """{"action":"completed","repository":{"full_name":"isycat/dittoSPACE"},"workflow_run":{"name":"CI","event":"pull_request","conclusion":"failure","head_branch":"feat","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/1"}}"""
+        val prCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE"},"workflow_run":{"name":"CI","event":"pull_request","conclusion":"failure","head_branch":"feat","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/1"}}"""
         client.post("/webhooks/github") {
             header("X-GitHub-Event", "workflow_run")
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), prCi.encodeToByteArray()))
             setBody(prCi)
         }
-        val manualCi = """{"action":"completed","repository":{"full_name":"isycat/dittoSPACE"},"workflow_run":{"name":"CI","event":"workflow_dispatch","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/2"}}"""
+        val manualCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE"},"workflow_run":{"name":"CI","event":"workflow_dispatch","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/2"}}"""
         client.post("/webhooks/github") {
             header("X-GitHub-Event", "workflow_run")
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), manualCi.encodeToByteArray()))
@@ -155,7 +155,7 @@ class CoreParityTest {
         assertEquals(0, chat.readMessages("dittospace", "remy").messages.size)
 
         // 3. Standard branch push CI failure DOES alert in #dittospace
-        val pushCi = """{"action":"completed","repository":{"full_name":"isycat/dittoSPACE"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/isycat/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
+        val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
         client.post("/webhooks/github") {
             header("X-GitHub-Event", "workflow_run")
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), pushCi.encodeToByteArray()))

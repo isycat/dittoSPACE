@@ -30,6 +30,7 @@ import space.ditto.server.core.git.GitHubWikiStore
 import space.ditto.server.core.git.ResyncReport
 import space.ditto.server.core.git.parseCoreSecretsYaml
 import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.profile.InMemoryProfileStore
@@ -64,6 +65,7 @@ class CoreRuntime(
     val githubClient: GitHubClient? = null,
     val signingKeyPem: String = "",
     val accessControl: AccessControl = AccessControl(),
+    val imageStore: ImageStore = InMemoryImageStore(),
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -80,6 +82,16 @@ class CoreRuntime(
     }
 
     companion object {
+        fun resolveImagesBucket(
+            imagesBucketEnv: String,
+            stateGcsEnv: String,
+            chatIndexGcsEnv: String,
+        ): String = imagesBucketEnv.trim().ifBlank {
+            stateGcsEnv.trim().removePrefix("gs://").substringBefore('/').trim().ifBlank {
+                chatIndexGcsEnv.trim().removePrefix("gs://").substringBefore('/').trim()
+            }
+        }
+
         fun fromEnv(defaultVersion: String): CoreRuntime {
             fun env(name: String, fallback: String = ""): String =
                 getEnv(name)?.takeIf { it.isNotBlank() } ?: fallback
@@ -225,8 +237,12 @@ class CoreRuntime(
 
             val backlogService = BacklogService(backlogStore, accessControl = accessControl)
             val roadmapService = RoadmapService(github = ghClient)
-            val imagesBucket = env("DS_IMAGES_BUCKET")
-            val imageStore = if (imagesBucket.isNotBlank()) {
+            val imagesBucket = resolveImagesBucket(
+                imagesBucketEnv = env("DS_IMAGES_BUCKET"),
+                stateGcsEnv = env("DS_STATE_GCS"),
+                chatIndexGcsEnv = env("DS_CHAT_INDEX_GCS"),
+            )
+            val imageStore: ImageStore = if (imagesBucket.isNotBlank()) {
                 GcsImageStore(http = http, bucket = imagesBucket, tokenProvider = tokenProvider)
             } else {
                 InMemoryImageStore()
@@ -256,6 +272,7 @@ class CoreRuntime(
                 onDataPush = { paths ->
                     (backlogStore as? GitHubBacklogStore)?.resyncPaths(paths) ?: ResyncReport()
                 },
+                accessControl = accessControl,
             )
             val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 
@@ -280,6 +297,7 @@ class CoreRuntime(
                 githubClient = ghClient,
                 signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
                 accessControl = accessControl,
+                imageStore = imageStore,
             )
         }
     }

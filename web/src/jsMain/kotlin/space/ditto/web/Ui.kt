@@ -196,8 +196,9 @@ object Ui {
 
     /** Push [p0] (an app path, with or without [basePath]) and show it. */
     fun navigate(p0: String) {
+        val safePath = Sanitize.safeUrl(p0, allowRelative = true, allowFragment = false)?.takeIf { it.startsWith("/") } ?: return
         // Bare /chat is always a channel path, so Back from it leaves chat instead of landing on a second /chat entry.
-        val appPath = stripBasePath(p0)
+        val appPath = stripBasePath(safePath)
         val p = if (appPath == "/chat") "/chat/" + ChatUi.channel else appPath
         val full = withBasePath(p)
         val here = window.location.pathname + window.location.search

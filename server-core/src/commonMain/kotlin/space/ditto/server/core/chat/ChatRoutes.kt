@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.Permission
@@ -127,7 +128,7 @@ class ChatRoutes(
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val req = decode<PatchChannelReq>(call)
-                    val view = service.patchChannel(c, p.member.id, req.topic, req.owners, req.muted, req.starred)
+                    val view = service.patchChannel(c, p.member.id, req.topic, req.owners, req.muted, req.starred, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(view))
                 }
             }
@@ -160,11 +161,11 @@ class ChatRoutes(
         }
 
         routing.post("/api/chat/channels/{c}/pins") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 runChat(call) {
                     val c = call.parameters["c"].orEmpty()
                     val req = decode<PinReq>(call)
-                    val pins = service.togglePin(c, req.seq, req.pin)
+                    val pins = service.togglePin(c, req.seq, req.pin, actorId = p.member.id, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, """{"pins":${CoreJson.encodeToString(pins)}}""")
                 }
             }
@@ -233,7 +234,7 @@ class ChatRoutes(
                     val c = call.parameters["c"].orEmpty()
                     val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
                     val req = decode<ReactionReq>(call)
-                    val msg = service.toggleReaction(c, seq, p.member.id, req.emoji, req.add)
+                    val msg = service.toggleReaction(c, seq, p.member.id, req.emoji, req.add, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
                 }
             }
@@ -256,7 +257,7 @@ class ChatRoutes(
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val q = call.request.queryParameters["q"].orEmpty()
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
-                        val hits = extensions.search(q, limit)
+                        val hits = extensions.search(q, limit, actorId = p.member.id)
                         call.respondJson(HttpStatusCode.OK, """{"hits":${CoreJson.encodeToString(hits)}}""")
                     }
                 }
@@ -267,7 +268,7 @@ class ChatRoutes(
                     runChat(call) {
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
-                        val hits = extensions.search("@${p.member.id}", limit)
+                        val hits = extensions.search("@${p.member.id}", limit, actorId = p.member.id)
                         val arr = kotlinx.serialization.json.buildJsonArray {
                             for (h in hits) {
                                 add(buildJsonObject {
@@ -319,8 +320,9 @@ class ChatRoutes(
             }
 
             routing.get("/api/announcements") {
-                call.requireMember(verifier) {
+                call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val author = call.request.queryParameters["author"]
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 25
                         val list = extensions.listAnnouncements(author, limit)
@@ -330,8 +332,9 @@ class ChatRoutes(
             }
 
             routing.get("/api/announcements/{id}") {
-                call.requireMember(verifier) {
+                call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val id = call.parameters["id"].orEmpty()
                         val rec = extensions.listAnnouncements(limit = 200).firstOrNull { it.id == id }
                             ?: throw ChatException("not_found", "announcement $id not found")
@@ -358,6 +361,7 @@ class ChatRoutes(
             routing.post("/api/announcements") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_POST_PUBLIC)
                         val req = decode<CreateAnnouncementReq>(call)
                         val resolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
                         if (req.dryRun) {
@@ -420,7 +424,8 @@ class ChatRoutes(
     }
 
     private suspend inline fun <reified T> decode(call: ApplicationCall): T {
-        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        val raw = call.receiveBoundedText(64 * 1024)
+            ?: throw ChatException("too_large", "request body too large")
         return runCatching { CoreJson.decodeFromString<T>(raw) }
             .getOrElse { throw ChatException("invalid", "bad json") }
     }

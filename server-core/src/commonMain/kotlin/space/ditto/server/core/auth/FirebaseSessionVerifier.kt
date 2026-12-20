@@ -56,8 +56,10 @@ class FirebaseSessionVerifier(
     private val mutex = Mutex()
     private var keys: Map<String, Rs256Verifier.RsaPublicKey> = emptyMap()
     private var expiresAtMillis: Long = 0L
+    private var lastRefreshMillis: Long = 0L
 
     override suspend fun verify(cookieValue: String): MemberPrincipal? {
+        if (cookieValue.length > 16_384) return null
         val parts = cookieValue.split('.')
         if (parts.size != 3) return null
         val headerBytes = decodeBase64Url(parts[0]) ?: return null
@@ -78,8 +80,9 @@ class FirebaseSessionVerifier(
         val leewaySec = 60L
         if (claims.aud != projectId) return null
         if (claims.iss != "https://session.firebase.google.com/$projectId") return null
+        if (claims.sub.isBlank()) return null
         if (claims.exp <= 0L || nowSec > claims.exp + leewaySec) return null
-        if (claims.iat > nowSec + leewaySec) return null
+        if (claims.iat <= 0L || claims.iat > nowSec + leewaySec) return null
 
         val member = matchMember(membersProvider(), claims) ?: return null
         val providers = claims.firebase.identities.keys.filter { it != "email" }.sorted()
@@ -96,15 +99,23 @@ class FirebaseSessionVerifier(
     private suspend fun getKey(kid: String): Rs256Verifier.RsaPublicKey? {
         val now = nowMillis()
         keys[kid]?.let { if (now < expiresAtMillis) return it }
+        // Prevent unknown-kid cache-miss storms from hammering Google's publicKeys endpoint.
+        if (keys.isNotEmpty() && now < expiresAtMillis && (now - lastRefreshMillis) < UNKNOWN_KID_COOLDOWN_MS) {
+            return null
+        }
         return mutex.withLock {
             val lockedNow = nowMillis()
             keys[kid]?.let { if (lockedNow < expiresAtMillis) return@withLock it }
+            if (keys.isNotEmpty() && lockedNow < expiresAtMillis && (lockedNow - lastRefreshMillis) < UNKNOWN_KID_COOLDOWN_MS) {
+                return@withLock null
+            }
             refreshKeysLocked(lockedNow)
             keys[kid]
         }
     }
 
     private suspend fun refreshKeysLocked(now: Long) {
+        lastRefreshMillis = now
         val resp = runCatching { http.get(keysUrl) }.getOrNull() ?: return
         if (resp.status != HttpStatusCode.OK) return
         val obj = runCatching { CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject }.getOrNull() ?: return
@@ -143,5 +154,9 @@ class FirebaseSessionVerifier(
         val pad = (4 - segment.length % 4) % 4
         val padded = segment + "=".repeat(pad)
         return runCatching { Base64.UrlSafe.decode(padded) }.getOrNull()
+    }
+
+    companion object {
+        private const val UNKNOWN_KID_COOLDOWN_MS = 30_000L
     }
 }

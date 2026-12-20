@@ -161,7 +161,15 @@ object Session {
 
     fun signOutNow() {
         if (Config.demo) { Ui.toast("Demo mode has no sign-in"); return }
-        scope.launch { signOut(auth).await() }
+        scope.launch {
+            runCatching {
+                window.fetch(
+                    withBasePath("/api/session"),
+                    RequestInit(method = "DELETE", credentials = "same-origin".asDynamic()),
+                ).await()
+            }
+            signOut(auth).await()
+        }
     }
 
     private suspend fun check(user: User) {

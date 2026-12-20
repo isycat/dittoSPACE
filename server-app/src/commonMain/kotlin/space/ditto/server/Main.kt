@@ -11,12 +11,10 @@ import io.ktor.server.engine.embeddedServer
 import space.ditto.server.ai.AiServerPlugin
 import space.ditto.server.ai.McpAuthenticator
 import space.ditto.server.core.CoreRuntime
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
-import space.ditto.server.core.images.GcsImageStore
-import space.ditto.server.core.images.ImageStore
-import space.ditto.server.core.images.InMemoryImageStore
 
 /**
  * Full dittoSPACE binary — mounts the isolated :server-ai plugin onto :server-core.
@@ -28,7 +26,7 @@ fun main() {
     val staticMcpToken = getEnv("DS_MCP_STATIC_TOKEN")?.takeIf { it.isNotBlank() }
     val staticMcpCoord = getEnv("DS_MCP_STATIC_COORDINATOR")?.takeIf { it.isNotBlank() } ?: "coordinator"
     val mcpAuth = McpAuthenticator { token ->
-        if (staticMcpToken != null && token == staticMcpToken) staticMcpCoord else null
+        if (staticMcpToken != null && SecurityValidators.constantTimeEquals(token, staticMcpToken)) staticMcpCoord else null
     }
     val publicOrigin = getEnv("DS_PUBLIC_URL")?.takeIf { it.isNotBlank() } ?: "https://dittospace.example.com"
     val stateGcs = getEnv("DS_STATE_GCS")?.trim().orEmpty()
@@ -53,12 +51,6 @@ fun main() {
     } else {
         null
     }
-    val imagesBucket = getEnv("DS_IMAGES_BUCKET")?.trim().orEmpty()
-    val mcpImageStore: ImageStore = if (imagesBucket.isNotBlank() && gcpTok != null) {
-        GcsImageStore(http = runtime.http, bucket = imagesBucket, tokenProvider = gcpTok)
-    } else {
-        InMemoryImageStore()
-    }
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
@@ -67,7 +59,7 @@ fun main() {
         backlog = runtime.backlog,
         roadmap = runtime.roadmap,
         wiki = runtime.wiki,
-        imageStore = mcpImageStore,
+        imageStore = runtime.imageStore,
         overview = runtime.overviewRoutes,
         publicOrigin = publicOrigin,
         github = runtime.githubClient,

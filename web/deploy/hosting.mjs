@@ -1,7 +1,7 @@
 // Publishes the built bundle to Firebase Hosting (Hosting REST API).
 //   ./gradlew jsBrowserDistribution
 //   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml]
-// Project, region, site and database come from deploy.yaml (backend/deploy/deploy.example.yaml; default
+// Project, region, site and database come from deploy.yaml (deploy/deploy.example.yaml; default
 // ~/.dittospace/deploy.yaml). The Firebase web config is read from the project's web app.
 // The access token is read from stdin and never stored.
 import { createHash } from "node:crypto";
@@ -38,7 +38,7 @@ const site = await call("GET", `projects/${PROJECT}/sites/${SITE}`);
 if (!site.appId) throw new Error(`Hosting site ${SITE} has no linked web app`);
 const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/${PROJECT}/webApps/${site.appId}/config`);
 
-// Same shape as the config.js the backend serves (backend/internal/webapp/static.go).
+// Same shape as the config.js the server serves (server-core).
 const config = {
   firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
   database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),
@@ -53,10 +53,37 @@ for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
 if (!files.has("/index.html") || !files.has("/app.js")) throw new Error("bundle not built: " + dir);
 files.set("/config.js", gzipSync(`window.DITTOSPACE_CONFIG = ${JSON.stringify(config)};\n`));
 
+const indexHtml = readFileSync(join(dir, "index.html"), "utf8");
+const inlineScriptHashes = [...indexHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  .map((m) => `'sha256-${createHash("sha256").update(m[1], "utf8").digest("base64")}'`);
+const csp = [
+  "default-src 'self'",
+  `script-src 'self' ${inlineScriptHashes.join(" ")} https://apis.google.com`.replace(/\s+/g, " "),
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' https: data: blob:",
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com",
+  "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join("; ");
+
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const version = await call("POST", `sites/${SITE}/versions`, {
   config: {
-    headers: [{ glob: "**", headers: { "Cache-Control": "no-cache" } }],
+    headers: [{
+      glob: "**",
+      headers: {
+        "Cache-Control": "no-cache",
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+      },
+    }],
     // The last rewrite serves the app on its clean URLs (/chat, /p/<project>/board), so a reload works.
     rewrites: [
       // /oauth, /.well-known and /mcp: MCP connect and sign-in on this domain, so the approve page sees __session.

@@ -64,12 +64,12 @@ class GitHubAutoLinkAndPrefixTest {
                 {
                   "id": "abcdef1234567890",
                   "message": "Implement #BLA-1 parser\n\nExtra details",
-                  "url": "https://github.com/isycat/dittoSPACE/commit/abcdef1234567890"
+                  "url": "https://github.com/example-org/dittoSPACE/commit/abcdef1234567890"
                 },
                 {
                   "id": "9876543210fedcba",
                   "message": "Follow-up polish without id in msg",
-                  "url": "https://github.com/isycat/dittoSPACE/commit/9876543210fedcba"
+                  "url": "https://github.com/example-org/dittoSPACE/commit/9876543210fedcba"
                 }
               ]
             }
@@ -94,7 +94,7 @@ class GitHubAutoLinkAndPrefixTest {
         val bla1 = backlog.getItem("blaze", "BLA-1")
         assertEquals(1, bla1.links.size)
         assertEquals("commit", bla1.links[0].type)
-        assertEquals("https://github.com/isycat/dittoSPACE/commit/abcdef1234567890", bla1.links[0].url)
+        assertEquals("https://github.com/example-org/dittoSPACE/commit/abcdef1234567890", bla1.links[0].url)
     }
 
     @Test
@@ -121,7 +121,7 @@ class GitHubAutoLinkAndPrefixTest {
 
         // 1. Draft PR opened referencing #DS-1 in body and ds-2 in branch name
         sendPr(
-            """{"action":"opened","pull_request":{"number":99,"title":"WIP auto linking","body":"Closes #DS-1","html_url":"https://github.com/isycat/dittoSPACE/pull/99","state":"open","draft":true,"merged":false,"head":{"ref":"feat/ds-2-ui"}}}""",
+            """{"action":"opened","pull_request":{"number":99,"title":"WIP auto linking","body":"Closes #DS-1","html_url":"https://github.com/example-org/dittoSPACE/pull/99","state":"open","draft":true,"merged":false,"head":{"ref":"feat/ds-2-ui"}}}""",
         )
         val ds1Draft = backlog.getItem("dittospace", "DS-1")
         assertEquals(1, ds1Draft.links.size)
@@ -133,7 +133,7 @@ class GitHubAutoLinkAndPrefixTest {
 
         // 2. Ready for review -> status becomes open (in-place update, no duplicate link)
         sendPr(
-            """{"action":"ready_for_review","pull_request":{"number":99,"title":"Implement auto linking","body":"Closes #DS-1","html_url":"https://github.com/isycat/dittoSPACE/pull/99","state":"open","draft":false,"merged":false,"head":{"ref":"feat/ds-2-ui"}}}""",
+            """{"action":"ready_for_review","pull_request":{"number":99,"title":"Implement auto linking","body":"Closes #DS-1","html_url":"https://github.com/example-org/dittoSPACE/pull/99","state":"open","draft":false,"merged":false,"head":{"ref":"feat/ds-2-ui"}}}""",
         )
         val ds1Open = backlog.getItem("dittospace", "DS-1")
         assertEquals(1, ds1Open.links.size)
@@ -142,14 +142,14 @@ class GitHubAutoLinkAndPrefixTest {
 
         // 3. Merged -> status becomes merged
         sendPr(
-            """{"action":"closed","pull_request":{"number":99,"title":"Implement auto linking","body":"Closes #DS-1","html_url":"https://github.com/isycat/dittoSPACE/pull/99","state":"closed","draft":false,"merged":true,"head":{"ref":"feat/ds-2-ui"}}}""",
+            """{"action":"closed","pull_request":{"number":99,"title":"Implement auto linking","body":"Closes #DS-1","html_url":"https://github.com/example-org/dittoSPACE/pull/99","state":"closed","draft":false,"merged":true,"head":{"ref":"feat/ds-2-ui"}}}""",
         )
         assertEquals("merged", backlog.getItem("dittospace", "DS-1").links.single().status)
         assertEquals("merged", backlog.getItem("dittospace", "DS-2").links.single().status)
 
         // 4. Separate PR closed without merge -> status is closed
         sendPr(
-            """{"action":"closed","pull_request":{"number":100,"title":"Abandon DS-1 experiment","body":null,"html_url":"https://github.com/isycat/dittoSPACE/pull/100","state":"closed","draft":false,"merged":false,"head":{"ref":"exp/other"}}}""",
+            """{"action":"closed","pull_request":{"number":100,"title":"Abandon DS-1 experiment","body":null,"html_url":"https://github.com/example-org/dittoSPACE/pull/100","state":"closed","draft":false,"merged":false,"head":{"ref":"exp/other"}}}""",
         )
         val ds1After = backlog.getItem("dittospace", "DS-1")
         assertEquals(2, ds1After.links.size)

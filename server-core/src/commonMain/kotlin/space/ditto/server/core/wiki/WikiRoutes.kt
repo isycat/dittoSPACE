@@ -18,6 +18,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.MemberPrincipal
@@ -249,9 +251,15 @@ class WikiRoutes(
             call.requireMember(verifier) { p ->
                 runWiki(call) {
                     val req = decode<PreviewWikiReq>(call)
-                    if (req.space.isNotBlank()) requireSpaceAccess(p, req.space)
-                    requireWikiRead(p, req.space)
-                    val (html, _) = renderMarkdown(req.space, req.bodyMd)
+                    val safeSpace = if (req.space.isBlank()) {
+                        ""
+                    } else {
+                        SecurityValidators.safePathSegment(req.space.trim())
+                            ?: throw WikiException("invalid", "invalid wiki space")
+                    }
+                    if (safeSpace.isNotBlank()) requireSpaceAccess(p, safeSpace)
+                    requireWikiRead(p, safeSpace)
+                    val (html, _) = renderMarkdown(safeSpace, req.bodyMd)
                     val out = buildJsonObject { put("html", html) }
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 }
@@ -654,7 +662,8 @@ class WikiRoutes(
     }
 
     private suspend inline fun <reified T> decode(call: ApplicationCall): T {
-        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        val raw = call.receiveBoundedText(512 * 1024)
+            ?: throw WikiException("too_large", "request body too large")
         return runCatching { CoreJson.decodeFromString<T>(raw) }
             .getOrElse { throw WikiException("invalid", "bad json") }
     }
@@ -722,19 +731,21 @@ class WikiRoutes(
 
         private fun renderInline(space: String, raw: String): String {
             var s = escapeHtml(raw)
+            val safeSpace = escapeHtml(SecurityValidators.safePathSegment(space.trim()) ?: SHARED_SPACE)
             s = CODE_RE.replace(s) { "<code>${it.groupValues[1]}</code>" }
             s = WIKI_LINK_RE.replace(s) { m ->
                 val inner = m.groupValues[1]
                 val target = inner.substringBefore('|').trim()
                 val label = inner.substringAfter('|', target).trim()
-                val href = if (space == SHARED_SPACE) "/wiki/shared/$target" else "/p/$space/wiki/$target"
+                val safeTarget = target.trimStart('/').replace("..", "")
+                val href = if (safeSpace == SHARED_SPACE) "/wiki/shared/$safeTarget" else "/p/$safeSpace/wiki/$safeTarget"
                 """<a href="$href">$label</a>"""
             }
             s = MD_LINK_RE.replace(s) { m ->
                 val label = m.groupValues[1]
                 val url = m.groupValues[2]
-                val safeUrl = if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("/")) url else "#"
-                """<a href="$safeUrl">$label</a>"""
+                val safeUrl = SecurityValidators.safeUrl(url, allowRelative = true) ?: "#"
+                """<a href="${escapeHtml(safeUrl)}" rel="noopener noreferrer">$label</a>"""
             }
             s = BOLD_RE.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
             s = ITALIC_RE.replace(s) { "<em>${it.groupValues[1]}</em>" }

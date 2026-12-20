@@ -34,10 +34,11 @@ object Projects {
             list = (d.projects as Array<dynamic>).map { p ->
                 val id = ((p.id as String?) ?: (p.key as String?) ?: "").lowercase()
                 val rawImg = (p.icon_image as String?) ?: ""
+                val safeImg = Sanitize.safeImageUrl(rawImg)
                 val img = when {
-                    rawImg.startsWith("data:image/") -> rawImg
-                    rawImg.startsWith("/api/") -> withBasePath(rawImg)
-                    else -> ""
+                    safeImg == null -> ""
+                    safeImg.startsWith("/api/") -> withBasePath(safeImg)
+                    else -> safeImg
                 }
                 ProjectInfo(
                     id = id,

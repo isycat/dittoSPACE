@@ -4,8 +4,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.winhttp.WinHttp
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix.fclose
@@ -14,6 +19,12 @@ import platform.posix.fread
 import platform.posix.fseek
 import platform.posix.ftell
 import platform.posix.getenv
+import platform.windows.CRYPT_VERIFYCONTEXT
+import platform.windows.CryptAcquireContextA
+import platform.windows.CryptGenRandom
+import platform.windows.CryptReleaseContext
+import platform.windows.HCRYPTPROVVar
+import platform.windows.PROV_RSA_FULL
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
@@ -46,4 +57,31 @@ actual fun fileExists(path: String): Boolean {
     val file = fopen(path, "rb") ?: return false
     fclose(file)
     return true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun secureRandomBytes(count: Int): ByteArray {
+    require(count >= 0) { "count must be non-negative" }
+    if (count == 0) return ByteArray(0)
+    val out = ByteArray(count)
+    memScoped {
+        val hProv = alloc<HCRYPTPROVVar>()
+        val acquired = CryptAcquireContextA(
+            hProv.ptr,
+            null,
+            null,
+            PROV_RSA_FULL.toUInt(),
+            CRYPT_VERIFYCONTEXT.toUInt(),
+        )
+        if (acquired == 0) error("CryptAcquireContextA failed")
+        try {
+            val ok = out.usePinned { pinned ->
+                CryptGenRandom(hProv.value, count.toUInt(), pinned.addressOf(0).reinterpret())
+            }
+            if (ok == 0) error("CryptGenRandom failed")
+        } finally {
+            CryptReleaseContext(hProv.value, 0u)
+        }
+    }
+    return out
 }

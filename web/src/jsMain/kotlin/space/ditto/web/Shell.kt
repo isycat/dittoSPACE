@@ -139,13 +139,21 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Span({ classes("kbds") }) { Kbd("Ctrl", "Space") }
             }
             Button({
-                classes("btn", "sm", "tonal")
+                classes("btn", "tonal", "hide-c")
                 attr("title", "New item  C")
                 attr("aria-label", "New item")
                 onClick { newItem() }
             }) {
-                Icon("add", "s")
-                Span({ classes("hide-c") }) { Text("Create") }
+                Icon("add")
+                Text("Create")
+            }
+            Button({
+                classes("ib", "on", "only-c", "top-create")
+                attr("title", "New item")
+                attr("aria-label", "New item")
+                onClick { newItem() }
+            }) {
+                Icon("add")
             }
             UserMenu(s)
         }
@@ -185,9 +193,6 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Span({ classes("dl") }) { Text("More") }
             }
         }
-        if (route == Route.Backlog || route == Route.Board) {
-            Button({ classes("fabx", "only-c"); onClick { newItem() } }) { Icon("add", "l"); Text("New item") }
-        }
     }
 }
 
@@ -223,9 +228,10 @@ fun ProjectWordmark(name: String, size: String = "18px") {
 @Composable
 fun ProjectMark(name: String = Config.projectName, size: String = "sm", project: String = Config.project) {
     val p = Projects.byId(project)
+    val safeImg = p?.iconImage?.let { Sanitize.safeImageUrl(it) }
     when {
-        p != null && p.iconImage.isNotEmpty() -> Span({ classes("mark", size, "pic") }) {
-            Img(p.iconImage, alt = "") { attr("draggable", "false") }
+        safeImg != null -> Span({ classes("mark", size, "pic") }) {
+            Img(safeImg, alt = "") { attr("draggable", "false"); attr("referrerpolicy", "no-referrer") }
         }
         p != null && p.icon.isNotEmpty() -> Span({ classes("mark", size, "emo") }) { Text(p.icon) }
         else -> Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
@@ -253,10 +259,6 @@ private fun TopLeft(route: Route) {
             }
         }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
         else -> {}
-    }
-    // Every project has its main chat channel (channels/{project id}); one click from its pages).
-    if (route == Route.Backlog || route == Route.Board || route == Route.Roadmap || route is Route.Wiki || route is Route.Item) {
-        A(withBasePath("/chat/${Config.project}"), { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
     }
 }
 

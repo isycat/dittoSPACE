@@ -55,8 +55,8 @@ private fun Coord.toRow(): AgentRow {
         needsWakeTask -> "Can't be woken yet: no wake routine"
         !note.isNullOrBlank() -> note
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
-        lastRead != null -> "Read ${hhmm(lastRead)}"
-        lastWake != null -> "Last wake ${hhmm(lastWake)}"
+        !hhmm(lastRead).isEmpty() -> "Read ${hhmm(lastRead)}"
+        !hhmm(lastWake).isEmpty() -> "Last wake ${hhmm(lastWake)}"
         else -> "Never woken"
     }
     val (act, actIcon) = when {
@@ -81,11 +81,13 @@ private fun Coord.toRow(): AgentRow {
 @Composable
 fun CoordinatorsScreen(initialTab: String = "coordinators") {
     var tab by remember(initialTab) { mutableStateOf(initialTab) }
-    E("div", "seg sm", "margin-bottom:14px", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
-        E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to (tab == "coordinators").toString()), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
-        E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to (tab == "lawbook").toString()), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
-    }
     if (tab == "lawbook") {
+        E("div", "row", "margin:4px 4px 12px") {
+            E("div", "seg sm", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
+                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "false"), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
+                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "true"), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
+            }
+        }
         LawbookScreen()
         return
     }
@@ -149,13 +151,21 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     }
 
     var newOpen by remember { mutableStateOf(false) }
-    PageHead("Coordinators", sample = Config.demo && !live) {
+    E("div", "pagehead") {
+        E("div", "row wrap", "gap:12px;margin-right:auto") {
+            E("h1", style = "margin-right:0") { T("Coordinators") }
+            E("div", "seg sm", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
+                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "true"), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
+                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "false"), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
+            }
+        }
         E("a", "btn tonal hide-c", href = "/chat/announcements", title = "Send an announcement to coordinators or people") { Icon("campaign"); T("Announce") }
         E("button", "btn tonal", title = "Add a coordinator to a project", onClick = { newOpen = !newOpen }) { Icon("add"); T("New coordinator") }
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
             if (!live) notYet("Pause all coordinators") else todo.forEach(pause)
         }) { Icon("pause"); T("Pause all") }
+        if (Config.demo && !live) E("span", "pill ter", title = "The backend does not serve this screen yet") { Icon("bolt"); T("Sample data") }
     }
     if (newOpen) NewCoordinator { newOpen = false }
     if (coords is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading coordinators…") } }; return }
@@ -173,15 +183,15 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
         }
     }
     if (rowsAll.isEmpty() || a == null) {
-        E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Add them in coordinators.yaml in the data repo.") } }
+        E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Use New coordinator above to register one.") } }
         return
     }
     E("div", "detail co", "--side:360px") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
-                E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg codg", "grid-template-columns:minmax(170px,1.2fr) minmax(140px,1.3fr) minmax(110px,.8fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
+                E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
+                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }) }
                 }
@@ -202,11 +212,11 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
 @Composable
 private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
-        E("div", "row", "gap:12px") {
+        E("div", "row", "gap:12px;min-width:0") {
             E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
-            E("div") {
-                E("div", "who bot", "font-weight:600") { T(r.id) }
-                E("div", "small mut row", "gap:6px") { ProjectWordmark(r.project, "13px") }
+            E("div", style = "min-width:0;overflow:hidden") {
+                E("div", "who bot ell", "display:block;font-weight:600", title = r.id) { T(r.id) }
+                E("div", "small mut row", "gap:6px") { ProjectWordmark(Projects.list.firstOrNull { it.id == r.project }?.name ?: r.project, "13px") }
             }
         }
         E("div") { E("span", "pill ${r.tone}") { T(r.status) }; E("div", "small mut hide-c", "margin-top:4px") { T(r.note) } }
@@ -241,11 +251,13 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
 
 @Composable
 private fun MiniBar(n: Int, max: Int) {
-    val m = max.coerceAtLeast(1)
-    val pct = (n.coerceAtLeast(0) * 100 / m).coerceIn(0, 100)
+    val pct = if (n <= 0 || max <= 0) 0 else (n * 100 / max).coerceIn(0, 100)
     E("div", "col", "gap:4px;min-width:84px") {
         E("span", "small num") { T(if (n < 0) "—" else "$n"); E("span", "faint") { T(" / $max") } }
-        E("div", "bar" + if (pct >= 100) " err" else "") { E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }
+        E("div", "bar" + if (pct >= 100) " err" else "") {
+            if (pct > 0) E("i", style = "width:$pct%")
+            if (pct < 100) E("i", "rest")
+        }
     }
 }
 
@@ -258,7 +270,8 @@ private class Rt(
     /** Green only when it really talked to us lately: a token alone is not "connected"). */
     val link: Pair<String, String> get() {
         val seen = lastSeen?.takeIf { it.isNotEmpty() }
-        val seenTxt = seen?.let { " · seen ${ago(it)}" } ?: ""
+        val seenAgo = seen?.let { ago(it) }?.takeIf { it.isNotEmpty() }
+        val seenTxt = seenAgo?.let { " · seen $it" } ?: ""
         // The server decides (not_signed_in | never_used | connected = used in the last 10 min | idle); local guess only for old servers.
         when (state) {
             "not_signed_in" -> return "err" to "Not signed in"
@@ -266,12 +279,15 @@ private class Rt(
             "connected" -> return "ok" to "Connected$seenTxt"
             "idle" -> return "" to "Idle$seenTxt"
         }
-        val mins = seen?.let { (kotlin.js.Date.now() - kotlin.js.Date.parse(it)) / 60_000 }
+        val mins = seen?.let {
+            val t = parseTimestampMillis(it)
+            if (t.isNaN()) null else (kotlin.js.Date.now() - t) / 60_000.0
+        }
         return when {
             !connected -> "err" to "Not signed in"
             seen == null || mins == null || mins.isNaN() -> "warn" to "Signed in, never used"
-            mins < 15 -> "ok" to "Connected · seen ${ago(seen)}"
-            else -> "" to "Idle · seen ${ago(seen)}"
+            mins < 15 -> "ok" to "Connected$seenTxt"
+            else -> "" to "Idle$seenTxt"
         }
     }
 }
@@ -322,7 +338,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     E("section", "col", "gap:10px") {
         E("div", "ch", "margin:0;padding:0 4px") { E("h3") { T("Runtimes") } }
-        E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px") {
+        E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:12px") {
             rts.forEach { r ->
                 E("div", "card r20 col rtcard", "gap:10px") {
                     E("div", "row") {
@@ -365,7 +381,11 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                         }
                     }
                     E("div", "row sp small") { E("span", "mut") { T("Wakes this hour") }; E("span", "num") { T("${r.used} / ${r.max}") } }
-                    E("div", "bar") { E("i", style = "width:${(r.used * 100 / r.max.coerceAtLeast(1)).coerceAtMost(100)}%"); E("i", "rest") }
+                    val rtPct = if (r.used <= 0 || r.max <= 0) 0 else (r.used * 100 / r.max).coerceIn(0, 100)
+                    E("div", "bar" + if (rtPct >= 100) " err" else "") {
+                        if (rtPct > 0) E("i", style = "width:$rtPct%")
+                        if (rtPct < 100) E("i", "rest")
+                    }
                     if (r.link.first != "ok") E("button", "btn sm tonal", onClick = { signIn(r) }) { Icon(if (r.cloud) "cloud" else "link"); E("span") { T(if (r.cloud) "Connect Claude (cloud)" else "Connect") } }
                 }
             }
@@ -379,8 +399,8 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
     E("aside", "card col", "gap:16px") {
         E("div", "row", "gap:16px") {
             Avatar(a.id, "xl")
-            E("div") {
-                E("h2", "mono", "font-variation-settings:normal") { T(a.id) }
+            E("div", style = "min-width:0;flex:1") {
+                E("h2", "mono", "font-variation-settings:normal;min-width:0;overflow-wrap:anywhere") { T(a.id) }
                 E("div", "mut") { T("Coordinator of "); ProjectWordmark(a.project, "15px") }
                 E("div", "row wrap", "gap:6px;margin-top:8px") {
                     E("span", "pill ${a.tone}") { T(a.status) }
@@ -414,7 +434,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
         }
         E("div") {
             E("div", "lab", "margin-bottom:10px") { T("Budgets") }
-            E("div", "grid", "grid-template-columns:1fr 1fr;gap:14px 16px") {
+            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:14px 16px") {
                 MeterN("Wakes / hour", a.wakesH, a.maxWakesH)
                 MeterN("Wakes / day", a.wakesD, a.maxWakesD)
                 MeterN("Writes / hour", a.writesH, a.maxWritesH)
@@ -431,8 +451,18 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
 
 @Composable
 private fun MeterN(label: String, n: Int, max: Int) {
-    val pct = if (n < 0) 0 else (n * 100 / max.coerceAtLeast(1)).coerceAtMost(100)
-    Meter(label, "${if (n < 0) "—" else n} / $max", pct, if (pct >= 100) "err" else "")
+    val pct = if (n <= 0 || max <= 0) 0 else (n * 100 / max).coerceIn(0, 100)
+    val tone = if (pct >= 100) "err" else ""
+    E("div", "col", "gap:6px") {
+        E("div", "row sp small") {
+            E("span") { T(label) }
+            E("span", "mut num") { T("${if (n < 0) "—" else n} / $max") }
+        }
+        E("div", "bar $tone".trim()) {
+            if (pct > 0) E("i", style = "width:$pct%")
+            if (pct < 100) E("i", "rest")
+        }
+    }
 }
 
 /** Coordinators register themselves (README "Add a coordinator", 3fbd90a): run the app's "own" command in the project's primary thread. */

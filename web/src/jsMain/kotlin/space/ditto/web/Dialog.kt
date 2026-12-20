@@ -64,7 +64,7 @@ fun DialogLayer() {
         }
     }
     E("div", "itemscrim", onClick = { if (!busy) Dlg.cur = null })
-    E("div", "itemmodal dsdlg", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
+    E("div", "itemmodal dsdlg", "max-height:88dvh;overflow-y:auto", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
         E("div", "imbar") { E("h3") { T(s.title) } }
         E("div", "imbody col", "gap:16px") {
             s.body?.let { E("p", "mut", "margin:0") { T(it) } }

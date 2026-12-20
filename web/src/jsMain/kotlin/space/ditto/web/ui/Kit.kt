@@ -3,6 +3,7 @@ package space.ditto.web.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import kotlinx.browser.document
 import org.jetbrains.compose.web.attributes.AttrsScope
 import org.jetbrains.compose.web.dom.H3
 import org.jetbrains.compose.web.dom.Button
@@ -15,6 +16,7 @@ import space.ditto.web.PRIO_ICON
 import space.ditto.web.PRIO_NAME
 import space.ditto.web.Person
 import space.ditto.web.REACTIONS
+import space.ditto.web.Sanitize
 import space.ditto.web.stateInfo
 
 /*
@@ -25,19 +27,34 @@ import space.ditto.web.stateInfo
 
 val LocalPeople = compositionLocalOf<Map<String, Person>> { emptyMap() }
 
-private fun esc(s: String) = s
-    .replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
-    .replace("\"", "&quot;")
-    .replace("'", "&#39;")
+private fun esc(s: String) = Sanitize.escapeHtml(s)
 
-/** Server-rendered HTML (already sanitized by the backend, spec §11) or static SVG markup. */
+private const val SVG_NS = "http://www.w3.org/2000/svg"
+
+// Exact static sign-in button icons from Main.kt so trusted compile-time SVGs render while all
+// untrusted HTML passed to RawHtml is strictly sanitized without allowing <svg>.
+private val TRUSTED_STATIC_SVGS: Set<String> by lazy {
+    buildSet {
+        add(LOGO_SVG)
+        addAll(BRAND_SVG.values)
+        add("""<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21.6 12.2c0-.7-.1-1.3-.2-1.9H12v3.7h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3z" fill="#4285F4"/><path d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5a6 6 0 0 1-9-3.2H3.1v2.6A10 10 0 0 0 12 22z" fill="#34A853"/><path d="M6.4 13.9a6 6 0 0 1 0-3.8V7.5H3.1a10 10 0 0 0 0 9z" fill="#FBBC05"/><path d="M12 6a5.4 5.4 0 0 1 3.8 1.5l2.9-2.9A10 10 0 0 0 3.1 7.5l3.3 2.6A6 6 0 0 1 12 6z" fill="#EA4335"/></svg>""")
+        add("""<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.2-3.4-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 2.9.8.1-.6.4-1.1.6-1.3-2.2-.3-4.5-1.1-4.5-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.8 1a9.5 9.5 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.8V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg>""")
+    }
+}
+
+/**
+ * Renders untrusted HTML safely through [Sanitize.renderSanitizedHtml] (strict allowlist DOM sanitizer),
+ * while still allowing exact compile-time static brand SVGs ([LOGO_SVG], [BRAND_SVG]).
+ */
 @Composable
 fun RawHtml(html: String, attrs: (AttrsScope<HTMLElement>.() -> Unit)? = null) {
     Span({ classes("raw"); attrs?.invoke(this) }) {
         DisposableEffect(html) {
-            scopeElement.innerHTML = html
+            if (html in TRUSTED_STATIC_SVGS) {
+                scopeElement.innerHTML = html
+            } else {
+                Sanitize.renderSanitizedHtml(scopeElement, html)
+            }
             onDispose { }
         }
     }
@@ -48,7 +65,14 @@ fun Icon(name: String, cls: String = "", fill: Boolean = false) {
     val d = ICON_PATHS[if (fill) "$name.fill" else name] ?: ICON_PATHS[name] ?: ""
     Span({ classes("ico"); attr("aria-hidden", "true") }) {
         DisposableEffect(d, cls) {
-            scopeElement.innerHTML = """<svg class="i $cls" viewBox="0 -960 960 960"><path d="$d"/></svg>"""
+            while (scopeElement.firstChild != null) scopeElement.removeChild(scopeElement.firstChild!!)
+            val svg = document.createElementNS(SVG_NS, "svg")
+            svg.setAttribute("class", if (cls.isEmpty()) "i" else "i $cls")
+            svg.setAttribute("viewBox", "0 -960 960 960")
+            val path = document.createElementNS(SVG_NS, "path")
+            path.setAttribute("d", d)
+            svg.appendChild(path)
+            scopeElement.appendChild(svg)
             onDispose { }
         }
     }
@@ -103,7 +127,8 @@ fun Avatar(id: String, size: String = "") {
 /** A member's chosen picture inside an .av circle. */
 @Composable
 fun AvImg(url: String) {
-    org.jetbrains.compose.web.dom.Img(space.ditto.web.withBasePath(url), "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
+    val safe = Sanitize.safeImageUrl(url) ?: return
+    org.jetbrains.compose.web.dom.Img(space.ditto.web.withBasePath(safe), "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
 }
 
 /** The signed-in member's own avatar (top bar, menu): same source as everywhere else. */

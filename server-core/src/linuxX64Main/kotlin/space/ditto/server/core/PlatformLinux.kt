@@ -47,3 +47,24 @@ actual fun fileExists(path: String): Boolean {
     fclose(file)
     return true
 }
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun secureRandomBytes(count: Int): ByteArray {
+    require(count >= 0) { "count must be non-negative" }
+    if (count == 0) return ByteArray(0)
+    val file = fopen("/dev/urandom", "rb") ?: error("failed to open /dev/urandom")
+    try {
+        val out = ByteArray(count)
+        var offset = 0
+        out.usePinned { pinned ->
+            while (offset < count) {
+                val n = fread(pinned.addressOf(offset), 1u, (count - offset).toULong(), file).toInt()
+                if (n <= 0) error("short read from /dev/urandom")
+                offset += n
+            }
+        }
+        return out
+    } finally {
+        fclose(file)
+    }
+}

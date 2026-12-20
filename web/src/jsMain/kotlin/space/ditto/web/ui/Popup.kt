@@ -24,7 +24,6 @@ fun openRxPicker(e: Event, onPick: (String) -> Unit) {
     Ui.rxPick = RxPick(r.left, r.top, r.bottom, r.right, onPick)
 }
 
-private const val PICK_W = 8 * 40 + 16
 private const val PICK_H = 52
 
 /**
@@ -63,22 +62,23 @@ fun RxPicker() {
     val p = Ui.rxPick ?: return
     var expanded by remember(p) { mutableStateOf(false) }
     var query by remember(p) { mutableStateOf("") }
-    val w = if (expanded) 320.0 else PICK_W + 40.0
-    val h = if (expanded) 340.0 else PICK_H.toDouble()
     val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
-    val left = p.left.coerceIn(8.0, (vw - w - 8).coerceAtLeast(8.0))
+    val w = if (expanded) 320.0 else if (vw < 420.0) 9 * 34.0 + 8 * 2.0 + 12.0 else 9 * 40.0 + 8 * 2.0 + 12.0
+    val actualW = minOf(w, (vw - 16.0).coerceAtLeast(160.0))
+    val h = if (expanded) minOf(340.0, (vh - 16.0).coerceAtLeast(180.0)) else PICK_H.toDouble()
+    val left = p.left.coerceIn(8.0, (vw - actualW - 8.0).coerceAtLeast(8.0))
     val below = p.bottom + 6 + h <= vh - 8
     val top = if (below) p.bottom + 6 else (p.top - 6 - h).coerceAtLeast(8.0)
     E("div", "pickscrim", onClick = { Ui.rxPick = null })
     if (!expanded) {
-        E("div", "pop rxpick rx", "left:${left}px;top:${top}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu", "aria-label" to "Add reaction")) {
+        E("div", "pop rxpick rx", "left:${left}px;top:${top}px;max-width:${actualW}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu", "aria-label" to "Add reaction")) {
             REACTIONS.forEach { (code, emoji) ->
                 E("button", "z", title = emoji, onClick = { Ui.rxPick = null; p.onPick(code) }) { E("span", "e") { T(emoji) } }
             }
             E("button", "z", title = "More emojis", attrs = mapOf("aria-label" to "More emojis"), onClick = { expanded = true }) { Icon("more_horiz", "s") }
         }
     } else {
-        E("div", "pop rxpick full", "left:${left}px;top:${top}px;width:${w}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "dialog", "aria-label" to "Emoji picker")) {
+        E("div", "pop rxpick full", "left:${left}px;top:${top}px;width:${actualW}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "dialog", "aria-label" to "Emoji picker")) {
             Input(InputType.Search) {
                 classes("inp")
                 placeholder("Search emoji…")

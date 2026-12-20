@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
@@ -47,8 +48,15 @@ fun NewItemDialog(s: SessionState.Member) {
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not create the item") } finally { busy = false }
         }
     }
-    E("div", "cmdk", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "New item")) {
-        E("div", "cmdk-box newitem") {
+    Div({
+        classes("cmdk")
+        attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "New item")
+        onClick { e -> if (e.target == e.currentTarget && !busy) Ui.newItem = false }
+    }) {
+        Div({
+            classes("cmdk-box", "newitem")
+            onClick { it.stopPropagation() }
+        }) {
             E("div", "cmdk-in") {
                 Icon("add")
                 Input(InputType.Text) {
@@ -59,7 +67,7 @@ fun NewItemDialog(s: SessionState.Member) {
                 }
                 E("button", "ib", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.newItem = false }) { Icon("close") }
             }
-            E("div", "col", "gap:14px;padding:16px 20px 20px") {
+            E("div", "newitem-body col") {
                 RichMarkdownEditor(
                     value = body,
                     onValue = { body = it },
@@ -76,38 +84,40 @@ fun NewItemDialog(s: SessionState.Member) {
                         E("button", "chip", attrs = mapOf("aria-pressed" to (kind == k).toString()), onClick = { kind = k }) { KindBadge(k); T(k.replaceFirstChar { it.uppercase() }) }
                     }
                 }
-                E("div", "row wrap", "gap:8px;align-items:center") {
-                    val chosenName = projectChoices.firstOrNull { it.id == targetProject }?.name ?: targetProject
-                    Button({
-                        classes("chip")
-                        attr("aria-label", "Project")
-                        attr("aria-haspopup", "menu")
-                        onClick { e ->
-                            e.stopPropagation()
-                            openMenu(e.nativeEvent, projectChoices.map { p ->
-                                MenuItem("workspaces", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == targetProject) { targetProject = p.id }
-                            })
-                        }
-                    }) {
-                        ProjectMark(chosenName, "xs", targetProject)
-                        T(chosenName)
-                        Icon("expand_more", "s")
+            }
+            E("div", "newitem-foot row wrap") {
+                val chosenName = projectChoices.firstOrNull { it.id == targetProject }?.name ?: targetProject
+                Button({
+                    classes("chip")
+                    attr("aria-label", "Project")
+                    attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        openMenu(e.nativeEvent, projectChoices.map { p ->
+                            MenuItem("workspaces", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == targetProject) { targetProject = p.id }
+                        })
                     }
-                    Button({
-                        classes("chip")
-                        attr("aria-label", "Priority")
-                        attr("aria-haspopup", "menu")
-                        onClick { e ->
-                            e.stopPropagation()
-                            openMenu(e.nativeEvent, (0..4).map { p ->
-                                MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == prio) { prio = p }
-                            })
-                        }
-                    }) {
-                        Prio(prio)
-                        Icon("expand_more", "s")
+                }) {
+                    ProjectMark(chosenName, "xs", targetProject)
+                    T(chosenName)
+                    Icon("expand_more", "s")
+                }
+                Button({
+                    classes("chip")
+                    attr("aria-label", "Priority")
+                    attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        openMenu(e.nativeEvent, (0..4).map { p ->
+                            MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == prio) { prio = p }
+                        })
                     }
-                    E("button", "btn txt end", onClick = { Ui.newItem = false }) { T("Cancel") }
+                }) {
+                    Prio(prio)
+                    Icon("expand_more", "s")
+                }
+                E("div", "row end", "gap:6px") {
+                    E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
                     E("button", "btn", attrs = if (title.isBlank() || busy) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }
             }

@@ -2,6 +2,7 @@ package space.ditto.server.core
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
@@ -10,12 +11,66 @@ import io.ktor.server.application.install
 import io.ktor.server.application.pluginOrNull
 import io.ktor.server.plugins.mutableOriginConnectionPoint
 import io.ktor.server.request.uri
+import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
 import space.ditto.core.HealthDto
+
+/** Exact SHA-256 hash of the single-line static boot script in `web/src/jsMain/resources/index.html`. */
+const val BOOT_SCRIPT_CSP_HASH = "'sha256-EQhCTbVWnUtcXDeFqY/Q1DlyzeCzhlMTyunSFJDcWQE='"
+
+const val HTML_CONTENT_SECURITY_POLICY =
+    "default-src 'self'; " +
+        "script-src 'self' $BOOT_SCRIPT_CSP_HASH https://apis.google.com; " +
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+        "font-src 'self' data: https://fonts.gstatic.com; " +
+        "img-src 'self' https: data: blob:; " +
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
+        "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com; " +
+        "object-src 'none'; " +
+        "base-uri 'none'; " +
+        "frame-ancestors 'none'; " +
+        "form-action 'self'"
+
+const val API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'"
+
+/**
+ * Attaches strict security headers (`X-Content-Type-Options`, `X-Frame-Options`,
+ * `Referrer-Policy`, `Permissions-Policy`, and `Content-Security-Policy`) on every
+ * HTTP response without overriding stricter per-route headers (e.g. image sandbox CSP).
+ */
+val SecurityHeadersPlugin = createApplicationPlugin(name = "SecurityHeaders") {
+    onCallRespond { call, body ->
+        if (call.response.headers["X-Content-Type-Options"] == null) {
+            call.response.header("X-Content-Type-Options", "nosniff")
+        }
+        if (call.response.headers["X-Frame-Options"] == null) {
+            call.response.header("X-Frame-Options", "DENY")
+        }
+        if (call.response.headers["Referrer-Policy"] == null) {
+            call.response.header("Referrer-Policy", "strict-origin-when-cross-origin")
+        }
+        if (call.response.headers["Permissions-Policy"] == null) {
+            call.response.header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+        }
+        if (call.response.headers["Strict-Transport-Security"] == null &&
+            SecurityValidators.safeForwardedProto(call.request.headers["X-Forwarded-Proto"]) == "https"
+        ) {
+            call.response.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        }
+        if (call.response.headers["Content-Security-Policy"] == null) {
+            val ct = (body as? OutgoingContent)?.contentType
+            val isHtml = ct?.match(ContentType.Text.Html) == true
+            call.response.header(
+                "Content-Security-Policy",
+                if (isHtml) HTML_CONTENT_SECURITY_POLICY else API_CONTENT_SECURITY_POLICY,
+            )
+        }
+    }
+}
 
 /**
  * Strips a leading [prefix] (default `"/space"`) from an incoming request URI while preserving
@@ -77,6 +132,9 @@ fun Application.configureCoreServer(
 ) {
     if (pluginOrNull(StripBasePathPlugin) == null) {
         install(StripBasePathPlugin)
+    }
+    if (pluginOrNull(SecurityHeadersPlugin) == null) {
+        install(SecurityHeadersPlugin)
     }
     val pluginNames = plugins.map { it.name }
     routing {

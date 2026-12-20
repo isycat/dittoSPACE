@@ -1,5 +1,0 @@
-ditto-ide-csv/src/CellFilter.kt
-docs/table-view.md
-kernel/src/boolean/Fillet.kt
-kernel/src/boolean/Tracing.kt
-kernel/src/geometry/Tracing.kt

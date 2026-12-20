@@ -270,8 +270,13 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             }
                         }
                         Div({ classes("row", "wrap"); style { property("gap", "10px"); property("margin-top", "8px") } }) {
-                            if (report?.canReadBacklog == true && isSafeSameOriginPath(item.url, "/p/")) {
-                                A(withBasePath(item.url), { classes("btn", "tonal") }) {
+                            val safeItemUrl = if (report?.canReadBacklog == true && isSafeSameOriginPath(item.url, "/p/")) {
+                                Sanitize.safeUrl(item.url, allowRelative = true, allowFragment = false)
+                            } else {
+                                null
+                            }
+                            if (safeItemUrl != null) {
+                                A(withBasePath(safeItemUrl), { classes("btn", "tonal") }) {
                                     Icon("open_in_new", "s")
                                     Text("Open ${item.id}")
                                 }
@@ -393,11 +398,14 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
 
                         // Screenshot preview
-                        val safeScreenshotUrl = r.screenshotUrl?.takeIf { isSafeSameOriginPath(it, "/api/reports/stage/") }
-                        if (r.hasScreenshot && safeScreenshotUrl != null) {
+                        val safeShotUrl = r.screenshotUrl
+                            ?.takeIf { r.hasScreenshot && isSafeSameOriginPath(it, "/api/reports/stage/") }
+                            ?.let { Sanitize.safeImageUrl(it) }
+                        if (safeShotUrl != null) {
                             Div({ classes("col"); style { property("gap", "6px") } }) {
                                 Span({ classes("lab") }) { Text("Screenshot") }
-                                Img(src = withBasePath(safeScreenshotUrl), alt = "Bug report screenshot") {
+                                Img(src = withBasePath(safeShotUrl), alt = "Bug report screenshot") {
+                                    attr("referrerpolicy", "no-referrer")
                                     style {
                                         property("max-width", "100%")
                                         property("max-height", "360px")

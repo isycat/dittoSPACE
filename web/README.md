@@ -1,8 +1,7 @@
 # dittoSPACE web (Compose HTML spike, spec §12 proof 7)
 
 Kotlin/JS with JetBrains Compose HTML: real DOM, no canvas. Styling is our own Material 3 token kit:
-`css/tokens.css` and `css/app.css` are copied unchanged from `docs/mockups/` (re-copy them when the mockups
-change), `css/web.css` holds the few additions the app needs, and `ui/Kit.kt` renders the same class names.
+`css/tokens.css`, `css/app.css`, and `css/web.css`, with `ui/Kit.kt` rendering the component classes.
 
 What is in the spike:
 - Sign-in with Google or GitHub (Firebase Auth popup), then `POST /api/session` for the allow-list check and
@@ -16,7 +15,6 @@ What is in the spike:
 - Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
 - Data goes through `DataSource` (Data.kt): Firestore, or the sample exampleCAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
 - `demo: true` in config.js: no sign-in, sample data (local previews only; the backend never serves it).
-- Icons: `cd tools && go run ./genicons` regenerates ui/Icons.kt from the mockup sprite.
 
 ## Run locally (no Firebase project needed)
 
@@ -75,7 +73,7 @@ Firebase Hosting serves the bundle. It sends `/api/**`, `/companion/**`, `/img/*
 service. `/mcp` and OAuth stay on the Cloud Run address, because the OAuth metadata names that address
 (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
 
-Settings come from `~/.dittospace/deploy.yaml` (see `backend/deploy/deploy.example.yaml`).
+Settings come from `~/.dittospace/deploy.yaml` (see `deploy/deploy.example.yaml`).
 
 ```sh
 ./gradlew jsBrowserDistribution

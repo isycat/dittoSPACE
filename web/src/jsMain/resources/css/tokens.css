@@ -38,6 +38,13 @@
   --example-code: #9085e9;
   --ditto-tile: #22212b;
 
+  /* Code syntax highlighting (dark theme: readable pastels on --sc-lo) */
+  --syn-kw: #c59bff;
+  --syn-fn: #8ab4ff;
+  --syn-ty: #6fd0c5;
+  --syn-cm: #9198a8;
+  --syn-st: #a8d88a;
+
   --md-sys-shape-xs: 8px;
   --md-sys-shape-sm: 12px;
   --md-sys-shape-md: 18px;
@@ -87,5 +94,12 @@
   --md-sys-color-inverse-surface: #313037;
   --md-sys-color-inverse-on-surface: #f3eff7;
   --ditto-tile: #ebe6f1;
+
+  /* Code syntax highlighting (light theme: >=4.5:1 WCAG AA contrast on --sc-lo and --sc) */
+  --syn-kw: #6b2fb3;
+  --syn-fn: #1a56b0;
+  --syn-ty: #0e6b66;
+  --syn-cm: #5c6270;
+  --syn-st: #266b2e;
   color-scheme: light;
 }

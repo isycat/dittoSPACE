@@ -110,7 +110,7 @@ class OverviewRoutes(
                     if (currency.isBlank() && docCurrency != null) currency = docCurrency
                     if (docSoftStop != null && docSoftStop > 0.0) softStop = docSoftStop
                     if (docSpent != null) spent = docSpent
-                    if (docSpentAt != null) spentAt = docSpentAt
+                    if (docSpentAt != null) spentAt = normalizeTimestamp(docSpentAt)
                     break
                 }
             }

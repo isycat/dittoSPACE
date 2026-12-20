@@ -2,7 +2,6 @@ package space.ditto.server.core.git
 
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -18,6 +17,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
@@ -26,8 +28,11 @@ import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.ItemLink
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
-import kotlin.time.ExperimentalTime
-import kotlin.time.Instant
+import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.receiveBoundedText
+
+private const val MAX_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024
+private const val MAX_RESYNC_BODY_BYTES = 16 * 1024
 
 /**
  * Core GitHub sync status, manual resync, and HMAC-SHA256 webhook receiver
@@ -56,6 +61,7 @@ class GitHubSyncRoutes(
     private val onResync: suspend (project: String?) -> ResyncReport = { ResyncReport() },
     private val onDataPush: suspend (paths: List<String>) -> ResyncReport = { ResyncReport() },
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl = AccessControl(),
 ) {
     private var lastDataPushAt: String = ""
     private var lastEventAt: String = ""
@@ -64,16 +70,19 @@ class GitHubSyncRoutes(
     private var lastDeliveryId: String = ""
     private var resyncCount: Int = 0
 
-    @OptIn(ExperimentalTime::class)
-    private fun nowIso(): String = Instant.fromEpochMilliseconds(nowMillis()).toString()
+    private fun nowIso(): String = formatEpochMillisIso(nowMillis())
 
     private fun configuredSecrets(): List<String> =
         listOf(webhookSecret, dataWebhookSecret).filter { it.isNotBlank() }.distinct()
 
     fun install(routing: Routing) {
         routing.get("/api/github/status") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 val projects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
+                    .filter { proj ->
+                        val isPriv = accessControl.isProjectPrivate(proj.id, proj.private)
+                        accessControl.canViewProject(p.member.id, p.member.role, proj.id, isPriv)
+                    }
                 val origin = publicOrigin.trimEnd('/')
                 val webhookUrl = if (origin.isNotBlank()) "$origin/github/webhook" else "/github/webhook"
                 val out = buildJsonObject {
@@ -112,10 +121,17 @@ class GitHubSyncRoutes(
         }
 
         routing.post("/api/github/resync") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
                 val queryProject = call.request.queryParameters["project"]?.trim()?.takeIf { it.isNotEmpty() }
                 val bodyProject = if (queryProject == null) {
-                    val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                    val raw = call.receiveBoundedText(MAX_RESYNC_BODY_BYTES)
+                    if (raw == null) {
+                        call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                        return@requireMember
+                    }
                     runCatching {
                         CoreJson.parseToJsonElement(raw).jsonObject["project"]?.jsonPrimitive?.contentOrNull
                             ?.trim()?.takeIf { it.isNotEmpty() }
@@ -124,6 +140,10 @@ class GitHubSyncRoutes(
                     null
                 }
                 val projectFilter = queryProject ?: bodyProject
+                if (projectFilter != null && SecurityValidators.safePathSegment(projectFilter) == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid project"}""")
+                    return@requireMember
+                }
                 val report = onResync(projectFilter)
                 resyncCount++
                 lastResyncAt = nowIso()
@@ -149,15 +169,22 @@ class GitHubSyncRoutes(
     }
 
     private suspend fun handleWebhook(call: ApplicationCall) {
-        val body = runCatching { call.receiveText() }.getOrNull().orEmpty()
         val secrets = configuredSecrets()
-        if (secrets.isNotEmpty()) {
-            val sig = call.request.headers["X-Hub-Signature-256"].orEmpty()
-            val payloadBytes = body.encodeToByteArray()
-            if (secrets.none { verifyHmacSha256(it, payloadBytes, sig) }) {
-                call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
-                return
-            }
+        if (secrets.isEmpty()) {
+            // Fail closed: never accept unauthenticated webhook payloads when no secret is configured.
+            call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"webhook_not_configured"}""")
+            return
+        }
+        val body = call.receiveBoundedText(MAX_WEBHOOK_BODY_BYTES)
+        if (body == null) {
+            call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+            return
+        }
+        val sig = call.request.headers["X-Hub-Signature-256"].orEmpty()
+        val payloadBytes = body.encodeToByteArray()
+        if (secrets.none { verifyHmacSha256(it, payloadBytes, sig) }) {
+            call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
+            return
         }
         val ts = nowIso()
         lastEventAt = ts
@@ -249,8 +276,8 @@ class GitHubSyncRoutes(
             ?: listOfNotNull(payload["head_commit"] as? JsonObject)
 
         for (commit in commitsList) {
-            val url = commit["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (url.isBlank()) continue
+            val rawUrl = commit["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val url = SecurityValidators.safeUrl(rawUrl, allowRelative = false) ?: continue
             val sha = commit["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val shortSha = sha.take(7)
             val message = commit["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -275,12 +302,14 @@ class GitHubSyncRoutes(
     private suspend fun handlePullRequest(payload: JsonObject) {
         val svc = backlog ?: return
         val pr = payload["pull_request"]?.jsonObject ?: return
-        val prUrl = pr["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val prUrl = SecurityValidators.safeUrl(
+            pr["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            allowRelative = false,
+        ) ?: return
         val prTitle = pr["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val prBody = pr["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val prNumber = pr["number"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val headRef = pr["head"]?.jsonObject?.get("ref")?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (prUrl.isBlank()) return
 
         val prStatus = resolvePrStatus(payload, pr)
         val refs = (extractItemIds("$prTitle\n$prBody") + extractItemIdsFromBranch(headRef)).distinct()
@@ -325,10 +354,15 @@ class GitHubSyncRoutes(
             p.repos.any { it.equals(repoName, ignoreCase = true) }
         }
         val channelId = project?.id ?: repoName.substringAfterLast('/').lowercase()
+        val safeRepo = SecurityValidators.safeHeaderValue(repoName).replace('`', '\'')
+        val safeBranch = SecurityValidators.safeHeaderValue(branch).replace('`', '\'')
+        val safeWorkflow = SecurityValidators.safeHeaderValue(workflowName).replace('*', ' ')
+        val safeCommit = SecurityValidators.safeHeaderValue(commitMsg)
+        val safeRunUrl = SecurityValidators.safeUrl(runUrl, allowRelative = false)
         val msg = buildString {
-            append("CI build failed on `$repoName` (`$branch`) — **$workflowName**")
-            if (commitMsg.isNotBlank()) append(": $commitMsg")
-            if (runUrl.isNotBlank()) append("\n[View workflow run]($runUrl)")
+            append("CI build failed on `$safeRepo` (`$safeBranch`) — **$safeWorkflow**")
+            if (safeCommit.isNotBlank()) append(": $safeCommit")
+            if (safeRunUrl != null) append("\n[View workflow run]($safeRunUrl)")
         }
         runCatching { chatSvc.postMessage(channelId, "github", msg) }.getOrNull()
     }
@@ -396,10 +430,7 @@ class GitHubSyncRoutes(
             if (!headerSig.startsWith("sha256=")) return false
             val expected = hmacSha256Hex(secret.encodeToByteArray(), payload)
             val actual = headerSig.removePrefix("sha256=").lowercase()
-            if (expected.length != actual.length) return false
-            var diff = 0
-            for (i in expected.indices) diff = diff or (expected[i].code xor actual[i].code)
-            return diff == 0
+            return SecurityValidators.constantTimeEquals(expected, actual)
         }
     }
 }

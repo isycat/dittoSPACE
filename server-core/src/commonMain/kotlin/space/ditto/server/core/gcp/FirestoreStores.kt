@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ChatMessageDto
+import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
@@ -136,6 +137,7 @@ class FirestoreChatStore(
             put("created_at", extras.createdAt)
             put("wake_on", extras.wakeOn.ifBlank { "mentions" })
             put("coordinators", JsonArray(extras.coordinators.map(::JsonPrimitive)))
+            put("public", channel.public)
         }
         fs.patchDocument("channels/${channel.id}", fields)
         channelHeadSeqs[channel.id] = maxOf(channelHeadSeqs[channel.id] ?: 0L, channel.headSeq)
@@ -143,6 +145,10 @@ class FirestoreChatStore(
     }
 
     override suspend fun deleteChannel(id: String): Boolean {
+        val chunkDocs = runCatching { fs.listDocuments("channels/$id/chunks") }.getOrDefault(emptyList())
+        for (doc in chunkDocs) {
+            runCatching { fs.deleteDocument("channels/$id/chunks/${doc.id}") }
+        }
         val deleted = fs.deleteDocument("channels/$id")
         cachedChannels?.remove(id)
         channelChunks.remove(id)
@@ -300,7 +306,7 @@ class FirestoreChatStore(
             members = members,
             coordinators = coordinators,
             createdBy = f["created_by"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            createdAt = f["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            createdAt = normalizeTimestamp(f["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()),
             wakeOn = f["wake_on"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
         return ChannelRecord(
@@ -354,7 +360,7 @@ class FirestoreChatStore(
             put("last_seq", lastSeq)
             put("count", sorted.size)
             put("msgs", buildJsonArray { sorted.forEach { add(encodeMessage(it)) } })
-            put("updated_at", updatedAt)
+            put("updated_at", normalizeTimestamp(updatedAt))
         }
         fs.patchDocument(chunkPath(channelId, chunkN), fields)
     }
@@ -484,10 +490,10 @@ class FirestoreChatStore(
                 emptyMap()
             }
             val editedAt = obj["edited_at"]?.let { el ->
-                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.let(::normalizeTimestamp)?.takeIf { it.isNotBlank() }
             }
             val lastReplyAt = obj["last_reply_at"]?.let { el ->
-                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (el is JsonNull) null else (el as? JsonPrimitive)?.contentOrNull?.let(::normalizeTimestamp)?.takeIf { it.isNotBlank() }
             }
             return ChatMessageDto(
                 seq = seq,
@@ -503,7 +509,7 @@ class FirestoreChatStore(
                 reactions = reactions,
                 editedAt = editedAt,
                 deleted = obj["deleted"]?.jsonPrimitive?.booleanOrNull ?: false,
-                at = obj["at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                at = normalizeTimestamp(obj["at"]?.jsonPrimitive?.contentOrNull.orEmpty()),
             )
         }
     }

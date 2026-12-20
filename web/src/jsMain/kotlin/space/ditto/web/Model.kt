@@ -101,7 +101,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
         BoardRow(
             id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
-            updated = str(r.updated), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
+            updated = str(r.updated, str(r.updated_at)), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
         )
@@ -161,11 +161,47 @@ val KIND_ICON = mapOf("bug" to "bug_report", "task" to "assignment", "feature" t
 /** GitHub's default reaction row; 👍 from a member is approval (spec §2.7). */
 val REACTIONS = listOf("+1" to "👍", "-1" to "👎", "laugh" to "😄", "hooray" to "🎉", "confused" to "😕", "heart" to "❤️", "rocket" to "🚀", "eyes" to "👀")
 
+private val ISO_LIKE_RE = Regex(
+    """^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$""",
+)
+private val DATE_ONLY_RE = Regex("""^\d{4}-\d{2}-\d{2}$""")
+
+/**
+ * Parses an ISO-8601 timestamp (including space-separated or minute-precision UTC strings safe on
+ * Android Chrome / Safari) or a raw numeric epoch string (12-15 digits = ms, 9-11 digits = sec)
+ * into epoch milliseconds, or [Double.NaN] when empty or unparseable.
+ */
+fun parseTimestampMillis(raw: String?): Double {
+    val s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return Double.NaN
+    if (s.length in 9..15 && s.all { it in '0'..'9' }) {
+        val n = s.toDoubleOrNull() ?: return Double.NaN
+        return if (s.length >= 12) n else n * 1000.0
+    }
+    ISO_LIKE_RE.matchEntire(s)?.let { m ->
+        val date = m.groupValues[1]
+        val hm = m.groupValues[2]
+        val sec = m.groupValues[3].ifEmpty { "00" }
+        val frac = m.groupValues[4]
+        val rawTz = m.groupValues[5]
+        val tz = when {
+            rawTz.isEmpty() -> "Z"
+            rawTz == "Z" -> "Z"
+            rawTz.length == 5 && (rawTz[0] == '+' || rawTz[0] == '-') -> "${rawTz.substring(0, 3)}:${rawTz.substring(3)}"
+            else -> rawTz
+        }
+        return Date.parse("${date}T$hm:$sec$frac$tz")
+    }
+    if (DATE_ONLY_RE.matches(s)) {
+        return Date.parse("${s}T00:00:00Z")
+    }
+    return Date.parse(s)
+}
+
 fun ago(iso: String, now: Double = Date.now()): String {
-    if (iso.isEmpty()) return ""
-    val t = Date.parse(iso)
-    if (t.isNaN()) return iso
-    val s = ((now - t) / 1000).toInt().coerceAtLeast(0)
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val s = ((now - t) / 1000.0).toInt().coerceAtLeast(0)
     return when {
         s < 60 -> "just now"
         s < 3600 -> "${s / 60} min ago"
@@ -177,16 +213,19 @@ fun ago(iso: String, now: Double = Date.now()): String {
 
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 fun shortDate(iso: String): String {
-    val d = Date(iso)
-    return if (d.getTime().isNaN()) iso else "${d.getDate()} ${MONTHS[d.getMonth()]}"
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
+    return "${d.getDate()} ${MONTHS[d.getMonth()]}"
 }
 
 fun clock(iso: String): String {
-    val d = Date(iso)
-    if (d.getTime().isNaN()) return iso
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
     val sameDay = Date().toDateString() == d.toDateString()
     val hm = "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
-    return if (sameDay) hm else "${shortDate(iso)} $hm"
+    return if (sameDay) hm else "${d.getDate()} ${MONTHS[d.getMonth()]} $hm"
 }
 
 /** `claim` on a board row is a string or {coordinator, until}. */
@@ -196,10 +235,14 @@ fun parseClaim(v: dynamic): String? = when {
     else -> (v.held_by as String?) ?: (v.coordinator as String?) ?: (v.agent as String?)
 }
 
-fun parseClaimUntil(v: dynamic): String? = if (v == null || v == undefined || jsTypeOf(v) == "string") null else (v.until as String?)?.ifEmpty { null }
+fun parseClaimUntil(v: dynamic): String? =
+    if (v == null || v == undefined || jsTypeOf(v) == "string") null else strOrNull(v.until)?.ifEmpty { null }
 
 /** "Claimed by X until 14:30" (or without the time when the lease end is unknown). */
-fun claimText(by: String, until: String?): String = "Claimed by $by" + (until?.let { " until ${clock(it)}" } ?: "")
+fun claimText(by: String, until: String?): String {
+    val untilTxt = until?.let { clock(it) }?.takeIf { it.isNotEmpty() }
+    return "Claimed by $by" + (untilTxt?.let { " until $it" } ?: "")
+}
 
 /** Runs one part of a parse; a part that fails is logged and left at its default, so one bad field never hides the item. */
 private inline fun <T> part(name: String, default: T, block: () -> T): T =

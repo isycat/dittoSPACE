@@ -128,25 +128,39 @@ object Markdown {
     }
 
     private fun inline(s: String, channels: Set<String>): String {
+        // Strip placeholder sentinel bytes so untrusted input cannot forge or index placeholders.
+        val clean = s.replace("\u0000", "").replace("\u0001", "")
         // Pull code spans out first so nothing inside them is formatted.
         val codes = mutableListOf<String>()
         val anchors = mutableListOf<String>()
-        var h = CODE.replace(s) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
+        var h = CODE.replace(clean) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
         h = escapeHtml(h)
         h = IMG.replace(h) { m ->
-            val u = withBasePath(m.groupValues[2])
-            anchors += "<a class=\"imglink\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img class=\"mdimg\" src=\"$u\" alt=\"${m.groupValues[1]}\" loading=\"lazy\"></a>"
-            "\u0001${anchors.size - 1}\u0001"
+            val rawUrl = withBasePath(m.groupValues[2])
+            val safeImg = Sanitize.safeImageUrl(rawUrl)
+            if (safeImg != null) {
+                val u = Sanitize.escapeAttr(safeImg)
+                anchors += "<a class=\"imglink\" href=\"$u\" target=\"_blank\" rel=\"noopener noreferrer\"><img class=\"mdimg\" src=\"$u\" alt=\"${m.groupValues[1]}\" loading=\"lazy\"></a>"
+                "\u0001${anchors.size - 1}\u0001"
+            } else {
+                m.value
+            }
         }
         h = LINK.replace(h) { m ->
-            anchors += "<a href=\"${m.groupValues[2]}\" target=\"_blank\" rel=\"noopener nofollow\">${m.groupValues[1]}</a>"
-            "\u0001${anchors.size - 1}\u0001"
+            val rawHref = m.groupValues[2].replace("&amp;", "&")
+            val safeHref = Sanitize.safeUrl(rawHref, allowRelative = false, allowFragment = false)
+            if (safeHref != null) {
+                anchors += "<a href=\"${Sanitize.escapeAttr(safeHref)}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">${m.groupValues[1]}</a>"
+                "\u0001${anchors.size - 1}\u0001"
+            } else {
+                m.groupValues[1]
+            }
         }
         h = BOLD.replace(h) { m -> "<b>${m.groupValues[1]}</b>" }
         h = STRIKE.replace(h) { m -> "<del>${m.groupValues[1]}</del>" }
         h = EM.replace(h) { m -> "<i>${m.groupValues[1]}</i>" }
         h = linkHashRefs(h, channels)
-        h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
+        h = ITEM.replace(h) { m -> "<a class=\"ref\" href=\"${Sanitize.escapeAttr(Route.Item(m.groupValues[1]).path)}\">${m.groupValues[1]}</a>" }
         h = Regex("\u0001(\\d+)\u0001").replace(h) { m -> anchors.getOrNull(m.groupValues[1].toIntOrNull() ?: -1).orEmpty() }
         return Regex("\u0000(\\d+)\u0000").replace(h) { m ->
             val code = codes.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: return@replace ""

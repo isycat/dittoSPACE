@@ -44,6 +44,8 @@ object ChatUi {
     var view: String? by mutableStateOf(null)
     /** The message being edited in place, as "channel:seq"; null = none. */
     var editing: String? by mutableStateOf(null)
+    /** Touch-selected message key ("m:ch:seq" or "t:ch:seq") showing message actions. */
+    var activeMsg: String? by mutableStateOf(null)
 }
 
 /** Runs a chat write from a menu: a failure is shown, never dropped. */
@@ -115,16 +117,13 @@ fun ChatScreen(s: SessionState.Member) {
                 }
                 E("span", "row", "gap:2px") {
                     E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { Avatar(it, "xs") } }
-                    E("button", "ib hide-c", title = "Topic, pins and members", onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
+                    E("button", "ib", title = "Topic, pins and members", attrs = mapOf("aria-pressed" to (ChatUi.side == "details").toString()), onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
                     E("button", "ib", title = "Search", onClick = { Ui.palette = true }) { Icon("search") }
                 }
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
-            val ph = when {
-                ch.kind != "channel" -> "Message ${ch.name}"
-                else -> "Message #${ch.name} (info only — use @owners or @name to alert)"
-            }
+            val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
             SendBox(ch.id, ph) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
@@ -139,7 +138,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
     val ppl = LocalPeople.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
+    fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; ChatUi.activeMsg = null; if (ChatUi.side == "thread") ChatUi.side = null }
     var hiddenDms by remember {
         mutableStateOf(
             (kotlinx.browser.localStorage.getItem("ds-hidden-dms") ?: "")
@@ -255,13 +254,13 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
     E("div", "stream") {
         E("div", "chan-intro") {
             E("span", "ci") { Icon(if (ch.kind == "channel") "tag" else "forum", "l") }
-            E("div") { E("h2") { T(ch.name) }; E("p", "mut small") { T("Created by ${ch.createdBy}. History is kept for good.") } }
+            E("div") { E("h2") { T(ch.name) }; if (ch.createdBy.isNotEmpty()) E("p", "mut small") { T("Created by ${ch.createdBy}") } }
         }
         var lastDay = ""
         var prev: ChatMessage? = null
         list.forEach { m ->
             val d = dayLabel(m.at)
-            val newDay = d != lastDay
+            val newDay = d.isNotEmpty() && d != lastDay
             if (newDay) lastDay = d
             val cont = !newDay && grouped(prev, m)
             androidx.compose.runtime.key(if (m.local > 0) "l${m.local}" else "s${m.seq}") {
@@ -277,12 +276,14 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
 private fun grouped(prev: ChatMessage?, m: ChatMessage): Boolean {
     if (prev == null || prev.deleted || m.deleted || prev.kind == "system" || m.kind == "system") return false
     if (prev.author != m.author || prev.kind != m.kind || prev.replyCount > 0) return false
-    val gap = Date.parse(m.at) - Date.parse(prev.at)
+    val gap = parseTimestampMillis(m.at) - parseTimestampMillis(prev.at)
     return !gap.isNaN() && gap in 0.0..300_000.0
 }
 
 private fun dayLabel(iso: String): String {
-    val d = Date(iso)
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
     val today = Date()
     if (d.toDateString() == today.toDateString()) return "Today"
     if (d.toDateString() == Date(today.getTime() - 86_400_000.0).toDateString()) return "Yesterday"
@@ -290,7 +291,9 @@ private fun dayLabel(iso: String): String {
 }
 
 private fun hm(iso: String): String {
-    val d = Date(iso)
+    val t = parseTimestampMillis(iso)
+    if (t.isNaN()) return ""
+    val d = Date(t)
     return "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
 }
 
@@ -302,14 +305,22 @@ private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
-    h = ChatImages.LINE.replace(h) { m -> val u = withBasePath(m.groupValues[1]); "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
+    h = ChatImages.LINE.replace(h) { m ->
+        val safe = Sanitize.safeImageUrl(withBasePath(m.groupValues[1]))
+        if (safe != null) {
+            val u = Sanitize.escapeAttr(safe)
+            "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>"
+        } else {
+            m.value
+        }
+    }
     h = Markdown.linkHashRefs(h, channels)
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
         "<span class=\"$cls\"${if (known(id)) " data-pid=\"$id\"" else ""}>@${if (agents(id)) "🤖 " else ""}$id</span>"
     }
-    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Route.Item(m.groupValues[1]).path}\">${m.groupValues[1]}</a>" }
+    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Sanitize.escapeAttr(Route.Item(m.groupValues[1]).path)}\">${m.groupValues[1]}</a>" }
     h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
     return h
 }
@@ -340,7 +351,25 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         }
         ChatUi.focus = 0
     }
-    E("div", cls, attrs = if (inThread) mapOf("tabindex" to "-1") else mapOf("tabindex" to "-1", "id" to "m-${m.seq}")) {
+    val msgKey = "${if (inThread) "t" else "m"}:${ch.id}:${m.seq}"
+    val fullCls = cls + (if (ChatUi.activeMsg == msgKey) " hov" else "")
+    org.jetbrains.compose.web.dom.Div({
+        classes(*fullCls.split(' ').filter { it.isNotEmpty() }.toTypedArray())
+        attr("tabindex", "-1")
+        if (!inThread) attr("id", "m-${m.seq}")
+        if (m.kind != "system" && m.status == null) {
+            onClick { e ->
+                val touchLike = window.matchMedia("(hover: none), (pointer: coarse)").matches || window.innerWidth <= 839
+                if (!touchLike || ChatUi.editing == "${ch.id}:${m.seq}") return@onClick
+                val sel = window.asDynamic().getSelection()?.toString()
+                if (!sel.isNullOrEmpty()) return@onClick
+                val rawTarget = e.nativeEvent.target
+                val targetEl = (rawTarget as? org.w3c.dom.Element) ?: (rawTarget as? org.w3c.dom.Node)?.parentElement
+                if (targetEl?.closest("a, button, input, textarea, [data-pid], .msgtools, .rxrow, .replies, .editbox") != null) return@onClick
+                ChatUi.activeMsg = if (ChatUi.activeMsg == msgKey) null else msgKey
+            }
+        }
+    }) {
         if (cont) E("time", "gut") { T(hm(m.at)) }
         else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
         E("div") {
@@ -369,7 +398,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                     val who = src.messages(ch.id, m.seq).filter { it.seq != m.seq }.map { it.author }.distinct()
                     E("span", "avs") { who.forEach { Avatar(it, "xs") } }
                     E("b") { T("${m.replyCount} ${if (m.replyCount == 1) "reply" else "replies"}") }
-                    m.lastReplyAt?.let { E("span", "time") { T("Last reply ${hm(it)}") } }
+                    m.lastReplyAt?.let { t -> hm(t).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T("Last reply $it") } } }
                     Icon("chevron_right", "s")
                 }
             }
@@ -423,11 +452,12 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
-        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
-        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
-        E("button", "ib s", title = "Quote", onClick = { quote() }) { Icon("format_quote") }
-        E("button", "ib s", title = "Copy text", onClick = { copy() }) { Icon("content_copy") }
+        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
+        E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
+        E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
         Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
+            ChatUi.activeMsg = null
             val own = m.author == me
             openMenu(ev.nativeEvent, listOfNotNull(
                 if (own) MenuItem("edit", "Edit message") { ChatUi.editing = "${ch.id}:${m.seq}" } else null,
@@ -450,7 +480,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
     var nextPic by remember { mutableStateOf(1) }
     val picScope = androidx.compose.runtime.rememberCoroutineScope()
     fun attach(files: List<dynamic>) {
-        files.forEach { f ->
+        files.filter { Sanitize.isAllowedUploadMime(it?.type as? String) }.forEach { f ->
             val k = nextPic++
             pics = pics + (k to null)
             picPreviews = picPreviews + (k to (js("URL").createObjectURL(f) as String))
@@ -511,7 +541,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
             classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
             onInput { text = it.value; caret = (it.target.selectionStart ?: it.value.length); pickOff = false; pickIdx = 0 }
             onPaste { e ->
-                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { (it.type as String).startsWith("image/") }
+                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { Sanitize.isAllowedUploadMime(it?.type as? String) }
                 if (files.isNotEmpty()) { e.preventDefault(); attach(files) }
             }
             onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }

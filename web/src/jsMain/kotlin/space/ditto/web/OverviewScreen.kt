@@ -55,14 +55,16 @@ private fun HomeProjectsGrid(canSeeBacklog: Boolean) {
         E("a", "card wspace", href = "/wiki/shared") {
             E("span", "mark md emo") { T("🌐") }
             E("div", "col", "gap:2px;min-width:0") {
-                E("b", "ell") { T("ditto"); E("span", style = "color:var(--pri)") { T(".") } }
+                E("span", "wordmark", "font-size:15px") {
+                    E("span", "nw") { T("ditto"); Bold(".", "color:var(--pri)") }
+                }
             }
         }
         visibleProjects.forEach { p ->
             E("a", "card wspace", href = "/p/${p.id}/$targetView") {
                 ProjectMark(p.name, "md", p.id)
                 E("div", "col", "gap:2px;min-width:0") {
-                    E("b", "ell") { T(p.name) }
+                    ProjectWordmark(p.name, "15px")
                 }
             }
         }
@@ -233,9 +235,13 @@ private fun Today() {
 
 @Composable
 fun Meter(label: String, value: String, pct: Int, tone: String = "") {
+    val clamped = pct.coerceIn(0, 100)
     E("div", "col", "gap:6px") {
         E("div", "row sp small") { E("span") { T(label) }; E("span", "mut num") { T(value) } }
-        E("div", "bar $tone") { E("i", style = "width:$pct%"); E("i", "rest") }
+        E("div", "bar $tone") {
+            if (clamped > 0) E("i", style = "width:$clamped%")
+            if (clamped < 100) E("i", "rest")
+        }
     }
 }
 
@@ -417,7 +423,7 @@ private fun LiveActivity(events: List<OpsEvent>) {
         E("div", "rows", "margin:0 -12px -8px") {
             events.forEach { ev ->
                 val bot = ev.actor.endsWith("-coord")
-                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link) {
+                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link?.let { Sanitize.safeUrl(it) }) {
                     if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
                     T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
                     ev.item?.let { T(" "); ItemKey(it) }
@@ -433,9 +439,23 @@ private fun LiveToday(o: Overview) {
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Last 24 hours") } }
         E("div", "col", "gap:16px") {
-            Meter("Wakes", "$wakes", 0)
-            E("div", "row wrap small mut", "gap:6px 16px") {
-                o.deliveries24h.forEach { (st, n) -> E("span") { T("${st.replaceFirstChar { it.uppercase() }} $n") } }
+            if (wakes > 0) {
+                val acked = o.deliveries24h["acked"] ?: 0
+                val failed = o.deliveries24h["failed"] ?: 0
+                val pct = (acked * 100 / wakes).coerceIn(0, 100)
+                val tone = when {
+                    failed > 0 && acked == 0 -> "err"
+                    failed > 0 -> "warn"
+                    else -> ""
+                }
+                Meter("Wakes", if (acked > 0) "$acked / $wakes picked up" else "$wakes", pct, tone)
+            } else {
+                E("div", "row sp small") { E("span") { T("Wakes") }; E("span", "mut num") { T("0") } }
+            }
+            if (o.deliveries24h.isNotEmpty()) {
+                E("div", "row wrap small mut", "gap:6px 16px") {
+                    o.deliveries24h.forEach { (st, n) -> E("span") { T("${st.replaceFirstChar { it.uppercase() }} $n") } }
+                }
             }
             val cur = o.currency ?: ""
             val budget = o.budget?.let { "${it.toInt()} $cur".trim() }
@@ -451,7 +471,7 @@ private fun LiveToday(o: Overview) {
                 Meter("Spend this month", if (spent == null) "not reported yet / $budget" else "${formatSpend(spent)} / $budget", pct, tone)
                 val guardLine = listOfNotNull(
                     o.softStop?.let { "Traffic stops at ${it.toInt()} $cur, everything stops at $budget." },
-                    o.spentAt?.let { "Updated ${ago(it)}." },
+                    o.spentAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { "Updated $it." },
                 ).joinToString(" ")
                 if (guardLine.isNotEmpty()) E("div", "small mut") { T(guardLine) }
             }

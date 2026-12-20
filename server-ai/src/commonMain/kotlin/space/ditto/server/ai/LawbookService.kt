@@ -1,7 +1,6 @@
 package space.ditto.server.ai
 
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
@@ -16,6 +15,7 @@ import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.receiveBoundedText
 
 @Serializable
 data class LawbookDocument(
@@ -164,16 +164,20 @@ class LawbookService(
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                call.respondJson(HttpStatusCode.OK, formatLawbookResponse(current(), p.member.role == "owner"))
+                val canEdit = accessControl.can(p.member.id, p.member.role, Permission.ADMIN)
+                call.respondJson(HttpStatusCode.OK, formatLawbookResponse(current(), canEdit))
             }
         }
         routing.put("/api/lawbook") {
             call.requireMember(verifier) { p ->
-                if (p.member.role != "owner") {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"owner required"}""")
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
                     return@requireMember
                 }
-                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val raw = call.receiveBoundedText(256 * 1024)
+                if (raw == null) {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
                 val req = runCatching { CoreJson.decodeFromString<PutLawbookReq>(raw) }.getOrNull()
                 if (req == null) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")

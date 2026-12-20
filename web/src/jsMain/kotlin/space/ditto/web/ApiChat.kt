@@ -213,10 +213,21 @@ object ApiChat : ChatSource {
 
     private fun strs(v: dynamic): List<String> = (v as Array<String>?)?.toList() ?: emptyList()
 
-    /** Firestore Timestamp or ISO string -> ISO string. */
+    /** Firestore Timestamp, epoch number, or ISO string -> ISO string. */
     private fun iso(v: dynamic): String? = when {
         v == null || v == undefined -> null
-        jsTypeOf(v) == "string" -> v as String
+        jsTypeOf(v) == "string" -> {
+            val s = (v as String).trim()
+            if (s.isEmpty()) null else {
+                val ms = parseTimestampMillis(s)
+                if (!ms.isNaN() && s.all { it in '0'..'9' }) kotlin.js.Date(ms).toISOString() else s
+            }
+        }
+        jsTypeOf(v) == "number" -> {
+            val raw = (v as Number).toDouble()
+            val ms = if (raw > 0 && raw < 100_000_000_000.0) raw * 1000.0 else raw
+            kotlin.js.Date(ms).toISOString()
+        }
         v.toDate != undefined -> (v.toDate() as kotlin.js.Date).toISOString()
         else -> null
     }
