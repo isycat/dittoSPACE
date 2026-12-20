@@ -44,6 +44,8 @@ object ChatUi {
     var view: String? by mutableStateOf(null)
     /** The message being edited in place, as "channel:seq"; null = none. */
     var editing: String? by mutableStateOf(null)
+    /** Touch-selected message key ("m:ch:seq" or "t:ch:seq") showing message actions. */
+    var activeMsg: String? by mutableStateOf(null)
 }
 
 /** Runs a chat write from a menu: a failure is shown, never dropped. */
@@ -115,16 +117,13 @@ fun ChatScreen(s: SessionState.Member) {
                 }
                 E("span", "row", "gap:2px") {
                     E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { Avatar(it, "xs") } }
-                    E("button", "ib hide-c", title = "Topic, pins and members", onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
+                    E("button", "ib", title = "Topic, pins and members", attrs = mapOf("aria-pressed" to (ChatUi.side == "details").toString()), onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
                     E("button", "ib", title = "Search", onClick = { Ui.palette = true }) { Icon("search") }
                 }
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
-            val ph = when {
-                ch.kind != "channel" -> "Message ${ch.name}"
-                else -> "Message #${ch.name} (info only — use @owners or @name to alert)"
-            }
+            val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
             SendBox(ch.id, ph) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
@@ -139,7 +138,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
     val ppl = LocalPeople.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; if (ChatUi.side == "thread") ChatUi.side = null }
+    fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; ChatUi.activeMsg = null; if (ChatUi.side == "thread") ChatUi.side = null }
     var hiddenDms by remember {
         mutableStateOf(
             (kotlinx.browser.localStorage.getItem("ds-hidden-dms") ?: "")
@@ -255,7 +254,7 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
     E("div", "stream") {
         E("div", "chan-intro") {
             E("span", "ci") { Icon(if (ch.kind == "channel") "tag" else "forum", "l") }
-            E("div") { E("h2") { T(ch.name) }; E("p", "mut small") { T("Created by ${ch.createdBy}. History is kept for good.") } }
+            E("div") { E("h2") { T(ch.name) }; if (ch.createdBy.isNotEmpty()) E("p", "mut small") { T("Created by ${ch.createdBy}") } }
         }
         var lastDay = ""
         var prev: ChatMessage? = null
@@ -352,7 +351,25 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         }
         ChatUi.focus = 0
     }
-    E("div", cls, attrs = if (inThread) mapOf("tabindex" to "-1") else mapOf("tabindex" to "-1", "id" to "m-${m.seq}")) {
+    val msgKey = "${if (inThread) "t" else "m"}:${ch.id}:${m.seq}"
+    val fullCls = cls + (if (ChatUi.activeMsg == msgKey) " hov" else "")
+    org.jetbrains.compose.web.dom.Div({
+        classes(*fullCls.split(' ').filter { it.isNotEmpty() }.toTypedArray())
+        attr("tabindex", "-1")
+        if (!inThread) attr("id", "m-${m.seq}")
+        if (m.kind != "system" && m.status == null) {
+            onClick { e ->
+                val touchLike = window.matchMedia("(hover: none), (pointer: coarse)").matches || window.innerWidth <= 839
+                if (!touchLike || ChatUi.editing == "${ch.id}:${m.seq}") return@onClick
+                val sel = window.asDynamic().getSelection()?.toString()
+                if (!sel.isNullOrEmpty()) return@onClick
+                val rawTarget = e.nativeEvent.target
+                val targetEl = (rawTarget as? org.w3c.dom.Element) ?: (rawTarget as? org.w3c.dom.Node)?.parentElement
+                if (targetEl?.closest("a, button, input, textarea, [data-pid], .msgtools, .rxrow, .replies, .editbox") != null) return@onClick
+                ChatUi.activeMsg = if (ChatUi.activeMsg == msgKey) null else msgKey
+            }
+        }
+    }) {
         if (cont) E("time", "gut") { T(hm(m.at)) }
         else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
         E("div") {
@@ -435,11 +452,12 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
-        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
-        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
-        E("button", "ib s", title = "Quote", onClick = { quote() }) { Icon("format_quote") }
-        E("button", "ib s", title = "Copy text", onClick = { copy() }) { Icon("content_copy") }
+        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
+        E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
+        E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
         Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
+            ChatUi.activeMsg = null
             val own = m.author == me
             openMenu(ev.nativeEvent, listOfNotNull(
                 if (own) MenuItem("edit", "Edit message") { ChatUi.editing = "${ch.id}:${m.seq}" } else null,

@@ -51,7 +51,7 @@ fun InboxView(view: String, chans: List<ChatChannel>) {
     }
     E("section", "thread inbox") {
         E("header") {
-            E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
+            E("button", "ib wnarrow-chat", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
             E("span", "hide-c", "display:inline-grid") { Icon(icon) }
             E("div", "grow", "min-width:0") { E("h3") { T(title) } }
         }

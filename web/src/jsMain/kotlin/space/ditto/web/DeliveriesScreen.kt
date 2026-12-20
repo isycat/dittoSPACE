@@ -113,7 +113,7 @@ fun DeliveriesScreen() {
     val d = rows.firstOrNull { it.id == sel } ?: rows.first()
     E("div", "detail dl", "--side:340px") {
         E("section", "card tight") {
-            E("div", "dg dlg", "grid-template-columns:max-content minmax(130px,auto) minmax(160px,1fr) max-content max-content max-content max-content") {
+            E("div", "dg dlg", "grid-template-columns:112px minmax(150px,1.2fr) minmax(160px,1.5fr) minmax(96px,.7fr) minmax(96px,.65fr) minmax(72px,.5fr) minmax(max-content,auto) !important") {
                 E("div", "h") { listOf("State", "To", "What", "Route", "Id", "Time", "").forEach { E("span") { T(it) } } }
                 rows.forEach { r ->
                     val (tone, icon, label) = statePill(r.state)
@@ -149,9 +149,9 @@ private fun Stat(n: String, label: String, color: String? = null, active: Boolea
 @Composable
 private fun Recipient(r: Delivery) {
     when (r.toKind) {
-        "coordinator" -> E("span", "who bot") { Avatar(r.to, "s"); T(r.to) }
-        "announcement" -> E("span", "who") { E("span", "av sys s") { Icon("campaign", "s") }; T(r.to) }
-        else -> E("span", "who") { E("span", "av sys s") { Icon("computer", "s") }; T(r.to) }
+        "coordinator" -> E("span", "who bot", "max-width:100%", title = r.to) { Avatar(r.to, "s"); E("span", "ell") { T(r.to) } }
+        "announcement" -> E("span", "who", "max-width:100%", title = r.to) { E("span", "av sys s") { Icon("campaign", "s") }; E("span", "ell") { T(r.to) } }
+        else -> E("span", "who", "max-width:100%", title = r.to) { E("span", "av sys s") { Icon("computer", "s") }; E("span", "ell") { T(r.to) } }
     }
 }
 
@@ -200,7 +200,7 @@ private fun DeliveryAside(d: Delivery) {
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
-        if (d.state == "sent" || d.state == "failed" || d.state == "skipped") E("div", "row") {
+        if (d.state == "sent" || d.state == "failed" || d.state == "skipped") E("div", "row wrap", "gap:8px 12px") {
             E("span", "small mut") { T("Tries ${d.attempts}. Retry sends it now and counts against the hourly wake budget.") }
             E("button", "btn sm end", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
         }

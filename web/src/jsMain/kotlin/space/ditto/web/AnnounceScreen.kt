@@ -9,8 +9,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.ButtonType
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.attributes.type
+import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.Avatar
@@ -175,7 +178,7 @@ fun AnnounceView(s: SessionState.Member) {
 
     E("section", "thread", "overflow:auto") {
         E("header") {
-            E("button", "ib only-c", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
+            E("button", "ib wnarrow-chat", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
             E("span", "hide-c", "display:inline-grid") { Icon("campaign", fill = true) }
             E("div", "grow", "min-width:0") { E("h3") { T("Announcements") } }
         }
@@ -205,7 +208,7 @@ fun AnnounceView(s: SessionState.Member) {
                     }
                     if (pickerOpen) {
                         E("div", "scrim-clear", onClick = { pickerOpen = false })
-                        E("div", "pop sheet", "left:0;top:40px;width:340px;max-height:420px;overflow:auto") {
+                        E("div", "pop sheet", "left:0;top:40px;width:340px;max-width:calc(100vw - 24px);max-height:420px;overflow:auto") {
                             E("div", "row wrap", "gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--line)") {
                                 allGroupChoices.forEach { g ->
                                     val on = g in selGroups
@@ -263,7 +266,7 @@ fun AnnounceView(s: SessionState.Member) {
                     property("min-height", "110px")
                     property("padding", "12px 16px")
                     property("border-radius", "20px")
-                    property("resize", "vertical")
+                    property("resize", "none")
                 }
                 onInput { text = it.value }
             }
@@ -280,11 +283,13 @@ fun AnnounceView(s: SessionState.Member) {
                         Icon("link", "s"); E("span", "mono") { T(itemId) }; Icon("close", "s")
                     }
                 }
-                E("label", "row small", "gap:6px;cursor:pointer;margin-left:4px") {
-                    Input(InputType.Checkbox) {
-                        classes("cb"); checked(ackReq)
-                        onChange { ackReq = it.value }
-                    }
+                Button({
+                    type(ButtonType.Button)
+                    classes("chip")
+                    attr("aria-pressed", ackReq.toString())
+                    onClick { ackReq = !ackReq }
+                }) {
+                    Icon(if (ackReq) "check" else "notifications", "s")
                     T("Ask for acknowledgement")
                 }
                 E("span", "grow")
@@ -294,7 +299,7 @@ fun AnnounceView(s: SessionState.Member) {
                         if (kind == "alert" && p.coordinators > 0) add("wakes ${p.coordinators} coordinator${if (p.coordinators == 1) "" else "s"}")
                         if (kind == "alert" && p.paused.isNotEmpty()) add("${p.paused.size} paused (skipped)")
                     }
-                    E("span", "small " + if (p.tooMany) "errt" else "mut") { T(parts.joinToString(" · ")) }
+                    E("span", if (p.tooMany) "small errt" else "small mut", style = if (p.tooMany) "color:var(--err)" else null) { T(parts.joinToString(" · ")) }
                 }
                 val canSend = !sending && text.isNotBlank() && (selUsers.isNotEmpty() || selGroups.isNotEmpty()) && (preview?.tooMany != true)
                 E("button", if (kind == "alert") "btn danger" else "btn",
@@ -370,7 +375,7 @@ fun AnnounceView(s: SessionState.Member) {
                                 Icon(if (isOpen) "keyboard_arrow_up" else "keyboard_arrow_down", "s")
                             }
                             E("p", style = "font-size:15px;line-height:22px;margin:0;white-space:pre-wrap") { T(a.text) }
-                            E("div", "bar") { E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }
+                            E("div", "bar") { if (pct > 0) E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }
                             if (canAck) E("div", "row", "justify-content:flex-end") {
                                 E("button", "btn sm tonal", onClick = {
                                     scope.launch {

@@ -154,13 +154,26 @@ private fun FilterInput() {
 @Composable
 private fun SortMenu() {
     var open by remember { mutableStateOf(false) }
+    var alignLeft by remember { mutableStateOf(false) }
     Div({ classes("anchor") }) {
-        Button({ classes("chip"); attr("aria-haspopup", "menu"); attr("title", "Sort"); onClick { open = !open } }) {
+        Button({
+            classes("chip"); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); attr("title", "Sort")
+            onClick { e ->
+                if (!open) {
+                    val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
+                    alignLeft = rect != null && rect.right < 228.0 && rect.left + 228.0 <= window.innerWidth
+                }
+                open = !open
+            }
+        }) {
             Icon("filter_list"); Span({ classes("hide-c") }) { Text(BacklogPrefs.sort.label) }; Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "44px"); property("width", "220px") } }) {
+            Div({
+                classes("pop", "sheet", "sortmenu"); if (alignLeft) classes("align-start")
+                attr("role", "menu")
+            }) {
                 Div({ classes("mh") }) { Text("Sort") }
                 Sort.entries.forEach { o ->
                     Div({
@@ -215,17 +228,38 @@ private fun ToggleChip(term: String, label: String, icon: String?) {
 private fun KeyMenu(key: String, label: String, values: List<String>, people: Boolean = false) {
     if (values.isEmpty()) return
     var open by remember { mutableStateOf(false) }
+    var alignRight by remember { mutableStateOf(false) }
+    var clampLeft by remember { mutableStateOf<Int?>(null) }
     val counts = values.groupingBy { it }.eachCount().entries.sortedWith(compareBy({ -it.value }, { it.key }))
     val f = Filter(BacklogPrefs.filter)
     val active = counts.count { f.has("$key:${it.key.lowercase()}") }
     val names = LocalPeople.current
     Div({ classes("anchor") }) {
-        Button({ classes("chip"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); onClick { open = !open } }) {
+        Button({
+            classes("chip"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            onClick { e ->
+                if (!open) {
+                    val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
+                    val vw = window.innerWidth.toDouble()
+                    if (rect != null && rect.left + 248.0 > vw) {
+                        if (rect.right >= 248.0) { alignRight = true; clampLeft = null }
+                        else { alignRight = false; clampLeft = (8.0 - rect.left).toInt() }
+                    } else {
+                        alignRight = false; clampLeft = null
+                    }
+                }
+                open = !open
+            }
+        }) {
             Text(label); if (active > 0) B({ classes("num") }) { Text(" $active") }; Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet", "keymenu"); attr("role", "menu"); style { property("left", "0"); property("top", "40px"); property("width", "240px") } }) {
+            Div({
+                classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
+                attr("role", "menu")
+                clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+            }) {
                 counts.forEach { (v, n) ->
                     val term = "$key:${v.lowercase()}"
                     Div({
@@ -557,9 +591,26 @@ private fun settleSnap(): () -> Unit {
 @Composable
 private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
     var open by remember { mutableStateOf(false) }
+    var alignRight by remember { mutableStateOf(false) }
+    var clampLeft by remember { mutableStateOf<Int?>(null) }
     val on = (0..4).filter { filter.has("priority:P$it") }
     Div({ classes("anchor") }) {
-        Button({ classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); onClick { open = !open } }) {
+        Button({
+            classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            onClick { e ->
+                if (!open) {
+                    val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
+                    val vw = window.innerWidth.toDouble()
+                    if (rect != null && rect.left + 248.0 > vw) {
+                        if (rect.right >= 248.0) { alignRight = true; clampLeft = null }
+                        else { alignRight = false; clampLeft = (8.0 - rect.left).toInt() }
+                    } else {
+                        alignRight = false; clampLeft = null
+                    }
+                }
+                open = !open
+            }
+        }) {
             Text("Priority:")
             if (on.isEmpty()) {
                 B { Text("all") }
@@ -573,7 +624,11 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet", "keymenu"); attr("role", "menu"); attr("aria-label", "Priority"); style { property("left", "0"); property("top", "40px"); property("width", "240px") } }) {
+            Div({
+                classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
+                attr("role", "menu"); attr("aria-label", "Priority")
+                clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+            }) {
                 (0..4).forEach { p ->
                     val term = "priority:P$p"
                     val selected = filter.has(term)

@@ -33,7 +33,6 @@ private val SECTIONS = listOf(
     "s-people" to ("group" to "People"), "s-access" to ("shield" to "Access"), "s-projects" to ("folder" to "Projects"),
     "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
     "s-github" to ("hub" to "GitHub"), "s-limits" to ("tune" to "Limits"), "s-billing" to ("bolt" to "Spend guard"),
-    "s-import" to ("download" to "Import"),
 )
 
 private val ROLE_ORDER = listOf("owner", "member", "robot", "default")
@@ -85,7 +84,7 @@ private fun projectAccessMapToJs(map: Map<String, Map<String, List<String>>>): d
     return o
 }
 
-/** Settings (mockup "settings"): people, access, projects, devices, GitHub, limits, spend guard, import. */
+/** Settings (mockup "settings"): people, access, projects, devices, GitHub, limits, spend guard. */
 @Composable
 fun SettingsScreen() {
     var current by remember { mutableStateOf("s-people") }
@@ -107,7 +106,7 @@ fun SettingsScreen() {
             People()
             Access(access) { accessTick++ }
             Projects(access) { accessTick++ }
-            Devices(); Apps(); GitHub(); Limits(); Billing(); Import()
+            Devices(); Apps(); GitHub(); Limits(); Billing()
         }
     }
 }
@@ -134,9 +133,11 @@ private fun People() {
                         E("div", "sub") { T(if (p.agent) p.role else p.role.replaceFirstChar { it.uppercase() }) }
                     }
                     when {
-                        p.agent -> E("span", "pill ter") { T("🤖 Coordinator") }
-                        p.role == "owner" -> E("span", "pill pri") { T("Owner") }
-                        else -> E("span", "pill") { T("Member") }
+                        p.agent || p.role.equals("robot", ignoreCase = true) -> E("span", "pill ter") { T("🤖 Coordinator") }
+                        p.role.equals("owner", ignoreCase = true) -> E("span", "pill pri") { T("Owner") }
+                        p.role.equals("default", ignoreCase = true) -> E("span", "pill line") { T("Default") }
+                        p.role.equals("member", ignoreCase = true) || p.role.isBlank() -> E("span", "pill") { T("Member") }
+                        else -> E("span", "pill ${roleTone(p.role)}".trim()) { T(roleLabel(p.role)) }
                     }
                 }
             }
@@ -179,23 +180,23 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
                 policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted()).ifEmpty { ROLE_ORDER }
 
             E("div", "lab") { T("Roles") }
-            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px") {
+            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin-top:8px") {
                 orderedRoles.forEach { roleName ->
                     val perms = policy.roles[roleName].orEmpty()
                     val isAdmin = "ADMIN" in perms
-                    E("div", "card flat r20 col", "gap:8px") {
+                    E("div", "card flat r20 col", "gap:8px;padding:12px 14px") {
                         E("div", "row sp") {
                             E("span", "pill ${roleTone(roleName)}".trim()) { T(roleLabel(roleName)) }
                             E("span", "small mut") { T(if (isAdmin) "Full access" else "${perms.size} permissions") }
                         }
-                        E("div", "row wrap", "gap:6px") {
+                        E("div", "row wrap", "gap:5px") {
                             if (isAdmin) {
-                                E("span", "pill line") { Icon("shield"); T("Workspace admin") }
+                                E("span", "pill", "background:var(--sc-h);color:var(--ink);font-size:11.5px;font-weight:500;height:24px;padding:0 9px") { Icon("shield"); T("Workspace admin") }
                             } else if (perms.isEmpty()) {
                                 E("span", "small mut") { T("No permissions") }
                             } else {
                                 perms.forEach { code ->
-                                    E("span", "pill line") { T(permLabel(code)) }
+                                    E("span", "pill", "background:var(--sc-h);color:var(--mut);font-size:11.5px;font-weight:500;height:24px;padding:0 9px") { T(permLabel(code)) }
                                 }
                             }
                         }
@@ -342,8 +343,8 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
 
     Sec("s-projects", "Projects", { if (owner) E("button", "btn sm tonal", onClick = { newProjectDialog() }) { Icon("add"); T("New project") } }) {
         val list = Projects.list.filter { !it.hidden }
-        if (list.isEmpty()) { E("p", "mut small") { T("No projects yet. Create one above or add it in projects.yaml in the data repo.") }; return@Sec }
-        E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px") {
+        if (list.isEmpty()) { E("p", "mut small") { T(if (owner) "No projects yet. Use New project above to create one." else "No projects yet.") }; return@Sec }
+        E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px") {
             list.forEach { p ->
                 val isPrivate = p.private || (policy != null && p.id.lowercase() in policy.privateProjects)
                 val projAccess = policy?.projects?.entries
@@ -424,7 +425,6 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                 }
             }
         }
-        E("p", "small mut", "margin-top:12px") { T("Projects are added in projects.yaml in the data repo.") }
     }
 }
 
@@ -605,12 +605,25 @@ private fun Limits() {
     Sec("s-limits", "Limits") {
         Loaded(coords, "limits") { cs ->
             if (cs.isEmpty()) { E("p", "mut small") { T("No coordinators yet.") }; return@Loaded }
-            E("div", "dg", "grid-template-columns:minmax(140px,1.4fr) repeat(4,minmax(max-content,1fr))") {
-                E("div", "h") { listOf("Coordinator", "Wakes / h", "Wakes / day", "Writes / h", "Writes / day").forEach { E("span") { T(it) } } }
-                cs.forEach { c ->
-                    E("div") {
-                        E("span", "who bot") { T(c.id) }
-                        listOf(c.budget.wakesH, c.budget.wakesD, c.budget.writesH, c.budget.writesD).forEach { v -> E("span", "num") { T(if (v > 0) v.toString() else "—") } }
+            fun lim(v: Int) = if (v > 0) v.toString() else "—"
+            E("div", style = "overflow-x:auto") {
+                E("div", "dg", "grid-template-columns:minmax(140px,1.4fr) repeat(4,minmax(max-content,1fr))") {
+                    E("div", "h") { listOf("Coordinator", "Wakes / h", "Wakes / day", "Writes / h", "Writes / day").forEach { E("span") { T(it) } } }
+                    cs.forEach { c ->
+                        E("div", "r") {
+                            E("span", "who bot w100") { T(c.id) }
+                            listOf(c.budget.wakesH, c.budget.wakesD, c.budget.writesH, c.budget.writesD).forEach { v ->
+                                E("span", "num hide-c") { T(lim(v)) }
+                            }
+                            E("div", "only-c row wrap w100", "gap:6px") {
+                                E("span", "pill num", "background:var(--sc-hh);color:var(--ink);font-weight:500") {
+                                    T("Wakes: ${lim(c.budget.wakesH)}/h · ${lim(c.budget.wakesD)}/d")
+                                }
+                                E("span", "pill num", "background:var(--sc-hh);color:var(--ink);font-weight:500") {
+                                    T("Writes: ${lim(c.budget.writesH)}/h · ${lim(c.budget.writesD)}/d")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -633,20 +646,19 @@ private fun Billing() {
                 E("div", "num") { T("${budget.toInt()} $cur") }
             }
             E("div", style = "padding:8px 0 16px") {
-                E("div", "row sp small", "margin-bottom:8px") {
+                E("div", "row sp wrap small", "gap:4px 12px;margin-bottom:8px") {
                     E("span") { T(o.spent?.let { "${formatSpend(it)} $cur spent" + (o.spentAt?.let { t -> ago(t) }?.takeIf { it.isNotEmpty() }?.let { t -> " · updated $t" } ?: "") } ?: "Spend not reported yet") }
                     E("span", "mut") { T(listOfNotNull(o.softStop?.let { "Traffic stops at ${it.toInt()} $cur" }, "dittoSPACE shuts down at ${budget.toInt()} $cur").joinToString(" · ")) }
                 }
-                if (o.spent != null) E("div", "bar") { E("i", style = "width:${(o.spent * 100 / budget).toInt().coerceIn(0, 100)}%"); E("i", "rest") }
+                if (o.spent != null) {
+                    val pct = if (budget <= 0.0 || o.spent <= 0.0) 0 else (o.spent * 100 / budget).toInt().coerceIn(0, 100)
+                    E("div", "bar") {
+                        if (pct > 0) E("i", style = "width:$pct%")
+                        if (pct < 100) E("i", "rest")
+                    }
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun Import() {
-    Sec("s-import", "Import") {
-        E("p", "mut small") { T("Imports run from the command line for now; nothing to show here yet.") }
     }
 }
 

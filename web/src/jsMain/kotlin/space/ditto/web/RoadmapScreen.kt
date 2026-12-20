@@ -148,27 +148,33 @@ private val Roadmaps.isGlobal get() = project == GLOBAL_ROADMAP
 fun RoadmapScreen(project: String) {
     LaunchedEffect(project) { Roadmaps.load(project); if (project != GLOBAL_ROADMAP) Roadmaps.loadGlobal() }
     val global = project == GLOBAL_ROADMAP
-    Div({ classes("pagehead"); style { property("gap", "10px") } }) {
-        if (global) H1({ style { property("margin-right", "4px") } }) {
-            Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }; Text(" roadmap")
-        } else ProjectViews(Route.Roadmap)
-        // This project's roadmap, or the one for the ditto. project as a whole.
-        Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Which roadmap") }) {
-            A(Route.Roadmap.path, { if (!global) attr("aria-current", "page") }) { ProjectMark(size = "xs"); Text(Config.projectName) }
-            A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) {
-                Icon("hub"); Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }
+    Div({ style { property("max-width", "1080px") } }) {
+        Div({ classes("pagehead"); style { property("gap", "10px"); property("margin-left", "0"); property("margin-right", "0") } }) {
+            if (global) H1({ style { property("margin-right", "4px") } }) {
+                Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }; Text(" roadmap")
+            } else ProjectViews(Route.Roadmap)
+            // This project's roadmap, or the one for the ditto. project as a whole.
+            Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Which roadmap") }) {
+                A(Route.Roadmap.path, { if (!global) attr("aria-current", "page") }) { ProjectMark(size = "xs"); Text(Config.projectName) }
+                A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) {
+                    Icon("hub")
+                    Span {
+                        Text("ditto")
+                        org.jetbrains.compose.web.dom.B({ style { property("color", if (global) "currentColor" else "var(--pri)") } }) { Text(".") }
+                    }
+                }
             }
+            Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
+                Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
+                    Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
+                }
+                Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
+                    Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
+                }
+            }
+            Span({ classes("grow") })
+            Button({ classes("btn", "tonal"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
-        Div({ classes("seg", "sm"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
-            Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
-                Text("Open"); Roadmaps.open?.let { Text(" "); org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
-            }
-            Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
-                Text("Done"); Roadmaps.done?.let { Text(" "); org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
-            }
-        }
-        Span({ classes("grow") })
-        Button({ classes("btn", "tonal"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
     }
     val data = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
     val err = Roadmaps.error

@@ -155,7 +155,6 @@ fun ProfileDialog(s: SessionState.Member) {
                     listOf("google.com" to "Google photo", "github.com" to "GitHub photo").forEach { (k, label) ->
                         if (photos[k] != null) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == k).toString()), onClick = { avatar = k }) { T(label) }
                     }
-                    if (photos["github.com"] == null) E("span", "small mut", title = "Link GitHub (sign in with GitHub once) to use its photo") { T("No GitHub account linked") }
                     if (p?.hasUpload == true) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "upload").toString()), onClick = { avatar = "upload" }) { T("My picture") }
                     if (p?.uploads == true) E("button", "btn sm out", onClick = { pickFile() }) { Icon("upload"); T("Upload…") }
                 }

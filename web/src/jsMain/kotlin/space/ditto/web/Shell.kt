@@ -139,13 +139,21 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Span({ classes("kbds") }) { Kbd("Ctrl", "Space") }
             }
             Button({
-                classes("btn", "sm", "tonal")
+                classes("btn", "tonal", "hide-c")
                 attr("title", "New item  C")
                 attr("aria-label", "New item")
                 onClick { newItem() }
             }) {
-                Icon("add", "s")
-                Span({ classes("hide-c") }) { Text("Create") }
+                Icon("add")
+                Text("Create")
+            }
+            Button({
+                classes("ib", "on", "only-c", "top-create")
+                attr("title", "New item")
+                attr("aria-label", "New item")
+                onClick { newItem() }
+            }) {
+                Icon("add")
             }
             UserMenu(s)
         }
@@ -184,9 +192,6 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 }
                 Span({ classes("dl") }) { Text("More") }
             }
-        }
-        if (route == Route.Backlog || route == Route.Board) {
-            Button({ classes("fabx", "only-c"); onClick { newItem() } }) { Icon("add", "l"); Text("New item") }
         }
     }
 }

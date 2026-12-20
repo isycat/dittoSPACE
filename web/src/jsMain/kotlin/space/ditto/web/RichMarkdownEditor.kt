@@ -465,11 +465,18 @@ fun RichMarkdownEditor(
             }, 120)
         }
 
+        val active = document.activeElement
+        if (active != null && el.contains(active)) {
+            focused = true
+        }
+
         el.addEventListener("focusin", onFocusIn)
+        el.addEventListener("focus", onFocusIn, true)
         el.addEventListener("focusout", onFocusOut)
         onDispose {
             cancelBlur()
             el.removeEventListener("focusin", onFocusIn)
+            el.removeEventListener("focus", onFocusIn, true)
             el.removeEventListener("focusout", onFocusOut)
         }
     }
@@ -512,6 +519,7 @@ fun RichMarkdownEditor(
     }
 
     fun focusRich() {
+        focused = true
         richEl?.focus()
     }
 
@@ -903,6 +911,7 @@ fun RichMarkdownEditor(
                         richEl = null
                     }
                 }
+                onFocus { focused = true }
                 onPaste { e -> handlePasteEvent(e, richMode = true) }
                 onKeyDown { e ->
                     val ke = e.nativeEvent as? KeyboardEvent ?: return@onKeyDown
