@@ -6,8 +6,11 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -82,6 +85,7 @@ class GitHubSyncRoutes(
             val payload = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
             if (payload != null) {
                 when (eventType) {
+                    "push" -> handlePush(payload)
                     "pull_request" -> handlePullRequest(payload)
                     "workflow_run" -> handleWorkflowRun(payload)
                 }
@@ -90,17 +94,51 @@ class GitHubSyncRoutes(
         }
     }
 
+    private suspend fun handlePush(payload: JsonObject) {
+        val svc = backlog ?: return
+        val ref = payload["ref"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val branchRefs = extractItemIdsFromBranch(ref)
+        val commitsList = (payload["commits"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOfNotNull(payload["head_commit"] as? JsonObject)
+
+        for (commit in commitsList) {
+            val url = commit["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (url.isBlank()) continue
+            val sha = commit["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val shortSha = sha.take(7)
+            val message = commit["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val firstLine = message.lineSequence().firstOrNull()?.trim().orEmpty()
+            val refs = (extractItemIds(message) + branchRefs).distinct()
+            for (itemId in refs) {
+                val item = svc.findItemById(itemId) ?: continue
+                svc.addLink(
+                    project = item.project,
+                    id = item.id,
+                    link = ItemLink(
+                        type = "commit",
+                        url = url,
+                        id = shortSha,
+                        label = firstLine.ifBlank { shortSha },
+                    ),
+                )
+            }
+        }
+    }
+
     private suspend fun handlePullRequest(payload: JsonObject) {
         val svc = backlog ?: return
         val pr = payload["pull_request"]?.jsonObject ?: return
-        val prUrl = pr["html_url"]?.jsonPrimitive?.content.orEmpty()
-        val prTitle = pr["title"]?.jsonPrimitive?.content.orEmpty()
-        val prBody = pr["body"]?.jsonPrimitive?.content.orEmpty()
-        val prNumber = pr["number"]?.jsonPrimitive?.content.orEmpty()
-        val headRef = pr["head"]?.jsonObject?.get("ref")?.jsonPrimitive?.content.orEmpty()
+        val prUrl = pr["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val prTitle = pr["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val prBody = pr["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val prNumber = pr["number"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val headRef = pr["head"]?.jsonObject?.get("ref")?.jsonPrimitive?.contentOrNull.orEmpty()
         if (prUrl.isBlank()) return
 
-        val refs = extractItemIds("$prTitle\n$headRef\n$prBody")
+        val prStatus = resolvePrStatus(payload, pr)
+        val refs = (extractItemIds("$prTitle\n$prBody") + extractItemIdsFromBranch(headRef)).distinct()
         for (itemId in refs) {
             val item = svc.findItemById(itemId) ?: continue
             svc.addLink(
@@ -111,6 +149,7 @@ class GitHubSyncRoutes(
                     url = prUrl,
                     id = if (prNumber.isNotBlank()) "#$prNumber" else "",
                     label = prTitle.ifBlank { "PR #$prNumber" },
+                    status = prStatus,
                 ),
             )
         }
@@ -146,10 +185,41 @@ class GitHubSyncRoutes(
     }
 
     companion object {
-        private val ITEM_ID_REGEX = Regex("""\b([A-Z][A-Z0-9]{1,5}-\d+)\b""")
+        // Matches `#KEY-123` (case-insensitive) or bare uppercase `KEY-123`.
+        private val ITEM_ID_REGEX =
+            Regex("""(?<![A-Za-z0-9])(?:#([A-Za-z][A-Za-z0-9]{1,5}-\d+)|([A-Z][A-Z0-9]{1,5}-\d+))(?![A-Za-z0-9])""")
+        // Branch names are often lowercase (e.g. `feat/ds-31-auto-link` or `refs/heads/fix/bla-123`).
+        private val BRANCH_ITEM_ID_REGEX =
+            Regex("""(?<![A-Za-z0-9])#?([A-Za-z][A-Za-z0-9]{1,5}-\d+)(?![A-Za-z0-9])""")
 
         fun extractItemIds(text: String): List<String> =
-            ITEM_ID_REGEX.findAll(text).map { it.groupValues[1] }.distinct().toList()
+            ITEM_ID_REGEX.findAll(text)
+                .map { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).uppercase() }
+                .distinct()
+                .toList()
+
+        fun extractItemIdsFromBranch(ref: String): List<String> {
+            val branch = ref.removePrefix("refs/heads/")
+            if (branch.isBlank()) return emptyList()
+            return BRANCH_ITEM_ID_REGEX.findAll(branch)
+                .map { it.groupValues[1].uppercase() }
+                .distinct()
+                .toList()
+        }
+
+        fun resolvePrStatus(payload: JsonObject, pr: JsonObject): String {
+            val merged = pr["merged"]?.jsonPrimitive?.booleanOrNull == true ||
+                !pr["merged_at"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+            val draft = pr["draft"]?.jsonPrimitive?.booleanOrNull == true
+            val state = pr["state"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            val action = payload["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            return when {
+                merged -> "merged"
+                state == "closed" || action == "closed" -> "closed"
+                draft || action == "converted_to_draft" -> "draft"
+                else -> "open"
+            }
+        }
 
         fun hmacSha256Hex(secret: ByteArray, message: ByteArray): String {
             val blockSize = 64

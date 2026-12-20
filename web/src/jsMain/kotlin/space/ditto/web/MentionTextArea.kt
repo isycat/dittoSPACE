@@ -80,7 +80,7 @@ fun MentionTextArea(
             rows(rowCount)
             placeholder(placeholderText)
             attr("aria-label", ariaLabel)
-            if (textareaClass == "inp" && minHeight != null) {
+            if (minHeight != null) {
                 style { property("min-height", minHeight) }
             }
             ref { el -> elRef = el; onDispose { elRef = null } }

@@ -255,7 +255,7 @@ private fun TopLeft(route: Route) {
     }
     // Every project has its main chat channel (channels/{project id}); one click from its pages (owner 16:09).
     if (route == Route.Backlog || route == Route.Board || route == Route.Roadmap || route is Route.Wiki || route is Route.Item) {
-        A("/chat/${Config.project}", { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
+        A(withBasePath("/chat/${Config.project}"), { classes("ib", "projchat"); attr("title", "Project chat  #${Config.project}"); attr("aria-label", "Project chat") }) { Icon("forum") }
     }
 }
 

@@ -60,14 +60,14 @@ fun NewItemDialog(s: SessionState.Member) {
                 E("button", "ib", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.newItem = false }) { Icon("close") }
             }
             E("div", "col", "gap:14px;padding:16px 20px 20px") {
-                MentionTextArea(
+                RichMarkdownEditor(
                     value = body,
                     onValue = { body = it },
                     placeholderText = "Description",
                     ariaLabel = "Description",
-                    textareaClass = "inp",
-                    rowCount = 4,
                     minHeight = "104px",
+                    rowCount = 4,
+                    allowImages = true,
                     onSubmit = { create() },
                     onEscape = { Ui.newItem = false },
                 )

@@ -277,7 +277,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
         }
         if (open && e.children.isNotEmpty()) Div({ classes("rmkids") }) {
             e.children.forEach { c ->
-                A("/p/${c.project}/roadmap", { classes("chip"); attr("title", "Project roadmap entry") }) {
+                A(withBasePath("/p/${c.project}/roadmap"), { classes("chip"); attr("title", "Project roadmap entry") }) {
                     ProjectMark(Projects.byId(c.project)?.name ?: c.project, "xs", c.project); Text(c.title)
                     if (c.state == "done") Icon("check_circle", fill = true)
                 }
@@ -291,7 +291,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             e.items.forEach { it ->
                 // Items of this project open as the modal; items of other projects (ditto roadmap) open on their own page.
                 val here = it.project.isEmpty() || it.project == Config.project
-                val href = if (here) Route.Item(it.id).path else "/p/${it.project}/items/${it.id}"
+                val href = if (here) Route.Item(it.id).path else withBasePath("/p/${it.project}/items/${it.id}")
                 Div({
                     classes("it", "rowlink"); attr("data-row", it.id)
                     onClick { ev -> if (ev.button.toInt() == 0 && (ev.target as? org.w3c.dom.Element)?.closest("a") == null) { if (here) Ui.openItem(it.id) else Ui.navigate(href) } }

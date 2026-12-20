@@ -294,17 +294,16 @@ private fun hm(iso: String): String {
     return "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
 }
 
-private val ITEM_REF = Regex("\\b([A-Z]{2,6}-\\d+)\\b")
+private val ITEM_REF = Regex("(?<![\\w/#-])([A-Z][A-Z0-9]{1,5}-\\d+)\\b")
 private val REPO_REF = Regex("\\b([A-Za-z0-9]+#\\d+|[a-z]+@[0-9a-f]{4,})\\b")
-private val CHAN_REF = Regex("(^|[\\s(])#([a-z0-9][a-z0-9_-]*)")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
-/** Plain text (markdown subset later) to safe HTML: item refs link, repo refs mono, @mentions chips. */
+/** Plain text (markdown subset later) to safe HTML: #refs (channel priority over item), item refs, repo refs mono, @mentions chips. */
 private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
     var h = escapeHtml(text)
     // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
-    h = ChatImages.LINE.replace(h) { m -> val u = m.groupValues[1]; "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
-    h = CHAN_REF.replace(h) { m -> val c = m.groupValues[2]; if (c in channels) "${m.groupValues[1]}<a class=\"at h\" href=\"/chat/$c\">#$c</a>" else m.value }
+    h = ChatImages.LINE.replace(h) { m -> val u = withBasePath(m.groupValues[1]); "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>" }
+    h = Markdown.linkHashRefs(h, channels)
     h = MENTION.replace(h) { m ->
         val id = m.groupValues[1]
         val cls = if (id == me) "at me" else "at"
@@ -422,7 +421,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     val target = if (inThread) "thread" else "main"
     fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
-    fun link() = window.location.origin + "/chat/" + ch.id + "/" + m.seq
+    fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
         Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
         if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }

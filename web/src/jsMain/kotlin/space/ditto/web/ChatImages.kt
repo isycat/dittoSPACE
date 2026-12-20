@@ -30,7 +30,7 @@ object ChatImages {
         val blob: dynamic = if ((file.size as Number).toInt() <= MAX_GENERAL && type in OK) file else shrink(file, MAX_GENERAL)
         if ((blob.size as Number).toInt() > MAX_GENERAL) throw Exception("Picture too big (max 10 MB)")
         val init = RequestInit(method = "POST", headers = json("Content-Type" to (blob.type as String), "Accept" to "application/json"), body = blob, credentials = "same-origin".asDynamic())
-        val res = window.fetch("/api/images", init).await()
+        val res = window.fetch(withBasePath("/api/images"), init).await()
         val text = res.text().await()
         val d: dynamic = try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
         if (!res.ok) throw Exception((d?.message as String?) ?: "HTTP ${res.status}")
@@ -44,7 +44,7 @@ object ChatImages {
         val blob: dynamic = if ((file.size as Number).toInt() <= MAX && type in OK) file else shrink(file)
         if ((blob.size as Number).toInt() > MAX) throw Exception("Picture too big even after scaling down (max 900 KB)")
         val init = RequestInit(method = "POST", headers = json("Content-Type" to (blob.type as String), "Accept" to "application/json"), body = blob, credentials = "same-origin".asDynamic())
-        val res = window.fetch("/api/chat/channels/$channel/images", init).await()
+        val res = window.fetch(withBasePath("/api/chat/channels/$channel/images"), init).await()
         val text = res.text().await()
         val d: dynamic = try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
         if (!res.ok) throw Exception((d?.message as String?) ?: "HTTP ${res.status}")

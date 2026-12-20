@@ -125,14 +125,14 @@ private fun ItemDetail(item: Item, me: String?) {
                         if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
                     }
                 }
-                MentionTextArea(
+                RichMarkdownEditor(
                     value = editBody,
                     onValue = { editBody = it },
                     placeholderText = "Description",
                     ariaLabel = "Edit description",
-                    textareaClass = "inp",
-                    rowCount = 8,
                     minHeight = "140px",
+                    rowCount = 8,
+                    allowImages = true,
                     onSubmit = { saveEdit() },
                     onEscape = { editing = false },
                 )
@@ -259,77 +259,24 @@ private fun Comment(
 private fun Composer(me: String?, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    fun attachFiles(files: dynamic) {
-        if (files == null || (files.length as Int) == 0) return
-        val f = files[0]
-        val mime = (f?.type as? String).orEmpty()
-        if (!mime.startsWith("image/")) return
-        if (Config.demo && !Config.demoApi) { notYet("Attach image"); return }
-        uploading = true
-        scope.launch {
-            try {
-                val url = ChatImages.uploadGeneral(f)
-                val sep = if (text.isBlank() || text.endsWith("\n")) "" else "\n"
-                text += sep + ChatImages.markdown(url) + "\n"
-            } catch (e: Throwable) {
-                Ui.toast("Image upload failed: ${e.message}")
-            } finally {
-                uploading = false
-            }
-        }
-    }
 
     Div({
         classes("composer"); style { property("position", "relative") }
-        onDragOver { e -> e.preventDefault() }
-        onDrop { e ->
-            val dt = e.nativeEvent.asDynamic().dataTransfer
-            if (dt?.files != null && (dt.files.length as Int) > 0) {
-                e.preventDefault()
-                attachFiles(dt.files)
-            }
-        }
     }) {
         Span({ classes("tav") }) { Avatar(me ?: error("Your member id isn't known yet. Reload and try again.")) }
-        MentionTextArea(
+        RichMarkdownEditor(
             value = text,
             onValue = { text = it },
-            placeholderText = "Comment, paste or drop an image, or @mention someone",
+            placeholderText = "Add a comment…",
             ariaLabel = "Comment",
-            textareaClass = "area",
-            rowCount = 3,
-            onPasteImage = { e ->
-                val items = e.nativeEvent.asDynamic().clipboardData?.items
-                if (items != null) {
-                    for (i in 0 until (items.length as Int)) {
-                        val it = items[i]
-                        if ((it.type as? String)?.startsWith("image/") == true) {
-                            e.preventDefault()
-                            attachFiles(arrayOf(it.getAsFile()))
-                            break
-                        }
-                    }
-                }
-            },
-            onSubmit = { if (text.isNotBlank()) { onSend(text.trim()); text = "" } },
+            minHeight = "88px",
+            rowCount = 4,
+            allowImages = true,
+            embedded = true,
+            onUploadingChange = { uploading = it },
+            onSubmit = { if (text.isNotBlank() && !uploading) { onSend(text.trim()); text = "" } },
         )
         Div({ classes("tools") }) {
-            Button({
-                classes("ib", "s"); attr("title", "Attach image"); attr("aria-label", "Attach image")
-                onClick {
-                    val inp = kotlinx.browser.document.createElement("input") as org.w3c.dom.HTMLInputElement
-                    inp.type = "file"
-                    inp.accept = "image/png,image/jpeg,image/webp,image/gif"
-                    inp.onchange = {
-                        val fs = inp.asDynamic().files
-                        if (fs != null && (fs.length as Int) > 0) attachFiles(fs)
-                    }
-                    inp.click()
-                }
-            }) { Icon("add_photo_alternate") }
-            if (uploading) Span({ classes("small", "faint") }) { Text("Uploading image…") }
             Span({ classes("end", "row") }) {
                 Button({
                     classes("btn", "sm"); if (text.isBlank() || uploading) attr("disabled", "")
@@ -522,12 +469,45 @@ private fun Sidebar(item: Item) {
                         }
                     }
                     "depends_on", "blocks" -> if (l.id.isNotEmpty()) {
-                        val href = if (l.id.contains('/')) "/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}" else Route.Item(l.id).path
+                        val href = if (l.id.contains('/')) withBasePath("/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}") else Route.Item(l.id).path
                         A(href, { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
                             Span({ style { property("color", "var(--mut)") } }) { Icon("link") }
                             Div({ classes("grow") }) {
                                 Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: l.id) }
                                 Div({ classes("small", "mut") }) { Text(l.type.replace('_', ' ')) }
+                            }
+                        }
+                    }
+                    "pr" -> if (l.url.isNotEmpty()) {
+                        val prStatus = l.status.trim().lowercase()
+                        val (pillLabel, pillTone, iconColor) = when (prStatus) {
+                            "open" -> Triple("Open", "ok", "var(--ok)")
+                            "draft" -> Triple("Draft", "", "var(--mut)")
+                            "merged" -> Triple("Merged", "pri", "var(--pri)")
+                            "closed" -> Triple("Closed", "err", "var(--err)")
+                            else -> Triple(prStatus.replaceFirstChar { it.uppercase() }, "", "var(--ok)")
+                        }
+                        val prNum = l.id.trim().let { raw ->
+                            when {
+                                raw.startsWith("#") -> raw
+                                raw.isNotEmpty() -> "#$raw"
+                                else -> Regex("/pull/(\\d+)").find(l.url)?.let { "#${it.groupValues[1]}" }.orEmpty()
+                            }
+                        }
+                        val prTitle = l.label?.ifBlank { null } ?: githubShort(l.url)
+                        A(l.url, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
+                            Span({ style { property("color", iconColor) } }) { Icon("merge") }
+                            Div({ classes("grow") }) {
+                                Div({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
+                                    if (prNum.isNotEmpty()) Span({ classes("mono", "small"); style { property("font-weight", "600") } }) { Text(prNum) }
+                                    if (pillLabel.isNotEmpty()) Span({
+                                        classes("pill")
+                                        if (pillTone.isNotEmpty()) classes(pillTone)
+                                        style { property("height", "20px"); property("padding", "0 8px"); property("font-size", "11px") }
+                                    }) { Text(pillLabel) }
+                                }
+                                Div({ style { property("font-weight", "500") } }) { Text(prTitle) }
+                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(l.url)) }
                             }
                         }
                     }
@@ -548,7 +528,7 @@ private fun Sidebar(item: Item) {
         Section {
             Div({ classes("row") }) {
                 // Raw markdown for robots and agents (spec §11).
-                A("/items/${item.id}.md", { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
+                A(withBasePath("/items/${item.id}.md"), { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
             }
         }

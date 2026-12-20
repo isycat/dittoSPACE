@@ -81,9 +81,10 @@ private fun parsePage(p: dynamic): WPage {
 /** Wiki dates are "2026-12-16 22:00Z" (like items); make them ISO so every browser parses them. */
 fun wikiIso(s: String): String = if (Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}Z$").matches(s)) s.replace(" ", "T").removeSuffix("Z") + ":00Z" else s
 
-fun wikiUrl(space: String, path: String = ""): String =
+fun wikiUrl(space: String, path: String = ""): String = withBasePath(
     if (space == SHARED || space == "shared") "/wiki/shared" + (if (path.isEmpty()) "" else "/$path")
     else "/p/$space/wiki" + (if (path.isEmpty()) "" else "/$path")
+)
 
 private fun apiSpace(space: String) = if (space == "shared") SHARED else space
 
@@ -400,7 +401,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             }
             if (p.invalid.isNotEmpty()) E("div", "banner warn", "margin:8px 0") { Icon("warning", fill = true); E("span") { T("This file's front matter doesn't parse (${p.invalid}); it is shown as is.") } }
             if (p.body.isBlank()) E("p", "mut", "margin-top:16px") { T("This page is empty.") }
-            else RawHtml(p.html) { classes("wbody") }
+            else RawHtml(rewriteBaseHtml(p.html)) { classes("wbody") }
             ChildPages(p)
             if (p.backlinks.isNotEmpty() || p.itemBacklinks.isNotEmpty()) {
                 E("h3", "wsub") { T("Linked from") }
@@ -742,7 +743,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 }
             }
             E("div", "wbody wprev card") {
-                if (body.isBlank()) E("span", "mut") { T("Preview") } else RawHtml(preview)
+                if (body.isBlank()) E("span", "mut") { T("Preview") } else RawHtml(rewriteBaseHtml(preview))
             }
         }
     }

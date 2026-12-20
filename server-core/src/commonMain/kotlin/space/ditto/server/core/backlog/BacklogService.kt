@@ -22,6 +22,8 @@ data class ItemLink(
     val url: String = "",
     val id: String = "",
     val label: String = "",
+    /** Live status for linked PRs (`open`, `draft`, `merged`, `closed`), blank for non-PR links. */
+    val status: String = "",
 )
 
 @Serializable
@@ -129,12 +131,24 @@ class BacklogService(
         val id = cleanName.lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-')
         if (id.isEmpty()) throw BacklogException("invalid", "invalid project id")
         if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
-        val derivedKey = key.trim().uppercase().ifEmpty {
-            id.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
+        val rawKey = key.trim().ifEmpty {
+            id.filter { it.isLetterOrDigit() }.take(4).ifEmpty { "PRJ" }
         }
+        val derivedKey = validateProjectPrefix(rawKey)
+        if (store.listProjects().any { it.key.equals(derivedKey, ignoreCase = true) }) {
+            throw BacklogException("invalid", "project prefix $derivedKey is already in use")
+        }
+        // Every project reserves `#<projectid>` as its primary channel handle.
         val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = icon)
         store.saveProject(dto)
         return dto
+    }
+
+    /** Returns true when [ref] (with or without leading `#`) matches a project's reserved `#<projectid>` handle. */
+    suspend fun isReservedProjectHandle(ref: String): Boolean {
+        val clean = ref.trim().removePrefix("#").lowercase()
+        if (clean.isEmpty()) return false
+        return store.listProjects().any { it.id.equals(clean, ignoreCase = true) }
     }
 
     suspend fun listItems(
@@ -319,7 +333,25 @@ class BacklogService(
     suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
         val cur = getItem(project, id)
         if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
-        if (cur.links.any { it.url.isNotBlank() && it.url == link.url }) return cur
+        val existingIdx = if (link.url.isNotBlank()) {
+            cur.links.indexOfFirst { it.url.isNotBlank() && it.url == link.url }
+        } else {
+            -1
+        }
+        if (existingIdx >= 0) {
+            val prev = cur.links[existingIdx]
+            val merged = prev.copy(
+                type = link.type.ifBlank { prev.type },
+                id = link.id.ifBlank { prev.id },
+                label = link.label.ifBlank { prev.label },
+                status = link.status.ifBlank { prev.status },
+            )
+            if (merged == prev) return cur
+            val updatedLinks = cur.links.toMutableList().apply { this[existingIdx] = merged }
+            val next = cur.copy(links = updatedLinks, updatedAt = nowMillis().toString())
+            store.saveItem(next)
+            return next
+        }
         val next = cur.copy(links = cur.links + link, updatedAt = nowMillis().toString())
         store.saveItem(next)
         return next
@@ -348,6 +380,37 @@ class BacklogService(
 
     companion object {
         private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
+        private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,5}$")
+
+        /** Generic words banned as project item-ID prefixes (DS-31). */
+        val BANNED_PROJECT_PREFIXES: Set<String> = setOf(
+            "TEST", "UX", "UI", "DEV", "APP", "WEB", "API",
+            "DOC", "DOCS", "MISC", "SHARED", "PUBLIC",
+        )
+
+        /**
+         * Validates and normalizes a project item-ID prefix (DS-31):
+         * - 2..6 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
+         * - Must not be a generic banned word (TEST, UX, UI, DEV, APP, WEB, API, DOC, DOCS, MISC, SHARED, PUBLIC)
+         */
+        fun validateProjectPrefix(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) throw BacklogException("invalid", "project prefix is required")
+            if (trimmed.any { it.isWhitespace() || it == '-' || it == '_' }) {
+                throw BacklogException("invalid", "project prefix must be a single alphanumeric word without hyphens or spaces: $trimmed")
+            }
+            val upper = trimmed.uppercase()
+            if (upper.length !in 2..6 || !PROJECT_PREFIX_RE.matches(upper)) {
+                throw BacklogException("invalid", "project prefix must be 2 to 6 uppercase alphanumeric characters starting with a letter: $upper")
+            }
+            if (upper in BANNED_PROJECT_PREFIXES) {
+                throw BacklogException("invalid", "project prefix '$upper' is too generic and not allowed")
+            }
+            return upper
+        }
+
+        /** Reserved channel handle for a project (`#<projectid>`). */
+        fun reservedChannelHandle(projectId: String): String = "#${projectId.trim().lowercase()}"
 
         fun extractMentions(text: String): List<String> =
             ChatMentions.parse(text) { raw ->

@@ -98,7 +98,7 @@ fun Avatar(id: String, size: String = "") {
 /** A member's chosen picture inside an .av circle. */
 @Composable
 fun AvImg(url: String) {
-    org.jetbrains.compose.web.dom.Img(url, "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
+    org.jetbrains.compose.web.dom.Img(space.ditto.web.withBasePath(url), "") { classes("avimg"); attr("referrerpolicy", "no-referrer"); attr("loading", "lazy") }
 }
 
 /** The signed-in member's own avatar (top bar, menu): same source as everywhere else. */
