@@ -118,6 +118,7 @@ class AiServerPlugin(
                 signingKeyPem = signingKeyPem,
                 legacyStateLoader = legacyStateLoader,
                 accessControl = accessControl,
+                publicOrigin = publicOrigin,
             ).also { it.install(routing) }
         } else {
             null

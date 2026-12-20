@@ -13,6 +13,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SecurityValidators
 
 /**
  * RFC 9728 (OAuth Protected Resource Metadata) and RFC 8414 (Authorization
@@ -23,14 +24,18 @@ class OAuthMetadataRoutes(
 ) {
     private val origin = publicOrigin.trimEnd('/')
 
+    private fun protectedResourceJson(resource: String): String = CoreJson.encodeToString(
+        buildJsonObject {
+            put("resource", resource)
+            put("authorization_servers", buildJsonArray { add(JsonPrimitive(origin)) })
+            put("bearer_methods_supported", buildJsonArray { add(JsonPrimitive("header")) })
+            put("scopes_supported", buildJsonArray { add(JsonPrimitive("offline_access")) })
+            put("resource_name", "dittoSPACE")
+        },
+    )
+
     fun install(routing: Routing) {
-        val prmJson = CoreJson.encodeToString(
-            buildJsonObject {
-                put("resource", "$origin/mcp")
-                put("authorization_servers", buildJsonArray { add(JsonPrimitive(origin)) })
-                put("bearer_methods_supported", buildJsonArray { add(JsonPrimitive("header")) })
-            },
-        )
+        val prmJson = protectedResourceJson("$origin/mcp")
         val asJson = CoreJson.encodeToString(
             buildJsonObject {
                 put("issuer", origin)
@@ -44,6 +49,11 @@ class OAuthMetadataRoutes(
                     add(JsonPrimitive("refresh_token"))
                 })
                 put("code_challenge_methods_supported", buildJsonArray { add(JsonPrimitive("S256")) })
+                put("token_endpoint_auth_methods_supported", buildJsonArray { add(JsonPrimitive("none")) })
+                put("revocation_endpoint_auth_methods_supported", buildJsonArray { add(JsonPrimitive("none")) })
+                put("scopes_supported", buildJsonArray { add(JsonPrimitive("offline_access")) })
+                put("client_id_metadata_document_supported", true)
+                put("authorization_response_iss_parameter_supported", true)
             },
         )
 
@@ -56,8 +66,14 @@ class OAuthMetadataRoutes(
             call.respondText(prmJson, ContentType.Application.Json, HttpStatusCode.OK)
         }
         routing.get("/.well-known/oauth-protected-resource/mcp/{rt}") {
+            val rawRt = call.parameters["rt"].orEmpty()
+            val safeRt = SecurityValidators.safePathSegment(rawRt)
+            if (safeRt == null) {
+                call.respondText("""{"error":"not_found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                return@get
+            }
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondText(prmJson, ContentType.Application.Json, HttpStatusCode.OK)
+            call.respondText(protectedResourceJson("$origin/mcp/$safeRt"), ContentType.Application.Json, HttpStatusCode.OK)
         }
         routing.get("/.well-known/oauth-authorization-server") {
             call.response.header(HttpHeaders.CacheControl, "no-store")

@@ -100,6 +100,14 @@ const version = await call("POST", `sites/${SITE}/versions`, {
         },
       },
       {
+        glob: "/oauth/**",
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://127.0.0.1:* http://localhost:*",
+          ...commonSecHeaders,
+        },
+      },
+      {
         glob: "/img/**",
         headers: {
           "Content-Security-Policy": "sandbox; default-src 'none'",

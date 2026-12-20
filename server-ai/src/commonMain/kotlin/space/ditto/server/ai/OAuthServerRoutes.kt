@@ -1,9 +1,18 @@
 package space.ditto.server.ai
 
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
+import io.ktor.http.encodeURLQueryComponent
 import io.ktor.http.parseUrlEncodedParameters
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.queryString
+import io.ktor.server.response.header
+import io.ktor.server.response.respondRedirect
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -92,7 +101,9 @@ class OAuthServer(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(),
+    publicOrigin: String = "https://dittospace.example.com",
 ) : McpAuthenticator {
+    private val origin = publicOrigin.trimEnd('/')
     private val es256PublicKey: Es256Verifier.P256PublicKey? =
         signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
     private val mutex = Mutex()
@@ -210,13 +221,191 @@ class OAuthServer(
             persistClient(client)
             val out = buildJsonObject {
                 put("client_id", id)
+                put("client_id_issued_at", now / 1000L)
                 put("client_name", client.clientName)
+                put("redirect_uris", JsonArray(client.redirectUris.map(::JsonPrimitive)))
+                put("grant_types", JsonArray(listOf("authorization_code", "refresh_token").map(::JsonPrimitive)))
+                put("response_types", JsonArray(listOf("code").map(::JsonPrimitive)))
                 put("token_endpoint_auth_method", "none")
             }
             call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(out))
         }
 
+        routing.get("/oauth/authorize") {
+            val q = call.request.queryParameters
+            val responseType = q["response_type"].orEmpty()
+            val clientId = q["client_id"].orEmpty().trim()
+            val redirectUri = q["redirect_uri"].orEmpty().trim()
+            val codeChallenge = q["code_challenge"].orEmpty().trim()
+            val challengeMethod = q["code_challenge_method"].orEmpty().trim()
+            val state = q["state"].orEmpty()
+            val resource = q["resource"].orEmpty().trim()
+            val scope = q["scope"].orEmpty().trim()
+
+            if (responseType != "code" || clientId.isBlank() || redirectUri.isBlank()) {
+                call.respondConsentError(HttpStatusCode.BadRequest, "Invalid authorization request: response_type=code, client_id, and redirect_uri are required.")
+                return@get
+            }
+            if (challengeMethod.isNotEmpty() && challengeMethod != "S256") {
+                call.respondConsentError(HttpStatusCode.BadRequest, "PKCE S256 (code_challenge_method=S256) is required.")
+                return@get
+            }
+            val safeRedirect = SecurityValidators.safeOAuthRedirectUri(redirectUri)
+            val client = resolveClient(clientId)
+            if (safeRedirect == null || client == null || client.redirectUris.none { redirectMatches(it, safeRedirect) }) {
+                call.respondConsentError(HttpStatusCode.BadRequest, "Unknown OAuth client or disallowed redirect_uri.")
+                return@get
+            }
+            if (codeChallenge.length < 43) {
+                call.respondRedirect(appendQuery(safeRedirect, buildList {
+                    add("error" to "invalid_request")
+                    add("error_description" to "PKCE S256 code_challenge required")
+                    if (state.isNotEmpty()) add("state" to state)
+                    add("iss" to origin)
+                }))
+                return@get
+            }
+
+            val cookie = call.request.cookies["__session"]
+            val principal = if (!cookie.isNullOrBlank()) sessionVerifier.verify(cookie) else null
+            val runtimeHint = extractRuntimeHint(resource)
+            val backPath = "/oauth/authorize?" + call.request.queryString()
+            call.respondConsentPage(
+                status = HttpStatusCode.OK,
+                client = client,
+                redirectUri = safeRedirect,
+                codeChallenge = codeChallenge,
+                state = state,
+                resource = resource,
+                scope = scope,
+                runtimeHint = runtimeHint,
+                principal = principal,
+                signInBackPath = backPath,
+                errorMsg = null,
+            )
+        }
+
         routing.post("/oauth/authorize") {
+            val ct = call.request.headers["Content-Type"].orEmpty()
+            if (ct.contains("application/x-www-form-urlencoded", ignoreCase = true)) {
+                val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
+                if (raw == null) {
+                    call.respondConsentError(HttpStatusCode.PayloadTooLarge, "Request body too large.")
+                    return@post
+                }
+                val parsed = raw.parseUrlEncodedParameters()
+                val clientId = parsed["client_id"].orEmpty().trim()
+                val redirectUri = parsed["redirect_uri"].orEmpty().trim()
+                val codeChallenge = parsed["code_challenge"].orEmpty().trim()
+                val state = parsed["state"].orEmpty()
+                val resource = parsed["resource"].orEmpty().trim()
+                val scope = parsed["scope"].orEmpty().trim()
+                val rawRuntime = parsed["runtime"].orEmpty().trim()
+                    .ifBlank { parsed["coordinator"].orEmpty().trim() }
+                    .ifBlank { extractRuntimeHint(resource) }
+                    .ifBlank { "mcp" }
+
+                val safeRedirect = SecurityValidators.safeOAuthRedirectUri(redirectUri)
+                val client = resolveClient(clientId)
+                if (safeRedirect == null || client == null || client.redirectUris.none { redirectMatches(it, safeRedirect) }) {
+                    call.respondConsentError(HttpStatusCode.BadRequest, "Unknown OAuth client or disallowed redirect_uri.")
+                    return@post
+                }
+                if (codeChallenge.length < 43) {
+                    call.respondRedirect(appendQuery(safeRedirect, buildList {
+                        add("error" to "invalid_request")
+                        add("error_description" to "PKCE S256 code_challenge required")
+                        if (state.isNotEmpty()) add("state" to state)
+                        add("iss" to origin)
+                    }))
+                    return@post
+                }
+
+                // CSRF protection on browser form POST.
+                val secFetchSite = call.request.headers["Sec-Fetch-Site"].orEmpty()
+                val reqOrigin = call.request.headers["Origin"].orEmpty().trimEnd('/')
+                val sameOriginOk = when {
+                    secFetchSite.isNotEmpty() -> secFetchSite == "same-origin"
+                    reqOrigin.isNotEmpty() -> reqOrigin.equals(origin, ignoreCase = true)
+                    else -> true
+                }
+                if (!sameOriginOk) {
+                    call.respondConsentError(HttpStatusCode.Forbidden, "Cross-site authorization POST rejected.")
+                    return@post
+                }
+
+                val cookie = call.request.cookies["__session"]
+                val principal = if (!cookie.isNullOrBlank()) sessionVerifier.verify(cookie) else null
+                val backQuery = buildList {
+                    add("response_type" to "code")
+                    add("code_challenge_method" to "S256")
+                    add("client_id" to clientId)
+                    add("redirect_uri" to safeRedirect)
+                    add("code_challenge" to codeChallenge)
+                    if (state.isNotEmpty()) add("state" to state)
+                    if (resource.isNotEmpty()) add("resource" to resource)
+                    if (scope.isNotEmpty()) add("scope" to scope)
+                }.joinToString("&") { (k, v) -> "${k.encodeURLQueryComponent()}=${v.encodeURLQueryComponent()}" }
+                if (principal == null) {
+                    call.respondConsentPage(
+                        status = HttpStatusCode.Unauthorized,
+                        client = client,
+                        redirectUri = safeRedirect,
+                        codeChallenge = codeChallenge,
+                        state = state,
+                        resource = resource,
+                        scope = scope,
+                        runtimeHint = rawRuntime,
+                        principal = null,
+                        signInBackPath = "/oauth/authorize?$backQuery",
+                        errorMsg = "Your sign-in expired. Please sign in again.",
+                    )
+                    return@post
+                }
+                if (!accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+                    call.respondConsentPage(
+                        status = HttpStatusCode.Forbidden,
+                        client = client,
+                        redirectUri = safeRedirect,
+                        codeChallenge = codeChallenge,
+                        state = state,
+                        resource = resource,
+                        scope = scope,
+                        runtimeHint = rawRuntime,
+                        principal = principal,
+                        signInBackPath = "/oauth/authorize?$backQuery",
+                        errorMsg = "Only a workspace owner can approve MCP clients.",
+                    )
+                    return@post
+                }
+                val safeRuntime = SecurityValidators.safePathSegment(rawRuntime)
+                if (safeRuntime == null) {
+                    call.respondConsentPage(
+                        status = HttpStatusCode.BadRequest,
+                        client = client,
+                        redirectUri = safeRedirect,
+                        codeChallenge = codeChallenge,
+                        state = state,
+                        resource = resource,
+                        scope = scope,
+                        runtimeHint = extractRuntimeHint(resource),
+                        principal = principal,
+                        signInBackPath = "/oauth/authorize?$backQuery",
+                        errorMsg = "Invalid runtime identifier.",
+                    )
+                    return@post
+                }
+                val code = issueAuthCode(client.clientId, safeRedirect, codeChallenge, safeRuntime)
+                val target = appendQuery(safeRedirect, buildList {
+                    add("code" to code)
+                    if (state.isNotEmpty()) add("state" to state)
+                    add("iss" to origin)
+                })
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondRedirect(target)
+                return@post
+            }
+
             call.requireMember(sessionVerifier) { p ->
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
                     return@requireMember
@@ -231,34 +420,14 @@ class OAuthServer(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
                     return@requireMember
                 }
-                val safeClientId = SecurityValidators.safePathSegment(req.clientId.trim())
                 val safeCoord = SecurityValidators.safePathSegment(req.coordinator.trim())
-                if (safeClientId == null || safeCoord == null) {
-                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
-                    return@requireMember
-                }
-                val client = loadClient(safeClientId)
-                if (client == null || req.redirectUri.isBlank() || req.redirectUri !in client.redirectUris) {
+                val safeRedirect = SecurityValidators.safeOAuthRedirectUri(req.redirectUri)
+                val client = resolveClient(req.clientId.trim())
+                if (safeCoord == null || safeRedirect == null || client == null || client.redirectUris.none { redirectMatches(it, safeRedirect) }) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_client"}""")
                     return@requireMember
                 }
-                val now = nowMillis()
-                val code = nextSecret("code")
-                mutex.withLock {
-                    codes.entries.removeAll { it.value.expiresAtMillis <= now }
-                    while (codes.size >= MAX_OAUTH_CODES) {
-                        val oldest = codes.keys.firstOrNull() ?: break
-                        codes.remove(oldest)
-                    }
-                    codes[code] = AuthCodeGrant(
-                        code = code,
-                        clientId = safeClientId,
-                        redirectUri = req.redirectUri,
-                        codeChallenge = req.codeChallenge,
-                        coordinatorId = safeCoord,
-                        expiresAtMillis = now + 5 * 60 * 1000L,
-                    )
-                }
+                val code = issueAuthCode(client.clientId, safeRedirect, req.codeChallenge, safeCoord)
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("code", code) }))
             }
         }
@@ -280,13 +449,14 @@ class OAuthServer(
                 parsed.names().associateWith { parsed[it].orEmpty() }
             }
 
+            val basicClientId = parseBasicAuthClientId(call.request.headers[HttpHeaders.Authorization])
             when (params["grant_type"]) {
                 "authorization_code" -> {
                     val code = params["code"].orEmpty()
                     val verifier = params["code_verifier"].orEmpty()
-                    val reqClientId = params["client_id"].orEmpty()
+                    val reqClientId = params["client_id"].orEmpty().ifBlank { basicClientId }
                     val reqRedirectUri = params["redirect_uri"].orEmpty()
-                    val grant = mutex.withLock { codes.remove(code) }
+                    val grant = consumeAuthCode(code)
                     if (grant == null || nowMillis() > grant.expiresAtMillis) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
@@ -295,7 +465,7 @@ class OAuthServer(
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
-                    if (reqRedirectUri != grant.redirectUri) {
+                    if (reqRedirectUri.isBlank() || !redirectMatches(grant.redirectUri, reqRedirectUri)) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")
                         return@post
                     }
@@ -308,7 +478,7 @@ class OAuthServer(
                 }
                 "refresh_token" -> {
                     val rt = params["refresh_token"].orEmpty()
-                    val reqClientId = params["client_id"].orEmpty()
+                    val reqClientId = params["client_id"].orEmpty().ifBlank { basicClientId }
                     val old = loadTokenByRefresh(rt)
                     if (old != null) {
                         if (reqClientId.isNotBlank() && reqClientId != old.clientId) {
@@ -370,6 +540,263 @@ class OAuthServer(
             }
             call.respondJson(HttpStatusCode.OK, """{"revoked":true}""")
         }
+    }
+
+    private suspend fun resolveClient(clientId: String): OAuthClient? {
+        if (clientId == ANTIGRAVITY_CIMD_ID) {
+            return OAuthClient(
+                clientId = ANTIGRAVITY_CIMD_ID,
+                clientName = "Antigravity",
+                redirectUris = listOf("https://antigravity.google/oauth-callback"),
+            )
+        }
+        return loadClient(clientId)
+    }
+
+    private suspend fun issueAuthCode(
+        clientId: String,
+        redirectUri: String,
+        codeChallenge: String,
+        coordinatorId: String,
+    ): String {
+        val now = nowMillis()
+        val code = nextSecret("code")
+        val grant = AuthCodeGrant(
+            code = code,
+            clientId = clientId,
+            redirectUri = redirectUri,
+            codeChallenge = codeChallenge,
+            coordinatorId = coordinatorId,
+            expiresAtMillis = now + 5 * 60 * 1000L,
+        )
+        mutex.withLock {
+            codes.entries.removeAll { it.value.expiresAtMillis <= now }
+            while (codes.size >= MAX_OAUTH_CODES) {
+                val oldest = codes.keys.firstOrNull() ?: break
+                codes.remove(oldest)
+            }
+            codes[code] = grant
+        }
+        val fs = firestore
+        if (fs != null) {
+            val codeHash = sha256Hex(code)
+            runCatching {
+                fs.patchDocument(
+                    "$COLLECTION_CODES/$codeHash",
+                    buildJsonObject {
+                        put("client_id", grant.clientId)
+                        put("redirect_uri", grant.redirectUri)
+                        put("code_challenge", grant.codeChallenge)
+                        put("coordinator_id", grant.coordinatorId)
+                        put("expires_at_millis", grant.expiresAtMillis)
+                    },
+                )
+            }
+        }
+        return code
+    }
+
+    private suspend fun consumeAuthCode(code: String): AuthCodeGrant? {
+        if (code.isBlank() || code.length > 512) return null
+        val local = mutex.withLock { codes.remove(code) }
+        val fs = firestore
+        val codeHash = sha256Hex(code)
+        if (local != null) {
+            if (fs != null) runCatching { fs.deleteDocument("$COLLECTION_CODES/$codeHash") }
+            return local
+        }
+        if (fs == null) return null
+        val doc = runCatching { fs.getDocument("$COLLECTION_CODES/$codeHash") }.getOrNull() ?: return null
+        runCatching { fs.deleteDocument("$COLLECTION_CODES/$codeHash") }
+        val f = doc.fields
+        val clientId = f["client_id"]?.jsonPrimitive?.content.orEmpty()
+        val redirectUri = f["redirect_uri"]?.jsonPrimitive?.content.orEmpty()
+        val codeChallenge = f["code_challenge"]?.jsonPrimitive?.content.orEmpty()
+        val coordinatorId = f["coordinator_id"]?.jsonPrimitive?.content.orEmpty()
+        val exp = f["expires_at_millis"]?.jsonPrimitive?.longOrNull ?: 0L
+        if (clientId.isBlank() || redirectUri.isBlank() || codeChallenge.isBlank() || coordinatorId.isBlank()) return null
+        return AuthCodeGrant(code, clientId, redirectUri, codeChallenge, coordinatorId, exp)
+    }
+
+    private fun extractRuntimeHint(resource: String): String {
+        val clean = resource.trim().trimEnd('/')
+        val prefix = "$origin/mcp/"
+        if (!clean.startsWith(prefix, ignoreCase = true)) return ""
+        val rest = clean.substring(prefix.length)
+        return SecurityValidators.safePathSegment(rest).orEmpty()
+    }
+
+    private fun parseBasicAuthClientId(authHeader: String?): String {
+        val h = authHeader?.trim().orEmpty()
+        if (!h.startsWith("Basic ", ignoreCase = true)) return ""
+        val decoded = runCatching { Base64.decode(h.substring(6).trim()).decodeToString() }.getOrNull() ?: return ""
+        return decoded.substringBefore(':')
+    }
+
+    private fun redirectMatches(registered: String, requested: String): Boolean {
+        if (registered == requested) return true
+        val regLoop = parseLoopbackUri(registered) ?: return false
+        val reqLoop = parseLoopbackUri(requested) ?: return false
+        return regLoop.first == reqLoop.first && regLoop.second == reqLoop.second
+    }
+
+    private fun parseLoopbackUri(uri: String): Pair<String, String>? {
+        if (!uri.startsWith("http://", ignoreCase = true)) return null
+        val rest = uri.substring(7)
+        val slashIdx = rest.indexOf('/')
+        val authority = if (slashIdx >= 0) rest.substring(0, slashIdx) else rest.substringBefore('?')
+        val path = if (slashIdx >= 0) rest.substring(slashIdx).substringBefore('?') else ""
+        if (authority.contains('@')) return null
+        val host = if (authority.startsWith("[")) {
+            val end = authority.indexOf(']')
+            if (end < 0) return null
+            authority.substring(0, end + 1).lowercase()
+        } else {
+            authority.substringBefore(':').lowercase()
+        }
+        if (host != "127.0.0.1" && host != "localhost" && host != "[::1]") return null
+        return host to path
+    }
+
+    private fun appendQuery(baseUrl: String, params: List<Pair<String, String>>): String {
+        if (params.isEmpty()) return baseUrl
+        val sep = if ('?' in baseUrl) "&" else "?"
+        val encoded = params.joinToString("&") { (k, v) ->
+            "${k.encodeURLQueryComponent()}=${v.encodeURLQueryComponent()}"
+        }
+        return "$baseUrl$sep$encoded"
+    }
+
+    private fun displayHost(uri: String): String {
+        val afterScheme = uri.substringAfter("://", uri)
+        return afterScheme.substringBefore('/').substringBefore('?').ifBlank { uri }
+    }
+
+    private fun escapeHtml(raw: String): String = buildString(raw.length) {
+        for (c in raw) {
+            when (c) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(c)
+            }
+        }
+    }
+
+    private suspend fun ApplicationCall.respondConsentError(status: HttpStatusCode, message: String) {
+        response.header(HttpHeaders.CacheControl, "no-store")
+        response.header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        val html = """
+            <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>dittoSPACE · Sign-in error</title>
+            <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121318;color:#e4e2ea;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px}
+            .card{max-width:440px;width:100%;background:#1e1f26;border-radius:28px;padding:28px}.err{color:#ffb4ab;margin:12px 0 0}h1{margin:0;font-size:20px;font-weight:600}</style>
+            </head><body><main class="card"><h1>Authorization error</h1><p class="err">${escapeHtml(message)}</p></main></body></html>
+        """.trimIndent()
+        respondText(html, ContentType.Text.Html, status)
+    }
+
+    private suspend fun ApplicationCall.respondConsentPage(
+        status: HttpStatusCode,
+        client: OAuthClient,
+        redirectUri: String,
+        codeChallenge: String,
+        state: String,
+        resource: String,
+        scope: String,
+        runtimeHint: String,
+        principal: space.ditto.server.core.auth.MemberPrincipal?,
+        signInBackPath: String,
+        errorMsg: String?,
+    ) {
+        response.header(HttpHeaders.CacheControl, "no-store")
+        response.header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://127.0.0.1:* http://localhost:*",
+        )
+        val cancelUrl = appendQuery(redirectUri, buildList {
+            add("error" to "access_denied")
+            if (state.isNotEmpty()) add("state" to state)
+            add("iss" to origin)
+        })
+        val signInUrl = "/?next=" + signInBackPath.encodeURLQueryComponent()
+        val clientLabel = escapeHtml(client.clientName.ifBlank { "An MCP client" })
+        val returnHost = escapeHtml(displayHost(redirectUri))
+        val isOwner = principal != null && accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+        val errHtml = if (!errorMsg.isNullOrBlank()) """<p class="err">${escapeHtml(errorMsg)}</p>""" else ""
+        val defaultRuntime = runtimeHint.ifBlank {
+            client.clientName.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "mcp" }
+        }
+
+        val bodyHtml = when {
+            principal == null -> """
+                <p class="mut">Sign in as a dittoSPACE owner to approve <b>$clientLabel</b> (returns to <code>$returnHost</code>).</p>
+                $errHtml
+                <div class="actions">
+                  <a class="btn pri" href="${escapeHtml(signInUrl)}">Sign in to dittoSPACE</a>
+                  <a class="btn txt" href="${escapeHtml(cancelUrl)}">Cancel</a>
+                </div>
+            """.trimIndent()
+            !isOwner -> """
+                <p class="mut">Signed in as <b>@${escapeHtml(principal.member.id)}</b>. Only a workspace owner can approve MCP clients.</p>
+                $errHtml
+                <div class="actions">
+                  <a class="btn txt" href="${escapeHtml(cancelUrl)}">Cancel</a>
+                </div>
+            """.trimIndent()
+            else -> """
+                <p class="mut"><b>$clientLabel</b> wants to connect to dittoSPACE MCP (signed in as <b>@${escapeHtml(principal.member.id)}</b>, returns to <code>$returnHost</code>).</p>
+                $errHtml
+                <form method="POST" action="/oauth/authorize">
+                  <input type="hidden" name="client_id" value="${escapeHtml(client.clientId)}">
+                  <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}">
+                  <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}">
+                  <input type="hidden" name="state" value="${escapeHtml(state)}">
+                  <input type="hidden" name="resource" value="${escapeHtml(resource)}">
+                  <input type="hidden" name="scope" value="${escapeHtml(scope)}">
+                  <label class="field">
+                    <span>Runtime</span>
+                    <input type="text" name="runtime" value="${escapeHtml(defaultRuntime)}" required autocomplete="off">
+                  </label>
+                  <div class="actions">
+                    <button class="btn pri" type="submit">Approve</button>
+                    <a class="btn txt" href="${escapeHtml(cancelUrl)}">Cancel</a>
+                  </div>
+                </form>
+            """.trimIndent()
+        }
+
+        val html = """
+            <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>dittoSPACE · Approve $clientLabel</title>
+            <style>
+              body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121318;color:#e4e2ea;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px}
+              .card{max-width:440px;width:100%;background:#1e1f26;border-radius:28px;padding:28px;box-sizing:border-box}
+              .brand{font-size:16px;font-weight:500;letter-spacing:-.01em;margin-bottom:16px;color:#c7c5d0}.brand b{color:#c9bcff;font-weight:700}
+              h1{margin:0 0 8px;font-size:22px;font-weight:600}
+              .mut{color:#c7c5d0;margin:0 0 18px}
+              .err{color:#ffb4ab;background:rgba(255,180,171,.12);padding:10px 14px;border-radius:14px;margin:0 0 16px;font-size:14px}
+              code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;background:#292a33;padding:2px 6px;border-radius:6px}
+              .field{display:flex;flex-direction:column;gap:6px;margin-bottom:20px;font-size:13px;color:#c7c5d0}
+              .field input{height:44px;padding:0 14px;border-radius:14px;border:0;background:#292a33;color:#e4e2ea;font:14px ui-monospace,SFMono-Regular,Consolas,monospace;outline:0}
+              .field input:focus{box-shadow:inset 0 0 0 2px #c9bcff}
+              .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+              .btn{display:inline-flex;align-items:center;justify-content:center;height:40px;padding:0 20px;border-radius:20px;border:0;font:500 14px/1 system-ui,-apple-system,sans-serif;text-decoration:none;cursor:pointer}
+              .btn.pri{background:#c9bcff;color:#2f2162}
+              .btn.txt{background:transparent;color:#c9bcff}
+            </style>
+            </head><body><main class="card">
+              <div class="brand">ditto<b>SPACE</b></div>
+              <h1>Connect $clientLabel</h1>
+              $bodyHtml
+            </main></body></html>
+        """.trimIndent()
+        respondText(html, ContentType.Text.Html, status)
     }
 
     private suspend fun loadClient(clientId: String): OAuthClient? {
@@ -705,7 +1132,9 @@ class OAuthServer(
     }
 
     companion object {
+        const val ANTIGRAVITY_CIMD_ID = "https://antigravity.google/oauth/client-metadata.json"
         const val COLLECTION_CLIENTS = "oauth_clients"
+        const val COLLECTION_CODES = "oauth_codes"
         const val COLLECTION_TOKENS = "oauth_tokens"
         const val COLLECTION_REFRESH_INDEX = "oauth_refresh"
         const val COLLECTION_REVOKED_JWTS = "oauth_revoked"

@@ -424,4 +424,78 @@ class AiSecurityHardeningTest {
         assertEquals(HttpStatusCode.OK, bobCoords.status)
         assertFalse(bobCoords.bodyAsText().contains("bot-2"), "Private-project coordinator must be hidden from bob: ${bobCoords.bodyAsText()}")
     }
+
+    @Test
+    fun oauthRfc7591RegistrationMetadataAndBrowserConsentFlowWorks() = testApplication {
+        val owner = Member(id = "ella", name = "Ella", role = "owner")
+        val verifier = SessionVerifier { tok -> if (tok == "ella") MemberPrincipal(owner) else null }
+        val origin = "https://space.example.test"
+        val oauth = OAuthServer(verifier, publicOrigin = origin)
+        val meta = OAuthMetadataRoutes(publicOrigin = origin)
+        application {
+            configureCoreServer(CoreServerConfig(version = "oauth-dcr"))
+            routing {
+                meta.install(this)
+                oauth.install(this)
+            }
+        }
+
+        // 1. Per-runtime Protected Resource Metadata returns the exact /mcp/{rt} resource URL
+        val prmRt = client.get("/.well-known/oauth-protected-resource/mcp/claude-1")
+        assertEquals(HttpStatusCode.OK, prmRt.status)
+        val prmJson = CoreJson.parseToJsonElement(prmRt.bodyAsText()).jsonObject
+        assertEquals("$origin/mcp/claude-1", prmJson["resource"]?.jsonPrimitive?.content)
+
+        // 2. RFC 7591 DCR MUST echo back redirect_uris, grant_types, response_types, client_id_issued_at
+        val cb = "https://claude.ai/api/mcp/auth_callback"
+        val reg = client.post("/oauth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_name":"Claude","redirect_uris":["$cb"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, reg.status)
+        val regObj = CoreJson.parseToJsonElement(reg.bodyAsText()).jsonObject
+        val clientId = regObj["client_id"]!!.jsonPrimitive.content
+        val echoedRedirects = regObj["redirect_uris"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        assertEquals(listOf(cb), echoedRedirects, "POST /oauth/register MUST echo redirect_uris per RFC 7591")
+        assertEquals("none", regObj["token_endpoint_auth_method"]?.jsonPrimitive?.content)
+        assertTrue(regObj["client_id_issued_at"] != null)
+
+        // 3. Browser GET /oauth/authorize renders Material 3 consent HTML with runtime hint pre-filled
+        val pkceVerifier = "verifier_abcdefghijklmnopqrstuvwxyz_0123456789_ABCDEF"
+        val challenge = OAuthServer.s256Challenge(pkceVerifier)
+        val noRedirectClient = createClient { followRedirects = false }
+        val getConsent = noRedirectClient.get(
+            "/oauth/authorize?response_type=code&client_id=$clientId&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=$challenge&code_challenge_method=S256&state=st123&resource=https%3A%2F%2Fspace.example.test%2Fmcp%2Fclaude-1",
+        ) {
+            cookie("__session", "ella")
+        }
+        assertEquals(HttpStatusCode.OK, getConsent.status)
+        val consentHtml = getConsent.bodyAsText()
+        assertTrue(consentHtml.contains("Approve"), "Consent HTML should render Approve button")
+        assertTrue(consentHtml.contains("value=\"claude-1\""), "Consent HTML should pre-fill runtime hint from resource")
+
+        // 4. Browser form POST /oauth/authorize issues code and 302-redirects to redirect_uri with state + iss
+        val postConsent = noRedirectClient.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            header("Sec-Fetch-Site", "same-origin")
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("client_id=$clientId&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=$challenge&state=st123&resource=https%3A%2F%2Fspace.example.test%2Fmcp%2Fclaude-1&runtime=claude-1")
+        }
+        assertEquals(HttpStatusCode.Found, postConsent.status)
+        val loc = postConsent.headers[HttpHeaders.Location].orEmpty()
+        assertTrue(loc.startsWith("$cb?"), "Expected redirect to $cb, got $loc")
+        assertTrue(loc.contains("state=st123"), "Expected state=st123 in $loc")
+        val issuedCode = loc.substringAfter("code=").substringBefore("&")
+        assertTrue(issuedCode.startsWith("code_"), "Expected code_ prefix, got $issuedCode")
+
+        // 5. Exchange code for access + refresh token
+        val tokResp = client.post("/oauth/token") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("grant_type=authorization_code&code=$issuedCode&code_verifier=$pkceVerifier&client_id=$clientId&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback")
+        }
+        assertEquals(HttpStatusCode.OK, tokResp.status)
+        val tokObj = CoreJson.parseToJsonElement(tokResp.bodyAsText()).jsonObject
+        val accessTok = tokObj["access_token"]!!.jsonPrimitive.content
+        assertEquals("claude-1", oauth.authenticate(accessTok))
+    }
 }
