@@ -13,6 +13,7 @@ ENV PATH="${JAVA_HOME}/bin:${PATH}"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    git \
     libcurl4-openssl-dev \
     libcrypt-dev \
     libncurses5 \
@@ -26,28 +27,38 @@ COPY shared-core/build.gradle.kts ./shared-core/
 COPY shared-ai/build.gradle.kts ./shared-ai/
 COPY server-core/build.gradle.kts ./server-core/
 COPY server-ai/build.gradle.kts ./server-ai/
+COPY server-app-core/build.gradle.kts ./server-app-core/
 COPY server-app/build.gradle.kts ./server-app/
+COPY web-core/build.gradle.kts ./web-core/
+COPY web-ai/build.gradle.kts ./web-ai/
+COPY web-app-core/build.gradle.kts ./web-app-core/
 COPY web/build.gradle.kts ./web/
 
-RUN chmod +x ./gradlew
+RUN sed -i 's/\r$//' ./gradlew && chmod +x ./gradlew
 
 COPY shared-core/src ./shared-core/src
 COPY shared-ai/src ./shared-ai/src
 COPY server-core/src ./server-core/src
 COPY server-ai/src ./server-ai/src
+COPY server-app-core/src ./server-app-core/src
 COPY server-app/src ./server-app/src
+COPY web-core/src ./web-core/src
+COPY web-ai/src ./web-ai/src
+COPY web-app-core/src ./web-app-core/src
 COPY web/src ./web/src
 
 RUN ./gradlew --no-daemon --console=plain \
     :shared-core:linuxX64Test \
     :shared-ai:linuxX64Test \
     :server-core:linuxX64Test \
+    :server-ai:linuxX64Test \
     :web:jsBrowserDistribution \
     :server-app:linkReleaseExecutableLinuxX64
 
 RUN mkdir -p /out/web \
     && cp server-app/build/bin/linuxX64/releaseExecutable/dittospace-server.kexe /out/dittospace-server \
     && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
+    && gzip -k -9 /out/web/app.js \
     && chmod +x /out/dittospace-server \
     && ldd /out/dittospace-server
 
@@ -68,7 +79,6 @@ USER dittospace
 ENV PORT=8080
 ENV HOST=0.0.0.0
 ENV DS_WEB_DIR=/app/web
-ENV DS_ENABLE_AI=true
 
 EXPOSE 8080
 

@@ -1,0 +1,225 @@
+package space.ditto.server.core.gcp
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+
+data class FirestoreDocument(
+    val name: String,
+    val fields: JsonObject,
+    val createTime: String? = null,
+    val updateTime: String? = null,
+) {
+    val id: String get() = name.substringAfterLast('/')
+}
+
+/**
+ * Lightweight Kotlin/Native Firestore v1 REST client (zero JVM / gRPC dependency).
+ */
+class FirestoreClient(
+    private val http: HttpClient,
+    private val tokenProvider: TokenProvider,
+    val projectId: String,
+    val databaseId: String = "(default)",
+    private val baseUrl: String = "https://firestore.googleapis.com",
+) {
+    private val documentsRoot: String
+        get() = "${baseUrl.trimEnd('/')}/v1/projects/$projectId/databases/$databaseId/documents"
+
+    suspend fun getDocument(path: String): FirestoreDocument? {
+        val token = tokenProvider.accessToken()
+        val resp = http.get("$documentsRoot/${path.trimStart('/')}") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+        }
+        if (resp.status == HttpStatusCode.NotFound) return null
+        if (resp.status != HttpStatusCode.OK) {
+            error("Firestore getDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
+    }
+
+    suspend fun patchDocument(
+        path: String,
+        fields: JsonObject,
+        updateMask: List<String>? = null,
+    ): FirestoreDocument {
+        val token = tokenProvider.accessToken()
+        val body = buildJsonObject {
+            put("fields", encodeFields(fields))
+        }
+        val resp = http.patch("$documentsRoot/${path.trimStart('/')}") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            updateMask?.forEach { field -> parameter("updateMask.fieldPaths", field) }
+            setBody(body.toString())
+        }
+        if (resp.status != HttpStatusCode.OK) {
+            error("Firestore patchDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
+    }
+
+    suspend fun deleteDocument(path: String): Boolean {
+        val token = tokenProvider.accessToken()
+        val resp = http.delete("$documentsRoot/${path.trimStart('/')}") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+        }
+        if (resp.status == HttpStatusCode.NotFound) return false
+        if (resp.status != HttpStatusCode.OK) {
+            error("Firestore deleteDocument($path) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        return true
+    }
+
+    suspend fun listDocuments(collectionPath: String, pageSize: Int = 100): List<FirestoreDocument> {
+        val token = tokenProvider.accessToken()
+        val out = mutableListOf<FirestoreDocument>()
+        var pageToken: String? = null
+        do {
+            val resp = http.get("$documentsRoot/${collectionPath.trimStart('/')}") {
+                header(HttpHeaders.Authorization, "Bearer $token")
+                parameter("pageSize", pageSize)
+                if (!pageToken.isNullOrBlank()) parameter("pageToken", pageToken)
+            }
+            if (resp.status == HttpStatusCode.NotFound) break
+            if (resp.status != HttpStatusCode.OK) {
+                error("Firestore listDocuments($collectionPath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+            }
+            val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
+            root["documents"]?.jsonArray?.forEach { el ->
+                out.add(decodeDocument(el.jsonObject))
+            }
+            pageToken = root["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        } while (pageToken != null)
+        return out
+    }
+
+    suspend fun runQuery(parentPath: String, structuredQuery: JsonObject): List<FirestoreDocument> {
+        val token = tokenProvider.accessToken()
+        val target = if (parentPath.isBlank()) "$documentsRoot:runQuery" else "$documentsRoot/${parentPath.trimStart('/')}:runQuery"
+        val body = buildJsonObject {
+            put("structuredQuery", structuredQuery)
+        }
+        val resp = http.post(target) {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(body.toString())
+        }
+        if (resp.status != HttpStatusCode.OK) {
+            error("Firestore runQuery failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
+        val arr = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonArray
+        return arr.mapNotNull { row ->
+            row.jsonObject["document"]?.jsonObject?.let(::decodeDocument)
+        }
+    }
+
+    companion object {
+        fun encodeFields(obj: JsonObject): JsonObject = buildJsonObject {
+            for ((k, v) in obj) {
+                put(k, encodeValue(v))
+            }
+        }
+
+        fun encodeValue(el: JsonElement): JsonObject = when (el) {
+            is JsonNull -> buildJsonObject { put("nullValue", JsonNull) }
+            is JsonPrimitive -> {
+                if (el.isString) {
+                    buildJsonObject { put("stringValue", el.content) }
+                } else {
+                    val b = el.booleanOrNull
+                    val l = el.longOrNull
+                    val d = el.doubleOrNull
+                    when {
+                        b != null -> buildJsonObject { put("booleanValue", b) }
+                        l != null -> buildJsonObject { put("integerValue", l.toString()) }
+                        d != null -> buildJsonObject { put("doubleValue", d) }
+                        else -> buildJsonObject { put("stringValue", el.content) }
+                    }
+                }
+            }
+            is JsonArray -> buildJsonObject {
+                put("arrayValue", buildJsonObject {
+                    put("values", buildJsonArray {
+                        el.forEach { add(encodeValue(it)) }
+                    })
+                })
+            }
+            is JsonObject -> buildJsonObject {
+                put("mapValue", buildJsonObject {
+                    put("fields", encodeFields(el))
+                })
+            }
+        }
+
+        fun decodeDocument(doc: JsonObject): FirestoreDocument {
+            val name = doc["name"]?.jsonPrimitive?.content.orEmpty()
+            val rawFields = doc["fields"]?.jsonObject ?: JsonObject(emptyMap())
+            val createTime = doc["createTime"]?.jsonPrimitive?.content
+            val updateTime = doc["updateTime"]?.jsonPrimitive?.content
+            return FirestoreDocument(
+                name = name,
+                fields = decodeFields(rawFields),
+                createTime = createTime,
+                updateTime = updateTime,
+            )
+        }
+
+        fun decodeFields(raw: JsonObject): JsonObject = buildJsonObject {
+            for ((k, v) in raw) {
+                put(k, decodeValue(v.jsonObject))
+            }
+        }
+
+        fun decodeValue(v: JsonObject): JsonElement = when {
+            "nullValue" in v -> JsonNull
+            "stringValue" in v -> JsonPrimitive(v["stringValue"]!!.jsonPrimitive.content)
+            "timestampValue" in v -> JsonPrimitive(v["timestampValue"]!!.jsonPrimitive.content)
+            "booleanValue" in v -> JsonPrimitive(v["booleanValue"]!!.jsonPrimitive.booleanOrNull ?: false)
+            "integerValue" in v -> {
+                val raw = v["integerValue"]!!.jsonPrimitive.content
+                JsonPrimitive(raw.toLongOrNull() ?: 0L)
+            }
+            "doubleValue" in v -> {
+                val raw = v["doubleValue"]!!.jsonPrimitive.doubleOrNull ?: 0.0
+                JsonPrimitive(raw)
+            }
+            "arrayValue" in v -> {
+                val values = v["arrayValue"]?.jsonObject?.get("values")?.jsonArray
+                buildJsonArray {
+                    values?.forEach { add(decodeValue(it.jsonObject)) }
+                }
+            }
+            "mapValue" in v -> {
+                val fields = v["mapValue"]?.jsonObject?.get("fields")?.jsonObject ?: JsonObject(emptyMap())
+                decodeFields(fields)
+            }
+            else -> JsonNull
+        }
+    }
+}

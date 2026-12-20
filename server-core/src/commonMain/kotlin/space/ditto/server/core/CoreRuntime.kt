@@ -1,0 +1,216 @@
+package space.ditto.server.core
+
+import io.ktor.client.HttpClient
+import io.ktor.server.routing.Routing
+import space.ditto.server.core.auth.FirebaseSessionVerifier
+import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.SessionHandler
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.parseMembersYaml
+import space.ditto.server.core.backlog.BacklogRoutes
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.backlog.RoadmapRoutes
+import space.ditto.server.core.backlog.RoadmapService
+import space.ditto.server.core.chat.ChatExtensions
+import space.ditto.server.core.chat.ChatRoutes
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.InMemoryChatStore
+import space.ditto.server.core.gcp.FirestoreChatStore
+import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.FirestoreProfileStore
+import space.ditto.server.core.gcp.GcpTokenProvider
+import space.ditto.server.core.git.GitHubAppTokenProvider
+import space.ditto.server.core.git.GitHubBacklogStore
+import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubSyncRoutes
+import space.ditto.server.core.git.GitHubWikiStore
+import space.ditto.server.core.git.parseCoreSecretsYaml
+import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.images.InMemoryImageStore
+import space.ditto.server.core.profile.InMemoryProfileStore
+import space.ditto.server.core.profile.ProfileRoutes
+import space.ditto.server.core.wiki.InMemoryWikiStore
+import space.ditto.server.core.wiki.WikiRoutes
+import space.ditto.server.core.wiki.WikiService
+
+/**
+ * Self-contained core application wiring (auth, profile, chat, backlog, wiki).
+ * Shared identically by :server-app-core (no AI) and :server-app (with :server-ai).
+ */
+class CoreRuntime(
+    val config: CoreServerConfig,
+    val http: HttpClient,
+    val members: List<Member>,
+    val verifier: SessionVerifier,
+    val sessionHandler: SessionHandler?,
+    val profileRoutes: ProfileRoutes,
+    val chat: ChatService,
+    val chatExtensions: ChatExtensions,
+    val backlog: BacklogService,
+    val roadmap: RoadmapService,
+    val wiki: WikiService,
+    val imagesRoutes: ImagesRoutes,
+    val githubSyncRoutes: GitHubSyncRoutes,
+    val overviewRoutes: OverviewRoutes,
+) {
+    fun installCoreRoutes(routing: Routing) {
+        sessionHandler?.install(routing)
+        profileRoutes.install(routing)
+        ChatRoutes(verifier, chat, chatExtensions).install(routing)
+        BacklogRoutes(verifier, backlog).install(routing)
+        RoadmapRoutes(verifier, roadmap).install(routing)
+        WikiRoutes(verifier, wiki).install(routing)
+        imagesRoutes.install(routing)
+        githubSyncRoutes.install(routing)
+        overviewRoutes.install(routing)
+    }
+
+    companion object {
+        fun fromEnv(defaultVersion: String): CoreRuntime {
+            fun env(name: String, fallback: String = ""): String =
+                getEnv(name)?.takeIf { it.isNotBlank() } ?: fallback
+
+            val host = env("HOST", "0.0.0.0")
+            val port = env("PORT", "8080").toIntOrNull() ?: 8080
+            val webDir = env("DS_WEB_DIR").ifBlank { null }
+            val firebaseProject = env("DS_FIREBASE_PROJECT", env("GOOGLE_CLOUD_PROJECT"))
+            val firebaseApiKey = env("DS_FIREBASE_API_KEY")
+            val firebaseAuthDomain = env("DS_FIREBASE_AUTH_DOMAIN")
+            val firestoreDb = env("DS_FIRESTORE_DB", "(default)")
+            val gcpTokenOverride = env("DS_GCP_TOKEN").ifBlank { null }
+            val membersFile = env("DS_MEMBERS_FILE")
+            val members = if (membersFile.isNotBlank()) {
+                readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml) ?: emptyList()
+            } else {
+                emptyList()
+            }
+
+            val http = createHttpClient()
+            val tokenProvider = GcpTokenProvider(http = http, staticToken = gcpTokenOverride)
+            val useFirestore = firebaseProject.isNotBlank() && env("DS_USE_FIRESTORE", "false").equals("true", ignoreCase = true)
+            val fs = if (useFirestore) {
+                FirestoreClient(
+                    http = http,
+                    tokenProvider = tokenProvider,
+                    projectId = firebaseProject,
+                    databaseId = firestoreDb,
+                )
+            } else {
+                null
+            }
+
+            val verifier: SessionVerifier = if (firebaseProject.isNotBlank()) {
+                FirebaseSessionVerifier(
+                    http = http,
+                    projectId = firebaseProject,
+                    membersProvider = { members },
+                )
+            } else {
+                SessionVerifier { null }
+            }
+
+            val sessionHandler = if (firebaseProject.isNotBlank() && firebaseApiKey.isNotBlank()) {
+                SessionHandler(
+                    http = http,
+                    projectId = firebaseProject,
+                    apiKey = firebaseApiKey,
+                    membersProvider = { members },
+                    tokenProvider = tokenProvider,
+                )
+            } else {
+                null
+            }
+
+            val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
+            val chatStore = if (fs != null) FirestoreChatStore(fs) else InMemoryChatStore()
+            val ghRepo = env("DS_DATA_REPO")
+            val ghBranch = env("DS_DATA_BRANCH", "main")
+            val secretsFile = env("DS_SECRETS_FILE")
+            val coreSecrets = if (secretsFile.isNotBlank()) {
+                readFileBytes(secretsFile)?.decodeToString()?.let(::parseCoreSecretsYaml)
+            } else {
+                null
+            }
+            val ghClient = if (ghRepo.contains('/')) {
+                val (owner, repo) = ghRepo.split('/', limit = 2)
+                val staticGhToken = env("DS_GITHUB_TOKEN")
+                when {
+                    coreSecrets != null && coreSecrets.dataAppId > 0L && coreSecrets.dataAppKeyPem.isNotBlank() -> {
+                        val appAuth = GitHubAppTokenProvider(
+                            http = http,
+                            appId = coreSecrets.dataAppId,
+                            privateKeyPem = coreSecrets.dataAppKeyPem,
+                            owner = owner,
+                            repo = repo,
+                        )
+                        GitHubClient(http = http, owner = owner, repo = repo, branch = ghBranch, tokenProvider = { appAuth.accessToken() })
+                    }
+                    staticGhToken.isNotBlank() ->
+                        GitHubClient(http = http, owner = owner, repo = repo, branch = ghBranch, tokenProvider = { staticGhToken })
+                    else -> null
+                }
+            } else {
+                null
+            }
+            val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient) else InMemoryBacklogStore()
+            val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
+            val chatService = ChatService(chatStore)
+            val chatExtensions = ChatExtensions(chatService, chatStore)
+
+            val cfg = CoreServerConfig(
+                host = host,
+                port = port,
+                version = env("DS_VERSION", defaultVersion),
+                webDir = webDir,
+                clientConfig = ClientConfig(
+                    projectId = firebaseProject,
+                    apiKey = firebaseApiKey,
+                    authDomain = firebaseAuthDomain,
+                    database = firestoreDb,
+                    providers = env("DS_AUTH_PROVIDERS", "google.com")
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() },
+                    board = env("DS_BOARD", "dittospace"),
+                    boardName = env("DS_BOARD_NAME", "dittoSPACE"),
+                ),
+            )
+
+            val backlogService = BacklogService(backlogStore)
+            val roadmapService = RoadmapService()
+            val imagesBucket = env("DS_IMAGES_BUCKET")
+            val imageStore = if (imagesBucket.isNotBlank()) {
+                GcsImageStore(http = http, bucket = imagesBucket, tokenProvider = tokenProvider)
+            } else {
+                InMemoryImageStore()
+            }
+            val imagesRoutes = ImagesRoutes(verifier, imageStore)
+            val githubSyncRoutes = GitHubSyncRoutes(
+                verifier = verifier,
+                webhookSecret = coreSecrets?.eventsWebhookSecret?.ifBlank { coreSecrets.dataWebhookSecret }.orEmpty(),
+                backlog = backlogService,
+                chat = chatService,
+            )
+            val overviewRoutes = OverviewRoutes(verifier, backlogService)
+
+            return CoreRuntime(
+                config = cfg,
+                http = http,
+                members = members,
+                verifier = verifier,
+                sessionHandler = sessionHandler,
+                profileRoutes = ProfileRoutes(verifier, { members }, profileStore),
+                chat = chatService,
+                chatExtensions = chatExtensions,
+                backlog = backlogService,
+                roadmap = roadmapService,
+                wiki = WikiService(wikiStore),
+                imagesRoutes = imagesRoutes,
+                githubSyncRoutes = githubSyncRoutes,
+                overviewRoutes = overviewRoutes,
+            )
+        }
+    }
+}

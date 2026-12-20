@@ -1,6 +1,10 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import space.ditto.web.ai.AiWebPlugin
+import space.ditto.web.core.LocalWebPlugins
+import space.ditto.web.core.WebPluginRegistry
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
@@ -29,7 +33,20 @@ fun App() {
         SessionState.SignedOut -> SignIn(null)
         is SessionState.Failed -> SignIn(s.message)
         is SessionState.NotMember -> NotMember(s)
-        is SessionState.Member -> Workspace(s)
+        is SessionState.Member -> {
+            val plugins = WebPluginRegistry(
+                listOf(
+                    AiWebPlugin(
+                        renderCoordinators = { CoordinatorsScreen() },
+                        renderLawbook = { LawbookScreen() },
+                        renderDeliveries = { DeliveriesScreen() },
+                    ),
+                ),
+            )
+            CompositionLocalProvider(LocalWebPlugins provides plugins) {
+                Workspace(s)
+            }
+        }
     }
 }
 

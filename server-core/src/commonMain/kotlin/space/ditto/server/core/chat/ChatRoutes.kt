@@ -1,0 +1,304 @@
+package space.ditto.server.core.chat
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
+import io.ktor.server.routing.post
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.requireMember
+import space.ditto.server.core.auth.respondJson
+
+@Serializable
+private data class CreateChannelReq(
+    val name: String = "",
+    val project: String = "",
+    val topic: String = "",
+    val owners: List<String> = emptyList(),
+)
+
+@Serializable
+private data class PatchChannelReq(
+    val topic: String? = null,
+    val owners: List<String>? = null,
+    val muted: Boolean? = null,
+    val starred: Boolean? = null,
+)
+
+@Serializable
+private data class MarkReadReq(
+    val seq: Long? = null,
+    val unread: Boolean = false,
+)
+
+@Serializable
+private data class PostMessageReq(
+    val text: String = "",
+    @SerialName("thread_of") val threadOf: Long? = null,
+)
+
+@Serializable
+private data class EditMessageReq(
+    val text: String = "",
+)
+
+@Serializable
+private data class ReactionReq(
+    val emoji: String = "",
+    val add: Boolean = true,
+)
+
+@Serializable
+private data class PinReq(
+    val seq: Long = 0L,
+    val pin: Boolean = true,
+)
+
+@Serializable
+private data class OpenDmReq(
+    val users: List<String> = emptyList(),
+)
+
+@Serializable
+private data class CreateAnnouncementReq(
+    val kind: String = "info",
+    val text: String = "",
+    val item: String = "",
+    @SerialName("ack_required") val ackRequired: Boolean = false,
+    val recipients: List<String> = emptyList(),
+)
+
+class ChatRoutes(
+    private val verifier: SessionVerifier,
+    private val service: ChatService,
+    private val extensions: ChatExtensions? = null,
+) {
+    fun install(routing: Routing) {
+        routing.get("/api/chat/channels") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val channels = service.listChannels(p.member.id)
+                    val json = """{"channels":${CoreJson.encodeToString(channels)}}"""
+                    call.respondJson(HttpStatusCode.OK, json)
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels") {
+            call.requireMember(verifier) {
+                runChat(call) {
+                    val req = decode<CreateChannelReq>(call)
+                    val ch = service.createChannel(req.name, req.project, req.topic, req.owners)
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(ch))
+                }
+            }
+        }
+
+        routing.patch("/api/chat/channels/{c}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val req = decode<PatchChannelReq>(call)
+                    val view = service.patchChannel(c, p.member.id, req.topic, req.owners, req.muted, req.starred)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(view))
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels/{c}/read") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val req = decode<MarkReadReq>(call)
+                    val nextSeq = service.markRead(c, p.member.id, req.seq, req.unread)
+                    val out = buildJsonObject { put("last_read_seq", nextSeq) }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels/{c}/pins") {
+            call.requireMember(verifier) {
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val req = decode<PinReq>(call)
+                    val pins = service.togglePin(c, req.seq, req.pin)
+                    call.respondJson(HttpStatusCode.OK, """{"pins":${CoreJson.encodeToString(pins)}}""")
+                }
+            }
+        }
+
+        routing.get("/api/chat/channels/{c}/messages") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val q = call.request.queryParameters
+                    val resp = service.readMessages(
+                        channelId = c,
+                        actorId = p.member.id,
+                        before = q["before"]?.toLongOrNull(),
+                        since = q["since"]?.toLongOrNull(),
+                        seq = q["seq"]?.toLongOrNull(),
+                        context = q["context"]?.toIntOrNull() ?: 0,
+                        threadOf = q["thread"]?.toLongOrNull(),
+                        limit = q["limit"]?.toIntOrNull() ?: 50,
+                        unreadOnly = q["unread_only"] == "true" || q["unread_only"] == "1",
+                        markRead = q["mark_read"] != "false" && q["mark_read"] != "0",
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resp))
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels/{c}/messages") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val req = decode<PostMessageReq>(call)
+                    val msg = service.postMessage(c, p.member.id, req.text, req.threadOf)
+                    call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(msg))
+                }
+            }
+        }
+
+        routing.patch("/api/chat/channels/{c}/messages/{seq}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
+                    val req = decode<EditMessageReq>(call)
+                    val msg = service.editMessage(c, seq, p.member.id, req.text)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
+                }
+            }
+        }
+
+        routing.delete("/api/chat/channels/{c}/messages/{seq}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
+                    val msg = service.deleteMessage(c, seq, p.member.id, isOwner = p.member.role == "owner")
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels/{c}/messages/{seq}/reactions") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val seq = call.parameters["seq"]?.toLongOrNull() ?: throw ChatException("invalid", "bad seq")
+                    val req = decode<ReactionReq>(call)
+                    val msg = service.toggleReaction(c, seq, p.member.id, req.emoji, req.add)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(msg))
+                }
+            }
+        }
+
+        if (extensions != null) {
+            routing.post("/api/chat/dms") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        val req = decode<OpenDmReq>(call)
+                        val dm = extensions.openDm(p.member.id, req.users)
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(dm))
+                    }
+                }
+            }
+
+            routing.get("/api/chat/search") {
+                call.requireMember(verifier) {
+                    runChat(call) {
+                        val q = call.request.queryParameters["q"].orEmpty()
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
+                        val hits = extensions.search(q, limit)
+                        call.respondJson(HttpStatusCode.OK, """{"hits":${CoreJson.encodeToString(hits)}}""")
+                    }
+                }
+            }
+
+            routing.get("/api/announcements") {
+                call.requireMember(verifier) {
+                    runChat(call) {
+                        val author = call.request.queryParameters["author"]
+                        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 25
+                        val list = extensions.listAnnouncements(author, limit)
+                        call.respondJson(HttpStatusCode.OK, """{"announcements":${CoreJson.encodeToString(list)}}""")
+                    }
+                }
+            }
+
+            routing.post("/api/announcements") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        val req = decode<CreateAnnouncementReq>(call)
+                        val rec = extensions.createAnnouncement(
+                            author = p.member.id,
+                            kind = req.kind,
+                            text = req.text,
+                            item = req.item,
+                            ackRequired = req.ackRequired,
+                            recipients = req.recipients,
+                        )
+                        call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(rec))
+                    }
+                }
+            }
+
+            routing.post("/api/announcements/{id}/read") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        val id = call.parameters["id"].orEmpty()
+                        val rec = extensions.markAnnouncement(id, p.member.id, ack = false)
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
+                    }
+                }
+            }
+
+            routing.post("/api/announcements/{id}/ack") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        val id = call.parameters["id"].orEmpty()
+                        val rec = extensions.markAnnouncement(id, p.member.id, ack = true)
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend inline fun <reified T> decode(call: ApplicationCall): T {
+        val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        return runCatching { CoreJson.decodeFromString<T>(raw) }
+            .getOrElse { throw ChatException("invalid", "bad json") }
+    }
+
+    private suspend fun runChat(call: ApplicationCall, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: ChatException) {
+            val status = when (e.code) {
+                "not_found" -> HttpStatusCode.NotFound
+                "forbidden" -> HttpStatusCode.Forbidden
+                "invalid" -> HttpStatusCode.BadRequest
+                "too_large" -> HttpStatusCode.PayloadTooLarge
+                else -> HttpStatusCode.InternalServerError
+            }
+            val err = buildJsonObject {
+                put("error", e.code)
+                put("message", e.message)
+            }
+            call.respondJson(status, CoreJson.encodeToString(err))
+        }
+    }
+}

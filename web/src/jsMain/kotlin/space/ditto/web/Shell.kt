@@ -21,6 +21,7 @@ import org.jetbrains.compose.web.dom.Nav
 import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import space.ditto.web.core.LocalWebPlugins
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.LocalPeople
@@ -92,23 +93,24 @@ fun Workspace(s: SessionState.Member) {
 
 private data class Dest(val route: Route, val icon: String, val label: String, val key: String? = null)
 
-private val RAIL = listOf(
+private val CORE_RAIL = listOf(
     Dest(Route.Later("overview"), "home", "Overview"),
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
     Dest(Route.Later("chat"), "forum", "Chat"),
     Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
-    Dest(Route.Later("coordinators"), "smart_toy", "Robots"),
-    Dest(Route.Later("lawbook"), "gavel", "Lawbook"),
-    Dest(Route.Later("deliveries"), "send", "Deliveries"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
-private val BOTTOM = listOf(RAIL[0], RAIL[1], RAIL[4], RAIL[6])
-private val BOTTOM_ROUTES = BOTTOM.map { it.route }.toSet()
+private val CORE_BOTTOM = listOf(CORE_RAIL[0], CORE_RAIL[1], CORE_RAIL[4])
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
+    val plugins = LocalWebPlugins.current
+    val pluginRail = plugins.navItems.map { Dest(Route.Later(it.id), it.icon, it.label) }
+    val rail = CORE_RAIL + pluginRail
+    val bottom = CORE_BOTTOM + plugins.navItems.filter { it.showInBottomNav }.map { Dest(Route.Later(it.id), it.icon, it.label) }
+    val bottomRoutes = bottom.map { it.route }.toSet()
     val route = Ui.route
     val navRoute = when (route) { is Route.Item -> Route.Backlog; Route.DittoRoadmap -> Route.Roadmap; is Route.Wiki -> Route.Wiki(); else -> route }
     val sidebarOpen = if (Ui.compact()) Ui.drawer else Ui.railOpen
@@ -122,7 +124,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             Button({ classes("fab"); attr("title", "New item  C"); onClick { newItem() } }) {
                 Icon("add", "l"); Span({ classes("fabl") }) { Text("New item") }
             }
-            RAIL.forEach { DestLink(it, it.route == navRoute) }
+            rail.forEach { DestLink(it, it.route == navRoute) }
             Span({ classes("gap") })
             DestLink(SETTINGS, SETTINGS.route == navRoute)
         }
@@ -152,17 +154,17 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
                     "chat" -> ChatScreen(s)
-                    "coordinators" -> CoordinatorsScreen()
-                    "lawbook" -> LawbookScreen()
-                    "deliveries" -> DeliveriesScreen()
                     "settings" -> SettingsScreen()
-                    else -> LaterScreen(route)
+                    else -> {
+                        val owner = plugins.findOwner(route.name)
+                        if (owner != null) owner.RenderRoute(route.name) else LaterScreen(route)
+                    }
                 }
             }
         }
         Nav({ classes("bottom"); attr("aria-label", "Main") }) {
-            BOTTOM.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
-            val moreActive = Ui.drawer || navRoute !in BOTTOM_ROUTES
+            bottom.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
+            val moreActive = Ui.drawer || navRoute !in bottomRoutes
             Button({
                 classes("dest")
                 if (moreActive) attr("aria-current", "page")

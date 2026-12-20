@@ -1,0 +1,146 @@
+package space.ditto.server.core
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+
+@Serializable
+data class ClientFirebaseConfig(
+    val apiKey: String = "",
+    val authDomain: String = "",
+    val projectId: String = "",
+)
+
+@Serializable
+data class ClientConfigPayload(
+    val firebase: ClientFirebaseConfig = ClientFirebaseConfig(),
+    val database: String = "",
+    val providers: List<String> = emptyList(),
+    val project: String = "",
+    val projectName: String = "",
+)
+
+data class ClientConfig(
+    val projectId: String = "",
+    val apiKey: String = "",
+    val authDomain: String = "",
+    val database: String = "",
+    val providers: List<String> = emptyList(),
+    val board: String = "",
+    val boardName: String = "",
+) {
+    fun toScriptBytes(): ByteArray {
+        val payload = ClientConfigPayload(
+            firebase = ClientFirebaseConfig(apiKey = apiKey, authDomain = authDomain, projectId = projectId),
+            database = database,
+            providers = providers,
+            project = board,
+            projectName = boardName,
+        )
+        return ("window.DITTOSPACE_CONFIG = " + CoreJson.encodeToString(payload) + ";\n").encodeToByteArray()
+    }
+}
+
+private val JsContentType = ContentType("text", "javascript").withParameter("charset", "utf-8")
+
+internal fun sanitizeStaticRelativePath(rawPath: String): String? {
+    val clean = rawPath.trimStart('/')
+    if (clean.isEmpty()) return "index.html"
+    if (clean.contains('\\') || clean.contains('\u0000')) return null
+    val parts = clean.split('/')
+    if (parts.any { it.isEmpty() || it == "." || it == ".." }) return null
+    return parts.joinToString("/")
+}
+
+internal fun guessContentType(path: String): ContentType = when {
+    path.endsWith(".html", ignoreCase = true) -> ContentType.Text.Html.withParameter("charset", "utf-8")
+    path.endsWith(".js", ignoreCase = true) -> JsContentType
+    path.endsWith(".css", ignoreCase = true) -> ContentType.Text.CSS.withParameter("charset", "utf-8")
+    path.endsWith(".json", ignoreCase = true) -> ContentType.Application.Json
+    path.endsWith(".svg", ignoreCase = true) -> ContentType.Image.SVG
+    path.endsWith(".png", ignoreCase = true) -> ContentType.Image.PNG
+    path.endsWith(".jpg", ignoreCase = true) || path.endsWith(".jpeg", ignoreCase = true) -> ContentType.Image.JPEG
+    path.endsWith(".webp", ignoreCase = true) -> ContentType("image", "webp")
+    path.endsWith(".ico", ignoreCase = true) -> ContentType("image", "x-icon")
+    path.endsWith(".woff2", ignoreCase = true) -> ContentType("font", "woff2")
+    path.endsWith(".txt", ignoreCase = true) -> ContentType.Text.Plain
+    else -> ContentType.Application.OctetStream
+}
+
+/**
+ * Serves the static web bundle from [webDir], plus runtime `/config.js`,
+ * pre-compressed `.js.gz` negotiation, and SPA fallback to `index.html`
+ * without shadowing API or MCP routes.
+ */
+fun Routing.installStaticWeb(
+    webDir: String,
+    clientConfig: ClientConfig,
+    readBytes: (String) -> ByteArray? = ::readFileBytes,
+    exists: (String) -> Boolean = ::fileExists,
+) {
+    val root = webDir.trimEnd('/', '\\')
+    val configScript = clientConfig.toScriptBytes()
+
+    get("/config.js") {
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        call.respondBytes(configScript, JsContentType, HttpStatusCode.OK)
+    }
+
+    get("/{path...}") {
+        val rawPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+        if (rawPath == "api" || rawPath.startsWith("api/") || rawPath == "mcp" || rawPath.startsWith("mcp/")) {
+            call.respondBytes(
+                """{"error":"not_found"}""".encodeToByteArray(),
+                ContentType.Application.Json,
+                HttpStatusCode.NotFound,
+            )
+            return@get
+        }
+        val rel = sanitizeStaticRelativePath(rawPath)
+        if (rel == null) {
+            call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.BadRequest)
+            return@get
+        }
+
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        call.response.header(HttpHeaders.Vary, "Accept-Encoding")
+
+        val acceptsGzip = call.request.headers[HttpHeaders.AcceptEncoding]
+            ?.contains("gzip", ignoreCase = true) == true
+        if (rel.endsWith(".js") && acceptsGzip) {
+            val gzPath = "$root/$rel.gz"
+            if (exists(gzPath)) {
+                val gzBytes = readBytes(gzPath)
+                if (gzBytes != null) {
+                    call.response.header(HttpHeaders.ContentEncoding, "gzip")
+                    call.respondBytes(gzBytes, JsContentType, HttpStatusCode.OK)
+                    return@get
+                }
+            }
+        }
+
+        val filePath = "$root/$rel"
+        val directBytes = if (exists(filePath)) readBytes(filePath) else null
+        if (directBytes != null) {
+            call.respondBytes(directBytes, guessContentType(rel), HttpStatusCode.OK)
+            return@get
+        }
+
+        // SPA fallback for client-side routes (e.g. /chat/general, /roadmap, /wiki/home).
+        if (!rel.contains('.')) {
+            val indexBytes = readBytes("$root/index.html")
+            if (indexBytes != null) {
+                call.respondBytes(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.OK)
+                return@get
+            }
+        }
+
+        call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.NotFound)
+    }
+}

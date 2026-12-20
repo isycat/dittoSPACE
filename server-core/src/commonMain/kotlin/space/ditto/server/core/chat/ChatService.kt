@@ -1,0 +1,371 @@
+package space.ditto.server.core.chat
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import space.ditto.core.ChatMentions
+import space.ditto.core.ChatMessageDto
+import space.ditto.server.core.currentEpochMillis
+
+@Serializable
+data class ChannelRecord(
+    val id: String,
+    val name: String,
+    val kind: String = "channel",
+    val project: String = "",
+    val topic: String = "",
+    val owners: List<String> = emptyList(),
+    @SerialName("head_seq") val headSeq: Long = 0L,
+    val pins: List<Long> = emptyList(),
+)
+
+@Serializable
+data class ChannelView(
+    val id: String,
+    val name: String,
+    val kind: String = "channel",
+    val project: String = "",
+    val topic: String = "",
+    val owners: List<String> = emptyList(),
+    @SerialName("head_seq") val headSeq: Long = 0L,
+    @SerialName("last_read_seq") val lastReadSeq: Long = 0L,
+    @SerialName("unread_count") val unreadCount: Long = 0L,
+    val muted: Boolean = false,
+    val starred: Boolean = false,
+    val pins: List<Long> = emptyList(),
+)
+
+@Serializable
+data class ReadCursorRecord(
+    @SerialName("last_read_seq") val lastReadSeq: Long = 0L,
+    val muted: Boolean = false,
+    val starred: Boolean = false,
+)
+
+@Serializable
+data class ChatReadResponse(
+    val channel: String,
+    val messages: List<ChatMessageDto>,
+    @SerialName("head_seq") val headSeq: Long,
+    @SerialName("last_read_seq") val lastReadSeq: Long,
+    @SerialName("has_more") val hasMore: Boolean = false,
+)
+
+class ChatException(val code: String, override val message: String) : RuntimeException(message)
+
+/**
+ * Generic core hook fired when a chat message is posted.
+ * Core knows nothing about AI/wakes; optional plugins (e.g. :server-ai) can subscribe.
+ */
+fun interface ChatEventListener {
+    suspend fun onMessagePosted(channel: ChannelRecord, message: ChatMessageDto, mentions: List<String>)
+}
+
+interface ChatStore {
+    suspend fun listChannels(): List<ChannelRecord>
+    suspend fun getChannel(id: String): ChannelRecord?
+    suspend fun saveChannel(channel: ChannelRecord)
+    suspend fun listMessages(channelId: String): List<ChatMessageDto>
+    suspend fun saveMessage(channelId: String, message: ChatMessageDto)
+    suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord
+    suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord)
+}
+
+class InMemoryChatStore : ChatStore {
+    private val channels = linkedMapOf<String, ChannelRecord>()
+    private val messages = mutableMapOf<String, MutableList<ChatMessageDto>>()
+    private val cursors = mutableMapOf<Pair<String, String>, ReadCursorRecord>()
+
+    override suspend fun listChannels(): List<ChannelRecord> = channels.values.toList()
+    override suspend fun getChannel(id: String): ChannelRecord? = channels[id]
+    override suspend fun saveChannel(channel: ChannelRecord) {
+        channels[channel.id] = channel
+    }
+
+    override suspend fun listMessages(channelId: String): List<ChatMessageDto> =
+        messages[channelId]?.toList() ?: emptyList()
+
+    override suspend fun saveMessage(channelId: String, message: ChatMessageDto) {
+        val list = messages.getOrPut(channelId) { mutableListOf() }
+        val idx = list.indexOfFirst { it.seq == message.seq }
+        if (idx >= 0) list[idx] = message else list.add(message)
+    }
+
+    override suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord =
+        cursors[channelId to actorId] ?: ReadCursorRecord()
+
+    override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) {
+        cursors[channelId to actorId] = cursor
+    }
+}
+
+class ChatService(
+    private val store: ChatStore,
+    private val listeners: MutableList<ChatEventListener> = mutableListOf(),
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) {
+    fun addListener(listener: ChatEventListener) {
+        listeners += listener
+    }
+
+    suspend fun listChannels(actorId: String): List<ChannelView> =
+        store.listChannels().map { ch ->
+            val cur = store.getCursor(ch.id, actorId)
+            val unread = (ch.headSeq - cur.lastReadSeq).coerceAtLeast(0L)
+            ChannelView(
+                id = ch.id,
+                name = ch.name,
+                kind = ch.kind,
+                project = ch.project,
+                topic = ch.topic,
+                owners = ch.owners,
+                headSeq = ch.headSeq,
+                lastReadSeq = cur.lastReadSeq,
+                unreadCount = unread,
+                muted = cur.muted,
+                starred = cur.starred,
+                pins = ch.pins,
+            )
+        }
+
+    suspend fun createChannel(
+        name: String,
+        project: String = "",
+        topic: String = "",
+        owners: List<String> = emptyList(),
+    ): ChannelRecord {
+        val slug = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
+            .trim('-')
+        if (slug.isEmpty()) throw ChatException("invalid", "channel name is required")
+        if (store.getChannel(slug) != null) throw ChatException("invalid", "channel $slug already exists")
+        val rec = ChannelRecord(
+            id = slug,
+            name = slug,
+            project = project.trim(),
+            topic = topic.trim(),
+            owners = owners.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        )
+        store.saveChannel(rec)
+        return rec
+    }
+
+    suspend fun patchChannel(
+        channelId: String,
+        actorId: String,
+        topic: String? = null,
+        owners: List<String>? = null,
+        muted: Boolean? = null,
+        starred: Boolean? = null,
+    ): ChannelView {
+        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val updatedCh = ch.copy(
+            topic = topic?.trim() ?: ch.topic,
+            owners = owners?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: ch.owners,
+        )
+        if (updatedCh != ch) store.saveChannel(updatedCh)
+        val cur = store.getCursor(channelId, actorId)
+        val updatedCur = cur.copy(
+            muted = muted ?: cur.muted,
+            starred = starred ?: cur.starred,
+        )
+        if (updatedCur != cur) store.saveCursor(channelId, actorId, updatedCur)
+        return ChannelView(
+            id = updatedCh.id,
+            name = updatedCh.name,
+            kind = updatedCh.kind,
+            project = updatedCh.project,
+            topic = updatedCh.topic,
+            owners = updatedCh.owners,
+            headSeq = updatedCh.headSeq,
+            lastReadSeq = updatedCur.lastReadSeq,
+            unreadCount = (updatedCh.headSeq - updatedCur.lastReadSeq).coerceAtLeast(0L),
+            muted = updatedCur.muted,
+            starred = updatedCur.starred,
+            pins = updatedCh.pins,
+        )
+    }
+
+    suspend fun postMessage(
+        channelId: String,
+        author: String,
+        text: String,
+        threadOf: Long? = null,
+    ): ChatMessageDto {
+        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
+        if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
+
+        val nextSeq = ch.headSeq + 1L
+        val mentions = ChatMentions.parse(trimmed) { it.lowercase() }
+        val msg = ChatMessageDto(
+            seq = nextSeq,
+            author = author,
+            kind = "member",
+            text = trimmed,
+            mentions = mentions,
+            threadOf = threadOf ?: 0L,
+            at = nowMillis().toString(),
+        )
+        store.saveMessage(channelId, msg)
+        val updatedCh = ch.copy(headSeq = nextSeq)
+        store.saveChannel(updatedCh)
+        // Advance author's own read cursor monotonically.
+        val cur = store.getCursor(channelId, author)
+        if (nextSeq > cur.lastReadSeq) {
+            store.saveCursor(channelId, author, cur.copy(lastReadSeq = nextSeq))
+        }
+        for (listener in listeners) {
+            listener.onMessagePosted(updatedCh, msg, mentions)
+        }
+        return msg
+    }
+
+    suspend fun readMessages(
+        channelId: String,
+        actorId: String,
+        before: Long? = null,
+        since: Long? = null,
+        seq: Long? = null,
+        context: Int = 0,
+        threadOf: Long? = null,
+        limit: Int = 50,
+        unreadOnly: Boolean = false,
+        markRead: Boolean = true,
+    ): ChatReadResponse {
+        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val cur = store.getCursor(channelId, actorId)
+        val all = store.listMessages(channelId).sortedBy { it.seq }
+        val boundedLimit = limit.coerceIn(1, 200)
+
+        var hasMore = false
+        val selected: List<ChatMessageDto> = when {
+            seq != null -> {
+                val ctx = context.coerceIn(0, 3)
+                val lo = (seq - ctx).coerceAtLeast(1L)
+                val hi = seq + ctx
+                all.filter { it.seq in lo..hi }
+            }
+            threadOf != null -> {
+                val thread = all.filter { it.seq == threadOf || it.threadOf == threadOf }
+                thread.takeLast(boundedLimit)
+            }
+            unreadOnly -> {
+                val unread = all.filter { it.seq > cur.lastReadSeq }
+                if (unread.size > boundedLimit) {
+                    hasMore = true
+                    unread.take(boundedLimit)
+                } else {
+                    unread
+                }
+            }
+            since != null -> {
+                val after = all.filter { it.seq > since }
+                if (after.size > boundedLimit) {
+                    hasMore = true
+                    after.take(boundedLimit)
+                } else {
+                    after
+                }
+            }
+            before != null -> {
+                val older = all.filter { it.seq < before }
+                if (older.size > boundedLimit) {
+                    hasMore = true
+                    older.takeLast(boundedLimit)
+                } else {
+                    older
+                }
+            }
+            else -> {
+                if (all.size > boundedLimit) {
+                    hasMore = true
+                    all.takeLast(boundedLimit)
+                } else {
+                    all
+                }
+            }
+        }
+
+        var nextReadSeq = cur.lastReadSeq
+        val isForwardOrTail = before == null && seq == null && threadOf == null
+        if (markRead && isForwardOrTail && selected.isNotEmpty()) {
+            val highest = selected.maxOf { it.seq }
+            if (highest > cur.lastReadSeq) {
+                nextReadSeq = highest
+                store.saveCursor(channelId, actorId, cur.copy(lastReadSeq = nextReadSeq))
+            }
+        }
+        return ChatReadResponse(
+            channel = channelId,
+            messages = selected,
+            headSeq = ch.headSeq,
+            lastReadSeq = nextReadSeq,
+            hasMore = hasMore,
+        )
+    }
+
+    suspend fun markRead(channelId: String, actorId: String, seq: Long? = null, unread: Boolean = false): Long {
+        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val cur = store.getCursor(channelId, actorId)
+        val target = when {
+            unread && seq != null -> (seq - 1L).coerceAtLeast(0L)
+            seq != null -> seq.coerceIn(0L, ch.headSeq)
+            else -> ch.headSeq
+        }
+        val next = if (unread) target else maxOf(cur.lastReadSeq, target)
+        if (next != cur.lastReadSeq) {
+            store.saveCursor(channelId, actorId, cur.copy(lastReadSeq = next))
+        }
+        return next
+    }
+
+    suspend fun editMessage(channelId: String, seq: Long, actorId: String, newText: String): ChatMessageDto {
+        val all = store.listMessages(channelId)
+        val existing = all.firstOrNull { it.seq == seq } ?: throw ChatException("not_found", "message #$seq not found")
+        if (existing.author != actorId) throw ChatException("forbidden", "only the author can edit")
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
+        val updated = existing.copy(text = trimmed, editedAt = nowMillis().toString())
+        store.saveMessage(channelId, updated)
+        return updated
+    }
+
+    suspend fun deleteMessage(channelId: String, seq: Long, actorId: String, isOwner: Boolean): ChatMessageDto {
+        val all = store.listMessages(channelId)
+        val existing = all.firstOrNull { it.seq == seq } ?: throw ChatException("not_found", "message #$seq not found")
+        if (existing.author != actorId && !isOwner) throw ChatException("forbidden", "cannot delete another member's message")
+        val updated = existing.copy(text = "", deleted = true)
+        store.saveMessage(channelId, updated)
+        return updated
+    }
+
+    suspend fun toggleReaction(channelId: String, seq: Long, actorId: String, emoji: String, add: Boolean): ChatMessageDto {
+        val all = store.listMessages(channelId)
+        val existing = all.firstOrNull { it.seq == seq } ?: throw ChatException("not_found", "message #$seq not found")
+        val clean = emoji.trim()
+        if (clean.isEmpty()) throw ChatException("invalid", "emoji is required")
+        val map = existing.reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+        val reactors = map.getOrPut(clean) { mutableListOf() }
+        if (add) {
+            if (actorId !in reactors) reactors.add(actorId)
+        } else {
+            reactors.remove(actorId)
+            if (reactors.isEmpty()) map.remove(clean)
+        }
+        val updated = existing.copy(reactions = map)
+        store.saveMessage(channelId, updated)
+        return updated
+    }
+
+    suspend fun togglePin(channelId: String, seq: Long, pin: Boolean): List<Long> {
+        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val pins = ch.pins.toMutableList()
+        if (pin) {
+            if (seq !in pins) pins.add(seq)
+        } else {
+            pins.remove(seq)
+        }
+        store.saveChannel(ch.copy(pins = pins))
+        return pins
+    }
+}

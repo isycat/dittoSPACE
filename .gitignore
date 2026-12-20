@@ -10,4 +10,8 @@ shared-core/build/
 shared-ai/build/
 server-core/build/
 server-ai/build/
+server-app-core/build/
 server-app/build/
+web-core/build/
+web-ai/build/
+web-app-core/build/

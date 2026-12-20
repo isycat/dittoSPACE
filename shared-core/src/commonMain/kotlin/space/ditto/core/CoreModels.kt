@@ -63,5 +63,5 @@ data class HealthDto(
     val status: String = "ok",
     val engine: String = "kotlin-native",
     val version: String = "",
-    @SerialName("ai_enabled") val aiEnabled: Boolean = false,
+    val plugins: List<String> = emptyList(),
 )

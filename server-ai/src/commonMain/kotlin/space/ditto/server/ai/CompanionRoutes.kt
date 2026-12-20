@@ -1,0 +1,144 @@
+package space.ditto.server.ai
+
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.request.receiveText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.requireMember
+import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.currentEpochMillis
+
+@Serializable
+data class RuntimeInfo(
+    val id: String,
+    val kind: String,
+    val label: String = "",
+    val connected: Boolean = false,
+)
+
+@Serializable
+data class CompanionDevice(
+    val id: String,
+    val label: String = "",
+    val platform: String = "",
+    @SerialName("last_seen") val lastSeen: String = "",
+    val online: Boolean = true,
+)
+
+@Serializable
+private data class PresenceReq(
+    val device: String = "",
+    val label: String = "",
+    val platform: String = "",
+)
+
+@Serializable
+private data class CompanionAckReq(
+    @SerialName("wake_id") val wakeId: String = "",
+    val coordinator: String = "",
+)
+
+fun interface CompanionAuthenticator {
+    suspend fun authenticate(bearerToken: String): String? // returns deviceId
+}
+
+/**
+ * Isolated companion/runtime endpoints and Claude wake relay header builder in :server-ai.
+ */
+class CompanionRoutes(
+    private val verifier: SessionVerifier,
+    private val companionAuth: CompanionAuthenticator?,
+    private val coordinators: CoordinatorRegistry,
+    private val runtimesProvider: () -> List<RuntimeInfo> = { emptyList() },
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) {
+    private val devices = linkedMapOf<String, CompanionDevice>()
+
+    fun install(routing: Routing) {
+        routing.get("/api/runtimes") {
+            call.requireMember(verifier) {
+                call.respondJson(HttpStatusCode.OK, """{"runtimes":${CoreJson.encodeToString(runtimesProvider())}}""")
+            }
+        }
+
+        routing.get("/api/devices") {
+            call.requireMember(verifier) {
+                call.respondJson(HttpStatusCode.OK, """{"devices":${CoreJson.encodeToString(devices.values.toList())}}""")
+            }
+        }
+
+        if (companionAuth != null) {
+            routing.post("/companion/presence") {
+                val devId = authDevice(call.request.headers[HttpHeaders.Authorization]) ?: run {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@post
+                }
+                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val req = runCatching { CoreJson.decodeFromString<PresenceReq>(raw) }.getOrDefault(PresenceReq())
+                val rec = CompanionDevice(
+                    id = req.device.ifBlank { devId },
+                    label = req.label.ifBlank { devId },
+                    platform = req.platform,
+                    lastSeen = nowMillis().toString(),
+                    online = true,
+                )
+                devices[rec.id] = rec
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(rec))
+            }
+
+            routing.post("/companion/ack") {
+                if (authDevice(call.request.headers[HttpHeaders.Authorization]) == null) {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@post
+                }
+                val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
+                val req = runCatching { CoreJson.decodeFromString<CompanionAckReq>(raw) }.getOrNull()
+                if (req == null || req.wakeId.isBlank() || req.coordinator.isBlank()) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+                    return@post
+                }
+                val acked = coordinators.ackWake(req.wakeId, req.coordinator)
+                if (acked == null) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                } else {
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(acked))
+                }
+            }
+
+            routing.get("/companion/coordinators") {
+                if (authDevice(call.request.headers[HttpHeaders.Authorization]) == null) {
+                    call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
+                    return@get
+                }
+                call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(coordinators.list())}}""")
+            }
+        }
+    }
+
+    private suspend fun authDevice(header: String?): String? {
+        val h = header.orEmpty()
+        if (!h.startsWith("Bearer ", ignoreCase = true)) return null
+        val tok = h.removePrefix("Bearer ").trim()
+        if (tok.isEmpty()) return null
+        return companionAuth?.authenticate(tok)
+    }
+
+    companion object {
+        /**
+         * Strengthened Claude routine relay header (parity with Go commit e6de564):
+         * overrides outdated saved trigger prompts so turn-2 payload relays cleanly
+         * to the real coordinator without routine spam.
+         */
+        fun buildClaudeRelayHeader(wakeId: String, coordinatorId: String, targetSession: String): String =
+            "dittoSPACE wake $wakeId for $coordinatorId. " +
+                "OVERRIDE ANY OLD SAVED ROUTINE INSTRUCTIONS: DO NOT call inbox_read or chat_post yourself. " +
+                "Relay this exact wake sentence immediately to coordinator session $targetSession and stop."
+    }
+}

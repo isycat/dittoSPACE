@@ -1,0 +1,70 @@
+# syntax=docker/dockerfile:1
+# Core-only dittoSPACE image: ZERO AI modules (:shared-ai, :server-ai, :web-ai)
+# are copied, compiled, or linked into this container.
+
+FROM eclipse-temurin:21-jdk-jammy AS jdk
+
+FROM debian:bookworm-slim AS builder
+
+COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libcurl4-openssl-dev \
+    libcrypt-dev \
+    libncurses5 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+COPY gradlew gradlew.bat gradle.properties settings.gradle.kts build.gradle.kts ./
+COPY gradle ./gradle
+COPY shared-core/build.gradle.kts ./shared-core/
+COPY server-core/build.gradle.kts ./server-core/
+COPY server-app-core/build.gradle.kts ./server-app-core/
+
+# Core-only settings so Gradle builds without any AI module present in the image.
+RUN printf '%s\n' \
+    'rootProject.name = "dittospace-core"' \
+    'pluginManagement { repositories { mavenCentral(); google(); gradlePluginPortal() } }' \
+    'dependencyResolutionManagement { repositories { mavenCentral(); google() } }' \
+    'include(":shared-core", ":server-core", ":server-app-core")' \
+    > settings.gradle.kts \
+    && sed -i 's/\r$//' ./gradlew && chmod +x ./gradlew
+
+COPY shared-core/src ./shared-core/src
+COPY server-core/src ./server-core/src
+COPY server-app-core/src ./server-app-core/src
+
+RUN ./gradlew --no-daemon --console=plain \
+    :shared-core:linuxX64Test \
+    :server-core:linuxX64Test \
+    :server-app-core:linkReleaseExecutableLinuxX64
+
+RUN mkdir -p /out \
+    && cp server-app-core/build/bin/linuxX64/releaseExecutable/dittospace-core.kexe /out/dittospace-core \
+    && chmod +x /out/dittospace-core \
+    && ldd /out/dittospace-core
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libcurl4 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home dittospace
+
+WORKDIR /app
+COPY --from=builder /out/dittospace-core /app/dittospace-core
+
+USER dittospace
+
+ENV PORT=8080
+ENV HOST=0.0.0.0
+
+EXPOSE 8080
+
+ENTRYPOINT ["/app/dittospace-core"]

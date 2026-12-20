@@ -1,0 +1,286 @@
+package space.ditto.server.core.backlog
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import space.ditto.core.ProjectDto
+import space.ditto.server.core.currentEpochMillis
+
+@Serializable
+data class ItemComment(
+    val id: String,
+    val author: String,
+    @SerialName("text_md") val textMd: String,
+    val at: String,
+)
+
+@Serializable
+data class ItemLink(
+    val type: String = "url",
+    val url: String = "",
+    val id: String = "",
+    val label: String = "",
+)
+
+@Serializable
+data class ItemRecord(
+    val id: String,
+    val project: String,
+    val title: String,
+    val kind: String = "task",
+    val state: String = "backlog",
+    val priority: String = "p2",
+    val assignees: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    @SerialName("body_md") val bodyMd: String = "",
+    val comments: List<ItemComment> = emptyList(),
+    val links: List<ItemLink> = emptyList(),
+    val reactions: Map<String, Map<String, List<String>>> = emptyMap(),
+    val sha: String = "v1",
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+class BacklogException(val code: String, override val message: String) : RuntimeException(message)
+
+/**
+ * Generic core hook for backlog events. Core knows nothing about AI/wakes;
+ * optional plugins (e.g. :server-ai) can subscribe to assignment or comment events.
+ */
+fun interface BacklogEventListener {
+    suspend fun onItemChanged(event: String, item: ItemRecord, actorId: String)
+}
+
+interface BacklogStore {
+    suspend fun listProjects(): List<ProjectDto>
+    suspend fun getProject(id: String): ProjectDto?
+    suspend fun saveProject(project: ProjectDto)
+    suspend fun listItems(project: String? = null): List<ItemRecord>
+    suspend fun getItem(project: String, id: String): ItemRecord?
+    suspend fun saveItem(item: ItemRecord)
+    suspend fun nextSeq(projectId: String): Int
+}
+
+class InMemoryBacklogStore : BacklogStore {
+    private val projects = linkedMapOf<String, ProjectDto>()
+    private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+    private val counters = mutableMapOf<String, Int>()
+
+    override suspend fun listProjects(): List<ProjectDto> = projects.values.toList()
+    override suspend fun getProject(id: String): ProjectDto? = projects[id]
+    override suspend fun saveProject(project: ProjectDto) {
+        projects[project.id] = project
+    }
+
+    override suspend fun listItems(project: String?): List<ItemRecord> =
+        if (project.isNullOrBlank()) items.values.toList()
+        else items.values.filter { it.project == project }
+
+    override suspend fun getItem(project: String, id: String): ItemRecord? = items[project to id]
+    override suspend fun saveItem(item: ItemRecord) {
+        items[item.project to item.id] = item
+    }
+
+    override suspend fun nextSeq(projectId: String): Int {
+        val next = (counters[projectId] ?: 0) + 1
+        counters[projectId] = next
+        return next
+    }
+}
+
+class BacklogService(
+    private val store: BacklogStore,
+    private val listeners: MutableList<BacklogEventListener> = mutableListOf(),
+    private val nowMillis: () -> Long = ::currentEpochMillis,
+) {
+    private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
+    private val allowedKinds = setOf("task", "bug", "feature", "epic", "chore", "spike", "decision")
+
+    fun addListener(listener: BacklogEventListener) {
+        listeners += listener
+    }
+
+    suspend fun listProjects(): List<ProjectDto> = store.listProjects()
+
+    suspend fun createProject(
+        name: String,
+        key: String = "",
+        repos: List<String> = emptyList(),
+        shared: Boolean = false,
+        icon: String = "",
+    ): ProjectDto {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) throw BacklogException("invalid", "project name is required")
+        val id = cleanName.lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-')
+        if (id.isEmpty()) throw BacklogException("invalid", "invalid project id")
+        if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
+        val derivedKey = key.trim().uppercase().ifEmpty {
+            id.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
+        }
+        val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = icon)
+        store.saveProject(dto)
+        return dto
+    }
+
+    suspend fun listItems(
+        project: String? = null,
+        q: String? = null,
+        state: String? = null,
+        kind: String? = null,
+        assignee: String? = null,
+        limit: Int = 50,
+    ): List<ItemRecord> {
+        val query = q?.trim()?.lowercase().orEmpty()
+        return store.listItems(project)
+            .asSequence()
+            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
+            .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
+            .filter { assignee.isNullOrBlank() || assignee in it.assignees }
+            .filter {
+                query.isEmpty() ||
+                    it.id.lowercase().contains(query) ||
+                    it.title.lowercase().contains(query) ||
+                    it.bodyMd.lowercase().contains(query)
+            }
+            .take(limit.coerceIn(1, 200))
+            .toList()
+    }
+
+    suspend fun getItem(project: String, id: String): ItemRecord =
+        store.getItem(project, id) ?: throw BacklogException("not_found", "item $project/$id not found")
+
+    suspend fun createItem(
+        project: String,
+        title: String,
+        actorId: String,
+        kind: String = "task",
+        state: String = "backlog",
+        priority: String = "p2",
+        assignees: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        bodyMd: String = "",
+    ): ItemRecord {
+        val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
+        if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+        if (kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
+
+        val seq = store.nextSeq(proj.id)
+        val id = "${proj.key}-$seq"
+        val now = nowMillis().toString()
+        val item = ItemRecord(
+            id = id,
+            project = proj.id,
+            title = cleanTitle,
+            kind = kind,
+            state = state,
+            priority = priority.lowercase(),
+            assignees = assignees.distinct(),
+            tags = tags.distinct(),
+            bodyMd = bodyMd,
+            sha = "v1-$now",
+            createdBy = actorId,
+            createdAt = now,
+            updatedAt = now,
+        )
+        store.saveItem(item)
+        notify("created", item, actorId)
+        return item
+    }
+
+    suspend fun updateItem(
+        project: String,
+        id: String,
+        actorId: String,
+        baseSha: String? = null,
+        title: String? = null,
+        state: String? = null,
+        kind: String? = null,
+        priority: String? = null,
+        assignees: List<String>? = null,
+        tags: List<String>? = null,
+        bodyMd: String? = null,
+    ): ItemRecord {
+        val cur = getItem(project, id)
+        if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
+            throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
+        }
+        if (state != null && state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+        if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
+
+        val now = nowMillis().toString()
+        val next = cur.copy(
+            title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
+            state = state ?: cur.state,
+            kind = kind ?: cur.kind,
+            priority = priority?.lowercase() ?: cur.priority,
+            assignees = assignees?.distinct() ?: cur.assignees,
+            tags = tags?.distinct() ?: cur.tags,
+            bodyMd = bodyMd ?: cur.bodyMd,
+            sha = "v-${now}-${cur.comments.size}",
+            updatedAt = now,
+        )
+        store.saveItem(next)
+        notify("updated", next, actorId)
+        return next
+    }
+
+    suspend fun addComment(project: String, id: String, actorId: String, textMd: String): ItemRecord {
+        val cur = getItem(project, id)
+        val clean = textMd.trim()
+        if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")
+        val now = nowMillis().toString()
+        val c = ItemComment(id = "c-${cur.comments.size + 1}", author = actorId, textMd = clean, at = now)
+        val next = cur.copy(
+            comments = cur.comments + c,
+            sha = "v-${now}-${cur.comments.size + 1}",
+            updatedAt = now,
+        )
+        store.saveItem(next)
+        notify("commented", next, actorId)
+        return next
+    }
+
+    suspend fun toggleReaction(project: String, id: String, actorId: String, part: String, emoji: String, on: Boolean): ItemRecord {
+        val cur = getItem(project, id)
+        val partKey = part.ifBlank { "body" }
+        val emojiKey = emoji.trim()
+        if (emojiKey.isEmpty()) throw BacklogException("invalid", "emoji is required")
+        val outer = cur.reactions.mapValues { (_, m) -> m.mapValues { it.value.toMutableList() }.toMutableMap() }.toMutableMap()
+        val inner = outer.getOrPut(partKey) { mutableMapOf() }
+        val users = inner.getOrPut(emojiKey) { mutableListOf() }
+        if (on) {
+            if (actorId !in users) users.add(actorId)
+        } else {
+            users.remove(actorId)
+            if (users.isEmpty()) inner.remove(emojiKey)
+        }
+        val next = cur.copy(reactions = outer)
+        store.saveItem(next)
+        return next
+    }
+
+    suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
+        val cur = getItem(project, id)
+        if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
+        if (cur.links.any { it.url.isNotBlank() && it.url == link.url }) return cur
+        val next = cur.copy(links = cur.links + link, updatedAt = nowMillis().toString())
+        store.saveItem(next)
+        return next
+    }
+
+    suspend fun removeLink(project: String, id: String, url: String): ItemRecord {
+        val cur = getItem(project, id)
+        val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = nowMillis().toString())
+        store.saveItem(next)
+        return next
+    }
+
+    suspend fun findItemById(id: String): ItemRecord? =
+        store.listItems(null).firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+    private suspend fun notify(event: String, item: ItemRecord, actorId: String) {
+        for (l in listeners) l.onItemChanged(event, item, actorId)
+    }
+}

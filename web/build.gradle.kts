@@ -6,7 +6,7 @@ plugins {
 }
 
 kotlin {
-    js(IR) {
+    js {
         browser {
             commonWebpackConfig {
                 outputFileName = "app.js"
@@ -19,12 +19,14 @@ kotlin {
         jsMain.dependencies {
             implementation(project(":shared-core"))
             implementation(project(":shared-ai"))
+            implementation(project(":web-core"))
+            implementation(project(":web-ai"))
             implementation(libs.compose.runtime)
             implementation(libs.compose.html.core)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             // Firebase JS SDK, modular build: only auth + firestore are bundled.
-            implementation(npm("firebase", "13.5.1"))
+            npm("firebase", "13.5.1")
         }
     }
 }

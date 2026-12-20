@@ -1,0 +1,257 @@
+package space.ditto.server.core.auth
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Cookie
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLQueryComponent
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.post
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.gcp.TokenProvider
+
+private const val SESSION_DAYS = 14
+private const val SESSION_MAX_AGE_SECONDS = SESSION_DAYS * 24 * 3600
+
+@Serializable
+private data class SessionRequest(
+    val idToken: String = "",
+)
+
+@Serializable
+private data class IdentityProviderInfo(
+    val providerId: String = "",
+    val rawId: String = "",
+    val email: String = "",
+)
+
+@Serializable
+private data class IdentityAccount(
+    val localId: String = "",
+    val email: String = "",
+    val emailVerified: Boolean = false,
+    val customAttributes: String = "",
+    @SerialName("providerUserInfo") val providers: List<IdentityProviderInfo> = emptyList(),
+)
+
+@Serializable
+private data class LookupResponse(
+    val users: List<IdentityAccount> = emptyList(),
+)
+
+@Serializable
+private data class SessionCookieResponse(
+    val sessionCookie: String = "",
+)
+
+/**
+ * Verifies the `__session` cookie on incoming API requests and maps it
+ * to a [MemberPrincipal].
+ */
+fun interface SessionVerifier {
+    suspend fun verify(cookieValue: String): MemberPrincipal?
+}
+
+/**
+ * Enforces signed-in member authentication and JSON-only CSRF protection on
+ * non-GET/HEAD writes (exact parity with Go `webapp.Verifier.Require`).
+ */
+suspend fun ApplicationCall.requireMember(
+    verifier: SessionVerifier,
+    block: suspend (MemberPrincipal) -> Unit,
+) {
+    val cookie = request.cookies["__session"]
+    if (cookie.isNullOrBlank()) {
+        respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+        return
+    }
+    val principal = verifier.verify(cookie)
+    if (principal == null) {
+        respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+        return
+    }
+    val method = request.local.method
+    if (method != HttpMethod.Get && method != HttpMethod.Head) {
+        val rawCt = request.headers[HttpHeaders.ContentType].orEmpty()
+        val mime = rawCt.substringBefore(';').trim()
+        if (!mime.equals("application/json", ignoreCase = true)) {
+            respondJson(HttpStatusCode.UnsupportedMediaType, """{"error":"json_only"}""")
+            return
+        }
+    }
+    block(principal)
+}
+
+suspend fun ApplicationCall.respondJson(status: HttpStatusCode, json: String) {
+    response.header(HttpHeaders.CacheControl, "no-store")
+    respondText(json, ContentType.Application.Json, status)
+}
+
+/**
+ * Kotlin/Native port of Go `webapp.Session` (`POST /api/session`).
+ * Verifies a Firebase ID token against Identity Toolkit, checks membership in
+ * `members.yaml`, updates custom claims when needed, and sets `__session`.
+ */
+class SessionHandler(
+    private val http: HttpClient,
+    private val projectId: String,
+    private val apiKey: String,
+    private val membersProvider: () -> List<Member>,
+    private val tokenProvider: TokenProvider,
+    private val identityToolkitBase: String = "https://identitytoolkit.googleapis.com",
+) {
+    fun install(routing: Routing) {
+        routing.post("/api/session") {
+            handle(call)
+        }
+    }
+
+    private suspend fun handle(call: ApplicationCall) {
+        val body = runCatching { call.receiveText() }.getOrNull().orEmpty()
+        if (body.length > 16 * 1024) {
+            call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+            return
+        }
+        val req = runCatching { CoreJson.decodeFromString<SessionRequest>(body) }.getOrNull()
+        if (req == null || req.idToken.isBlank()) {
+            call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+            return
+        }
+
+        val lookupResp = http.post(
+            "${identityToolkitBase.trimEnd('/')}/v1/accounts:lookup?key=${apiKey.encodeURLQueryComponent()}",
+        ) {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("idToken", req.idToken) }.toString())
+        }
+        if (lookupResp.status == HttpStatusCode.BadRequest) {
+            call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_token"}""")
+            return
+        }
+        if (lookupResp.status != HttpStatusCode.OK) {
+            call.respondJson(HttpStatusCode.BadGateway, """{"error":"unavailable"}""")
+            return
+        }
+        val users = runCatching { CoreJson.decodeFromString<LookupResponse>(lookupResp.bodyAsText()).users }
+            .getOrNull().orEmpty()
+        if (users.size != 1) {
+            call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_token"}""")
+            return
+        }
+        val account = users[0]
+        val member = matchMember(membersProvider(), account)
+        if (member == null) {
+            call.respondJson(HttpStatusCode.Forbidden, """{"error":"not_a_member"}""")
+            return
+        }
+
+        val accessToken = runCatching { tokenProvider.accessToken() }.getOrNull()
+        if (accessToken.isNullOrBlank()) {
+            call.respondJson(HttpStatusCode.BadGateway, """{"error":"unavailable"}""")
+            return
+        }
+
+        val claims = buildJsonObject {
+            put("member", true)
+            put("role", member.role)
+            put("mid", member.id)
+        }.toString()
+        if (account.customAttributes != claims) {
+            val upd = http.post("${identityToolkitBase.trimEnd('/')}/v1/projects/$projectId/accounts:update") {
+                header(HttpHeaders.Authorization, "Bearer $accessToken")
+                contentType(ContentType.Application.Json)
+                setBody(
+                    buildJsonObject {
+                        put("localId", account.localId)
+                        put("customAttributes", claims)
+                    }.toString(),
+                )
+            }
+            if (upd.status != HttpStatusCode.OK) {
+                call.respondJson(HttpStatusCode.BadGateway, """{"error":"unavailable"}""")
+                return
+            }
+        }
+
+        val cookieResp = http.post("${identityToolkitBase.trimEnd('/')}/v1/projects/$projectId:createSessionCookie") {
+            header(HttpHeaders.Authorization, "Bearer $accessToken")
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    put("idToken", req.idToken)
+                    put("validDuration", SESSION_MAX_AGE_SECONDS.toString())
+                }.toString(),
+            )
+        }
+        if (cookieResp.status != HttpStatusCode.OK) {
+            call.respondJson(HttpStatusCode.BadGateway, """{"error":"unavailable"}""")
+            return
+        }
+        val sessionCookie = runCatching {
+            CoreJson.decodeFromString<SessionCookieResponse>(cookieResp.bodyAsText()).sessionCookie
+        }.getOrNull().orEmpty()
+        if (sessionCookie.isBlank()) {
+            call.respondJson(HttpStatusCode.BadGateway, """{"error":"unavailable"}""")
+            return
+        }
+
+        call.response.cookies.append(
+            Cookie(
+                name = "__session",
+                value = sessionCookie,
+                path = "/",
+                httpOnly = true,
+                secure = true,
+                maxAge = SESSION_MAX_AGE_SECONDS,
+                extensions = mapOf("SameSite" to "Lax"),
+            ),
+        )
+        val ok = buildJsonObject {
+            put("member", true)
+            put("id", member.id)
+            put("role", member.role)
+        }
+        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(ok))
+    }
+
+    companion object {
+        private fun matchMember(members: List<Member>, account: IdentityAccount): Member? {
+            for (p in account.providers) {
+                for (m in members) {
+                    when (p.providerId) {
+                        "google.com" -> {
+                            if (m.google.isNotBlank() && account.emailVerified && m.google.equals(p.email, ignoreCase = true)) {
+                                return m
+                            }
+                        }
+                        "github.com" -> {
+                            if (m.githubId != 0L && p.rawId == m.githubId.toString()) {
+                                return m
+                            }
+                            if (m.google.isNotBlank() && account.emailVerified && m.google.equals(p.email, ignoreCase = true)) {
+                                return m
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
+    }
+}
