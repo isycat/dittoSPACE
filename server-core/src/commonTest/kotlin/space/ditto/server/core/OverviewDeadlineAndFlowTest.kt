@@ -296,5 +296,16 @@ class OverviewDeadlineAndFlowTest {
         assertEquals("12.0", phases["in_progress"]!!.jsonObject["avg_hours"]!!.jsonPrimitive.content)
         assertEquals(1, phases["in_progress"]!!.jsonObject["currently_in"]!!.jsonPrimitive.int)
         assertEquals(0, phases["blocked"]!!.jsonObject["currently_in"]!!.jsonPrimitive.int)
+
+        // Daily series must include 7 buckets for 7d range, with DS-100 created on Dec 20 and open at midnight Dec 20 & Dec 21
+        val series = body["series"]!!.jsonArray
+        assertEquals(7, series.size)
+        val dec20 = series.first { it.jsonObject["date"]!!.jsonPrimitive.content == "2026-12-20" }.jsonObject
+        assertEquals(1, dec20["created"]!!.jsonPrimitive.int)
+        assertEquals(0, dec20["closed"]!!.jsonPrimitive.int)
+        assertEquals(1, dec20["open"]!!.jsonPrimitive.int)
+        assertEquals("DS-100", dec20["created_items"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
+        val dec21 = series.last().jsonObject
+        assertEquals(1, dec21["open"]!!.jsonPrimitive.int)
     }
 }

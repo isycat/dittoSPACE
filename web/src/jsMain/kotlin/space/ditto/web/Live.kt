@@ -99,6 +99,7 @@ data class PhaseTimeItem(
     val id: String,
     val project: String,
     val title: String,
+    val kind: String = "task",
     val state: String,
     val priority: Int,
     val assignees: List<String>,
@@ -109,6 +110,30 @@ data class PhaseTimeItem(
     val phases: Map<String, Double>,
 )
 
+data class FlowBucketItem(
+    val id: String,
+    val project: String,
+    val title: String,
+    val kind: String = "task",
+    val state: String,
+    val priority: Int,
+    val assignees: List<String>,
+    val deadline: String = "",
+)
+
+data class FlowPeriodBucket(
+    val date: String,
+    val endDate: String,
+    val label: String,
+    val fullLabel: String,
+    val created: Int,
+    val closed: Int,
+    val open: Int,
+    val createdItems: List<FlowBucketItem>,
+    val closedItems: List<FlowBucketItem>,
+    val openItems: List<FlowBucketItem>,
+)
+
 data class PhaseTimeData(
     val range: String,
     val project: String,
@@ -117,6 +142,7 @@ data class PhaseTimeData(
     val assignees: List<String>,
     val phases: List<PhaseStat>,
     val items: List<PhaseTimeItem>,
+    val series: List<FlowPeriodBucket> = emptyList(),
 )
 
 private fun s(v: dynamic): String = if (v == null || v == undefined) "" else v.toString()
@@ -209,6 +235,7 @@ fun parsePhaseTime(o: dynamic): PhaseTimeData {
             id = s(it.id),
             project = s(it.project),
             title = s(it.title),
+            kind = s(it.kind).ifEmpty { "task" },
             state = s(it.state),
             priority = parsePriority(it.priority),
             assignees = strs(it.assignees),
@@ -219,6 +246,30 @@ fun parsePhaseTime(o: dynamic): PhaseTimeData {
             phases = phMap,
         )
     } ?: emptyList()
+    fun parseBucketItem(x: dynamic) = FlowBucketItem(
+        id = s(x.id),
+        project = s(x.project),
+        title = s(x.title),
+        kind = s(x.kind).ifEmpty { "task" },
+        state = s(x.state).ifEmpty { "backlog" },
+        priority = parsePriority(x.priority),
+        assignees = strs(x.assignees),
+        deadline = s(x.deadline),
+    )
+    val series = (o.series as Array<dynamic>?)?.map { b ->
+        FlowPeriodBucket(
+            date = s(b.date),
+            endDate = s(b.end_date),
+            label = s(b.label),
+            fullLabel = s(b.full_label),
+            created = n(b.created),
+            closed = n(b.closed),
+            open = n(b.open),
+            createdItems = (b.created_items as Array<dynamic>?)?.map(::parseBucketItem) ?: emptyList(),
+            closedItems = (b.closed_items as Array<dynamic>?)?.map(::parseBucketItem) ?: emptyList(),
+            openItems = (b.open_items as Array<dynamic>?)?.map(::parseBucketItem) ?: emptyList(),
+        )
+    } ?: emptyList()
     return PhaseTimeData(
         range = s(o.range).ifEmpty { "30d" },
         project = s(o.project),
@@ -227,6 +278,7 @@ fun parsePhaseTime(o: dynamic): PhaseTimeData {
         assignees = strs(o.assignees),
         phases = phases,
         items = items,
+        series = series,
     )
 }
 

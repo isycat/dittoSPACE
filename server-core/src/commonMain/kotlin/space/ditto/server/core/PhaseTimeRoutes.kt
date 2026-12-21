@@ -46,6 +46,30 @@ data class ItemPhaseBreakdown(
     val phaseHours: Map<String, Double>,
 )
 
+data class FlowBucketItem(
+    val id: String,
+    val project: String,
+    val title: String,
+    val kind: String = "task",
+    val state: String,
+    val priority: String,
+    val assignees: List<String>,
+    val deadline: String = "",
+)
+
+data class FlowPeriodBucket(
+    val date: String,
+    val endDate: String,
+    val label: String,
+    val fullLabel: String,
+    val createdCount: Int,
+    val closedCount: Int,
+    val openEndCount: Int,
+    val createdItems: List<FlowBucketItem>,
+    val closedItems: List<FlowBucketItem>,
+    val openItems: List<FlowBucketItem>,
+)
+
 data class PhaseTimeReport(
     val range: String,
     val project: String,
@@ -54,6 +78,7 @@ data class PhaseTimeReport(
     val phases: List<PhaseStats>,
     val items: List<ItemPhaseBreakdown>,
     val assignees: List<String>,
+    val series: List<FlowPeriodBucket> = emptyList(),
 )
 
 /**
@@ -80,7 +105,7 @@ class PhaseTimeRoutes(
                 val projectsById = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
                     .associateBy { it.id.lowercase() }
 
-                val allVisible = runCatching { backlog.listItems(project = projectFilter, limit = 2000) }
+                val allVisible = runCatching { backlog.listItems(project = projectFilter, limit = 5000) }
                     .getOrDefault(emptyList())
                     .filter { canViewProject(p, it.project, projectsById) }
 
@@ -118,6 +143,7 @@ class PhaseTimeRoutes(
                                 put("id", row.item.id)
                                 put("project", row.item.project)
                                 put("title", row.item.title)
+                                put("kind", row.item.kind)
                                 put("state", row.item.state)
                                 put("priority", row.item.priority.uppercase())
                                 put("assignees", JsonArray(row.item.assignees.map(::JsonPrimitive)))
@@ -128,6 +154,32 @@ class PhaseTimeRoutes(
                                 put("phases", buildJsonObject {
                                     row.phaseHours.forEach { (ph, hrs) -> put(ph, round1(hrs)) }
                                 })
+                            })
+                        }
+                    })
+                    put("series", buildJsonArray {
+                        fun encodeBucketItem(bi: FlowBucketItem) = buildJsonObject {
+                            put("id", bi.id)
+                            put("project", bi.project)
+                            put("title", bi.title)
+                            put("kind", bi.kind)
+                            put("state", bi.state)
+                            put("priority", bi.priority)
+                            put("assignees", JsonArray(bi.assignees.map(::JsonPrimitive)))
+                            if (bi.deadline.isNotBlank()) put("deadline", bi.deadline)
+                        }
+                        for (b in report.series) {
+                            add(buildJsonObject {
+                                put("date", b.date)
+                                put("end_date", b.endDate)
+                                put("label", b.label)
+                                put("full_label", b.fullLabel)
+                                put("created", b.createdCount)
+                                put("closed", b.closedCount)
+                                put("open", b.openEndCount)
+                                put("created_items", buildJsonArray { b.createdItems.forEach { add(encodeBucketItem(it)) } })
+                                put("closed_items", buildJsonArray { b.closedItems.forEach { add(encodeBucketItem(it)) } })
+                                put("open_items", buildJsonArray { b.openItems.forEach { add(encodeBucketItem(it)) } })
                             })
                         }
                     })
@@ -376,6 +428,14 @@ class PhaseTimeRoutes(
                 )
                 .take(60)
 
+            val series = computeSeries(
+                allItems = allItems,
+                nowMs = nowMs,
+                projectFilter = projectFilter,
+                assigneeFilter = assigneeFilter,
+                range = range,
+            )
+
             return PhaseTimeReport(
                 range = range,
                 project = projectFilter,
@@ -384,7 +444,161 @@ class PhaseTimeRoutes(
                 phases = phaseStats,
                 items = topItems,
                 assignees = assigneesList,
+                series = series,
             )
+        }
+
+        private val WEEKDAYS_SHORT = listOf("Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed")
+        private val WEEKDAYS_FULL = listOf("Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday")
+        private val MONTHS_SHORT = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+        private fun priorityRank(raw: String): Int =
+            raw.trim().uppercase().removePrefix("P").toIntOrNull()?.coerceIn(0, 4) ?: 2
+
+        private fun formatShortDay(epochDay: Long): String {
+            val iso = formatEpochMillisDate(epochDay * 86_400_000L)
+            val m = iso.substring(5, 7).toIntOrNull()?.coerceIn(1, 12) ?: 1
+            val d = iso.substring(8, 10).toIntOrNull() ?: 1
+            return "$d ${MONTHS_SHORT[m - 1]}"
+        }
+
+        private fun weekdayIndex(epochDay: Long): Int = (((epochDay % 7L) + 7L) % 7L).toInt()
+
+        private fun toBucketItem(item: ItemRecord): FlowBucketItem = FlowBucketItem(
+            id = item.id,
+            project = item.project,
+            title = item.title,
+            kind = item.kind.ifBlank { "task" },
+            state = item.state,
+            priority = item.priority.uppercase().ifBlank { "P2" },
+            assignees = item.assignees,
+            deadline = item.deadline,
+        )
+
+        /**
+         * Computes daily (for 7d/14d/30d) or period-bucketed (for 90d/all) time-series counts and
+         * priority-sorted item lists for:
+         * - created items in the period,
+         * - closed (done/dropped) items in the period,
+         * - items open at end of period (UTC midnight).
+         */
+        fun computeSeries(
+            allItems: List<ItemRecord>,
+            nowMs: Long,
+            projectFilter: String = "",
+            assigneeFilter: String = "",
+            range: String = "30d",
+        ): List<FlowPeriodBucket> {
+            val matched = allItems.filter { item ->
+                if (projectFilter.isNotBlank() && !item.project.equals(projectFilter, ignoreCase = true)) {
+                    return@filter false
+                }
+                if (assigneeFilter.isNotBlank()) {
+                    if (assigneeFilter.equals("unassigned", ignoreCase = true)) {
+                        if (item.assignees.isNotEmpty()) return@filter false
+                    } else if (item.assignees.none { it.equals(assigneeFilter, ignoreCase = true) }) {
+                        return@filter false
+                    }
+                }
+                true
+            }
+
+            data class TimedItem(
+                val item: ItemRecord,
+                val createdMs: Long,
+                val closedMs: Long?,
+                val prio: Int,
+            )
+
+            val timed = matched.map { item ->
+                val transitions = extractTransitionsFromItem(item)
+                val createdMs = parseIsoTimestampMillis(item.createdAt)
+                    ?: transitions.firstOrNull()?.atMs
+                    ?: parseIsoTimestampMillis(item.updatedAt)
+                    ?: nowMs
+                val closedMs = if (OverviewRoutes.isClosedState(item.state)) {
+                    parseIsoTimestampMillis(OverviewRoutes.resolveCompletedTimestamp(item))
+                        ?: transitions.lastOrNull { it.toState == "done" || it.toState == "dropped" }?.atMs
+                        ?: parseIsoTimestampMillis(item.updatedAt)
+                } else {
+                    null
+                }
+                TimedItem(
+                    item = item,
+                    createdMs = createdMs,
+                    closedMs = closedMs,
+                    prio = priorityRank(item.priority),
+                )
+            }
+
+            val dayMs = 86_400_000L
+            val todayDay = nowMs / dayMs
+            val (startDay, stepDays) = when (range) {
+                "7d" -> (todayDay - 6L) to 1L
+                "14d" -> (todayDay - 13L) to 1L
+                "30d" -> (todayDay - 29L) to 1L
+                "90d" -> (todayDay - 89L) to 7L
+                else -> {
+                    val earliestDay = timed.minOfOrNull { it.createdMs / dayMs }?.coerceAtMost(todayDay - 6L)
+                        ?: (todayDay - 29L)
+                    val span = (todayDay - earliestDay + 1L).coerceAtLeast(7L)
+                    val step = when {
+                        span <= 35L -> 1L
+                        span <= 210L -> 7L
+                        span <= 420L -> 14L
+                        else -> 30L
+                    }
+                    earliestDay to step
+                }
+            }
+
+            val buckets = mutableListOf<FlowPeriodBucket>()
+            var cur = startDay
+            val itemComparator = compareBy<TimedItem> { it.prio }
+                .thenByDescending { it.item.updatedAt }
+                .thenBy { it.item.id }
+
+            while (cur <= todayDay) {
+                val endInclusiveDay = minOf(cur + stepDays - 1L, todayDay)
+                val startMs = cur * dayMs
+                val endExclusiveMs = (endInclusiveDay + 1L) * dayMs
+
+                val createdList = timed.filter { it.createdMs in startMs until endExclusiveMs }
+                    .sortedWith(itemComparator)
+                val closedList = timed.filter { it.closedMs != null && it.closedMs in startMs until endExclusiveMs }
+                    .sortedWith(itemComparator)
+                val openList = timed.filter { t ->
+                    t.createdMs < endExclusiveMs && (t.closedMs == null || t.closedMs >= endExclusiveMs)
+                }.sortedWith(itemComparator)
+
+                val dateIso = formatEpochMillisDate(startMs)
+                val endIso = formatEpochMillisDate(endInclusiveDay * dayMs)
+                val isSingleDay = cur == endInclusiveDay
+                val label = when {
+                    isSingleDay && range == "7d" -> WEEKDAYS_SHORT[weekdayIndex(cur)]
+                    else -> formatShortDay(cur)
+                }
+                val fullLabel = if (isSingleDay) {
+                    "${WEEKDAYS_FULL[weekdayIndex(cur)]} · ${formatShortDay(cur)}"
+                } else {
+                    "${formatShortDay(cur)} – ${formatShortDay(endInclusiveDay)}"
+                }
+
+                buckets += FlowPeriodBucket(
+                    date = dateIso,
+                    endDate = endIso,
+                    label = label,
+                    fullLabel = fullLabel,
+                    createdCount = createdList.size,
+                    closedCount = closedList.size,
+                    openEndCount = openList.size,
+                    createdItems = createdList.take(40).map { toBucketItem(it.item) },
+                    closedItems = closedList.take(40).map { toBucketItem(it.item) },
+                    openItems = openList.take(40).map { toBucketItem(it.item) },
+                )
+                cur = endInclusiveDay + 1L
+            }
+            return buckets
         }
     }
 }

@@ -54,9 +54,12 @@ interface WebPlugin {
     /** True when this plugin injects a local daily-activity widget (e.g. ActivityWatch) into the Time-in-Phase screen. */
     val hasDailyActivitySlot: Boolean get() = false
 
-    /** Optional daily-activity widget injected into the Time-in-Phase screen (local-only plugins). */
+    /**
+     * Optional daily-activity widget injected into the Time-in-Phase screen (local-only plugins).
+     * Intentionally takes only [range] (never project), since local activity trackers do not know project boundaries.
+     */
     @Composable
-    fun RenderDailyActivitySlot(range: String, assignee: String?) {}
+    fun RenderDailyActivitySlot(range: String) {}
 }
 
 /**
