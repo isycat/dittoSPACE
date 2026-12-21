@@ -303,12 +303,14 @@ class GitHubSyncRoutes(
             val exp = manifestStates.remove(state)
             exp != null && now <= exp
         }
-        if (code.isBlank() || !stateOk || http == null || eventsAppStore == null) {
+        val hc = http
+        val evStore = eventsAppStore
+        if (code.isBlank() || !stateOk || hc == null || evStore == null) {
             call.respondManifestHtml(HttpStatusCode.BadRequest, "Invalid or expired setup link", """<p class="err">Start again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="/settings">Back to Settings</a></div>""")
             return
         }
         val convResp = runCatching {
-            http.post("${githubApiBase.trimEnd('/')}/app-manifests/${code.encodeURLPathPart()}/conversions") {
+            hc.post("${githubApiBase.trimEnd('/')}/app-manifests/${code.encodeURLPathPart()}/conversions") {
                 header(HttpHeaders.Accept, "application/vnd.github+json")
                 header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
             }
@@ -327,7 +329,7 @@ class GitHubSyncRoutes(
             return
         }
         val saved = runCatching {
-            eventsAppStore.save(
+            evStore.save(
                 EventsAppCredentials(
                     appId = appId,
                     slug = slug,
