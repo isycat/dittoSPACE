@@ -1111,8 +1111,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .act-chip > .i:first-child { opacity: .85; }
 .act-chip > .i:last-child { opacity: .7; margin-left: 2px; }
 
-/* Material 3 Date Range Picker popover */
-.act-date-pop { position: absolute; left: 0; top: 40px; width: 308px; padding: 14px; border-radius: 20px; z-index: 65; display: flex; flex-direction: column; gap: 10px; }
+/* Material 3 Date Range Picker popover (fixed above .pickscrim at z-index 201; bottom sheet on mobile) */
+.pop.act-date-pop { position: fixed; left: var(--date-left, 16px); top: var(--date-top, 100px); width: 316px; max-height: calc(100dvh - 24px); overflow-y: auto; padding: 14px; border-radius: 20px; z-index: 201; display: flex; flex-direction: column; gap: 10px; }
 .act-cal-head { align-items: center; }
 .act-cal-month { font-size: 14px; font-weight: 600; color: var(--ink); }
 .act-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 0; }
@@ -1203,5 +1203,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .flow-day-panel { height: auto; max-height: 480px; }
 }
 @media (max-width: 599px) {
-  .act-date-pop { width: min(308px, calc(100vw - 32px)); }
+  .act-date-scrim { background: color-mix(in srgb, var(--md-sys-color-scrim) 42%, transparent); }
+  .pop.act-date-pop { left: 10px !important; right: 10px !important; top: auto !important; bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important; width: auto !important; max-height: calc(100dvh - 28px); border-radius: 24px; padding: 16px; transform-origin: bottom; }
+  .act-cal-day { height: 40px; border-radius: 20px; font-size: 13.5px; }
+  .act-cal-day.sel-start { border-radius: 20px 0 0 20px; }
+  .act-cal-day.sel-end { border-radius: 0 20px 20px 0; }
+  .act-cal-day.sel-single { border-radius: 20px; }
+  .act-cal-qj { height: 32px; padding: 0 10px; font-size: 12.5px; }
 }

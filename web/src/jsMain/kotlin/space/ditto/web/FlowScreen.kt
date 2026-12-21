@@ -423,7 +423,7 @@ fun FlowScreen() {
     var assigneeFilter by remember { mutableStateOf("") }
     var fromDate by remember { mutableStateOf(defaultFrom) }
     var toDate by remember { mutableStateOf(defaultTo) }
-    var datePickerOpen by remember { mutableStateOf(false) }
+    var dateAnchor by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
     // Local ActivityWatch plugin state (null when companion plugin is disabled or unreachable)
     var localActivity by remember { mutableStateOf<LocalActData?>(null) }
@@ -578,8 +578,9 @@ fun FlowScreen() {
             Icon("expand_more", "s")
         }
 
-        // 3. Date period selector chip + anchored Material 3 Date Range Picker popover
+        // 3. Date period selector chip + viewport-clamped Material 3 Date Range Picker (bottom sheet on mobile)
         val isCustomPeriod = fromDate != defaultFrom || toDate != defaultTo
+        val datePickerOpen = dateAnchor != null
         Div({ classes("anchor") }) {
             Button({
                 classes("act-chip", "row")
@@ -590,7 +591,13 @@ fun FlowScreen() {
                 attr("aria-label", "Select date period")
                 onClick { e ->
                     e.stopPropagation()
-                    datePickerOpen = !datePickerOpen
+                    if (dateAnchor != null) {
+                        dateAnchor = null
+                    } else {
+                        val el = (e.nativeEvent.target as? Element)?.closest("button")
+                        val r = el?.getBoundingClientRect()
+                        dateAnchor = if (r != null) r.left to r.bottom else 16.0 to 120.0
+                    }
                 }
             }) {
                 Icon("schedule", "s")
@@ -598,17 +605,19 @@ fun FlowScreen() {
                 Icon("expand_more", "s")
             }
 
-            if (datePickerOpen) {
+            dateAnchor?.let { (anchorLeft, anchorBottom) ->
                 DatePeriodPickerPopover(
+                    anchorLeft = anchorLeft,
+                    anchorBottom = anchorBottom,
                     fromDate = fromDate,
                     toDate = toDate,
                     onApply = { newFrom, newTo ->
                         val (a, b) = normalizeDateRange(newFrom, newTo)
                         fromDate = a
                         toDate = b
-                        datePickerOpen = false
+                        dateAnchor = null
                     },
-                    onDismiss = { datePickerOpen = false },
+                    onDismiss = { dateAnchor = null },
                 )
             }
         }
@@ -745,6 +754,8 @@ fun FlowScreen() {
 
 @Composable
 private fun DatePeriodPickerPopover(
+    anchorLeft: Double,
+    anchorBottom: Double,
     fromDate: String,
     toDate: String,
     onApply: (String, String) -> Unit,
@@ -777,11 +788,26 @@ private fun DatePeriodPickerPopover(
     val daysCount = monthDaysCount(viewYear, viewMonth)
     val leadBlanks = firstWeekdayMon0(viewYear, viewMonth)
 
-    Div({ classes("pickscrim"); onClick { onDismiss() } })
+    val vw = window.innerWidth.toDouble()
+    val vh = window.innerHeight.toDouble()
+    val popW = 316.0
+    val popH = 420.0
+    val clampedLeft = anchorLeft.coerceIn(8.0, (vw - popW - 8.0).coerceAtLeast(8.0))
+    val clampedTop = if (anchorBottom + 6.0 + popH <= vh - 8.0) {
+        anchorBottom + 6.0
+    } else {
+        (vh - popH - 8.0).coerceAtLeast(8.0)
+    }
+
+    Div({ classes("pickscrim", "act-date-scrim"); onClick { onDismiss() } })
     Div({
         classes("pop", "act-date-pop")
         attr("role", "dialog")
         attr("aria-label", "Choose date period")
+        style {
+            property("--date-left", "${clampedLeft}px")
+            property("--date-top", "${clampedTop}px")
+        }
         onClick { it.stopPropagation() }
     }) {
         // Month navigation header
