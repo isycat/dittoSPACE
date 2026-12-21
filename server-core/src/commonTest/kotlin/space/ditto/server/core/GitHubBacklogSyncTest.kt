@@ -587,8 +587,10 @@ class GitHubBacklogSyncTest {
             assertEquals(HttpStatusCode.OK, resp.status)
         }
 
-        // Ignored cases: feature branch push, cancelled run, success run, in_progress, pull_request, workflow_dispatch
+        // Ignored cases: feature branch, dev branch when default is main, cancelled, success, in_progress, pull_request, workflow_dispatch
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"feat/random-branch","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/10"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/16"}}""")
+        sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"master","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/17"}}""")
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"cancelled","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/11"}}""")
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"success","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/12"}}""")
         sendWorkflowRun("""{"action":"in_progress","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/13"}}""")
@@ -614,5 +616,32 @@ class GitHubBacklogSyncTest {
         assertTrue(msgs[1].text.contains("Release"))
         assertTrue(msgs[1].text.contains("Fix trunk deploy"))
         assertTrue(msgs[1].text.contains("[View workflow run](https://github.com/example-org/dittoSPACE/actions/runs/21)"))
+    }
+
+    @Test
+    fun branchCreateAndPushAutoLinkBranchesOntoMatchingItems() = testApplication {
+        val isy = Member(id = "isy", name = "Isy", role = "owner")
+        val verifier = SessionVerifier { if (it == "isy") MemberPrincipal(isy) else null }
+        val backlog = BacklogService(InMemoryBacklogStore())
+        backlog.createProject("dittoCODE", "CODE", repos = listOf("example-org/dittoCODE"))
+        val item = backlog.createItem("dittocode", "Fix native start", "isy")
+
+        val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog)
+        application { routing { ghSync.install(this) } }
+
+        val createPayload = """{"ref_type":"branch","ref":"feat/${item.id.lowercase()}-fast-boot","repository":{"full_name":"example-org/dittoCODE","html_url":"https://github.com/example-org/dittoCODE"}}"""
+        val createSig = "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), createPayload.encodeToByteArray())
+        val resp = client.post("/github/webhook") {
+            header("X-GitHub-Event", "create")
+            header("X-Hub-Signature-256", createSig)
+            setBody(createPayload)
+        }
+        assertEquals(HttpStatusCode.OK, resp.status)
+
+        val updated = backlog.getItem("dittocode", item.id)
+        val branchLink = updated.links.firstOrNull { it.type == "branch" }
+        assertNotNull(branchLink, "Expected branch link to be auto-added on branch create")
+        assertEquals("feat/${item.id.lowercase()}-fast-boot", branchLink.id)
+        assertEquals("https://github.com/example-org/dittoCODE/tree/feat/${item.id.lowercase()}-fast-boot", branchLink.url)
     }
 }

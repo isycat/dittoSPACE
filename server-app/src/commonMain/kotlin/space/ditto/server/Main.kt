@@ -9,6 +9,7 @@ import io.ktor.http.encodeURLParameter
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import space.ditto.server.ai.AiServerPlugin
+import space.ditto.server.ai.CompanionIdTokenAuthenticator
 import space.ditto.server.ai.McpAuthenticator
 import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.SecurityValidators
@@ -51,9 +52,20 @@ fun main() {
     } else {
         null
     }
+    val firebaseProjectId = getEnv("DS_FIREBASE_PROJECT_ID")?.trim().orEmpty()
+    val companionAuth = if (firebaseProjectId.isNotBlank()) {
+        CompanionIdTokenAuthenticator(
+            http = runtime.http,
+            projectId = firebaseProjectId,
+            firestore = runtime.firestoreClient,
+        )
+    } else {
+        null
+    }
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
+        companionAuth = companionAuth,
         chat = runtime.chat,
         chatExtensions = runtime.chatExtensions,
         backlog = runtime.backlog,

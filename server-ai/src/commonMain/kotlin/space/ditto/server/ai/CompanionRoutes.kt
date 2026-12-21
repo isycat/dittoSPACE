@@ -8,6 +8,9 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
@@ -38,16 +41,31 @@ data class CompanionDevice(
 )
 
 @Serializable
+private data class QuietReq(
+    val on: Boolean = false,
+    val reason: String = "",
+)
+
+@Serializable
 private data class PresenceReq(
     val device: String = "",
     val label: String = "",
     val platform: String = "",
+    val state: String = "",
+    val version: String = "",
+    val quiet: QuietReq? = null,
+    val runtimes: Map<String, String> = emptyMap(),
+    @SerialName("last_error") val lastError: String = "",
 )
 
 @Serializable
 private data class CompanionAckReq(
     @SerialName("wake_id") val wakeId: String = "",
     val coordinator: String = "",
+    val result: String = "",
+    val error: String = "",
+    val address: String = "",
+    val presence: PresenceReq? = null,
 )
 
 fun interface CompanionAuthenticator {
@@ -104,6 +122,24 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"device id mismatch"}""")
                     return@post
                 }
+                if (req.state.isNotBlank()) {
+                    val cleanState = req.state.trim().lowercase()
+                    if (cleanState !in setOf("online", "offline", "asleep", "paused")) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid"}""")
+                        return@post
+                    }
+                    coordinators.recordDevicePresence(
+                        deviceId = safeDevId,
+                        state = cleanState,
+                        version = SecurityValidators.safeHeaderValue(req.version),
+                        quietOn = req.quiet?.on == true,
+                        quietReason = SecurityValidators.safeHeaderValue(req.quiet?.reason.orEmpty()),
+                        runtimes = req.runtimes,
+                        lastError = SecurityValidators.safeHeaderValue(req.lastError),
+                    )
+                    call.respondJson(HttpStatusCode.NoContent, "")
+                    return@post
+                }
                 val rec = coordinators.upsertCompanionDevice(
                     CompanionDevice(
                         id = safeDevId,
@@ -130,12 +166,51 @@ class CompanionRoutes(
                     return@post
                 }
                 val req = runCatching { CoreJson.decodeFromString<CompanionAckReq>(raw) }.getOrNull()
-                if (req == null || req.wakeId.isBlank() || req.coordinator.isBlank()) {
+                if (req == null || req.wakeId.isBlank()) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+                    return@post
+                }
+                // Go desktop companion wire format: {wake_id, result: "sent"|"failed", error, address, presence}
+                if (req.result.isNotBlank()) {
+                    val res = req.result.trim().lowercase()
+                    if (res != "sent" && res != "failed") {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid"}""")
+                        return@post
+                    }
+                    val existing = coordinators.findDelivery(req.wakeId)
+                    if (existing != null) {
+                        val targetCoord = coordinators.get(existing.coordinator)
+                        if (targetCoord != null && !isCoordinatorAccessibleToDevice(targetCoord, safeDevId)) {
+                            call.respondJson(HttpStatusCode.Forbidden, """{"error":"not_your_delivery"}""")
+                            return@post
+                        }
+                    }
+                    coordinators.companionAckWake(
+                        wakeId = req.wakeId,
+                        result = res,
+                        errorMsg = SecurityValidators.safeHeaderValue(req.error),
+                        address = SecurityValidators.safeHeaderValue(req.address),
+                    )
+                    req.presence?.takeIf { it.state.isNotBlank() }?.let { p ->
+                        coordinators.recordDevicePresence(
+                            deviceId = safeDevId,
+                            state = p.state.trim().lowercase(),
+                            version = SecurityValidators.safeHeaderValue(p.version),
+                            quietOn = p.quiet?.on == true,
+                            quietReason = SecurityValidators.safeHeaderValue(p.quiet?.reason.orEmpty()),
+                            runtimes = p.runtimes,
+                            lastError = SecurityValidators.safeHeaderValue(p.lastError),
+                        )
+                    }
+                    call.respondJson(HttpStatusCode.NoContent, "")
+                    return@post
+                }
+                if (req.coordinator.isBlank()) {
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@post
                 }
                 val targetCoord = coordinators.get(req.coordinator)
-                if (targetCoord == null || !isCoordinatorOwnedByDevice(targetCoord, safeDevId)) {
+                if (targetCoord == null || !isCoordinatorAccessibleToDevice(targetCoord, safeDevId)) {
                     call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"coordinator does not belong to this device"}""")
                     return@post
                 }
@@ -156,11 +231,61 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.Unauthorized, """{"error":"unauthorized"}""")
                     return@get
                 }
-                val owned = coordinators.list().filter { isCoordinatorOwnedByDevice(it, safeDevId) }
-                call.respondJson(HttpStatusCode.OK, """{"coordinators":${CoreJson.encodeToString(owned)}}""")
+                val claudeRuntimes = call.request.queryParameters["claude"]
+                    .orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .take(16)
+                    .toSet()
+                val servedRuntimes = coordinators.runtimesForDevice(safeDevId)
+                val owned = coordinators.list().filter { c ->
+                    isCoordinatorOwnedByDevice(c, safeDevId) ||
+                        servedRuntimes.any { it.equals(c.runtime, ignoreCase = true) } ||
+                        (c.runtime.isNotBlank() && claudeRuntimes.any { it.equals(c.runtime, ignoreCase = true) })
+                }
+                val arr = buildJsonArray {
+                    for (c in owned) {
+                        val rt = c.runtime
+                        val kind = when {
+                            rt.startsWith("claude", ignoreCase = true) -> "claude"
+                            rt.equals("codex-local", ignoreCase = true) -> "codex-local"
+                            rt.equals("antigravity", ignoreCase = true) -> "antigravity"
+                            else -> c.addressKind.ifBlank { "manual" }
+                        }
+                        val label = when (kind) {
+                            "claude" -> "Claude"
+                            "codex-local" -> "Codex"
+                            "antigravity" -> "Antigravity"
+                            else -> rt.ifBlank { "Manual" }
+                        }
+                        val status = when {
+                            !c.enabled -> "disabled"
+                            c.paused -> "paused"
+                            else -> "idle"
+                        }
+                        add(
+                            buildJsonObject {
+                                put("id", c.id)
+                                put("project", c.project)
+                                put("runtime", c.runtime)
+                                put("kind", kind)
+                                put("label", label)
+                                put("status", status)
+                                put("where", c.where)
+                                put("enabled", c.enabled)
+                                put("paused", c.paused)
+                            },
+                        )
+                    }
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildJsonObject { put("coordinators", arr) }))
             }
         }
     }
+
+    private suspend fun isCoordinatorAccessibleToDevice(c: CoordinatorRecord, devId: String): Boolean =
+        isCoordinatorOwnedByDevice(c, devId) || coordinators.deviceServesRuntime(devId, c.runtime)
 
     private fun isCoordinatorOwnedByDevice(c: CoordinatorRecord, devId: String): Boolean {
         if (c.where.equals(devId, ignoreCase = true)) return true

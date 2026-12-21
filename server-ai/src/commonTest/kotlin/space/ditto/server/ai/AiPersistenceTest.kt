@@ -450,4 +450,141 @@ class AiPersistenceTest {
             assertEquals(HttpStatusCode.OK, client.get(path) { cookie("__session", "bob") }.status, "member should be allowed on $path")
         }
     }
+
+    @Test
+    fun companionWakeMirrorsToDeliveriesAndHandlesGoCompanionAckAndCoordinators() = testApplication {
+        val docs = linkedMapOf<String, JsonObject>(
+            "devices/pc-test" to FirestoreClient.encodeFields(
+                buildJsonObject {
+                    put("device", "pc-test")
+                    put("name", "test-pc")
+                    put("revoked", false)
+                    put("runtimes", kotlinx.serialization.json.buildJsonArray {
+                        add(kotlinx.serialization.json.JsonPrimitive("antigravity"))
+                        add(kotlinx.serialization.json.JsonPrimitive("codex-local"))
+                    })
+                },
+            ),
+        )
+        val mockFs = FirestoreClient(
+            http = HttpClient(
+                MockEngine { req ->
+                    val path = req.url.encodedPath.substringAfter("/documents/", "")
+                    when (req.method) {
+                        HttpMethod.Get -> {
+                            if (path in docs) {
+                                val doc = buildJsonObject {
+                                    put("name", "projects/p/databases/db/documents/$path")
+                                    put("fields", docs[path]!!)
+                                }
+                                respond(doc.toString(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                            } else if ('/' !in path) {
+                                val prefix = "$path/"
+                                val matching = docs.entries.filter { it.key.startsWith(prefix) }.map { (k, v) ->
+                                    buildJsonObject {
+                                        put("name", "projects/p/databases/db/documents/$k")
+                                        put("fields", v)
+                                    }
+                                }
+                                val listObj = buildJsonObject {
+                                    put("documents", kotlinx.serialization.json.JsonArray(matching))
+                                }
+                                respond(listObj.toString(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                            } else {
+                                respond("""{"error":"not_found"}""", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                            }
+                        }
+                        HttpMethod.Patch -> {
+                            val body = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject
+                            val newFields = body["fields"]!!.jsonObject
+                            val existing = docs[path]?.toMutableMap() ?: linkedMapOf()
+                            for ((k, v) in newFields) existing[k] = v
+                            docs[path] = JsonObject(existing)
+                            val doc = buildJsonObject {
+                                put("name", "projects/p/databases/db/documents/$path")
+                                put("fields", docs[path]!!)
+                            }
+                            respond(doc.toString(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                        }
+                        else -> respond("""{}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                    }
+                },
+            ),
+            tokenProvider = object : TokenProvider {
+                override suspend fun accessToken(): String = "fs-tok"
+            },
+            projectId = "p",
+            databaseId = "db",
+        )
+
+        val parsed = CoordinatorRegistry.parseCoordinatorsYaml(
+            """
+            coordinators:
+              - id: dittocode-antigravity
+                project: dittocode
+                runtime: antigravity
+                route: antigravity-sidecar
+                address: 589b2709-73f9-48ac-b680-6ee573141961
+                enabled: true
+              - id: moonshine-claude-1
+                project: moonshine
+                runtime: claude-1
+                route: claude-wake-task
+                address: session_01
+                enabled: true
+            """.trimIndent(),
+        )
+        assertEquals(2, parsed.size)
+        assertEquals("antigravity-sidecar", parsed[0].addressKind)
+        assertEquals("589b2709-73f9-48ac-b680-6ee573141961", parsed[0].addressId)
+
+        val chat = ChatService(InMemoryChatStore())
+        chat.createChannel("dittocode", project = "dittocode")
+        val owner = Member(id = "ella", name = "Ella", role = "owner")
+        val verifier = SessionVerifier { if (it == "ella") MemberPrincipal(owner) else null }
+        val plugin = AiServerPlugin(
+            verifier = verifier,
+            companionAuth = CompanionAuthenticator { if (it == "pc-id-tok") "pc-test" else null },
+            chat = chat,
+            firestore = mockFs,
+        )
+        application {
+            configureCoreServer(CoreServerConfig(version = "comp-wake"), listOf(plugin))
+        }
+        startApplication()
+
+        plugin.coordinators.register(parsed[0])
+        plugin.coordinators.register(parsed[1])
+
+        // Post an @mention to dittocode-antigravity -> must mirror to Firestore deliveries/{wakeId}
+        chat.postMessage("dittocode", "ella", "@dittocode-antigravity wake up now", actorRole = "owner")
+        val wake = plugin.coordinators.pendingFor("dittocode-antigravity").single()
+        val mirrored = docs["deliveries/${wake.id}"]
+        assertNotNull(mirrored, "Expected mirrored delivery in Firestore deliveries/${wake.id}")
+        assertEquals("pc-test", mirrored["device"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+        assertEquals("pending", mirrored["state"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+        assertEquals("antigravity-sidecar", mirrored["route"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+        assertEquals("589b2709-73f9-48ac-b680-6ee573141961", mirrored["session"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+        assertTrue(mirrored["digest"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content.contains("@ella (owner):"))
+        assertNotNull(mirrored["created"]!!.jsonObject["timestampValue"], "created must be Firestore timestampValue")
+        assertNotNull(mirrored["expires"]!!.jsonObject["timestampValue"], "expires must be Firestore timestampValue")
+
+        // GET /companion/coordinators?claude=claude-1 returns both antigravity + claude-1 coordinators
+        val coordsResp = client.get("/companion/coordinators?claude=claude-1") {
+            header(HttpHeaders.Authorization, "Bearer pc-id-tok")
+        }
+        assertEquals(HttpStatusCode.OK, coordsResp.status)
+        val coordsBody = coordsResp.bodyAsText()
+        assertTrue(coordsBody.contains("dittocode-antigravity"), "Expected dittocode-antigravity in $coordsBody")
+        assertTrue(coordsBody.contains("moonshine-claude-1"), "Expected moonshine-claude-1 in $coordsBody")
+
+        // POST /companion/ack in Go companion format marks deliveries/{wakeId}.state = "sent"
+        val ackResp = client.post("/companion/ack") {
+            header(HttpHeaders.Authorization, "Bearer pc-id-tok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"wake_id":"${wake.id}","result":"sent","presence":{"state":"online","version":"0.1.0"}}""")
+        }
+        assertEquals(HttpStatusCode.NoContent, ackResp.status)
+        assertEquals("sent", docs["deliveries/${wake.id}"]!!["state"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+    }
 }

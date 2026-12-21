@@ -223,6 +223,7 @@ class GitHubSyncRoutes(
                 lastEventSummary = summarizeEvent(eventType, repoFullName, payload)
                 when (eventType) {
                     "push" -> handlePush(payload)
+                    "create" -> handleCreate(payload)
                     "pull_request" -> handlePullRequest(payload)
                     "workflow_run" -> handleWorkflowRun(payload)
                 }
@@ -284,13 +285,61 @@ class GitHubSyncRoutes(
                 if (branch.isNotBlank()) append(" ($branch)")
             }
         }
+        "create" -> {
+            val refType = payload["ref_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val ref = payload["ref"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            buildString {
+                append("create")
+                if (refType.isNotBlank()) append(" $refType")
+                if (ref.isNotBlank()) append(" $ref")
+                if (repoFullName.isNotBlank()) append(" on $repoFullName")
+            }
+        }
         else -> if (repoFullName.isNotBlank()) "$eventType $repoFullName".trim() else eventType
+    }
+
+    private suspend fun linkBranch(svc: BacklogService, payload: JsonObject, branchName: String, itemIds: List<String>) {
+        if (branchName.isBlank() || itemIds.isEmpty()) return
+        val repoHtmlUrl = payload["repository"]?.jsonObject?.get("html_url")?.jsonPrimitive?.contentOrNull
+            ?.trimEnd('/').orEmpty()
+        val repoFullName = payload["repository"]?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val baseUrl = repoHtmlUrl.ifBlank { if (repoFullName.isNotBlank()) "https://github.com/$repoFullName" else "" }
+        if (baseUrl.isBlank()) return
+        val branchUrl = SecurityValidators.safeUrl("$baseUrl/tree/$branchName", allowRelative = false) ?: return
+        for (itemId in itemIds) {
+            val item = svc.findItemById(itemId) ?: continue
+            svc.addLink(
+                project = item.project,
+                id = item.id,
+                link = ItemLink(
+                    type = "branch",
+                    url = branchUrl,
+                    id = branchName,
+                    label = branchName,
+                    status = "open",
+                ),
+            )
+        }
+    }
+
+    private suspend fun handleCreate(payload: JsonObject) {
+        val svc = backlog ?: return
+        val refType = payload["ref_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (!refType.equals("branch", ignoreCase = true)) return
+        val branch = payload["ref"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val branchRefs = extractItemIdsFromBranch(branch)
+        linkBranch(svc, payload, branch, branchRefs)
     }
 
     private suspend fun handlePush(payload: JsonObject) {
         val svc = backlog ?: return
         val ref = payload["ref"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val deleted = payload["deleted"]?.jsonPrimitive?.booleanOrNull == true
+        val branchName = if (ref.startsWith("refs/heads/")) ref.removePrefix("refs/heads/") else ""
         val branchRefs = extractItemIdsFromBranch(ref)
+        if (!deleted && branchName.isNotBlank() && branchRefs.isNotEmpty()) {
+            linkBranch(svc, payload, branchName, branchRefs)
+        }
         val commitsList = (payload["commits"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             ?.takeIf { it.isNotEmpty() }
@@ -399,10 +448,8 @@ class GitHubSyncRoutes(
         fun isTrackedCiBranch(branch: String, defaultBranch: String = ""): Boolean {
             val b = branch.trim()
             if (b.isEmpty()) return false
-            if (defaultBranch.isNotBlank() && b.equals(defaultBranch.trim(), ignoreCase = true)) return true
-            return b.equals("main", ignoreCase = true) ||
-                b.equals("master", ignoreCase = true) ||
-                b.equals("dev", ignoreCase = true)
+            val target = defaultBranch.trim().ifEmpty { "main" }
+            return b.equals(target, ignoreCase = true)
         }
 
         fun extractItemIds(text: String): List<String> =
