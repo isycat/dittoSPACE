@@ -372,6 +372,7 @@ class GitHubBacklogStore(
                 stateChangedAt = normalizeTimestamp(obj.str("state_changed_at") ?: ""),
                 bodyMd = "",
                 createdAt = normalizeTimestamp(obj.str("created") ?: obj.str("created_at") ?: ""),
+                createdBy = obj.str("reporter") ?: obj.str("created_by") ?: "",
                 updatedAt = updated,
                 approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,
             )
@@ -454,80 +455,15 @@ class GitHubBacklogStore(
                 add(buildJsonObject { put("collectionId", "items") })
             })
             put("where", buildJsonObject {
-                put("compositeFilter", buildJsonObject {
-                    put("op", "AND")
-                    put("filters", buildJsonArray {
-                        add(buildJsonObject {
-                            put("fieldFilter", buildJsonObject {
-                                put("field", buildJsonObject { put("fieldPath", "project") })
-                                put("op", "EQUAL")
-                                put("value", buildJsonObject { put("stringValue", project) })
-                            })
-                        })
-                        add(buildJsonObject {
-                            put("fieldFilter", buildJsonObject {
-                                put("field", buildJsonObject { put("fieldPath", "front.state") })
-                                put("op", "EQUAL")
-                                put("value", buildJsonObject { put("stringValue", "done") })
-                            })
-                        })
-                    })
+                put("fieldFilter", buildJsonObject {
+                    put("field", buildJsonObject { put("fieldPath", "project") })
+                    put("op", "EQUAL")
+                    put("value", buildJsonObject { put("stringValue", project) })
                 })
             })
         }
         val docs = runCatching { fs.runQuery("", query) }.getOrDefault(emptyList())
-        fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        for (doc in docs) {
-            val front = doc.fields["front"] as? JsonObject ?: continue
-            val id = doc.fields.str("id") ?: front.str("id") ?: doc.id.substringAfter('~', "")
-            if (id.isBlank()) continue
-            val key = project to id
-            val num = id.substringAfterLast('-', "").toIntOrNull()
-            if (num != null && num > (counters[project] ?: 0)) {
-                counters[project] = num
-            }
-            if (key in items && key !in stubItems) continue
-            val tags = (front["tags"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-                ?: emptyList()
-            val aliases = (front["aliases"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-                ?: emptyList()
-            val assignees = (front["assignees"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-                ?: emptyList()
-            val enumTags = (front["enum_tags"] as? JsonObject)
-                ?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() }
-                ?.filterValues { it.isNotBlank() }
-                ?: emptyMap()
-            val phaseHistory = (front["phase_history"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-                ?: emptyList()
-            items[key] = ItemRecord(
-                id = id,
-                project = project,
-                title = front.str("title") ?: id,
-                kind = front.str("kind") ?: "task",
-                state = front.str("state") ?: "done",
-                priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
-                assignees = assignees,
-                tags = tags,
-                enumTags = enumTags,
-                roadmap = front.str("roadmap") ?: "",
-                aliases = aliases,
-                deadline = front.str("deadline") ?: front.str("due") ?: "",
-                rank = front.str("rank") ?: "",
-                completedAt = normalizeTimestamp(front.str("completed_at") ?: ""),
-                stateChangedAt = normalizeTimestamp(front.str("state_changed_at") ?: ""),
-                phaseHistory = phaseHistory,
-                bodyMd = "",
-                createdBy = front.str("reporter") ?: front.str("created_by") ?: "",
-                createdAt = normalizeTimestamp(front.str("created") ?: front.str("created_at") ?: ""),
-                updatedAt = normalizeTimestamp(front.str("updated") ?: front.str("updated_at") ?: ""),
-                approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
-            )
-            stubItems += key
-        }
+        ingestFrontDocs(docs, fallbackProject = project)
     }
 
     private suspend fun hydrateAllDoneItemsFromFirestore(fs: FirestoreClient) {
@@ -542,19 +478,19 @@ class GitHubBacklogStore(
             put("from", buildJsonArray {
                 add(buildJsonObject { put("collectionId", "items") })
             })
-            put("where", buildJsonObject {
-                put("fieldFilter", buildJsonObject {
-                    put("field", buildJsonObject { put("fieldPath", "front.state") })
-                    put("op", "EQUAL")
-                    put("value", buildJsonObject { put("stringValue", "done") })
-                })
-            })
         }
         val docs = runCatching { fs.runQuery("", query) }.getOrDefault(emptyList())
+        ingestFrontDocs(docs, fallbackProject = null)
+    }
+
+    private fun ingestFrontDocs(docs: List<FirestoreDocument>, fallbackProject: String?) {
         fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         for (doc in docs) {
             val front = doc.fields["front"] as? JsonObject ?: continue
-            val project = doc.fields.str("project") ?: front.str("project") ?: doc.id.substringBefore('~', "")
+            val project = fallbackProject
+                ?: doc.fields.str("project")
+                ?: front.str("project")
+                ?: doc.id.substringBefore('~', "")
             val id = doc.fields.str("id") ?: front.str("id") ?: doc.id.substringAfter('~', "")
             if (project.isBlank() || id.isBlank()) continue
             val key = project to id
@@ -579,30 +515,49 @@ class GitHubBacklogStore(
             val phaseHistory = (front["phase_history"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
                 ?: emptyList()
-            items[key] = ItemRecord(
-                id = id,
-                project = project,
-                title = front.str("title") ?: id,
-                kind = front.str("kind") ?: "task",
-                state = front.str("state") ?: "done",
-                priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
-                assignees = assignees,
-                tags = tags,
-                enumTags = enumTags,
-                roadmap = front.str("roadmap") ?: "",
-                aliases = aliases,
-                deadline = front.str("deadline") ?: front.str("due") ?: "",
-                rank = front.str("rank") ?: "",
-                completedAt = normalizeTimestamp(front.str("completed_at") ?: ""),
-                stateChangedAt = normalizeTimestamp(front.str("state_changed_at") ?: ""),
-                phaseHistory = phaseHistory,
-                bodyMd = "",
-                createdBy = front.str("reporter") ?: front.str("created_by") ?: "",
-                createdAt = normalizeTimestamp(front.str("created") ?: front.str("created_at") ?: ""),
-                updatedAt = normalizeTimestamp(front.str("updated") ?: front.str("updated_at") ?: ""),
-                approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
-            )
-            stubItems += key
+            val frontCreatedBy = front.str("reporter") ?: front.str("created_by") ?: ""
+            val frontCreatedAt = normalizeTimestamp(front.str("created") ?: front.str("created_at") ?: "")
+            val frontUpdatedAt = normalizeTimestamp(front.str("updated") ?: front.str("updated_at") ?: "")
+            val frontCompletedAt = normalizeTimestamp(front.str("completed_at") ?: "")
+            val frontStateChangedAt = normalizeTimestamp(front.str("state_changed_at") ?: "")
+            val existing = items[key]
+            if (existing != null) {
+                items[key] = existing.copy(
+                    createdBy = existing.createdBy.ifBlank { frontCreatedBy },
+                    createdAt = existing.createdAt.ifBlank { frontCreatedAt },
+                    updatedAt = existing.updatedAt.ifBlank { frontUpdatedAt },
+                    completedAt = existing.completedAt.ifBlank { frontCompletedAt },
+                    stateChangedAt = existing.stateChangedAt.ifBlank { frontStateChangedAt },
+                    phaseHistory = existing.phaseHistory.ifEmpty { phaseHistory },
+                    enumTags = existing.enumTags.ifEmpty { enumTags },
+                    assignees = existing.assignees.ifEmpty { assignees },
+                )
+            } else {
+                items[key] = ItemRecord(
+                    id = id,
+                    project = project,
+                    title = front.str("title") ?: id,
+                    kind = front.str("kind") ?: "task",
+                    state = front.str("state") ?: "done",
+                    priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
+                    assignees = assignees,
+                    tags = tags,
+                    enumTags = enumTags,
+                    roadmap = front.str("roadmap") ?: "",
+                    aliases = aliases,
+                    deadline = front.str("deadline") ?: front.str("due") ?: "",
+                    rank = front.str("rank") ?: "",
+                    completedAt = frontCompletedAt,
+                    stateChangedAt = frontStateChangedAt,
+                    phaseHistory = phaseHistory,
+                    bodyMd = "",
+                    createdBy = frontCreatedBy,
+                    createdAt = frontCreatedAt,
+                    updatedAt = frontUpdatedAt,
+                    approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
+                )
+                stubItems += key
+            }
         }
     }
 
@@ -849,6 +804,7 @@ class GitHubBacklogStore(
         put("kind", item.kind)
         put("state", item.state)
         put("priority", normalizePriority(item.priority))
+        if (item.createdBy.isNotBlank()) put("reporter", item.createdBy)
         if (item.createdAt.isNotBlank()) put("created", normalizeTimestamp(item.createdAt))
         put("updated", normalizeTimestamp(item.updatedAt))
         if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)

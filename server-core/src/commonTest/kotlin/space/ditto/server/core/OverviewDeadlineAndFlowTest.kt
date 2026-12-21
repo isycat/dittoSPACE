@@ -266,6 +266,21 @@ class OverviewDeadlineAndFlowTest {
                 bodyMd = "Spec\n\n## Log\n- c1 · 2026-12-21T00:00:00Z · ella · state backlog → in_progress\n- c0 · 2026-12-20T00:00:00Z · ella · created\n",
             ),
         )
+        // Item created by ella but assigned to a coordinator (must match user filter via assigned-to OR created-by!)
+        store.saveItem(
+            ItemRecord(
+                id = "DS-101",
+                project = "dittospace",
+                title = "Created by ella, assigned to bot",
+                state = "done",
+                priority = "P0",
+                assignees = listOf("dittospace-antigravity"),
+                createdBy = "ella",
+                createdAt = "2026-12-19T10:00:00Z",
+                completedAt = "2026-12-21T09:00:00Z",
+                updatedAt = "2026-12-21T09:00:00Z",
+            ),
+        )
         // Private project item should be hidden from non-member
         store.saveItem(
             ItemRecord(
@@ -290,22 +305,31 @@ class OverviewDeadlineAndFlowTest {
         }
         assertEquals(HttpStatusCode.OK, res.status)
         val body = json.parseToJsonElement(res.bodyAsText()).jsonObject
-        assertEquals(1, body["item_count"]!!.jsonPrimitive.int)
+        // Both DS-100 (assigned to ella) and DS-101 (created by ella, assigned to bot) match!
+        assertEquals(2, body["item_count"]!!.jsonPrimitive.int)
         val phases = body["phases"]!!.jsonArray.associateBy { it.jsonObject["phase"]!!.jsonPrimitive.content }
         assertEquals("24.0", phases["backlog"]!!.jsonObject["avg_hours"]!!.jsonPrimitive.content)
         assertEquals("12.0", phases["in_progress"]!!.jsonObject["avg_hours"]!!.jsonPrimitive.content)
         assertEquals(1, phases["in_progress"]!!.jsonObject["currently_in"]!!.jsonPrimitive.int)
         assertEquals(0, phases["blocked"]!!.jsonObject["currently_in"]!!.jsonPrimitive.int)
 
-        // Daily series must include 7 buckets for 7d range, with DS-100 created on Dec 20 and open at midnight Dec 20 & Dec 21
+        // Daily series must include 7 buckets for 7d range:
+        // - Dec 19: DS-101 created (createdBy=ella, assigned to bot -> matched via OR!)
+        // - Dec 20: DS-100 created, both DS-100 & DS-101 open at midnight (open == 2)
+        // - Dec 21: DS-101 closed (closed == 1), DS-100 still open (open == 1)
         val series = body["series"]!!.jsonArray
         assertEquals(7, series.size)
+        val dec19 = series.first { it.jsonObject["date"]!!.jsonPrimitive.content == "2026-12-19" }.jsonObject
+        assertEquals(1, dec19["created"]!!.jsonPrimitive.int)
+        assertEquals("DS-101", dec19["created_items"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
         val dec20 = series.first { it.jsonObject["date"]!!.jsonPrimitive.content == "2026-12-20" }.jsonObject
         assertEquals(1, dec20["created"]!!.jsonPrimitive.int)
         assertEquals(0, dec20["closed"]!!.jsonPrimitive.int)
-        assertEquals(1, dec20["open"]!!.jsonPrimitive.int)
+        assertEquals(2, dec20["open"]!!.jsonPrimitive.int)
         assertEquals("DS-100", dec20["created_items"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
         val dec21 = series.last().jsonObject
+        assertEquals(1, dec21["closed"]!!.jsonPrimitive.int)
+        assertEquals("DS-101", dec21["closed_items"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
         assertEquals(1, dec21["open"]!!.jsonPrimitive.int)
     }
 }

@@ -72,7 +72,7 @@ sealed interface Route {
     }
 }
 
-val LATER = listOf("overview", "flow", "chat", "coordinators", "lawbook", "deliveries", "settings")
+val LATER = listOf("overview", "activity", "flow", "chat", "coordinators", "lawbook", "deliveries", "settings")
 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {

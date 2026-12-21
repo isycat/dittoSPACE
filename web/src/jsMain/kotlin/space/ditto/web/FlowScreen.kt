@@ -7,16 +7,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
+import kotlinx.browser.window
+import kotlinx.coroutines.await
 import org.jetbrains.compose.web.attributes.AttrsScope
+import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.ElementBuilder
+import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
 import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.Element
-import space.ditto.web.core.LocalWebPlugins
+import org.w3c.dom.events.MouseEvent
+import org.w3c.fetch.RequestInit
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.E
@@ -28,18 +33,16 @@ import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
+import kotlin.js.Date
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val FLOW_RANGES = listOf(
-    "7d" to "7d",
-    "14d" to "14d",
-    "30d" to "30d",
-    "90d" to "90d",
-    "all" to "All",
-)
+private external fun encodeURIComponent(s: String): String
+
+private const val LOCAL_ACTIVITY_PLUGIN_ORIGIN = "http://127.0.0.1:18475"
 
 private enum class FlowSeries(val id: String, val label: String, val colorVar: String) {
     CREATED("created", "Created", "var(--ok)"),
@@ -71,6 +74,154 @@ private fun SvgEl(
     )
 }
 
+// ---------------------------------------------------------------- Date helpers (ISO YYYY-MM-DD)
+
+private val MONTH_SHORT = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+private val MONTH_FULL = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+private val WEEKDAY_SHORT = listOf("M", "T", "W", "T", "F", "S", "S")
+
+private fun pad2(v: Int): String = if (v < 10) "0$v" else v.toString()
+
+private fun isoFromParts(year: Int, month1: Int, day: Int): String =
+    "$year-${pad2(month1)}-${pad2(day)}"
+
+private fun todayIso(): String {
+    val d = Date()
+    return isoFromParts(d.getFullYear(), d.getMonth() + 1, d.getDate())
+}
+
+private fun parseIsoParts(iso: String): Triple<Int, Int, Int>? {
+    val p = iso.trim().split('-')
+    if (p.size != 3) return null
+    val y = p[0].toIntOrNull() ?: return null
+    val m = p[1].toIntOrNull()?.takeIf { it in 1..12 } ?: return null
+    val d = p[2].toIntOrNull()?.takeIf { it in 1..31 } ?: return null
+    return Triple(y, m, d)
+}
+
+private fun addDaysIso(iso: String, deltaDays: Int): String {
+    val (y, m, d) = parseIsoParts(iso) ?: return iso
+    val dt = Date(Date.UTC(y, m - 1, d + deltaDays))
+    return isoFromParts(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
+}
+
+private fun monthDaysCount(year: Int, month1: Int): Int {
+    val dt = Date(Date.UTC(year, month1, 0))
+    return dt.getUTCDate()
+}
+
+/** 0 = Monday .. 6 = Sunday for the 1st of [year]-[month1]. */
+private fun firstWeekdayMon0(year: Int, month1: Int): Int {
+    val dt = Date(Date.UTC(year, month1 - 1, 1))
+    return (dt.getUTCDay() + 6) % 7
+}
+
+private fun formatPeriodLabel(fromIso: String, toIso: String): String {
+    val a = parseIsoParts(fromIso) ?: return "$fromIso – $toIso"
+    val b = parseIsoParts(toIso) ?: return "$fromIso – $toIso"
+    val nowYear = Date().getFullYear()
+    val showYear = a.first != b.first || b.first != nowYear
+    if (fromIso == toIso) {
+        return if (showYear) "${a.third} ${MONTH_SHORT[a.second - 1]} ${a.first}" else "${a.third} ${MONTH_SHORT[a.second - 1]}"
+    }
+    val left = if (showYear && a.first != b.first) "${a.third} ${MONTH_SHORT[a.second - 1]} ${a.first}" else "${a.third} ${MONTH_SHORT[a.second - 1]}"
+    val right = if (showYear) "${b.third} ${MONTH_SHORT[b.second - 1]} ${b.first}" else "${b.third} ${MONTH_SHORT[b.second - 1]}"
+    return "$left – $right"
+}
+
+private fun normalizeDateRange(a: String, b: String): Pair<String, String> =
+    if (a <= b) a to b else b to a
+
+// ---------------------------------------------------------------- Local ActivityWatch plugin client
+
+private data class LocalActSeries(
+    val key: String,
+    val label: String,
+    val isTaskId: Boolean,
+    val totalSeconds: Long,
+    val totalHours: Double,
+)
+
+private data class LocalActBucket(
+    val date: String,
+    val endDate: String,
+    val label: String,
+    val fullLabel: String,
+    val hoursBySeries: Map<String, Double>,
+)
+
+private data class LocalActData(
+    val from: String,
+    val to: String,
+    val project: String,
+    val mode: String, // "projects" | "subtasks"
+    val totalHours: Double,
+    val series: List<LocalActSeries>,
+    val buckets: List<LocalActBucket>,
+)
+
+private fun parseLocalActivity(d: dynamic): LocalActData? {
+    if (d == null || d == undefined || d.enabled != true) return null
+    val seriesArr = (d.series as? Array<dynamic>).orEmpty()
+    val series = seriesArr.map { s ->
+        LocalActSeries(
+            key = (s.key ?: "").toString(),
+            label = (s.label ?: s.key ?: "").toString(),
+            isTaskId = s.is_task_id == true,
+            totalSeconds = ((s.total_seconds as? Number)?.toLong() ?: 0L),
+            totalHours = ((s.total_hours as? Number)?.toDouble() ?: 0.0),
+        )
+    }
+    val bucketsArr = (d.buckets as? Array<dynamic>).orEmpty()
+    val buckets = bucketsArr.map { b ->
+        val rawMap = b.hours
+        val map = if (rawMap != null && rawMap != undefined) {
+            (js("Object").keys(rawMap) as Array<String>).associateWith { k ->
+                (rawMap[k] as? Number)?.toDouble() ?: 0.0
+            }
+        } else {
+            emptyMap()
+        }
+        LocalActBucket(
+            date = (b.date ?: "").toString(),
+            endDate = (b.end_date ?: b.date ?: "").toString(),
+            label = (b.label ?: "").toString(),
+            fullLabel = (b.full_label ?: b.label ?: "").toString(),
+            hoursBySeries = map,
+        )
+    }
+    return LocalActData(
+        from = (d.from ?: "").toString(),
+        to = (d.to ?: "").toString(),
+        project = (d.project ?: "").toString(),
+        mode = (d.mode ?: "projects").toString(),
+        totalHours = (d.total_hours as? Number)?.toDouble() ?: 0.0,
+        series = series,
+        buckets = buckets,
+    )
+}
+
+private suspend fun fetchLocalActivity(fromIso: String, toIso: String, project: String): LocalActData? {
+    val base = if (Config.local) "" else LOCAL_ACTIVITY_PLUGIN_ORIGIN
+    val url = buildString {
+        append("$base/api/local/activity?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}")
+        if (project.isNotBlank()) append("&project=${encodeURIComponent(project)}")
+    }
+    return try {
+        val resp = window.fetch(url, RequestInit(method = "GET")).await()
+        if (!resp.ok) return null
+        val json = resp.json().await()
+        parseLocalActivity(json)
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+// ---------------------------------------------------------------- Formatting & curve math
+
 private fun formatHours(hours: Double): String {
     if (hours <= 0.0) return "—"
     if (hours < 1.0) return "${(hours * 60.0).roundToInt().coerceAtLeast(1)}m"
@@ -81,6 +232,21 @@ private fun formatHours(hours: Double): String {
     val days = hours / 24.0
     val roundedDays = (days * 10.0).roundToInt() / 10.0
     return "${roundedDays}d"
+}
+
+private fun formatExpenditureHours(hours: Double): String {
+    if (hours <= 0.0) return "0 hours"
+    if (hours < 1.0) {
+        val mins = (hours * 60.0).roundToInt().coerceAtLeast(1)
+        return if (mins == 1) "1 min" else "$mins mins"
+    }
+    if (hours >= 100.0) {
+        val h = hours.roundToInt()
+        return if (h == 1) "1 hour" else "$h hours"
+    }
+    val r = (hours * 10.0).roundToInt() / 10.0
+    val text = if (r == r.toInt().toDouble()) r.toInt().toString() else r.toString()
+    return if (r == 1.0) "1 hour" else "$text hours"
 }
 
 private fun formatStatNum(v: Double): String {
@@ -102,102 +268,265 @@ private fun niceAxisMax(rawMax: Int): Int {
     return ceil(rawMax.toDouble() / mag).toInt() * mag
 }
 
-/**
- * Builds a smooth monotonic-clamped SVG path through [pts] so curves never overshoot below [baselineY]
- * or above [topY].
- */
-private fun smoothLinePath(pts: List<Pair<Double, Double>>, topY: Double, baselineY: Double): String {
-    if (pts.isEmpty()) return ""
-    if (pts.size == 1) return "M ${r1(pts[0].first)} ${r1(pts[0].second)}"
-    val sb = StringBuilder()
-    sb.append("M ${r1(pts[0].first)} ${r1(pts[0].second)}")
-    for (i in 0 until pts.lastIndex) {
-        val p0 = pts[max(0, i - 1)]
-        val p1 = pts[i]
-        val p2 = pts[i + 1]
-        val p3 = pts[minOf(pts.lastIndex, i + 2)]
-        val dx = (p2.first - p1.first) / 3.0
-        val cp1x = p1.first + dx
-        val cp2x = p2.first - dx
-        val dy1 = (p2.second - p0.second) / 6.0
-        val dy2 = (p3.second - p1.second) / 6.0
-        // Clamp control points between neighboring values and plot bounds to avoid spline dip artifacts
-        val segMin = minOf(p1.second, p2.second)
-        val segMax = maxOf(p1.second, p2.second)
-        val cp1y = (p1.second + dy1).coerceIn(segMin, segMax).coerceIn(topY, baselineY)
-        val cp2y = (p2.second - dy2).coerceIn(segMin, segMax).coerceIn(topY, baselineY)
-        sb.append(" C ${r1(cp1x)} ${r1(cp1y)}, ${r1(cp2x)} ${r1(cp2y)}, ${r1(p2.first)} ${r1(p2.second)}")
+private fun niceDoubleAxisMax(rawMax: Double): Double {
+    if (rawMax <= 0.0) return 4.0
+    val step = when {
+        rawMax <= 2.0 -> 0.5
+        rawMax <= 5.0 -> 1.0
+        rawMax <= 12.0 -> 2.0
+        rawMax <= 30.0 -> 5.0
+        rawMax <= 60.0 -> 10.0
+        rawMax <= 150.0 -> 25.0
+        else -> 50.0
     }
-    return sb.toString()
+    return ceil(rawMax / step) * step
 }
 
 private fun r1(v: Double): String = ((v * 10.0).roundToInt() / 10.0).toString()
 
 /**
- * Global Time-in-Phase & Flow screen (`/flow`, intentionally separate from Overview).
- * - Material 3 filter bar (Project pill menu · Assignee pill menu · Time range segmented control)
- * - Interactive 3-line Flow graph (Created, Closed, Open at end of day with shaded area) + clickable period columns
- * - Material 3 right-hand detail panel (Created / Closed / Remained open, priority-sorted & capped)
- * - Canonical Material 3 Expressive segmented task list for Longest-sitting tasks
- * - Optional local-only ActivityWatch plugin slot ONLY rendered when a plugin is installed (never per-project)
+ * Computes Fritsch-Carlson monotone cubic Hermite slopes for [pts] (assumed strictly increasing X).
+ * Guarantees smooth curves with zero overshoot and allows exact forward/reverse traversal so
+ * adjacent stacked area bands share an identical boundary with zero gap or overlap.
+ */
+private fun monotoneSlopes(pts: List<Pair<Double, Double>>): DoubleArray {
+    val n = pts.size
+    val m = DoubleArray(n)
+    if (n < 2) return m
+    val dx = DoubleArray(n - 1)
+    val sec = DoubleArray(n - 1)
+    for (i in 0 until n - 1) {
+        dx[i] = (pts[i + 1].first - pts[i].first).coerceAtLeast(1e-6)
+        sec[i] = (pts[i + 1].second - pts[i].second) / dx[i]
+    }
+    m[0] = sec[0]
+    m[n - 1] = sec[n - 2]
+    for (i in 1 until n - 1) {
+        m[i] = if (sec[i - 1] * sec[i] <= 0.0) 0.0 else (sec[i - 1] + sec[i]) * 0.5
+    }
+    for (i in 0 until n - 1) {
+        if (abs(sec[i]) < 1e-9) {
+            m[i] = 0.0
+            m[i + 1] = 0.0
+        } else {
+            val a = m[i] / sec[i]
+            val b = m[i + 1] / sec[i]
+            val h = a * a + b * b
+            if (h > 9.0) {
+                val t = 3.0 / kotlin.math.sqrt(h)
+                m[i] = t * a * sec[i]
+                m[i + 1] = t * b * sec[i]
+            }
+        }
+    }
+    return m
+}
+
+private fun smoothLinePath(pts: List<Pair<Double, Double>>, topY: Double, baselineY: Double): String {
+    if (pts.isEmpty()) return ""
+    if (pts.size == 1) return "M ${r1(pts[0].first)} ${r1(pts[0].second)}"
+    val slopes = monotoneSlopes(pts)
+    val sb = StringBuilder()
+    sb.append("M ${r1(pts[0].first)} ${r1(pts[0].second)}")
+    for (i in 0 until pts.lastIndex) {
+        val p1 = pts[i]
+        val p2 = pts[i + 1]
+        val h = p2.first - p1.first
+        val cp1x = p1.first + h / 3.0
+        val cp1y = (p1.second + slopes[i] * h / 3.0).coerceIn(topY, baselineY)
+        val cp2x = p2.first - h / 3.0
+        val cp2y = (p2.second - slopes[i + 1] * h / 3.0).coerceIn(topY, baselineY)
+        sb.append(" C ${r1(cp1x)} ${r1(cp1y)}, ${r1(cp2x)} ${r1(cp2y)}, ${r1(p2.first)} ${r1(p2.second)}")
+    }
+    return sb.toString()
+}
+
+/**
+ * Builds a closed SVG path for a stacked area band between [topPts] (left-to-right) and
+ * [botPts] (left-to-right). The bottom boundary traces the exact reverse of the lower series'
+ * monotone cubic Bezier segments so stacked bands kiss seamlessly.
+ */
+private fun stackedBandPath(
+    topPts: List<Pair<Double, Double>>,
+    botPts: List<Pair<Double, Double>>,
+    topY: Double,
+    baselineY: Double,
+): String {
+    if (topPts.isEmpty() || botPts.isEmpty()) return ""
+    if (topPts.size == 1) {
+        val x0 = topPts[0].first - 14.0
+        val x1 = topPts[0].first + 14.0
+        return "M ${r1(x0)} ${r1(topPts[0].second)} L ${r1(x1)} ${r1(topPts[0].second)} L ${r1(x1)} ${r1(botPts[0].second)} L ${r1(x0)} ${r1(botPts[0].second)} Z"
+    }
+    val topM = monotoneSlopes(topPts)
+    val botM = monotoneSlopes(botPts)
+    val sb = StringBuilder()
+    sb.append("M ${r1(topPts[0].first)} ${r1(topPts[0].second)}")
+    for (i in 0 until topPts.lastIndex) {
+        val p1 = topPts[i]
+        val p2 = topPts[i + 1]
+        val h = p2.first - p1.first
+        val cp1x = p1.first + h / 3.0
+        val cp1y = (p1.second + topM[i] * h / 3.0).coerceIn(topY, baselineY)
+        val cp2x = p2.first - h / 3.0
+        val cp2y = (p2.second - topM[i + 1] * h / 3.0).coerceIn(topY, baselineY)
+        sb.append(" C ${r1(cp1x)} ${r1(cp1y)}, ${r1(cp2x)} ${r1(cp2y)}, ${r1(p2.first)} ${r1(p2.second)}")
+    }
+    sb.append(" L ${r1(botPts.last().first)} ${r1(botPts.last().second)}")
+    for (i in botPts.lastIndex - 1 downTo 0) {
+        val p1 = botPts[i]
+        val p2 = botPts[i + 1]
+        val h = p2.first - p1.first
+        val cp1x = p1.first + h / 3.0
+        val cp1y = (p1.second + botM[i] * h / 3.0).coerceIn(topY, baselineY)
+        val cp2x = p2.first - h / 3.0
+        val cp2y = (p2.second - botM[i + 1] * h / 3.0).coerceIn(topY, baselineY)
+        // Exact reverse cubic Bezier from p2 -> p1 uses control points (cp2, cp1)
+        sb.append(" C ${r1(cp2x)} ${r1(cp2y)}, ${r1(cp1x)} ${r1(cp1y)}, ${r1(p1.first)} ${r1(p1.second)}")
+    }
+    sb.append(" Z")
+    return sb.toString()
+}
+
+// Harmonious Material 3 stacked-area series palette (distinct hues across dark & light themes)
+private val ACTIVITY_SERIES_PALETTE = listOf(
+    "#b69df8", // M3 primary lavender
+    "#4fd1c5", // soft teal
+    "#f6ad55", // warm amber
+    "#f687b3", // rose pink
+    "#63b3ed", // sky blue
+    "#68d391", // mint green
+    "#fc8181", // soft coral
+    "#9f7aea", // deep violet
+    "#f6e05e", // warm gold
+    "#76e4f7", // cyan
+)
+
+private fun seriesColor(key: String, idx: Int): String =
+    if (key.equals("unknown", ignoreCase = true)) "var(--outline)"
+    else ACTIVITY_SERIES_PALETTE[idx % ACTIVITY_SERIES_PALETTE.size]
+
+/**
+ * Global Activity screen (`/activity`, aliased from `/flow`).
+ * - Frameless Material 3 filter chips directly on the page surface (no labels, no card wrapper)
+ * - Proper interactive Date Period Selector popover (calendar range grid + From/To date inputs)
+ * - Local-only ActivityWatch Time Expenditure stacked area graph (ONLY rendered when local plugin responds)
+ * - Interactive 3-line Task Flow graph + fixed-height M3 right detail panel
+ * - Canonical M3 Expressive segmented task list for Longest-sitting tasks
  */
 @Composable
 fun FlowScreen() {
+    val defaultTo = remember { todayIso() }
+    val defaultFrom = remember(defaultTo) { addDaysIso(defaultTo, -29) }
+
     var projectFilter by remember { mutableStateOf("") }
     var assigneeFilter by remember { mutableStateOf("") }
-    var rangeFilter by remember { mutableStateOf("30d") }
+    var fromDate by remember { mutableStateOf(defaultFrom) }
+    var toDate by remember { mutableStateOf(defaultTo) }
+    var datePickerOpen by remember { mutableStateOf(false) }
+
+    // Local ActivityWatch plugin state (null when companion plugin is disabled or unreachable)
+    var localActivity by remember { mutableStateOf<LocalActData?>(null) }
+    var knownCustomProjects by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val query = buildString {
-        append("/api/metrics/phase-time?range=$rangeFilter")
-        if (projectFilter.isNotBlank()) append("&project=$projectFilter")
-        if (assigneeFilter.isNotBlank()) append("&assignee=$assigneeFilter")
+        append("/api/metrics/phase-time?from=${encodeURIComponent(fromDate)}&to=${encodeURIComponent(toDate)}")
+        if (projectFilter.isNotBlank()) append("&project=${encodeURIComponent(projectFilter)}")
+        if (assigneeFilter.isNotBlank()) append("&assignee=${encodeURIComponent(assigneeFilter)}")
     }
-    val load = useApi(query, "$projectFilter|$assigneeFilter|$rangeFilter", ::parsePhaseTime)
+    val load = useApi(query, "$projectFilter|$assigneeFilter|$fromDate|$toDate", ::parsePhaseTime)
     val people = LocalPeople.current
     val visibleProjects = Projects.list.filter { !it.hidden }
-    val plugins = LocalWebPlugins.current
 
-    PageHead("Time in phase")
-
-    // Material 3 filter toolbar: Project menu pill · Assignee menu pill · Time range segmented buttons
-    E("div", "card r20 flow-filters row wrap", "margin-bottom:16px;gap:12px") {
-        // Project M3 menu pill (reuses ProjectMark + openMenu, never a raw HTML <select>)
-        val selectedProject = visibleProjects.firstOrNull { it.id == projectFilter }
-        E("div", "flow-flt") {
-            E("span", "lab") { T("Project") }
-            Button({
-                classes("row", "flow-pick")
-                if (projectFilter.isNotEmpty()) classes("on")
-                attr("type", "button")
-                attr("aria-haspopup", "menu")
-                attr("title", "Filter by project")
-                onClick { e ->
-                    e.stopPropagation()
-                    val items = listOf(
-                        MenuItem("hub", "All projects", checked = projectFilter.isEmpty()) { projectFilter = "" },
-                    ) + visibleProjects.map { p ->
-                        MenuItem(
-                            icon = "hub",
-                            label = p.name,
-                            lead = { ProjectMark(p.name, "xs", p.id) },
-                            checked = projectFilter == p.id,
-                        ) { projectFilter = p.id }
-                    }
-                    openMenu(e.nativeEvent, items)
+    LaunchedEffect(fromDate, toDate, projectFilter) {
+        val fetched = fetchLocalActivity(fromDate, toDate, projectFilter)
+        localActivity = fetched
+        if (fetched != null && projectFilter.isBlank()) {
+            val knownIds = Projects.list.map { it.id.lowercase() }.toSet()
+            val knownNames = Projects.list.map { it.name.lowercase() }.toSet()
+            val extras = fetched.series
+                .map { it.key }
+                .filter { k ->
+                    k.isNotBlank() &&
+                        !k.equals("unknown", ignoreCase = true) &&
+                        k.lowercase() !in knownIds &&
+                        k.lowercase() !in knownNames
                 }
-            }) {
-                if (selectedProject != null) {
+                .distinct()
+            if (extras.isNotEmpty()) {
+                knownCustomProjects = (knownCustomProjects + extras).distinct().sorted()
+            }
+        }
+    }
+
+    fun resolveProjectFilter(rawKey: String): String {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty() || trimmed.equals("unknown", ignoreCase = true)) return ""
+        return Projects.list.firstOrNull {
+            it.id.equals(trimmed, ignoreCase = true) || it.name.equals(trimmed, ignoreCase = true)
+        }?.id ?: trimmed
+    }
+
+    PageHead("Activity")
+
+    // Material 3 Filter Chip Strip — directly on the page surface (no wrapping card, no field labels)
+    Div({ classes("act-chips", "row", "wrap") }) {
+        // 1. Project filter chip
+        val selectedProject = visibleProjects.firstOrNull { it.id.equals(projectFilter, ignoreCase = true) }
+        Button({
+            classes("act-chip", "row")
+            if (projectFilter.isNotEmpty()) classes("on")
+            attr("type", "button")
+            attr("aria-haspopup", "menu")
+            attr("aria-label", "Filter by project")
+            onClick { e ->
+                e.stopPropagation()
+                val items = buildList {
+                    add(MenuItem("hub", "All projects", checked = projectFilter.isEmpty()) { projectFilter = "" })
+                    visibleProjects.forEach { p ->
+                        add(
+                            MenuItem(
+                                icon = "hub",
+                                label = p.name,
+                                lead = { ProjectMark(p.name, "xs", p.id) },
+                                checked = projectFilter.equals(p.id, ignoreCase = true),
+                            ) { projectFilter = p.id },
+                        )
+                    }
+                    if (knownCustomProjects.isNotEmpty()) {
+                        knownCustomProjects.forEachIndexed { idx, custom ->
+                            add(
+                                MenuItem(
+                                    icon = "schedule",
+                                    label = custom,
+                                    checked = projectFilter.equals(custom, ignoreCase = true),
+                                    dividerBefore = idx == 0,
+                                ) { projectFilter = custom },
+                            )
+                        }
+                    }
+                }
+                openMenu(e.nativeEvent, items)
+            }
+        }) {
+            when {
+                selectedProject != null -> {
                     ProjectMark(selectedProject.name, "xs", selectedProject.id)
                     E("span", "ell") { T(selectedProject.name) }
-                } else {
+                }
+                projectFilter.isNotEmpty() -> {
+                    Icon("schedule", "s")
+                    E("span", "ell") { T(projectFilter) }
+                }
+                else -> {
                     Icon("hub", "s")
                     E("span", "ell") { T("All projects") }
                 }
-                Icon("expand_more", "s")
             }
+            Icon("expand_more", "s")
         }
 
-        // Assignee M3 menu pill (reuses Avatar + openMenu, never a raw HTML <select>)
+        // 2. Assignee filter chip
         val knownAssignees = buildList {
             val fromData = (load as? Load.Ready)?.value?.assignees.orEmpty()
             addAll(fromData)
@@ -206,69 +535,120 @@ fun FlowScreen() {
         fun personLabel(id: String): String =
             people[id]?.name?.takeIf { it.isNotBlank() && it != id }?.let { "$it (@$id)" } ?: "@$id"
 
-        E("div", "flow-flt") {
-            E("span", "lab") { T("Assignee") }
+        Button({
+            classes("act-chip", "row")
+            if (assigneeFilter.isNotEmpty()) classes("on")
+            attr("type", "button")
+            attr("aria-haspopup", "menu")
+            attr("aria-label", "Filter by assignee")
+            onClick { e ->
+                e.stopPropagation()
+                val items = buildList {
+                    add(MenuItem("group", "Everyone", checked = assigneeFilter.isEmpty()) { assigneeFilter = "" })
+                    add(MenuItem("radio_button_unchecked", "Unassigned", checked = assigneeFilter == "unassigned") { assigneeFilter = "unassigned" })
+                    knownAssignees.forEachIndexed { idx, id ->
+                        add(
+                            MenuItem(
+                                icon = "person",
+                                label = personLabel(id),
+                                lead = { Avatar(id, "xs") },
+                                checked = assigneeFilter == id,
+                                dividerBefore = idx == 0,
+                            ) { assigneeFilter = id },
+                        )
+                    }
+                }
+                openMenu(e.nativeEvent, items)
+            }
+        }) {
+            when (assigneeFilter) {
+                "" -> {
+                    Icon("group", "s")
+                    E("span", "ell") { T("Everyone") }
+                }
+                "unassigned" -> {
+                    Icon("radio_button_unchecked", "s")
+                    E("span", "ell") { T("Unassigned") }
+                }
+                else -> {
+                    Avatar(assigneeFilter, "xs")
+                    E("span", "ell") { T(personLabel(assigneeFilter)) }
+                }
+            }
+            Icon("expand_more", "s")
+        }
+
+        // 3. Date period selector chip + anchored Material 3 Date Range Picker popover
+        val isCustomPeriod = fromDate != defaultFrom || toDate != defaultTo
+        Div({ classes("anchor") }) {
             Button({
-                classes("row", "flow-pick")
-                if (assigneeFilter.isNotEmpty()) classes("on")
+                classes("act-chip", "row")
+                if (isCustomPeriod || datePickerOpen) classes("on")
                 attr("type", "button")
-                attr("aria-haspopup", "menu")
-                attr("title", "Filter by assignee")
+                attr("aria-haspopup", "dialog")
+                attr("aria-expanded", datePickerOpen.toString())
+                attr("aria-label", "Select date period")
                 onClick { e ->
                     e.stopPropagation()
-                    val items = buildList {
-                        add(MenuItem("group", "Everyone", checked = assigneeFilter.isEmpty()) { assigneeFilter = "" })
-                        add(MenuItem("radio_button_unchecked", "Unassigned", checked = assigneeFilter == "unassigned") { assigneeFilter = "unassigned" })
-                        knownAssignees.forEachIndexed { idx, id ->
-                            add(
-                                MenuItem(
-                                    icon = "person",
-                                    label = personLabel(id),
-                                    lead = { Avatar(id, "xs") },
-                                    checked = assigneeFilter == id,
-                                    dividerBefore = idx == 0,
-                                ) { assigneeFilter = id },
-                            )
-                        }
-                    }
-                    openMenu(e.nativeEvent, items)
+                    datePickerOpen = !datePickerOpen
                 }
             }) {
-                when (assigneeFilter) {
-                    "" -> {
-                        Icon("group", "s")
-                        E("span", "ell") { T("Everyone") }
-                    }
-                    "unassigned" -> {
-                        Icon("radio_button_unchecked", "s")
-                        E("span", "ell") { T("Unassigned") }
-                    }
-                    else -> {
-                        Avatar(assigneeFilter, "xs")
-                        E("span", "ell") { T(personLabel(assigneeFilter)) }
-                    }
-                }
+                Icon("schedule", "s")
+                E("span", "ell") { T(formatPeriodLabel(fromDate, toDate)) }
                 Icon("expand_more", "s")
+            }
+
+            if (datePickerOpen) {
+                DatePeriodPickerPopover(
+                    fromDate = fromDate,
+                    toDate = toDate,
+                    onApply = { newFrom, newTo ->
+                        val (a, b) = normalizeDateRange(newFrom, newTo)
+                        fromDate = a
+                        toDate = b
+                        datePickerOpen = false
+                    },
+                    onDismiss = { datePickerOpen = false },
+                )
             }
         }
 
-        E("div", "flow-flt") {
-            E("span", "lab") { T("Time range") }
-            E("div", "seg sm", attrs = mapOf("role" to "group", "aria-label" to "Time range")) {
-                FLOW_RANGES.forEach { (code, label) ->
-                    E(
-                        "button",
-                        attrs = mapOf("type" to "button", "aria-pressed" to (rangeFilter == code).toString()),
-                        onClick = { rangeFilter = code },
-                    ) { T(label) }
+        if (projectFilter.isNotEmpty() || assigneeFilter.isNotEmpty()) {
+            Button({
+                classes("btn", "sm", "txt")
+                attr("type", "button")
+                onClick {
+                    projectFilter = ""
+                    assigneeFilter = ""
                 }
+            }) {
+                Icon("close", "s")
+                Text("Clear")
             }
         }
     }
 
+    // Local-only ActivityWatch Time Expenditure stacked area graph (ONLY rendered when local plugin is active)
+    localActivity?.let { actData ->
+        TimeExpenditureCard(
+            data = actData,
+            projectFilter = projectFilter,
+            onSelectProject = { key ->
+                val resolved = resolveProjectFilter(key)
+                if (resolved.isNotEmpty()) projectFilter = resolved
+            },
+            onOpenTask = { taskId ->
+                val projId = Projects.list.firstOrNull {
+                    it.id.equals(projectFilter, ignoreCase = true) || it.name.equals(projectFilter, ignoreCase = true)
+                }?.id
+                if (projId != null) Ui.navigate("/p/$projId/items/$taskId")
+            },
+        )
+    }
+
     when (load) {
         is Load.Loading -> {
-            E("div", "card empty") { E("span", "mut") { T("Calculating flow metrics…") } }
+            E("div", "card empty") { E("span", "mut") { T("Loading activity…") } }
             return
         }
         is Load.Failed -> {
@@ -276,8 +656,8 @@ fun FlowScreen() {
                 Icon("cloud_off")
                 E("div", "grow") {
                     T(
-                        if (load.message == "demo") "Time in phase requires the live backend."
-                        else "Could not load phase metrics (${load.message}).",
+                        if (load.message == "demo") "Activity metrics require the live backend."
+                        else "Could not load activity metrics (${load.message}).",
                     )
                 }
             }
@@ -310,21 +690,7 @@ fun FlowScreen() {
             }
 
             // Interactive 3-line Flow chart + Material 3 Right Panel (capped to consistent graph height)
-            FlowChartAndPanel(data.series, rangeFilter)
-
-            // Optional local-only ActivityWatch (or equivalent) plugin slot: ONLY rendered when a plugin is installed.
-            // Never shown as a placeholder and never per-project.
-            if (plugins.dailyActivityPlugins.isNotEmpty()) {
-                E("section", "card", "margin-bottom:16px") {
-                    E("div", "ch") {
-                        E("h3") { T("Daily activity") }
-                        E("span", "pill line") { Icon("computer", "s"); T("Local only") }
-                    }
-                    plugins.dailyActivityPlugins.forEach { plugin ->
-                        plugin.RenderDailyActivitySlot(rangeFilter)
-                    }
-                }
-            }
+            FlowChartAndPanel(data.series, "$fromDate|$toDate")
 
             // Longest-sitting tasks — canonical Material 3 Expressive segmented task list (same .ilist / .it as Backlog)
             E("div", "flow-long-head row sp wrap", "margin:20px 4px 10px") {
@@ -375,16 +741,629 @@ fun FlowScreen() {
     }
 }
 
+// ---------------------------------------------------------------- Material 3 Date Period Picker
+
 @Composable
-private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
+private fun DatePeriodPickerPopover(
+    fromDate: String,
+    toDate: String,
+    onApply: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val today = remember { todayIso() }
+    val initParts = parseIsoParts(toDate) ?: parseIsoParts(today) ?: Triple(2026, 12, 21)
+    var viewYear by remember { mutableStateOf(initParts.first) }
+    var viewMonth by remember { mutableStateOf(initParts.second) }
+
+    var draftStart by remember(fromDate, toDate) { mutableStateOf(fromDate) }
+    var draftEnd by remember(fromDate, toDate) { mutableStateOf<String?>(toDate) }
+    var hoverDay by remember { mutableStateOf<String?>(null) }
+
+    fun shiftMonth(delta: Int) {
+        var m = viewMonth + delta
+        var y = viewYear
+        while (m < 1) { m += 12; y-- }
+        while (m > 12) { m -= 12; y++ }
+        viewYear = y
+        viewMonth = m
+    }
+
+    val previewPair: Pair<String, String> = when {
+        draftEnd != null -> normalizeDateRange(draftStart, draftEnd!!)
+        hoverDay != null -> normalizeDateRange(draftStart, hoverDay!!)
+        else -> draftStart to draftStart
+    }
+
+    val daysCount = monthDaysCount(viewYear, viewMonth)
+    val leadBlanks = firstWeekdayMon0(viewYear, viewMonth)
+
+    Div({ classes("pickscrim"); onClick { onDismiss() } })
+    Div({
+        classes("pop", "act-date-pop")
+        attr("role", "dialog")
+        attr("aria-label", "Choose date period")
+        onClick { it.stopPropagation() }
+    }) {
+        // Month navigation header
+        Div({ classes("act-cal-head", "row", "sp") }) {
+            Button({
+                classes("ib", "s")
+                attr("type", "button")
+                attr("title", "Previous month")
+                attr("aria-label", "Previous month")
+                onClick { shiftMonth(-1) }
+            }) { Icon("chevron_left", "s") }
+            Span({ classes("act-cal-month") }) {
+                Text("${MONTH_FULL[viewMonth - 1]} $viewYear")
+            }
+            Button({
+                classes("ib", "s")
+                attr("type", "button")
+                attr("title", "Next month")
+                attr("aria-label", "Next month")
+                onClick { shiftMonth(1) }
+            }) { Icon("chevron_right", "s") }
+        }
+
+        // Weekday labels
+        Div({ classes("act-cal-grid", "act-cal-dow") }) {
+            WEEKDAY_SHORT.forEach { dow ->
+                Span({ classes("act-cal-w") }) { Text(dow) }
+            }
+        }
+
+        // Calendar day cells
+        Div({
+            classes("act-cal-grid")
+            onMouseLeave { hoverDay = null }
+        }) {
+            repeat(leadBlanks) {
+                Span({ classes("act-cal-pad") })
+            }
+            for (day in 1..daysCount) {
+                val iso = isoFromParts(viewYear, viewMonth, day)
+                val isStart = iso == previewPair.first
+                val isEnd = iso == previewPair.second
+                val inRange = iso > previewPair.first && iso < previewPair.second
+                val isToday = iso == today
+                Button({
+                    classes("act-cal-day")
+                    if (isStart && isEnd) classes("sel-single")
+                    else if (isStart) classes("sel-start")
+                    else if (isEnd) classes("sel-end")
+                    else if (inRange) classes("in-range")
+                    if (isToday) classes("today")
+                    attr("type", "button")
+                    attr("aria-label", iso)
+                    onMouseEnter { if (draftEnd == null) hoverDay = iso }
+                    onClick {
+                        if (draftEnd != null) {
+                            draftStart = iso
+                            draftEnd = null
+                            hoverDay = iso
+                        } else {
+                            val (a, b) = normalizeDateRange(draftStart, iso)
+                            draftStart = a
+                            draftEnd = b
+                            onApply(a, b)
+                        }
+                    }
+                }) {
+                    Text(day.toString())
+                }
+            }
+        }
+
+        // Explicit start / end date inputs (supports jumping to any year/date)
+        Div({ classes("act-cal-inputs") }) {
+            Div({ classes("act-cal-in-wrap") }) {
+                Span({ classes("act-cal-in-lbl") }) { Text("Start") }
+                Input(InputType.Date) {
+                    classes("due-date-in")
+                    attr("aria-label", "Start date")
+                    value(draftStart)
+                    onInput {
+                        val v = it.value.trim()
+                        if (parseIsoParts(v) != null) {
+                            draftStart = v
+                            if (draftEnd == null) draftEnd = toDate
+                            val p = parseIsoParts(v)!!
+                            viewYear = p.first; viewMonth = p.second
+                        }
+                    }
+                }
+            }
+            Div({ classes("act-cal-in-wrap") }) {
+                Span({ classes("act-cal-in-lbl") }) { Text("End") }
+                Input(InputType.Date) {
+                    classes("due-date-in")
+                    attr("aria-label", "End date")
+                    value(draftEnd ?: draftStart)
+                    onInput {
+                        val v = it.value.trim()
+                        if (parseIsoParts(v) != null) {
+                            draftEnd = v
+                            val p = parseIsoParts(v)!!
+                            viewYear = p.first; viewMonth = p.second
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick-jump helpers inside the popover + Apply action
+        val todayParts = parseIsoParts(today) ?: Triple(2026, 12, 21)
+        val monthStart = isoFromParts(todayParts.first, todayParts.second, 1)
+        val yearStart = isoFromParts(todayParts.first, 1, 1)
+        Div({ classes("act-cal-foot", "row", "sp", "wrap") }) {
+            Div({ classes("row", "wrap"); style { property("gap", "4px") } }) {
+                @Composable
+                fun quickJump(label: String, f: String, t: String) {
+                    Button({
+                        classes("act-cal-qj")
+                        attr("type", "button")
+                        onClick { onApply(f, t) }
+                    }) { Text(label) }
+                }
+                quickJump("7d", addDaysIso(today, -6), today)
+                quickJump("30d", addDaysIso(today, -29), today)
+                quickJump("This month", monthStart, today)
+                quickJump("90d", addDaysIso(today, -89), today)
+                quickJump("YTD", yearStart, today)
+            }
+            Button({
+                classes("btn", "sm", "pri")
+                attr("type", "button")
+                onClick { onApply(draftStart, draftEnd ?: draftStart) }
+            }) { Text("Apply") }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Local ActivityWatch Stacked Area Graph
+
+@Composable
+private fun TimeExpenditureCard(
+    data: LocalActData,
+    projectFilter: String,
+    onSelectProject: (String) -> Unit,
+    onOpenTask: (String) -> Unit,
+) {
+    val buckets = data.buckets
+    val series = data.series
+
+    var hoveredKey by remember(data.from, data.to, data.project) { mutableStateOf<String?>(null) }
+    var hoveredBucketIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
+    var selectedSubRange by remember(data.from, data.to, data.project) { mutableStateOf<IntRange?>(null) }
+
+    // Drag selection state across the stacked area graph
+    var pointerDownIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
+    var pointerDownClientX by remember(data.from, data.to, data.project) { mutableStateOf(0.0) }
+    var dragCurrentIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
+    var isDragging by remember(data.from, data.to, data.project) { mutableStateOf(false) }
+
+    val activeRange: IntRange? = when {
+        isDragging && pointerDownIdx != null && dragCurrentIdx != null -> {
+            val a = pointerDownIdx!!; val b = dragCurrentIdx!!
+            min(a, b)..max(a, b)
+        }
+        else -> selectedSubRange
+    }
+
+    // Recompute legend totals over the dragged sub-range when active (otherwise full period)
+    val visibleTotals: Map<String, Double> = remember(data, activeRange) {
+        if (activeRange == null || buckets.isEmpty()) {
+            series.associate { it.key to it.totalHours }
+        } else {
+            val lo = activeRange.first.coerceIn(0, buckets.lastIndex)
+            val hi = activeRange.last.coerceIn(0, buckets.lastIndex)
+            series.associate { s ->
+                var sum = 0.0
+                for (i in lo..hi) {
+                    sum += buckets[i].hoursBySeries[s.key] ?: 0.0
+                }
+                s.key to sum
+            }
+        }
+    }
+
+    val totalShownHours = visibleTotals.values.sum()
+    val seriesColorMap = remember(series) {
+        series.mapIndexed { idx, s -> s.key to seriesColor(s.key, idx) }.toMap()
+    }
+    val legendOrdered = remember(series, visibleTotals) {
+        series.sortedWith(
+            compareBy<LocalActSeries> { it.key.equals("unknown", ignoreCase = true) }
+                .thenByDescending { visibleTotals[it.key] ?: 0.0 }
+                .thenBy { it.label.lowercase() },
+        )
+    }
+
+    fun displaySeriesName(s: LocalActSeries): String {
+        if (s.key.equals("unknown", ignoreCase = true)) return "unknown"
+        if (data.mode == "projects") {
+            val known = Projects.list.firstOrNull { it.id.equals(s.key, ignoreCase = true) || it.name.equals(s.key, ignoreCase = true) }
+            return known?.name ?: s.label
+        }
+        return s.label
+    }
+
+    fun handleSeriesClick(s: LocalActSeries) {
+        if (data.mode == "projects") {
+            if (!s.key.equals("unknown", ignoreCase = true)) {
+                onSelectProject(s.key)
+            }
+        } else if (s.isTaskId) {
+            onOpenTask(s.key)
+        }
+    }
+
+    val scopeName = if (projectFilter.isNotBlank()) {
+        Projects.list.firstOrNull { it.id.equals(projectFilter, ignoreCase = true) || it.name.equals(projectFilter, ignoreCase = true) }?.name
+            ?: projectFilter
+    } else ""
+
+    E("section", "card act-exp-card", "margin-bottom:16px") {
+        // Header row
+        E("div", "row sp wrap", "gap:8px;margin-bottom:12px") {
+            E("div", "row wrap", "gap:10px;align-items:center") {
+                E("h3", style = "margin:0;font-size:15px;font-weight:600") { T("Time expenditure") }
+                if (scopeName.isNotEmpty()) {
+                    E("span", "pill pri") { T(scopeName) }
+                }
+                if (activeRange != null && buckets.isNotEmpty()) {
+                    val bStart = buckets[activeRange.first.coerceIn(0, buckets.lastIndex)]
+                    val bEnd = buckets[activeRange.last.coerceIn(0, buckets.lastIndex)]
+                    val spanLbl = if (bStart.date == bEnd.endDate) bStart.fullLabel else formatPeriodLabel(bStart.date, bEnd.endDate)
+                    E("span", "pill line") {
+                        T("$spanLbl · ${formatExpenditureHours(totalShownHours)}")
+                    }
+                    if (!isDragging && selectedSubRange != null) {
+                        Button({
+                            classes("btn", "sm", "txt")
+                            attr("type", "button")
+                            onClick { selectedSubRange = null }
+                        }) {
+                            Icon("close", "s")
+                            Text("Reset")
+                        }
+                    }
+                } else if (hoveredBucketIdx != null && hoveredBucketIdx in buckets.indices) {
+                    val hb = buckets[hoveredBucketIdx!!]
+                    val hbTotal = hb.hoursBySeries.values.sum()
+                    E("span", "small mut") { T("${hb.fullLabel}  ·  ${formatExpenditureHours(hbTotal)}") }
+                }
+            }
+            E("span", "pill line") { Icon("computer", "s"); T("Local only") }
+        }
+
+        if (series.isEmpty() || buckets.isEmpty()) {
+            E("div", "act-exp-empty") {
+                E("span", "mut") {
+                    T(
+                        if (projectFilter.isNotBlank()) "No local ActivityWatch time recorded for $scopeName in this period."
+                        else "No local ActivityWatch data recorded in this period yet. Push entries via MCP at http://127.0.0.1:18475/mcp.",
+                    )
+                }
+            }
+            return@E
+        }
+
+        // Chart geometry
+        val svgW = 680.0
+        val svgH = 300.0
+        val padL = 42.0
+        val padR = 16.0
+        val padT = 16.0
+        val padB = 34.0
+        val plotW = svgW - padL - padR
+        val plotH = svgH - padT - padB
+        val baseY = padT + plotH
+
+        val n = buckets.size
+        val stepX = if (n > 1) plotW / (n - 1).toDouble() else 0.0
+        fun xOf(i: Int): Double = if (n > 1) padL + i * stepX else padL + plotW * 0.5
+
+        // Stack order: largest non-unknown at bottom, "unknown" on top
+        val stackOrder = series // already ordered non-unknown desc, unknown last
+        val maxStackRaw = buckets.maxOfOrNull { b ->
+            stackOrder.sumOf { s -> (b.hoursBySeries[s.key] ?: 0.0).coerceAtLeast(0.0) }
+        } ?: 0.0
+        val yMax = niceDoubleAxisMax(maxStackRaw)
+        fun yOf(h: Double): Double = baseY - (h.coerceAtLeast(0.0) / yMax).coerceIn(0.0, 1.0) * plotH
+
+        // Precompute cumulative stacked curves
+        val cumBottoms = ArrayList<List<Pair<Double, Double>>>(stackOrder.size)
+        val cumTops = ArrayList<List<Pair<Double, Double>>>(stackOrder.size)
+        val running = DoubleArray(n) { 0.0 }
+        for (s in stackOrder) {
+            val bot = List(n) { i -> xOf(i) to yOf(running[i]) }
+            for (i in 0 until n) {
+                running[i] += (buckets[i].hoursBySeries[s.key] ?: 0.0).coerceAtLeast(0.0)
+            }
+            val top = List(n) { i -> xOf(i) to yOf(running[i]) }
+            cumBottoms += bot
+            cumTops += top
+        }
+
+        fun bucketIndexFromEvent(e: MouseEvent): Int {
+            val svg = (e.currentTarget as? Element)?.closest("svg") ?: (e.currentTarget as? Element) ?: return 0
+            val rect = svg.getBoundingClientRect()
+            if (rect.width <= 0.0) return 0
+            val svgX = ((e.clientX.toDouble() - rect.left) / rect.width) * svgW
+            if (n <= 1) return 0
+            val frac = ((svgX - padL) / plotW).coerceIn(0.0, 1.0)
+            return (frac * (n - 1)).roundToInt().coerceIn(0, n - 1)
+        }
+
+        fun finishDrag() {
+            if (isDragging && pointerDownIdx != null && dragCurrentIdx != null) {
+                val a = pointerDownIdx!!
+                val b = dragCurrentIdx!!
+                selectedSubRange = min(a, b)..max(a, b)
+            }
+            pointerDownIdx = null
+            dragCurrentIdx = null
+            isDragging = false
+        }
+
+        val tickStep = when {
+            n <= 8 -> 1
+            n <= 16 -> 2
+            n <= 32 -> 5
+            else -> max(1, n / 7)
+        }
+
+        E("div", "act-exp-split") {
+            // Left: Stacked Area SVG
+            E("div", "act-exp-chart") {
+                SvgEl(
+                    "svg",
+                    attrs = {
+                        classes("flow-svg", "act-stack-svg")
+                        if (isDragging) classes("dragging")
+                        attr("viewBox", "0 0 ${svgW.toInt()} ${svgH.toInt()}")
+                        attr("preserveAspectRatio", "xMidYMid meet")
+                        attr("role", "img")
+                        attr("aria-label", "Stacked area graph of time expenditure")
+                        onMouseDown { ev ->
+                            val me = ev.nativeEvent as MouseEvent
+                            if (me.button.toInt() != 0) return@onMouseDown
+                            val idx = bucketIndexFromEvent(me)
+                            pointerDownIdx = idx
+                            dragCurrentIdx = idx
+                            pointerDownClientX = me.clientX.toDouble()
+                            isDragging = false
+                        }
+                        onMouseMove { ev ->
+                            val me = ev.nativeEvent as MouseEvent
+                            val idx = bucketIndexFromEvent(me)
+                            hoveredBucketIdx = idx
+                            if (pointerDownIdx != null) {
+                                if (!isDragging && abs(me.clientX.toDouble() - pointerDownClientX) >= 5.0) {
+                                    isDragging = true
+                                }
+                                if (isDragging) {
+                                    dragCurrentIdx = idx
+                                }
+                            }
+                        }
+                        onMouseUp {
+                            if (isDragging) finishDrag()
+                            else {
+                                pointerDownIdx = null
+                                dragCurrentIdx = null
+                            }
+                        }
+                        onMouseLeave {
+                            if (isDragging) finishDrag()
+                            else {
+                                pointerDownIdx = null
+                                dragCurrentIdx = null
+                            }
+                            hoveredBucketIdx = null
+                            hoveredKey = null
+                        }
+                    },
+                ) {
+                    // Horizontal gridlines + Y-axis hour ticks
+                    for (step in 0..4) {
+                        val frac = step / 4.0
+                        val y = baseY - frac * plotH
+                        SvgEl(
+                            "line",
+                            attrs = {
+                                attr("x1", r1(padL)); attr("y1", r1(y))
+                                attr("x2", r1(padL + plotW)); attr("y2", r1(y))
+                                attr("class", if (step == 0) "flow-axis-line" else "flow-grid-line")
+                            },
+                        )
+                        val v = yMax * frac
+                        SvgEl(
+                            "text",
+                            attrs = {
+                                attr("x", r1(padL - 8.0)); attr("y", r1(y + 3.5))
+                                attr("text-anchor", "end")
+                                attr("class", "flow-axis-txt")
+                            },
+                        ) { Text("${formatStatNum(v)}h") }
+                    }
+
+                    // Stacked area bands (with linked hover + click to filter project / open task)
+                    stackOrder.forEachIndexed { idx, s ->
+                        val bandD = stackedBandPath(cumTops[idx], cumBottoms[idx], padT, baseY)
+                        val color = seriesColorMap[s.key] ?: "var(--pri)"
+                        val isHov = hoveredKey == s.key
+                        val dimmed = hoveredKey != null && !isHov
+                        val fillOpacity = when {
+                            isHov -> "0.94"
+                            dimmed -> "0.22"
+                            else -> "0.78"
+                        }
+                        val clickable = (data.mode == "projects" && !s.key.equals("unknown", ignoreCase = true)) ||
+                            (data.mode == "subtasks" && s.isTaskId)
+                        SvgEl(
+                            "path",
+                            attrs = {
+                                attr("d", bandD)
+                                attr("fill", color)
+                                attr("fill-opacity", fillOpacity)
+                                attr("stroke", if (isHov) "var(--ink)" else color)
+                                attr("stroke-width", if (isHov) "1.5" else "0.9")
+                                attr("stroke-opacity", if (dimmed) "0.3" else "0.9")
+                                attr(
+                                    "style",
+                                    "transition:fill-opacity .15s,stroke-opacity .15s;cursor:${if (isDragging) "col-resize" else if (clickable) "pointer" else "crosshair"}",
+                                )
+                                onMouseEnter { if (!isDragging) hoveredKey = s.key }
+                                onMouseLeave { if (!isDragging && hoveredKey == s.key) hoveredKey = null }
+                                onClick {
+                                    if (!isDragging && clickable) handleSeriesClick(s)
+                                }
+                            },
+                        ) {
+                            SvgEl("title") {
+                                Text("${displaySeriesName(s)} · ${formatExpenditureHours(visibleTotals[s.key] ?: 0.0)}")
+                            }
+                        }
+                    }
+
+                    // Dragged / selected sub-time-period highlight overlay
+                    activeRange?.let { rng ->
+                        val lo = rng.first.coerceIn(0, n - 1)
+                        val hi = rng.last.coerceIn(0, n - 1)
+                        val x1 = if (n > 1) (xOf(lo) - stepX * 0.35).coerceAtLeast(padL) else padL
+                        val x2 = if (n > 1) (xOf(hi) + stepX * 0.35).coerceAtMost(padL + plotW) else padL + plotW
+                        val w = max(6.0, x2 - x1)
+                        // Dim regions outside the dragged sub-period
+                        if (x1 > padL) {
+                            SvgEl("rect", attrs = {
+                                attr("x", r1(padL)); attr("y", r1(padT))
+                                attr("width", r1(x1 - padL)); attr("height", r1(plotH))
+                                attr("class", "act-range-dim")
+                            })
+                        }
+                        if (x2 < padL + plotW) {
+                            SvgEl("rect", attrs = {
+                                attr("x", r1(x2)); attr("y", r1(padT))
+                                attr("width", r1((padL + plotW) - x2)); attr("height", r1(plotH))
+                                attr("class", "act-range-dim")
+                            })
+                        }
+                        SvgEl("rect", attrs = {
+                            attr("x", r1(x1)); attr("y", r1(padT))
+                            attr("width", r1(w)); attr("height", r1(plotH))
+                            attr("rx", "4")
+                            attr("class", "act-range-sel")
+                        })
+                        SvgEl("line", attrs = {
+                            attr("x1", r1(x1)); attr("y1", r1(padT))
+                            attr("x2", r1(x1)); attr("y2", r1(baseY))
+                            attr("class", "act-range-edge")
+                        })
+                        SvgEl("line", attrs = {
+                            attr("x1", r1(x2)); attr("y1", r1(padT))
+                            attr("x2", r1(x2)); attr("y2", r1(baseY))
+                            attr("class", "act-range-edge")
+                        })
+                    }
+
+                    // Hover vertical hairline
+                    if (!isDragging && hoveredBucketIdx != null && hoveredBucketIdx in 0 until n) {
+                        val hx = xOf(hoveredBucketIdx!!)
+                        SvgEl("line", attrs = {
+                            attr("x1", r1(hx)); attr("y1", r1(padT))
+                            attr("x2", r1(hx)); attr("y2", r1(baseY))
+                            attr("class", "act-hover-line")
+                        })
+                    }
+
+                    // X-axis labels
+                    buckets.forEachIndexed { idx, bucket ->
+                        val showTick = idx == 0 || idx == buckets.lastIndex ||
+                            (idx % tickStep == 0 && (buckets.lastIndex - idx) >= tickStep / 2)
+                        if (showTick) {
+                            val inSel = activeRange != null && idx in activeRange
+                            SvgEl(
+                                "text",
+                                attrs = {
+                                    attr("x", r1(xOf(idx)))
+                                    attr("y", r1(baseY + 20.0))
+                                    attr("text-anchor", "middle")
+                                    attr("class", if (inSel) "flow-axis-txt sel" else "flow-axis-txt")
+                                    attr("style", "pointer-events:none")
+                                },
+                            ) { Text(bucket.label) }
+                        }
+                    }
+                }
+            }
+
+            // Right: Color-matched interactive legend
+            E("div", "act-exp-legend") {
+                E("div", "act-leg-scroll") {
+                    legendOrdered.forEach { s ->
+                        val hrs = visibleTotals[s.key] ?: 0.0
+                        if (activeRange != null && hrs <= 0.0001) return@forEach
+                        val color = seriesColorMap[s.key] ?: "var(--pri)"
+                        val isHov = hoveredKey == s.key
+                        val dimmed = hoveredKey != null && !isHov
+                        val clickable = (data.mode == "projects" && !s.key.equals("unknown", ignoreCase = true)) ||
+                            (data.mode == "subtasks" && s.isTaskId)
+                        Button({
+                            classes("act-leg-row")
+                            if (isHov) classes("active")
+                            if (dimmed) classes("dim")
+                            if (clickable) classes("clickable")
+                            attr("type", "button")
+                            attr(
+                                "title",
+                                when {
+                                    data.mode == "projects" && clickable -> "Click to filter by ${displaySeriesName(s)}"
+                                    data.mode == "subtasks" && clickable -> "Open ${s.key}"
+                                    else -> displaySeriesName(s)
+                                },
+                            )
+                            onMouseEnter { hoveredKey = s.key }
+                            onMouseLeave { if (hoveredKey == s.key) hoveredKey = null }
+                            onClick { if (clickable) handleSeriesClick(s) }
+                        }) {
+                            E("span", "act-leg-dot", "background:$color")
+                            E(
+                                "span",
+                                "act-leg-name ell",
+                                style = if (s.key.equals("unknown", ignoreCase = true)) "color:var(--mut);font-style:italic" else "color:$color",
+                            ) { T(displaySeriesName(s)) }
+                            E("span", "act-leg-hrs num") { T(formatExpenditureHours(hrs)) }
+                        }
+                    }
+                }
+                E("div", "act-leg-foot row sp") {
+                    E("span", "small mut") {
+                        T(
+                            if (data.mode == "projects") "Drag to zoom · Click to filter"
+                            else "Drag graph to slice period",
+                        )
+                    }
+                    E("span", "small num", style = "font-weight:600") { T(formatExpenditureHours(totalShownHours)) }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Task Flow 3-Line Graph & Right Panel
+
+@Composable
+private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, periodKey: String) {
     if (series.isEmpty()) {
         E("section", "card", "margin-bottom:16px") {
-            E("p", "mut", "margin:0") { T("No flow data for this selection.") }
+            E("p", "mut", "margin:0") { T("No task flow data for this selection.") }
         }
         return
     }
 
-    var selectedIdx by remember(series.size, range, series.firstOrNull()?.date, series.lastOrNull()?.date) {
+    var selectedIdx by remember(series.size, periodKey, series.firstOrNull()?.date, series.lastOrNull()?.date) {
         val defaultIdx = series.indexOfLast { it.created > 0 || it.closed > 0 }.takeIf { it >= 0 } ?: series.lastIndex
         mutableStateOf(defaultIdx)
     }
@@ -452,7 +1431,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
             StatLine("Avg ${formatStatNum(avgV)}", avgV, yFor(avgV), yFor(avgV)),
             StatLine("Min ${formatStatNum(minV)}", minV, yFor(minV), yFor(minV)),
         ).sortedBy { it.rawY }
-        // Nudge overlapping labels vertically so Max / Avg / Min never collide
         for (i in 1 until raw.size) {
             if (raw[i].textY - raw[i - 1].textY < 16.0) {
                 raw[i].textY = (raw[i - 1].textY + 16.0).coerceAtMost(baseY - 4.0)
@@ -478,7 +1456,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         T("${readoutBucket.fullLabel}  ·  +${readoutBucket.created}  ·  −${readoutBucket.closed}  ·  ${readoutBucket.open} open")
                     }
                 }
-                // Interactive legend pills (hovering highlights series + shows Min/Avg/Max dotted lines)
                 E("div", "flow-legend row wrap", "gap:6px") {
                     FlowSeries.entries.forEach { s ->
                         val active = hoveredSeries == s
@@ -520,7 +1497,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         }
                     }
 
-                    // Horizontal background gridlines & Y-axis labels (4 steps)
                     for (step in 0..4) {
                         val frac = step / 4.0
                         val y = baseY - frac * plotH
@@ -554,8 +1530,7 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         }
                     }
 
-                    // Highlightable clickable vertical period columns (behind curves)
-                    series.forEachIndexed { idx, bucket ->
+                    series.forEachIndexed { idx, _ ->
                         val colX = padL + idx * colW
                         val isSel = idx == safeSelectedIdx
                         val isHov = idx == hoveredIdx
@@ -584,7 +1559,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         }
                     }
 
-                    // Shaded area under Open (end-of-day stock curve)
                     val openOpacity = when (hoveredSeries) {
                         null -> "1"
                         FlowSeries.OPEN -> "1"
@@ -602,7 +1576,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         )
                     }
 
-                    // 3 visible curves: Open (lavender), Created (green), Closed (coral/red)
                     fun strokeOf(s: FlowSeries): Pair<String, String> = when (hoveredSeries) {
                         null -> "2.2" to "1"
                         s -> "3" to "1"
@@ -628,7 +1601,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         attr("opacity", closedOp); attr("style", "transition:opacity .18s,stroke-width .15s;pointer-events:none")
                     })
 
-                    // Active/hovered column point markers
                     val focusIdx = hoveredIdx ?: safeSelectedIdx
                     if (focusIdx in series.indices) {
                         @Composable
@@ -646,7 +1618,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         dot(closedPts[focusIdx], FlowSeries.CLOSED)
                     }
 
-                    // Full-width horizontal dotted Min / Avg / Max reference lines when hovering a line
                     hoveredSeries?.let { hs ->
                         refLines.forEach { rl ->
                             SvgEl("line", attrs = {
@@ -674,7 +1645,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         }
                     }
 
-                    // Clickable vertical column hit targets (hover highlights column, click selects period)
                     series.forEachIndexed { idx, bucket ->
                         val colX = padL + idx * colW
                         SvgEl(
@@ -696,7 +1666,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                         }
                     }
 
-                    // Invisible wide hit-strokes on top of columns so hovering directly over ANY line triggers Min/Avg/Max
                     @Composable
                     fun hitCurve(d: String, s: FlowSeries) {
                         SvgEl(
@@ -717,7 +1686,6 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, range: String) {
                     hitCurve(closedPath, FlowSeries.CLOSED)
                     hitCurve(createdPath, FlowSeries.CREATED)
 
-                    // X-axis period tick labels
                     series.forEachIndexed { idx, bucket ->
                         val isSel = idx == safeSelectedIdx
                         val showTick = isSel || idx == 0 || idx == series.lastIndex || (idx % tickStep == 0 && (series.lastIndex - idx) >= tickStep / 2)
@@ -767,7 +1735,6 @@ private fun FlowDayDetailPanel(bucket: FlowPeriodBucket) {
 
         E("div", "flow-day-scroll") {
             FlowDaySection(
-                key = "created",
                 title = "Created",
                 icon = "add",
                 color = "var(--ok)",
@@ -779,7 +1746,6 @@ private fun FlowDayDetailPanel(bucket: FlowPeriodBucket) {
                 },
             )
             FlowDaySection(
-                key = "closed",
                 title = "Closed",
                 icon = "check_circle",
                 color = "var(--err)",
@@ -791,7 +1757,6 @@ private fun FlowDayDetailPanel(bucket: FlowPeriodBucket) {
                 },
             )
             FlowDaySection(
-                key = "open",
                 title = "Remained open",
                 icon = "pending",
                 color = "var(--pri)",
@@ -810,7 +1775,6 @@ private const val FLOW_SECTION_CAP = 5
 
 @Composable
 private fun FlowDaySection(
-    key: String,
     title: String,
     icon: String,
     color: String,
