@@ -154,8 +154,8 @@ class CoreParityTest {
         }
         assertEquals(0, chat.readMessages("dittospace", "isy").messages.size)
 
-        // 3. Standard branch push CI failure DOES alert in #dittospace
-        val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"dev","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
+        // 3. Default branch push CI failure DOES alert in #dittospace
+        val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
         client.post("/webhooks/github") {
             header("X-GitHub-Event", "workflow_run")
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), pushCi.encodeToByteArray()))
