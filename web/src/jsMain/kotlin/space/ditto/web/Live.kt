@@ -57,10 +57,66 @@ data class Wake(
     val lastError: String?, val skipReason: String?, val events: List<OpsEvent>, val created: String?, val sentAt: String?, val ackedAt: String?,
 )
 
+data class OverviewItem(
+    val id: String,
+    val project: String,
+    val title: String,
+    val kind: String,
+    val state: String,
+    val priority: Int,
+    val deadline: String = "",
+    val daysUntil: Int? = null,
+    val assignees: List<String> = emptyList(),
+    val updatedAt: String = "",
+    val completedAt: String = "",
+)
+
 data class Overview(
     val coordsTotal: Int, val coordsByStatus: Map<String, Int>, val deliveries24h: Map<String, Int>, val recent: List<OpsEvent>,
     val openItems: Int?, val byProject: Map<String, Int>, val byState: Map<String, Int>,
     val currency: String?, val budget: Double?, val softStop: Double?, val spent: Double?, val spentAt: String? = null,
+    val byProjectState: Map<String, Map<String, Int>> = emptyMap(),
+    val projectPriorityItems: Map<String, List<OverviewItem>> = emptyMap(),
+    val highPriorityFeed: List<OverviewItem> = emptyList(),
+    val comingUp: List<OverviewItem> = emptyList(),
+    val completed14d: List<OverviewItem> = emptyList(),
+    val completed14dTotal: Int = 0,
+    val today: String = "",
+)
+
+data class PhaseStat(
+    val phase: String,
+    val count: Int,
+    val currentlyIn: Int,
+    val avgHours: Double,
+    val medianHours: Double,
+    val p90Hours: Double,
+    val maxHours: Double,
+    val totalHours: Double,
+)
+
+data class PhaseTimeItem(
+    val id: String,
+    val project: String,
+    val title: String,
+    val state: String,
+    val priority: Int,
+    val assignees: List<String>,
+    val deadline: String,
+    val updatedAt: String,
+    val currentPhaseHours: Double,
+    val totalHours: Double,
+    val phases: Map<String, Double>,
+)
+
+data class PhaseTimeData(
+    val range: String,
+    val project: String,
+    val assignee: String,
+    val itemCount: Int,
+    val assignees: List<String>,
+    val phases: List<PhaseStat>,
+    val items: List<PhaseTimeItem>,
 )
 
 private fun s(v: dynamic): String = if (v == null || v == undefined) "" else v.toString()
@@ -95,12 +151,84 @@ fun parseWake(w: dynamic) = Wake(
     (w.events as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(), so(w.created), so(w.sent_at), so(w.acked_at),
 )
 
+private fun parseOverviewItem(x: dynamic) = OverviewItem(
+    id = s(x.id),
+    project = s(x.project),
+    title = s(x.title),
+    kind = s(x.kind).ifEmpty { "task" },
+    state = s(x.state).ifEmpty { "backlog" },
+    priority = parsePriority(x.priority),
+    deadline = s(x.deadline),
+    daysUntil = (x.days_until as? Number)?.toInt(),
+    assignees = strs(x.assignees),
+    updatedAt = s(x.updated_at),
+    completedAt = s(x.completed_at),
+)
+
+private fun parseNestedCounts(v: dynamic): Map<String, Map<String, Int>> =
+    if (v == null || v == undefined) emptyMap()
+    else (js("Object").keys(v) as Array<String>).associateWith { k -> counts(v[k]) }
+
+private fun parseOverviewItemMap(v: dynamic): Map<String, List<OverviewItem>> =
+    if (v == null || v == undefined) emptyMap()
+    else (js("Object").keys(v) as Array<String>).associateWith { k ->
+        (v[k] as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList()
+    }
+
 fun parseOverview(o: dynamic) = Overview(
     n(o.coordinators?.total), counts(o.coordinators?.by_status), counts(o.deliveries_last_24h),
     (o.recent as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(),
     if (o.items == null) null else n(o.items.open), counts(o.items?.by_project), counts(o.items?.by_state),
     so(o.guard?.currency), d(o.guard?.budget), d(o.guard?.soft_stop), d(o.guard?.spent), so(o.guard?.spent_at),
+    byProjectState = parseNestedCounts(o.by_project_state ?: o.items?.by_project_state),
+    projectPriorityItems = parseOverviewItemMap(o.project_priority_items),
+    highPriorityFeed = (o.high_priority_feed as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
+    comingUp = (o.coming_up as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
+    completed14d = (o.completed_14d as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
+    completed14dTotal = n(o.completed_14d_total),
+    today = s(o.today),
 )
+
+fun parsePhaseTime(o: dynamic): PhaseTimeData {
+    val phases = (o.phases as Array<dynamic>?)?.map { p ->
+        PhaseStat(
+            phase = s(p.phase),
+            count = n(p.count),
+            currentlyIn = n(p.currently_in),
+            avgHours = d(p.avg_hours) ?: 0.0,
+            medianHours = d(p.median_hours) ?: 0.0,
+            p90Hours = d(p.p90_hours) ?: 0.0,
+            maxHours = d(p.max_hours) ?: 0.0,
+            totalHours = d(p.total_hours) ?: 0.0,
+        )
+    } ?: emptyList()
+    val items = (o.items as Array<dynamic>?)?.map { it ->
+        val phMap = if (it.phases == null || it.phases == undefined) emptyMap()
+        else (js("Object").keys(it.phases) as Array<String>).associateWith { k -> d(it.phases[k]) ?: 0.0 }
+        PhaseTimeItem(
+            id = s(it.id),
+            project = s(it.project),
+            title = s(it.title),
+            state = s(it.state),
+            priority = parsePriority(it.priority),
+            assignees = strs(it.assignees),
+            deadline = s(it.deadline),
+            updatedAt = s(it.updated_at),
+            currentPhaseHours = d(it.current_phase_hours) ?: 0.0,
+            totalHours = d(it.total_hours) ?: 0.0,
+            phases = phMap,
+        )
+    } ?: emptyList()
+    return PhaseTimeData(
+        range = s(o.range).ifEmpty { "30d" },
+        project = s(o.project),
+        assignee = s(o.assignee),
+        itemCount = n(o.item_count),
+        assignees = strs(o.assignees),
+        phases = phases,
+        items = items,
+    )
+}
 
 /** Status pill tone and label for a coordinator status. */
 fun statusTone(st: String): Pair<String, String> = when (st) {

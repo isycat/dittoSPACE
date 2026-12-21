@@ -37,6 +37,7 @@ fun NewItemDialog(s: SessionState.Member) {
     var body by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("task") }
     var prio by remember { mutableStateOf(2) }
+    var deadline by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(targetProject, Ui.newItem) {
         selectedEpic = ""
@@ -56,7 +57,7 @@ fun NewItemDialog(s: SessionState.Member) {
         busy = true
         scope.launch {
             try {
-                val id = data.create(kind, title.trim(), prio, me, body.trim(), targetProject, selectedEpic)
+                val id = data.create(kind, title.trim(), prio, me, body.trim(), targetProject, selectedEpic, deadline.trim())
                 if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
                 Ui.go(Route.Item(id))
@@ -157,6 +158,20 @@ fun NewItemDialog(s: SessionState.Member) {
                 }) {
                     Prio(prio)
                     Icon("expand_more", "s")
+                }
+                E("label", "chip due-pick", title = "Optional deadline (YYYY-MM-DD)") {
+                    Icon("schedule", "s")
+                    Input(InputType.Date) {
+                        classes("due-date-in")
+                        attr("aria-label", "Deadline")
+                        value(deadline)
+                        onInput { deadline = it.value }
+                    }
+                    if (deadline.isNotBlank()) {
+                        E("button", "ftag-x", title = "Clear deadline", attrs = mapOf("type" to "button", "aria-label" to "Clear deadline"), onClick = { deadline = "" }) {
+                            Icon("close", "s")
+                        }
+                    }
                 }
                 E("div", "row end", "gap:6px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }

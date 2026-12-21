@@ -42,6 +42,7 @@ interface DataSource {
         bodyMd: String = "",
         project: String = Config.project,
         roadmap: String = "",
+        deadline: String = "",
     ): String
     /** Migrates an item ID to its epic sub-prefix and returns the new canonical ID. */
     suspend fun migrateItem(id: String, roadmap: String): String
@@ -131,11 +132,13 @@ object FirestoreData : DataSource {
         bodyMd: String,
         project: String,
         roadmap: String,
+        deadline: String,
     ): String {
         val targetProject = project.trim().lowercase().ifBlank { Config.project }
         val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
         if (bodyMd.isNotBlank()) payload["body_md"] = bodyMd
         if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
+        if (deadline.isNotBlank()) payload["deadline"] = deadline.trim()
         val d = api("POST", "/api/items", payload)
         return (d.front?.id ?: d.id) as String
     }

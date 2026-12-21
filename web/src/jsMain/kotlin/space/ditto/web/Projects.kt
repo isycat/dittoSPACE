@@ -13,7 +13,35 @@ data class ProjectInfo(
     val icon: String = "", val iconImage: String = "",
     val private: Boolean = false,
     val key: String = "",
+    val status: String = "active",
+    val customFields: Map<String, String> = emptyMap(),
 )
+
+val PROJECT_STATUS_PRESETS: List<Pair<String, String>> = listOf(
+    "planning" to "Planning",
+    "active" to "Active",
+    "paused" to "Paused",
+    "done" to "Done",
+    "archived" to "Archived",
+    "cancelled" to "Cancelled",
+)
+
+fun projectStatusLabel(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "Active"
+    PROJECT_STATUS_PRESETS.firstOrNull { it.first.equals(clean, ignoreCase = true) }?.let { return it.second }
+    return clean
+}
+
+fun projectStatusTone(raw: String): String = when (raw.trim().lowercase()) {
+    "planning", "idea" -> "ter"
+    "active", "" -> "ok"
+    "paused", "dormant", "shelved", "parked" -> "warn"
+    "done" -> "pri"
+    "archived", "retired" -> "line"
+    "cancelled", "canceled" -> "err"
+    else -> ""
+}
 
 /** The project list for the switcher. Loaded once; the open project lives in [Config.project]. */
 object Projects {
@@ -41,6 +69,14 @@ object Projects {
                     safeImg.startsWith("/api/") -> withBasePath(safeImg)
                     else -> safeImg
                 }
+                val rawCf = p.custom_fields
+                val customFields = if (rawCf != null && rawCf != undefined) {
+                    (js("Object").keys(rawCf) as Array<String>)
+                        .associateWith { k -> (rawCf[k] as? String).orEmpty() }
+                        .filterValues { it.isNotBlank() }
+                } else {
+                    emptyMap()
+                }
                 ProjectInfo(
                     id = id,
                     name = (p.name as String?)?.ifBlank { null } ?: id,
@@ -50,6 +86,8 @@ object Projects {
                     iconImage = img,
                     private = p.private == true,
                     key = ((p.key as String?)?.trim()?.uppercase()).orEmpty(),
+                    status = ((p.status as String?)?.trim()).orEmpty().ifBlank { "active" },
+                    customFields = customFields,
                 )
             }.filter { it.id.isNotEmpty() }
             list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
@@ -89,4 +127,99 @@ fun newProjectDialog(onCreated: () -> Unit = {}) = Dlg.form("New project", listO
     Projects.reload()
     onCreated()
     Ui.toast("Created project ${(res.project?.name as? String) ?: v["name"]}")
+}
+
+/** Opens a menu to set a project's status (presets or custom text value) via PATCH /api/projects/{id}. */
+fun openProjectStatusMenu(
+    event: org.w3c.dom.events.Event,
+    project: ProjectInfo,
+    onSaved: () -> Unit = {},
+) {
+    fun saveStatus(newStatus: String) {
+        MainScope().launch {
+            try {
+                api("PATCH", "/api/projects/${project.id}", kotlin.js.json("status" to newStatus))
+                Projects.reload()
+                onSaved()
+                Ui.toast("${project.name} status set to ${projectStatusLabel(newStatus)}")
+            } catch (e: Throwable) {
+                Ui.toast("Could not update status: ${e.message}")
+            }
+        }
+    }
+    val items = PROJECT_STATUS_PRESETS.map { (code, label) ->
+        space.ditto.web.ui.MenuItem(
+            icon = when (code) {
+                "active" -> "play_arrow"
+                "paused" -> "pause"
+                "done" -> "check_circle"
+                "cancelled" -> "cancel"
+                "planning" -> "flag"
+                else -> "inbox"
+            },
+            label = label,
+            checked = project.status.equals(code, ignoreCase = true),
+        ) { saveStatus(code) }
+    } + space.ditto.web.ui.MenuItem("edit", "Custom status…") {
+        Dlg.form(
+            title = "Custom status · ${project.name}",
+            fields = listOf(
+                Dlg.Field(
+                    key = "status",
+                    label = "Status",
+                    value = project.status,
+                    placeholder = "e.g. Idea, Parked, Retired, Shelved",
+                    hint = "Stored directly in config/projects.yaml so custom values work natively.",
+                ),
+            ),
+            ok = "Save status",
+            okIcon = "check",
+        ) { vals ->
+            val st = vals["status"].orEmpty().trim()
+            if (st.isEmpty()) error("Status is required")
+            api("PATCH", "/api/projects/${project.id}", kotlin.js.json("status" to st))
+            Projects.reload()
+            onSaved()
+            Ui.toast("${project.name} status set to ${projectStatusLabel(st)}")
+        }
+    }
+    space.ditto.web.ui.openMenu(event, items)
+}
+
+/** Edit per-project custom columns / links (e.g. Azure DevOps URL) stored in config/projects.yaml. */
+fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}) {
+    val existingText = project.customFields.entries.joinToString("\n") { (k, v) -> "$k: $v" }
+    Dlg.form(
+        title = "Custom columns · ${project.name}",
+        fields = listOf(
+            Dlg.Field(
+                key = "fields",
+                label = "Key: Value (one per line)",
+                value = existingText,
+                placeholder = "Azure DevOps: https://dev.azure.com/org/project/_boards\nOwner note: Q1 focus",
+                hint = "URLs render as clickable links in optional Overview columns. Clear all lines to remove.",
+                required = false,
+                multiline = true,
+                mono = true,
+            ),
+        ),
+        ok = "Save columns",
+        okIcon = "check",
+    ) { vals ->
+        val raw = vals["fields"].orEmpty()
+        val obj = js("({})")
+        for (line in raw.lines()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val idx = trimmed.indexOf(':')
+            if (idx <= 0) error("Each line must be 'Key: Value' (invalid: $trimmed)")
+            val k = trimmed.substring(0, idx).trim()
+            val v = trimmed.substring(idx + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) obj[k] = v
+        }
+        api("PATCH", "/api/projects/${project.id}", kotlin.js.json("custom_fields" to obj))
+        Projects.reload()
+        onSaved()
+        Ui.toast("Updated custom columns for ${project.name}")
+    }
 }

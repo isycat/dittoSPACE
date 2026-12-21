@@ -6,20 +6,58 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.browser.localStorage
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.dom.Button
 import kotlin.js.json
 import space.ditto.web.ui.Avatar
+import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.Bold
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LOGO_SVG
+import space.ditto.web.ui.Prio
 import space.ditto.web.ui.RawHtml
+import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
 
 /**
- * Overview (mockup "overview"): what needs the owner, projects with their state split and coordinator, activity,
- * today's budget use and devices. The backend does not serve these yet (events, agents, sys/usage, presence),
- * so the screen shows sample values and says so; buttons that would write explain that instead of pretending.
+ * Per-user Overview layout preferences persisted in localStorage:
+ * - Optional top quick-buttons grid (`showButtons`)
+ * - Optional/custom togglable columns on the Projects table (`hiddenCols`)
+ */
+private object OverviewPrefs {
+    private const val K_BUTTONS = "ds-ov-show-buttons"
+    private const val K_HIDDEN_COLS = "ds-ov-hidden-cols"
+
+    var showButtons: Boolean by mutableStateOf(localStorage.getItem(K_BUTTONS) != "0")
+        private set
+
+    var hiddenCols: Set<String> by mutableStateOf(
+        localStorage.getItem(K_HIDDEN_COLS)?.split('\u001F')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+    )
+        private set
+
+    fun toggleButtons() {
+        showButtons = !showButtons
+        localStorage.setItem(K_BUTTONS, if (showButtons) "1" else "0")
+    }
+
+    fun isColVisible(key: String): Boolean = key !in hiddenCols
+
+    fun toggleCol(key: String) {
+        hiddenCols = if (key in hiddenCols) hiddenCols - key else hiddenCols + key
+        localStorage.setItem(K_HIDDEN_COLS, hiddenCols.joinToString("\u001F"))
+    }
+}
+
+/**
+ * Global Overview screen:
+ * - Optional top workspace quick-buttons grid (user toggleable)
+ * - Full Projects table with Priority (expandable to 5 high-priority items), Status, In progress,
+ *   Blocked (clickable to filtered backlog), Open, Coordinator, and user-preferenced custom columns
+ * - Needs you / Activity / Last 24 hours
+ * - Bottom left: "Coming up" (deadline items) · Bottom right: "Completed (last 14 days)"
  */
 @Composable
 fun OverviewScreen() {
@@ -27,13 +65,40 @@ fun OverviewScreen() {
     val load = useApi("/api/overview", reload) { parseOverview(it) }
     val coords = useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     val canSeeOverview = load is Load.Ready || Config.demo
-    HomeProjectsGrid(canSeeBacklog = canSeeOverview)
-    if (load is Load.Ready) { LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }; return }
+
+    E("div", "ovhead row wrap") {
+        E("h1", "grow") { T("Overview") }
+        E(
+            "button",
+            "chip",
+            title = if (OverviewPrefs.showButtons) "Hide top workspace buttons" else "Show top workspace buttons",
+            attrs = mapOf("type" to "button", "aria-pressed" to OverviewPrefs.showButtons.toString()),
+            onClick = { OverviewPrefs.toggleButtons() },
+        ) {
+            Icon("visibility", "s")
+            T(if (OverviewPrefs.showButtons) "Quick buttons" else "Show quick buttons")
+        }
+        E("a", "chip", href = Route.Later("flow").path, title = "Open Time in phase view") {
+            Icon("schedule", "s")
+            T("Phase time")
+        }
+    }
+
+    if (OverviewPrefs.showButtons) {
+        HomeProjectsGrid(canSeeBacklog = canSeeOverview)
+    }
+
+    if (load is Load.Ready) {
+        LiveOverview(load.value, (coords as? Load.Ready)?.value.orEmpty()) { reload++ }
+        return
+    }
     val isForbidden = load is Load.Failed && (load.message.contains("forbidden", ignoreCase = true) || load.message.contains("403"))
     if (isForbidden) return
     if (load is Load.Loading) { E("div", "card empty") { E("span", "mut") { T("Loading…") } }; return }
-    if (load is Load.Failed && load.message != "demo") E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
-    if (load is Load.Failed && load.message != "demo") return
+    if (load is Load.Failed && load.message != "demo") {
+        E("div", "banner warn", "margin-bottom:16px") { Icon("cloud_off"); E("div", "grow") { T("Could not load the overview (${load.message}).") } }
+        return
+    }
     E("div", "grid cols-2") {
         E("div", "col", "gap:16px") {
             NeedsYou()
@@ -51,7 +116,7 @@ fun OverviewScreen() {
 private fun HomeProjectsGrid(canSeeBacklog: Boolean) {
     val visibleProjects = Projects.list.filter { !it.hidden }
     val targetView = if (canSeeBacklog) "items" else "wiki"
-    E("div", "wspaces", "margin-bottom:24px") {
+    E("div", "wspaces", "margin-bottom:20px") {
         E("a", "card wspace", href = "/wiki/shared") {
             E("span", "mark md emo") { T("🌐") }
             E("div", "col", "gap:2px;min-width:0") {
@@ -83,6 +148,8 @@ fun PageHead(title: String, sample: Boolean = false, extra: @Composable () -> Un
 
 /** Only the local demo preview (sample data, no backend) reaches this: every action on the live site is wired up. */
 fun notYet(what: String) = Ui.toast(if (Config.demo) "Local preview: $what needs the live backend." else "$what: the server didn't answer. Reload and try again.")
+
+// ---------------------------------------------------------------- sample fallback (demo mode only)
 
 @Composable
 private fun NeedsYou() {
@@ -116,14 +183,6 @@ private fun NeedsYou() {
             NeedRow("schedule", "task", { E("span", "who bot") { T("cmp-coord") }; T(" has not picked up a wake") }, "Sent 10:47 · no inbox read after 10 min") {
                 E("button", "btn sm tonal", onClick = { notYet("Resend the wake") }) { T("Resend") }
             }
-            NeedRow("adjust", "spec", { T("STEP import drops colours on assemblies") }, null, subMono = "dittoCAD#322", subRest = " by jmk-dev, not a collaborator · triage") {
-                E("button", "btn sm tonal", onClick = { notYet("Approve") }) { T("Approve") }
-                E("button", "btn sm txt", onClick = { notYet("Dismiss") }) { T("Dismiss") }
-            }
-            NeedRow("merge", "spec", { T("Bump three-mesh-bvh to 0.8.3") }, null, subMono = "ditto3D#88", subRest = " by dependabot · triage") {
-                E("button", "btn sm tonal", onClick = { notYet("Approve") }) { T("Approve") }
-                E("button", "btn sm txt", onClick = { notYet("Dismiss") }) { T("Dismiss") }
-            }
         }
     }
 }
@@ -151,9 +210,6 @@ private class Proj(val mark: String, val name: String, val accent: String?, val 
 private val PROJECTS = listOf(
     Proj("C", "dittoCAD", null, 38, listOf(6, 5, 3, 2, 22), "cad-coord", "Working", "pri"),
     Proj("C", "dittoCODE", "var(--ditto-code)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
-    Proj("c", "compost", "var(--ter)", 17, listOf(2, 1, 1, 1, 12), "cmp-coord", "Not picked up", "warn"),
-    Proj("3", "ditto3D", null, 41, listOf(7, 6, 4, 3, 21), "d3d-coord", "Paused", "err"),
-    Proj("h", "host", "var(--mut)", 12, listOf(2, 1, 0, 0, 9), "host-coord", "Stale", "warn"),
     Proj("[]", "dittoSPACE", null, 29, listOf(5, 4, 2, 1, 17), "dsp-coord", "Idle", ""),
 )
 private val SPLIT = listOf("var(--ter)" to "Ready", "var(--pri)" to "In progress", "var(--warn)" to "In review", "var(--err)" to "Blocked", "var(--sec-c)" to "Backlog")
@@ -169,26 +225,16 @@ private fun Projects() {
                     else E("span", "mark", p.accent?.let { "color:$it" }) { E("b", style = "font:700 22px/1 var(--md-sys-typescale-font)") { T(p.mark) } }
                     E("div", "grow") {
                         E("div", "row sp", "margin-bottom:8px") {
-                            E("span", "wordmark", "font-size:17px") {
-                                if (p.name.startsWith("ditto")) E("span", "nw") { T("ditto"); Bold(p.name.removePrefix("ditto"), "color:${p.accent ?: "var(--pri)"}") }
-                                else E("span", "nw", "font-weight:600") { T(p.name) }
-                            }
+                            ProjectWordmark(p.name, "17px")
                             E("span", "small mut num") { T("${p.open} open") }
                         }
                         E("div", "split") {
                             p.split.forEachIndexed { i, n -> if (n > 0) E("i", style = "flex:$n;background:${SPLIT[i].first}") }
                         }
                     }
-                    E("div", "row hide-c", "width:230px;justify-content:flex-end") {
-                        E("span", "who bot") { Avatar(p.agent, "s"); T(p.agent) }
-                        E("span", "pill ${p.tone}") { T(p.status) }
-                    }
                     Icon("chevron_right")
                 }
             }
-        }
-        E("div", "row wrap small mut", "gap:6px 16px;padding:4px 12px 0") {
-            SPLIT.forEach { (c, l) -> E("span", "row", "gap:6px") { E("i", "dot", "background:$c"); T(l) } }
         }
     }
 }
@@ -199,11 +245,6 @@ private fun Activity() {
         E("div", "ch") { E("h3") { T("Activity") } }
         E("div", "rows", "margin:0 -12px -8px") {
             Act({ Avatar("cad-coord", "s") }, "10:58") { E("span", "who bot") { T("cad-coord") }; T(" moved "); ItemKey("CAD-142"); T(" to "); Bold("In progress", "color:var(--ink)") }
-            Act({ Avatar("ella", "s") }, "10:55") { E("span", "who") { T("ella") }; T(" approved comment on "); ItemKey("CAD-142"); T(" 👍") }
-            Act({ Avatar("code-coord", "s") }, "10:41") { E("span", "who bot") { T("code-coord") }; T(" opened "); E("span", "mono") { T("dittoCODE#204") }; T(" for "); ItemKey("CODE-57") }
-            Act({ E("span", "av sys s") { Icon("shield", "s") } }, "10:37") { E("span", "who bot") { T("sys") }; T(" paused d3d-coord: write budget reached") }
-            Act({ Avatar("ella", "s") }, "10:20") { E("span", "who") { T("ella") }; T(" created "); ItemKey("CMP-33") }
-            Act({ E("span", "av sys s") { Icon("hub", "s") } }, "10:02") { E("span", "who bot") { T("github") }; T(" "); E("span", "mono") { T("dittoCAD#318") }; T(" merged, linked to "); ItemKey("CAD-139") }
         }
     }
 }
@@ -225,10 +266,7 @@ private fun Today() {
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Today") }; E("span", "small mut") { T("resets 00:00 UTC") } }
         E("div", "col", "gap:16px") {
-            Meter("Database writes", "2,140 / 15,000", 14)
-            Meter("Database reads", "3,910 / 40,000", 10)
             Meter("Wakes", "47 / 400", 12)
-            Meter("Spend this month", "0 / 500 SEK", 2)
         }
     }
 }
@@ -251,12 +289,7 @@ private fun Devices() {
         E("div", "ch") { E("h3") { T("Devices") } }
         E("div", "row", "gap:12px") {
             E("span", "av sys l") { Icon("computer"); E("i", "st ok") }
-            E("div", "grow") { E("div", style = "font-weight:600") { T("DESKTOP-ELLA") }; E("div", "small mut") { T("Online · last ack 10:58") } }
-            E("span", "pill ter") { Icon("bedtime", fill = true); T("Quiet") }
-        }
-        E("div", "row wrap", "gap:6px;margin-top:12px") {
-            listOf("Codex", "Antigravity", "Claude 1").forEach { E("span", "pill ok") { E("i", "dot ok"); T(it) } }
-            E("span", "pill line") { E("i", "dot"); T("Claude 2") }
+            E("div", "grow") { E("div", style = "font-weight:600") { T("DESKTOP-ELLA") }; E("div", "small mut") { T("Online") } }
         }
     }
 }
@@ -270,14 +303,25 @@ private val STATE_COLOR = mapOf(
 
 @Composable
 private fun LiveOverview(o: Overview, coords: List<Coord>, onReload: () -> Unit) {
-    E("div", "grid cols-2") {
-        E("div", "col", "gap:16px") {
-            LiveAttention(coords, o, onReload)
-            LiveProjects(o, coords, onReload)
+    E("div", "col", "gap:16px") {
+        // Primary full-width Projects overview table with expandable 5-item Priority rows & custom columns
+        LiveProjects(o, coords, onReload)
+
+        // Middle row: Needs you | Activity + Last 24 hours
+        E("div", "grid cols-2") {
+            E("div", "col", "gap:16px") {
+                LiveAttention(coords, o, onReload)
+            }
+            E("div", "col", "gap:16px") {
+                LiveActivity(o.recent)
+                LiveToday(o)
+            }
         }
-        E("div", "col", "gap:16px") {
-            LiveActivity(o.recent)
-            LiveToday(o)
+
+        // Bottom row: Bottom left = "Coming up" (deadlines) | Bottom right = "Completed (last 14 days)"
+        E("div", "grid cols-2 ov-bottom") {
+            LiveComingUp(o.comingUp)
+            LiveCompleted14d(o.completed14d, o.completed14dTotal)
         }
     }
     WakeSetupDialog { onReload() }
@@ -364,51 +408,404 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
 @Composable
 private fun LiveProjects(o: Overview, coords: List<Coord>, onReload: () -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    // Item counts come keyed by project id, coordinators by project name: fold both onto the project id.
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showGlobalFeed by remember { mutableStateOf(false) }
+
     fun pidOf(x: String) = Projects.list.firstOrNull { it.id.equals(x, true) || it.name.equals(x, true) }?.id ?: x.lowercase()
-    fun nameOf(id: String) = Projects.list.firstOrNull { it.id == id }?.name ?: id
-    val byProject = coords.groupBy { pidOf(it.project) }
+    fun infoOf(id: String) = Projects.list.firstOrNull { it.id.equals(id, true) }
+    fun nameOf(id: String) = infoOf(id)?.name ?: id
+
+    val byProjectCoords = coords.groupBy { pidOf(it.project) }
     val counts = o.byProject.entries.groupBy({ pidOf(it.key) }, { it.value }).mapValues { it.value.sum() }
-    // Projects marked hidden/test in projects.yaml stay off the overview.
+    val stateByProj: Map<String, Map<String, Int>> = buildMap {
+        o.byProjectState.forEach { (rawProj, stMap) ->
+            val pid = pidOf(rawProj)
+            val prev = get(pid).orEmpty().toMutableMap()
+            stMap.forEach { (st, n) -> prev[st] = (prev[st] ?: 0) + n }
+            put(pid, prev)
+        }
+    }
+    val prioByProj: Map<String, List<OverviewItem>> = buildMap {
+        o.projectPriorityItems.forEach { (rawProj, list) ->
+            val pid = pidOf(rawProj)
+            put(pid, (get(pid).orEmpty() + list).distinctBy { it.id }.take(5))
+        }
+    }
+
     val hidden = Projects.list.filter { it.hidden }.map { it.id }.toSet()
     val known = Projects.list.filter { !it.hidden }.map { it.id }
-    val names = (known + counts.keys + byProject.keys).distinct().filter { it !in hidden }.sortedByDescending { counts[it] ?: 0 }
+    val names = (known + counts.keys + byProjectCoords.keys).distinct().filter { it !in hidden }.sortedByDescending { counts[it] ?: 0 }
+
+    // Discover all custom column keys configured across visible projects (e.g. "Azure DevOps")
+    val customColKeys = names
+        .flatMap { pid -> infoOf(pid)?.customFields?.keys.orEmpty() }
+        .distinct()
+
+    val showStatus = OverviewPrefs.isColVisible("status")
+    val showOpen = OverviewPrefs.isColVisible("open")
+    val showCoord = OverviewPrefs.isColVisible("coordinator")
+    val visibleCustomCols = customColKeys.filter { OverviewPrefs.isColVisible("cf:$it") }
+
     E("section", "card") {
         E("div", "ch") {
             E("h3") { T("Projects") }
-            E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open items" } ?: "")) }
+            E("span", "small mut num") { T("${names.size} project${if (names.size == 1) "" else "s"}" + (o.openItems?.let { " · $it open" } ?: "")) }
+            if (o.highPriorityFeed.isNotEmpty()) {
+                E(
+                    "button",
+                    "chip",
+                    title = "Top priorities across all projects (one per project, then fill up to ${o.highPriorityFeed.size}; deadlines today/tomorrow first)",
+                    attrs = mapOf("type" to "button", "aria-pressed" to showGlobalFeed.toString()),
+                    onClick = { showGlobalFeed = !showGlobalFeed },
+                ) {
+                    Icon("bolt", "s")
+                    T("Top priorities")
+                }
+            }
+            Button({
+                classes("btn", "sm", "txt")
+                attr("type", "button")
+                attr("title", "Choose visible columns (saved per user)")
+                attr("aria-haspopup", "menu")
+                onClick { e ->
+                    e.stopPropagation()
+                    val colItems = buildList {
+                        add(space.ditto.web.ui.MenuItem("flag", "Status", checked = OverviewPrefs.isColVisible("status")) { OverviewPrefs.toggleCol("status") })
+                        add(space.ditto.web.ui.MenuItem("list", "Open total", checked = OverviewPrefs.isColVisible("open")) { OverviewPrefs.toggleCol("open") })
+                        add(space.ditto.web.ui.MenuItem("smart_toy", "Coordinator", checked = OverviewPrefs.isColVisible("coordinator")) { OverviewPrefs.toggleCol("coordinator") })
+                        customColKeys.forEach { ck ->
+                            add(space.ditto.web.ui.MenuItem("link", ck, checked = OverviewPrefs.isColVisible("cf:$ck")) { OverviewPrefs.toggleCol("cf:$ck") })
+                        }
+                    }
+                    space.ditto.web.ui.openMenu(e.nativeEvent, colItems)
+                }
+            }) { Icon("tune", "s"); T("Columns") }
             if (owner) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
         }
-        if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
-        E("div", "rows", "margin:0 -12px") {
-            names.forEach { pid ->
-                val name = nameOf(pid)
-                val cs = byProject[pid].orEmpty()
-                val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
-                E("a", "ovprow", href = "/p/$pid/items") {
-                    E("span", "ovname", title = name) { ProjectWordmark(name, "17px") }
-                    E("span", "small mut num ovcount") { T("${counts[pid] ?: 0} open") }
-                    E("div", "row ovlead") {
-                        if (lead != null) {
-                            // All of the project's coordinators as one avatar stack, the lead's full name beside it (no "+1" chip, owner 16:51).
-                            E("span", "who bot", title = cs.joinToString { it.id }) { space.ditto.web.ui.Avatars(cs.map { it.id }.take(3)); E("span", "ovln") { T(lead.id) } }
-                            val (tone, label) = lead.statusShown()
-                            E("span", "pill $tone") { T(label) }
-                        } else E("span", "small mut") { T(if (Projects.list.firstOrNull { it.id.equals(pid, true) }?.shared == true) "Shared, no owner" else "No coordinator") }
+
+        if (showGlobalFeed && o.highPriorityFeed.isNotEmpty()) {
+            E("div", "ov-feed card flat r20", "margin-bottom:14px") {
+                E("div", "row sp wrap", "margin-bottom:8px") {
+                    E("span", "lab") { T("Top priorities across projects · one per project, then fill") }
+                    E("span", "small mut") { T("Due today/tomorrow → priority → task order") }
+                }
+                E("div", "ov-exp-list") {
+                    o.highPriorityFeed.forEach { item ->
+                        OverviewPriorityItemRow(item, showProject = true)
                     }
-                    Icon("chevron_right")
                 }
             }
         }
+
+        if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
+
+        E("div", "ov-tbl-wrap") {
+            E("table", "ov-tbl") {
+                E("thead") {
+                    E("tr") {
+                        E("th", "ov-th-proj") { T("Project") }
+                        E("th", "ov-th-prio") { T("Priority") }
+                        if (showStatus) E("th", "ov-th-st") { T("Status") }
+                        E("th", "ov-th-num") { T("In progress") }
+                        E("th", "ov-th-num") { T("Blocked") }
+                        if (showOpen) E("th", "ov-th-num") { T("Open") }
+                        if (showCoord) E("th", "ov-th-coord hide-c") { T("Coordinator") }
+                        visibleCustomCols.forEach { ck ->
+                            E("th", "ov-th-cf") { T(ck) }
+                        }
+                        E("th", "ov-th-act") {}
+                    }
+                }
+                E("tbody") {
+                    val colSpan = 4 + (if (showStatus) 1 else 0) + (if (showOpen) 1 else 0) + (if (showCoord) 1 else 0) + visibleCustomCols.size + 1
+                    names.forEach { pid ->
+                        val info = infoOf(pid)
+                        val name = nameOf(pid)
+                        val stMap = stateByProj[pid].orEmpty()
+                        val inProg = stMap["in_progress"] ?: 0
+                        val blocked = stMap["blocked"] ?: 0
+                        val openCnt = counts[pid] ?: 0
+                        val topItems = prioByProj[pid].orEmpty()
+                        val isExp = pid in expanded
+                        val cs = byProjectCoords[pid].orEmpty()
+                        val lead = cs.firstOrNull { it.status != "idle" } ?: cs.firstOrNull()
+
+                        E("tr", if (isExp) "ov-tr exp" else "ov-tr") {
+                            // 1. Project name + expand button
+                            E("td", "ov-td-proj") {
+                                E("div", "row", "gap:6px") {
+                                    E(
+                                        "button",
+                                        if (isExp) "ib s ov-exp-btn open" else "ib s ov-exp-btn",
+                                        title = if (isExp) "Collapse top priority items" else "Show top 5 priority items",
+                                        attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString(), "aria-label" to "Expand $name priority items"),
+                                        onClick = { expanded = if (isExp) expanded - pid else expanded + pid },
+                                    ) { Icon("chevron_right", "s") }
+                                    E("a", "row ov-proj-link", href = "/p/$pid/items") {
+                                        ProjectMark(name, "xs", pid)
+                                        ProjectWordmark(name, "15.5px")
+                                    }
+                                }
+                            }
+
+                            // 2. Priority column (right after project name — click to expand 5 high-priority items)
+                            E("td", "ov-td-prio") {
+                                val top = topItems.firstOrNull()
+                                E(
+                                    "button",
+                                    "ov-prio-btn",
+                                    title = if (topItems.isEmpty()) "No open priority items" else "Click to show top ${topItems.size} priority items",
+                                    attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString()),
+                                    onClick = { expanded = if (isExp) expanded - pid else expanded + pid },
+                                ) {
+                                    if (top == null) {
+                                        E("span", "small mut") { T("—") }
+                                    } else {
+                                        val urgentDue = top.deadline.isNotBlank() && (top.daysUntil ?: deadlineDaysUntil(top.deadline) ?: 99) <= 1
+                                        if (urgentDue) {
+                                            val (dLbl, dTone) = deadlineDisplay(top.deadline, top.daysUntil)
+                                            E("span", "pill due-chip $dTone") { Icon("schedule", "s"); T(dLbl) }
+                                        } else {
+                                            Prio(top.priority)
+                                        }
+                                        E("span", "ov-prio-title ell") { T(top.title) }
+                                        if (topItems.size > 1) {
+                                            E("span", "small mut num") { T("+${topItems.size - 1}") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. Status column (presets + custom values)
+                            if (showStatus) {
+                                E("td", "ov-td-st") {
+                                    val stRaw = info?.status ?: "active"
+                                    val stTone = projectStatusTone(stRaw)
+                                    val stLbl = projectStatusLabel(stRaw)
+                                    if (owner && info != null) {
+                                        Button({
+                                            classes("pill")
+                                            if (stTone.isNotEmpty()) classes(stTone)
+                                            attr("type", "button")
+                                            attr("title", "Change project status")
+                                            attr("aria-haspopup", "menu")
+                                            onClick { e ->
+                                                e.stopPropagation()
+                                                openProjectStatusMenu(e.nativeEvent, info) { onReload() }
+                                            }
+                                        }) { T(stLbl) }
+                                    } else {
+                                        E("span", "pill ${stTone}".trim()) { T(stLbl) }
+                                    }
+                                }
+                            }
+
+                            // 4. In progress count -> filtered backlog
+                            E("td", "ov-td-num") {
+                                E(
+                                    "a",
+                                    if (inProg > 0) "ov-cnt pri num" else "ov-cnt zero num",
+                                    href = "/p/$pid/items?state=in_progress",
+                                    title = "View $inProg in-progress items in $name",
+                                ) { T(inProg.toString()) }
+                            }
+
+                            // 5. Blocked count -> filtered backlog
+                            E("td", "ov-td-num") {
+                                E(
+                                    "a",
+                                    if (blocked > 0) "ov-cnt err num" else "ov-cnt zero num",
+                                    href = "/p/$pid/items?state=blocked",
+                                    title = "View $blocked blocked items in $name",
+                                ) { T(blocked.toString()) }
+                            }
+
+                            // 6. Open count -> project backlog
+                            if (showOpen) {
+                                E("td", "ov-td-num") {
+                                    E(
+                                        "a",
+                                        if (openCnt > 0) "ov-cnt num" else "ov-cnt zero num",
+                                        href = "/p/$pid/items",
+                                        title = "View all $openCnt open items in $name",
+                                    ) { T(openCnt.toString()) }
+                                }
+                            }
+
+                            // 7. Coordinator
+                            if (showCoord) {
+                                E("td", "ov-td-coord hide-c") {
+                                    E("div", "row", "gap:6px;justify-content:flex-end") {
+                                        if (lead != null) {
+                                            E("span", "who bot", title = cs.joinToString { it.id }) {
+                                                Avatars(cs.map { it.id }.take(3))
+                                                E("span", "ovln") { T(lead.id) }
+                                            }
+                                            val (tone, label) = lead.statusShown()
+                                            E("span", "pill $tone") { T(label) }
+                                        } else {
+                                            E("span", "small mut") { T(if (info?.shared == true) "Shared" else "—") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 8. User-preferenced custom columns (e.g. Azure DevOps board link)
+                            visibleCustomCols.forEach { ck ->
+                                E("td", "ov-td-cf") {
+                                    val v = info?.customFields?.get(ck).orEmpty()
+                                    if (v.isEmpty()) {
+                                        E("span", "small mut") { T("—") }
+                                    } else {
+                                        val safeHref = if ("://" in v) Sanitize.safeUrl(v, allowRelative = false, allowFragment = false) else null
+                                        if (safeHref != null) {
+                                            E("a", "pill line", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer"), title = safeHref) {
+                                                Icon("open_in_new", "s")
+                                                T(ck)
+                                            }
+                                        } else {
+                                            E("span", "small ell", title = v) { T(v) }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Action chevron / edit custom fields
+                            E("td", "ov-td-act") {
+                                E("div", "row", "gap:2px;justify-content:flex-end") {
+                                    if (owner && info != null) {
+                                        E(
+                                            "button",
+                                            "ib s",
+                                            title = "Edit custom columns for $name",
+                                            attrs = mapOf("type" to "button", "aria-label" to "Edit custom columns for $name"),
+                                            onClick = { editProjectCustomFieldsDialog(info) { onReload() } },
+                                        ) { Icon("edit", "s") }
+                                    }
+                                    E("a", "ib s", href = "/p/$pid/items", title = "Open $name backlog") { Icon("chevron_right", "s") }
+                                }
+                            }
+                        }
+
+                        // Expandable 5 high-priority items sub-row
+                        if (isExp) {
+                            E("tr", "ov-exp-row") {
+                                E("td", attrs = mapOf("colspan" to colSpan.toString())) {
+                                    E("div", "ov-exp-box") {
+                                        E("div", "row sp wrap", "margin-bottom:8px") {
+                                            E("span", "lab") { T("Top priority items · $name") }
+                                            E("a", "small", href = "/p/$pid/items") { T("Open full backlog →") }
+                                        }
+                                        if (topItems.isEmpty()) {
+                                            E("p", "small mut", "margin:0") { T("No open items in $name.") }
+                                        } else {
+                                            E("div", "ov-exp-list") {
+                                                topItems.take(5).forEach { item ->
+                                                    OverviewPriorityItemRow(item, showProject = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val total = o.byState.filterKeys { it in STATE_COLOR }.values.sum()
         if (total > 0) {
-            E("div", "split", "margin:12px 0 8px") {
-                STATE_COLOR.forEach { (st, c) -> val n = o.byState[st] ?: 0; if (n > 0) E("i", style = "flex:$n;background:$c", title = "$n") }
+            E("div", "split", "margin:14px 0 8px") {
+                STATE_COLOR.forEach { (st, c) -> val n = o.byState[st] ?: 0; if (n > 0) E("i", style = "flex:$n;background:$c", title = "${stateInfo(st).label}: $n") }
             }
             E("div", "row wrap small mut", "gap:6px 16px") {
                 STATE_COLOR.forEach { (st, c) ->
                     val n = o.byState[st] ?: 0
                     if (n > 0) E("span", "row", "gap:6px") { E("i", "dot", "background:$c"); T("${stateInfo(st).label} $n") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewPriorityItemRow(item: OverviewItem, showProject: Boolean) {
+    val href = "/p/${item.project}/items/${item.id}"
+    E("a", "ov-pitem", href = href) {
+        Prio(item.priority)
+        E("span", "key") { T(item.id) }
+        if (showProject) {
+            E("span", "pill line", "height:20px;padding:0 7px;font-size:11px") { T(Projects.byId(item.project)?.name ?: item.project) }
+        }
+        E("span", "ov-pitem-ttl grow ell") { T(item.title) }
+        if (item.deadline.isNotBlank()) {
+            val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
+            E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule", "s"); T(dLbl) }
+        }
+        StatePill(item.state)
+        if (item.assignees.isNotEmpty()) Avatars(item.assignees.take(2))
+    }
+}
+
+@Composable
+private fun LiveComingUp(items: List<OverviewItem>) {
+    E("section", "card") {
+        E("div", "ch") {
+            E("h3") { T("Coming up") }
+            if (items.isNotEmpty()) E("span", "small mut num") { T("${items.size} with deadline") }
+        }
+        if (items.isEmpty()) {
+            E("p", "mut", "margin:0") { T("No upcoming deadlines. Add an optional deadline on any item to see it here.") }
+            return@E
+        }
+        E("div", "rows", "margin:0 -12px -8px") {
+            items.take(15).forEach { item ->
+                val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
+                val projName = Projects.byId(item.project)?.name ?: item.project
+                E("a", "ov-due-row", href = "/p/${item.project}/items/${item.id}") {
+                    Prio(item.priority, label = false)
+                    E("div", "grow", "min-width:0") {
+                        E("div", "t ell") { T(item.title) }
+                        E("div", "sub row wrap", "gap:6px") {
+                            E("span", "key") { T(item.id) }
+                            E("span") { T(projName) }
+                            E("span") { T("· ${stateInfo(item.state).label}") }
+                        }
+                    }
+                    E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule", "s"); T(dLbl) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
+    E("section", "card") {
+        E("div", "ch") {
+            E("h3") { T("Completed (last 14 days)") }
+            if (total > 0) E("span", "pill ok num") { Icon("check_circle", "s", fill = true); T(total.toString()) }
+        }
+        if (items.isEmpty()) {
+            E("p", "mut", "margin:0") { T("No items completed in the last 14 days.") }
+            return@E
+        }
+        E("div", "rows", "margin:0 -12px -8px") {
+            items.take(15).forEach { item ->
+                val projName = Projects.byId(item.project)?.name ?: item.project
+                val doneWhen = ago(item.completedAt.ifBlank { item.updatedAt })
+                E("a", "ov-done-row", href = "/p/${item.project}/items/${item.id}") {
+                    E("span", "ov-done-ic") { Icon("check_circle", "s", fill = true) }
+                    E("div", "grow", "min-width:0") {
+                        E("div", "t ell") { T(item.title) }
+                        E("div", "sub row wrap", "gap:6px") {
+                            E("span", "key") { T(item.id) }
+                            E("span") { T(projName) }
+                        }
+                    }
+                    if (item.assignees.isNotEmpty()) Avatars(item.assignees.take(2))
+                    if (doneWhen.isNotEmpty()) E("span", "time") { T(doneWhen) }
                 }
             }
         }

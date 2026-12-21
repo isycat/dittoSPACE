@@ -29,6 +29,7 @@ data class BoardRow(
     /** When the claim lease ends (ISO), if the server says. */
     val claimUntil: String? = null,
     val aliases: List<String> = emptyList(),
+    val deadline: String = "",
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -68,6 +69,7 @@ data class Item(
     val claimUntil: String? = null,
     val bodyMd: String = "",
     val aliases: List<String> = emptyList(),
+    val deadline: String = "",
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -107,6 +109,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
             aliases = strList(r.aliases),
+            deadline = str(r.deadline, str(r.due)),
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -134,6 +137,7 @@ fun parseItem(d: dynamic): Item {
         enumTags = parseEnumTags(d.enum_tags), tags = strList(d.tags), roadmap = strOrNull(d.roadmap), thread = strOrNull(d.thread),
         claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
         aliases = strList(d.aliases),
+        deadline = str(d.deadline, str(d.due)),
     )
 }
 
@@ -223,6 +227,33 @@ fun shortDate(iso: String): String {
     return "${d.getDate()} ${MONTHS[d.getMonth()]}"
 }
 
+/** Days from local today until an ISO `YYYY-MM-DD` deadline (`< 0` overdue, `0` today, `1` tomorrow). */
+fun deadlineDaysUntil(deadline: String): Int? {
+    val clean = deadline.trim()
+    if (!DATE_ONLY_RE.matches(clean)) return null
+    val parts = clean.split('-')
+    val y = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val d = parts[2].toIntOrNull() ?: return null
+    val now = Date()
+    val todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+    val targetUtc = Date.UTC(y, m - 1, d)
+    return ((targetUtc - todayUtc) / 86_400_000.0).toInt()
+}
+
+/** Human-friendly label + M3 semantic tone (`"err"`, `"warn"`, `"pri"`, or `""`) for a deadline. */
+fun deadlineDisplay(deadline: String, daysOverride: Int? = null): Pair<String, String> {
+    val days = daysOverride ?: deadlineDaysUntil(deadline) ?: return deadline to ""
+    return when {
+        days < -1 -> "Overdue ${-days}d" to "err"
+        days == -1 -> "Yesterday" to "err"
+        days == 0 -> "Due today" to "err"
+        days == 1 -> "Tomorrow" to "warn"
+        days <= 7 -> "In ${days}d · ${shortDate(deadline)}" to "pri"
+        else -> shortDate(deadline).ifEmpty { deadline } to ""
+    }
+}
+
 fun clock(iso: String): String {
     val t = parseTimestampMillis(iso)
     if (t.isNaN()) return ""
@@ -306,6 +337,7 @@ fun parseApiItem(d: dynamic): Item {
         thread = strOrNull(f.thread)?.ifEmpty { null }, claim = part("claim", null) { parseClaim(d.claim) }, claimUntil = part("claim", null) { parseClaimUntil(d.claim) },
         bodyMd = rawBody,
         aliases = part("aliases", emptyList()) { strList(f.aliases ?: d.aliases) },
+        deadline = str(f.deadline, str(f.due, str(d.deadline))),
     )
 }
 

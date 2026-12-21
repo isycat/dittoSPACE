@@ -400,6 +400,39 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                         }
                     }) { KindBadge(item.kind); Text(item.kind.replaceFirstChar { it.uppercase() }) }
                 }
+                DTerm { Text("Deadline") }
+                DDescription({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
+                    Div({ classes("due-field") }) {
+                        Icon("schedule", "s")
+                        Input(InputType.Date) {
+                            classes("due-date-in")
+                            attr("aria-label", "Deadline")
+                            value(item.deadline)
+                            onChange { e ->
+                                val next = e.value.trim()
+                                if (next != item.deadline) {
+                                    patchField("Deadline", json("deadline" to next))
+                                }
+                            }
+                        }
+                        if (item.deadline.isNotBlank()) {
+                            Button({
+                                classes("ftag-x")
+                                attr("type", "button")
+                                attr("title", "Clear deadline")
+                                attr("aria-label", "Clear deadline")
+                                onClick { patchField("Deadline", json("deadline" to "")) }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    if (item.deadline.isNotBlank()) {
+                        val (dLabel, dTone) = deadlineDisplay(item.deadline)
+                        Span({
+                            classes("pill", "due-chip")
+                            if (dTone.isNotEmpty()) classes(dTone)
+                        }) { Text(dLabel) }
+                    }
+                }
                 allEnums.forEach { spec ->
                     val cur = item.enumTags[spec.key].orEmpty()
                     DTerm { Text(spec.label) }

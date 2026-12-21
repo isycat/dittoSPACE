@@ -97,6 +97,7 @@ private val CORE_RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
+    Dest(Route.Later("flow"), "schedule", "Phase time"),
     Dest(Route.Later("chat"), "forum", "Chat"),
     Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
 )
@@ -167,6 +168,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Wiki -> WikiScreen(route)
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
+                    "flow" -> FlowScreen()
                     "chat" -> ChatScreen(s)
                     "settings" -> SettingsScreen()
                     else -> {

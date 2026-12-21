@@ -40,6 +40,8 @@ private data class CreateProjectReq(
     val shared: Boolean = false,
     val private: Boolean = false,
     val icon: String = "",
+    val status: String = "active",
+    @SerialName("custom_fields") val customFields: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -47,11 +49,8 @@ private data class PatchProjectReq(
     val name: String? = null,
     val repos: List<String>? = null,
     val private: Boolean? = null,
-)
-
-private data class ProjectMetaPatch(
-    val name: String? = null,
-    val repos: List<String>? = null,
+    val status: String? = null,
+    @SerialName("custom_fields") val customFields: Map<String, String>? = null,
 )
 
 @Serializable
@@ -64,6 +63,7 @@ private data class CreateItemReq(
     val assignees: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
     val roadmap: String = "",
+    val deadline: String = "",
     @SerialName("body_md") val bodyMd: String = "",
 )
 
@@ -88,6 +88,7 @@ private data class PatchItemReq(
     @SerialName("tags_remove") val tagsRemove: List<String>? = null,
     @SerialName("enum_tags") val enumTags: Map<String, String>? = null,
     val roadmap: String? = null,
+    val deadline: String? = null,
     @SerialName("body_md") val bodyMd: String? = null,
 )
 
@@ -108,17 +109,9 @@ class BacklogRoutes(
     private val service: BacklogService,
     private val accessControl: AccessControl = AccessControl(),
 ) {
-    private val projectMetaPatches = mutableMapOf<String, ProjectMetaPatch>()
-
     private suspend fun resolveProject(dto: ProjectDto): ProjectDto {
-        val norm = dto.id.trim().lowercase()
-        val patch = projectMetaPatches[norm]
         val isPriv = accessControl.isProjectPrivate(dto.id, dto.private)
-        return dto.copy(
-            name = patch?.name ?: dto.name,
-            repos = patch?.repos ?: dto.repos,
-            private = isPriv,
-        )
+        return dto.copy(private = isPriv)
     }
 
     private suspend fun findProject(projectId: String): ProjectDto? {
@@ -195,7 +188,15 @@ class BacklogRoutes(
                 }
                 runBacklog(call) {
                     val req = decode<CreateProjectReq>(call)
-                    val proj = service.createProject(req.name, req.key, req.repos, req.shared, req.icon)
+                    val proj = service.createProject(
+                        name = req.name,
+                        key = req.key,
+                        repos = req.repos,
+                        shared = req.shared,
+                        icon = req.icon,
+                        status = req.status,
+                        customFields = req.customFields,
+                    )
                     if (req.private) {
                         accessControl.setProjectPrivate(proj.id, true, p.member.id)
                     }
@@ -217,19 +218,19 @@ class BacklogRoutes(
                     if (req.private != null) {
                         accessControl.setProjectPrivate(existing.id, req.private, p.member.id)
                     }
-                    if (req.name != null || req.repos != null) {
-                        val cleanName = req.name?.trim()?.also {
-                            if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
-                        }
-                        val norm = existing.id.lowercase()
-                        val prev = projectMetaPatches[norm]
-                        projectMetaPatches[norm] = ProjectMetaPatch(
-                            name = cleanName ?: prev?.name,
-                            repos = req.repos ?: prev?.repos,
+                    val updated = if (req.name != null || req.repos != null || req.private != null || req.status != null || req.customFields != null) {
+                        service.updateProject(
+                            id = existing.id,
+                            name = req.name,
+                            repos = req.repos,
+                            private = req.private,
+                            status = req.status,
+                            customFields = req.customFields,
                         )
+                    } else {
+                        existing
                     }
-                    val updated = resolveProject(existing)
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(updated))
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resolveProject(updated)))
                 }
             }
         }
@@ -309,6 +310,7 @@ class BacklogRoutes(
                         bodyMd = req.bodyMd,
                         actorRole = p.member.role,
                         roadmap = req.roadmap,
+                        deadline = req.deadline,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -334,6 +336,7 @@ class BacklogRoutes(
                         bodyMd = req.bodyMd,
                         actorRole = p.member.role,
                         roadmap = req.roadmap,
+                        deadline = req.deadline,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -380,6 +383,7 @@ class BacklogRoutes(
                         tagsRemove = req.tagsRemove,
                         enumTags = req.enumTags,
                         roadmap = req.roadmap,
+                        deadline = req.deadline,
                         bodyMd = req.bodyMd,
                         actorRole = p.member.role,
                     )

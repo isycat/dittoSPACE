@@ -1003,3 +1003,58 @@ button, a { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- Overview overhaul, deadlines & Time-in-Phase screen ---------- */
+.ovhead { align-items: center; gap: 10px; margin: 4px 4px 14px; }
+.ovhead h1 { margin-right: auto; }
+.ov-tbl-wrap { width: 100%; overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+.ov-tbl { width: 100%; border-collapse: separate; border-spacing: 0; }
+.ov-tbl thead th { text-align: left; font-size: 12px; font-weight: 600; color: var(--mut); padding: 6px 10px 10px; white-space: nowrap; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.ov-tbl thead th.ov-th-num, .ov-tbl td.ov-td-num { text-align: right; }
+.ov-tbl tbody tr.ov-tr td { padding: 10px 10px; vertical-align: middle; border-bottom: 1px solid color-mix(in srgb, var(--line) 38%, transparent); }
+.ov-tbl tbody tr.ov-tr:hover td { background: color-mix(in srgb, var(--sc-h) 75%, transparent); }
+.ov-tbl tbody tr.ov-tr:hover td:first-child { border-radius: 14px 0 0 14px; }
+.ov-tbl tbody tr.ov-tr:hover td:last-child { border-radius: 0 14px 14px 0; }
+.ov-tbl tbody tr.ov-tr.exp td { border-bottom-color: transparent; background: color-mix(in srgb, var(--sc-h) 55%, transparent); }
+.ov-proj-link { gap: 8px; color: inherit; text-decoration: none !important; white-space: nowrap; }
+.ov-proj-link:hover { color: var(--pri); }
+.ov-exp-btn .ico svg { transition: transform .24s var(--spring); }
+.ov-exp-btn.open .ico svg { transform: rotate(90deg); }
+.ov-prio-btn { display: inline-flex; align-items: center; gap: 7px; max-width: 280px; min-height: 30px; padding: 3px 9px; border-radius: 12px; color: inherit; text-align: left; transition: background .15s; }
+.ov-prio-btn:hover { background: var(--sc-hh); }
+.ov-prio-title { font-size: 13px; color: var(--ink); max-width: 170px; }
+.ov-cnt { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 26px; padding: 0 9px; border-radius: 999px; font-size: 13px; font-weight: 600; text-decoration: none !important; background: var(--sc-hh); color: var(--ink); transition: background .15s, transform .2s var(--spring); }
+.ov-cnt:hover { transform: translateY(-1px); background: var(--sec-c); color: var(--on-sec-c); }
+.ov-cnt.pri { background: var(--pri-c); color: var(--on-pri-c); }
+.ov-cnt.err { background: var(--err-c); color: var(--on-err-c); }
+.ov-cnt.zero { background: transparent; color: var(--mut); font-weight: 400; }
+.ov-cnt.zero:hover { background: var(--sc-hh); color: var(--ink); }
+.ov-exp-row td { padding: 0 6px 12px !important; border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
+.ov-exp-box { background: var(--sc); border-radius: 18px; padding: 12px 14px; animation: rmin .22s var(--spring); }
+.ov-exp-list { display: flex; flex-direction: column; gap: 4px; }
+.ov-pitem { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 12px; color: inherit; text-decoration: none !important; transition: background .15s; }
+.ov-pitem:hover { background: var(--sc-h); }
+.ov-pitem-ttl { font-size: 13.5px; font-weight: 500; min-width: 0; }
+.ov-done-ic { color: var(--ok); display: inline-grid; place-items: center; }
+
+/* Deadlines */
+.due-chip { height: 22px; padding: 0 8px; font-size: 11.5px; gap: 4px; }
+.due-chip .i { width: 13px; height: 13px; }
+.due-pick { padding-right: 8px; gap: 6px; }
+.due-field { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 10px; background: var(--sc-hh); min-height: 30px; }
+.due-date-in { border: 0; background: transparent; color: var(--ink); font: 500 12.5px/1.2 var(--md-sys-typescale-mono); outline: 0; cursor: pointer; color-scheme: dark; }
+[data-theme="light"] .due-date-in { color-scheme: light; }
+
+/* Time in phase (/flow) */
+.flow-filters { align-items: flex-end; }
+.flow-flt { display: flex; flex-direction: column; gap: 6px; min-width: 160px; }
+.flow-sel { min-height: 38px; padding: 0 34px 0 12px; border-radius: 14px; font-size: 13.5px; }
+.flow-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.flow-track { position: relative; height: 10px; border-radius: 999px; background: var(--sc-hh); overflow: visible; }
+.flow-fill { display: block; height: 100%; border-radius: 999px; transition: width .35s var(--spring); }
+.flow-med-mark { position: absolute; top: -3px; width: 3px; height: 16px; border-radius: 2px; background: var(--ink); transform: translateX(-50%); opacity: .85; pointer-events: none; }
+@media (max-width: 599px) {
+  .ov-prio-btn { max-width: 170px; }
+  .ov-prio-title { max-width: 96px; }
+  .flow-flt { flex: 1 1 100%; }
+}

@@ -39,6 +39,13 @@ interface WebPlugin {
     /** Renders the screen for [routeId] when [matchesRoute] returned true. */
     @Composable
     fun RenderRoute(routeId: String) {}
+
+    /** True when this plugin injects a local daily-activity widget (e.g. ActivityWatch) into the Time-in-Phase screen. */
+    val hasDailyActivitySlot: Boolean get() = false
+
+    /** Optional daily-activity widget injected into the Time-in-Phase screen (local-only plugins). */
+    @Composable
+    fun RenderDailyActivitySlot(range: String, assignee: String?) {}
 }
 
 /**
@@ -60,6 +67,7 @@ class WebPluginRegistry(
 ) {
     val navItems: List<WebNavItem> = plugins.flatMap { it.navItems }
     val itemEnumTags: List<EnumTagSpec> = plugins.flatMap { it.itemEnumTags }
+    val dailyActivityPlugins: List<WebPlugin> = plugins.filter { it.hasDailyActivitySlot }
 
     fun findOwner(routeId: String): WebPlugin? = plugins.firstOrNull { it.matchesRoute(routeId) }
 }

@@ -72,7 +72,7 @@ sealed interface Route {
     }
 }
 
-val LATER = listOf("overview", "chat", "coordinators", "lawbook", "deliveries", "settings")
+val LATER = listOf("overview", "flow", "chat", "coordinators", "lawbook", "deliveries", "settings")
 
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
@@ -112,10 +112,26 @@ private fun itemParam(): String? = org.w3c.dom.url.URLSearchParams(window.locati
 
 private external fun encodeURIComponent(s: String): String
 
-/** /chat/{channel}[/{seq}] opens that channel; /p/{project}/… opens that project. */
+/** /chat/{channel}[/{seq}] opens that channel; /p/{project}/… opens that project (and optional ?state= / ?filter=). */
 private fun applyChatPath(p: String) {
-    val parts = stripBasePath(p.removePrefix("#")).trim('/').split('/')
-    if (parts.firstOrNull() == "p") parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
+    val cleanPath = p.substringBefore('?')
+    val query = p.substringAfter('?', "")
+    val parts = stripBasePath(cleanPath.removePrefix("#")).trim('/').split('/')
+    if (parts.firstOrNull() == "p") {
+        parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
+        val view = parts.getOrNull(2)
+        if (view == "items" || view == "board" || view == null) {
+            val searchStr = if (query.isNotEmpty()) "?$query" else window.location.search
+            if (searchStr.isNotEmpty()) {
+                val params = org.w3c.dom.url.URLSearchParams(searchStr)
+                val st = params.get("state")?.trim()?.takeIf { it.isNotEmpty() }
+                val flt = params.get("filter")?.trim()?.takeIf { it.isNotEmpty() }
+                if (st != null || flt != null) {
+                    BacklogPrefs.applyUrlFilter(st, flt)
+                }
+            }
+        }
+    }
     if (parts.firstOrNull() == "announce" || parts.firstOrNull() == "announcements") {
         ChatUi.view = "announcements"
     }
