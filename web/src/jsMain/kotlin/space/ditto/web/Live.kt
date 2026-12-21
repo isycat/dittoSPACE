@@ -257,4 +257,4 @@ object WakeFallback { var ready: Set<String> by androidx.compose.runtime.mutable
 
 /** Status for display: a coordinator that can't be woken never shows as "Woken" (owner 17:08). */
 fun Coord.statusShown(): Pair<String, String> =
-    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Can't be woken yet" else statusTone(status)
+    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "No wake" else statusTone(status)

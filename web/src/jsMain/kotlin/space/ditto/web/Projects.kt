@@ -223,3 +223,33 @@ fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}
         Ui.toast("Updated custom columns for ${project.name}")
     }
 }
+
+/** Pick a project and edit its custom Overview columns (launched from the Columns menu). */
+fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
+    val visible = Projects.list.filter { !it.hidden }
+    if (visible.isEmpty()) {
+        Ui.toast("No projects yet")
+        return
+    }
+    if (visible.size == 1) {
+        editProjectCustomFieldsDialog(visible.first(), onSaved)
+        return
+    }
+    Dlg.form(
+        title = "Custom columns",
+        fields = listOf(
+            Dlg.Field(
+                key = "project",
+                label = "Project",
+                value = visible.first().id,
+                options = visible.map { it.id to it.name },
+                hint = "Choose a project to add or edit custom Overview columns (e.g. Azure DevOps link).",
+            ),
+        ),
+        ok = "Edit columns",
+        okIcon = "edit",
+    ) { vals ->
+        val picked = visible.firstOrNull { it.id == vals["project"] } ?: visible.first()
+        editProjectCustomFieldsDialog(picked, onSaved)
+    }
+}

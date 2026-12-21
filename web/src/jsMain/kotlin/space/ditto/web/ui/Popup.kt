@@ -109,6 +109,8 @@ class MenuItem(
     val labelContent: (@Composable () -> Unit)? = null,
     /** A trailing check mark: the current choice. */
     val checked: Boolean = false,
+    /** Renders a subtle horizontal divider right above this menu item. */
+    val dividerBefore: Boolean = false,
     val action: () -> Unit,
 )
 
@@ -134,6 +136,7 @@ fun MenuLayer() {
     E("div", "pickscrim", onClick = { Ui.popMenu = null })
     E("div", "pop popmenu", "left:${left}px;top:${top}px;width:${MENU_W}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu")) {
         p.items.forEach { it ->
+            if (it.dividerBefore) E("div", "mdiv", attrs = mapOf("role" to "separator"))
             E("div", "mi" + (if (it.checked) " on" else "") + (if (it.danger) " danger" else ""), attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
                 val lead = it.lead
                 if (lead != null) lead() else Icon(it.icon)
