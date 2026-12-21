@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 # Kotlin/Native (linuxX64) + Compose HTML multi-stage build for Cloud Run.
-# Mirrors steambans's proven bookworm-slim native image (~25 MB runtime).
+# Split into independent web-builder and native-builder stages with BuildKit
+# cache mounts so local Docker builds reuse Gradle + Konan caches (~30-60s, $0).
 
 FROM eclipse-temurin:21-jdk-jammy AS jdk
 
-FROM debian:bookworm-slim AS builder
+FROM debian:bookworm-slim AS base-builder
 
 COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk
@@ -36,31 +37,52 @@ COPY web/build.gradle.kts ./web/
 
 RUN sed -i 's/\r$//' ./gradlew && chmod +x ./gradlew
 
+FROM base-builder AS web-builder
+ARG GRADLE_WORKERS=6
+
+COPY shared-core/src ./shared-core/src
+COPY shared-ai/src ./shared-ai/src
+COPY web-core/src ./web-core/src
+COPY web-ai/src ./web-ai/src
+COPY web-app-core/src ./web-app-core/src
+COPY web/src ./web/src
+
+RUN --mount=type=cache,id=dittospace-gradle-web,target=/root/.gradle \
+    --mount=type=cache,id=dittospace-npm-web,target=/root/.npm \
+    --mount=type=cache,id=dittospace-cache-web,target=/root/.cache \
+    ./gradlew --no-daemon --build-cache --console=plain --max-workers=${GRADLE_WORKERS} \
+      :web:jsBrowserDistribution \
+    && mkdir -p /out/web \
+    && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
+    && rm -f /out/web/*.map /out/web/config.js \
+    && gzip -k -9 /out/web/app.js
+
+FROM base-builder AS native-builder
+ARG GRADLE_WORKERS=6
+ARG RUN_TESTS=true
+
 COPY shared-core/src ./shared-core/src
 COPY shared-ai/src ./shared-ai/src
 COPY server-core/src ./server-core/src
 COPY server-ai/src ./server-ai/src
 COPY server-app-core/src ./server-app-core/src
 COPY server-app/src ./server-app/src
-COPY web-core/src ./web-core/src
-COPY web-ai/src ./web-ai/src
-COPY web-app-core/src ./web-app-core/src
-COPY web/src ./web/src
 
-RUN ./gradlew --no-daemon --console=plain --max-workers=2 \
-    :web:jsBrowserDistribution \
-    && ./gradlew --no-daemon --console=plain --max-workers=2 \
-    :shared-core:linuxX64Test \
-    :shared-ai:linuxX64Test \
-    :server-core:linuxX64Test \
-    :server-ai:linuxX64Test \
-    :server-app:linkReleaseExecutableLinuxX64
-
-RUN mkdir -p /out/web \
+RUN --mount=type=cache,id=dittospace-gradle-native,target=/root/.gradle \
+    --mount=type=cache,id=dittospace-konan,target=/root/.konan \
+    if [ "${RUN_TESTS}" = "true" ]; then \
+      ./gradlew --no-daemon --build-cache --console=plain --max-workers=${GRADLE_WORKERS} \
+        :shared-core:linuxX64Test \
+        :shared-ai:linuxX64Test \
+        :server-core:linuxX64Test \
+        :server-ai:linuxX64Test \
+        :server-app:linkReleaseExecutableLinuxX64; \
+    else \
+      ./gradlew --no-daemon --build-cache --console=plain --max-workers=${GRADLE_WORKERS} \
+        :server-app:linkReleaseExecutableLinuxX64; \
+    fi \
+    && mkdir -p /out \
     && cp server-app/build/bin/linuxX64/releaseExecutable/dittospace-server.kexe /out/dittospace-server \
-    && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
-    && rm -f /out/web/*.map /out/web/config.js \
-    && gzip -k -9 /out/web/app.js \
     && chmod +x /out/dittospace-server \
     && ldd /out/dittospace-server
 
@@ -73,8 +95,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --system --uid 10001 --no-create-home dittospace
 
 WORKDIR /app
-COPY --from=builder /out/dittospace-server /app/dittospace-server
-COPY --from=builder /out/web /app/web
+COPY --from=native-builder /out/dittospace-server /app/dittospace-server
+COPY --from=web-builder /out/web /app/web
 
 USER dittospace
 
