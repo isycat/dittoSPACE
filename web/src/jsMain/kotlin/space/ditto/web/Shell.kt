@@ -105,12 +105,16 @@ private val CORE_RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
+    Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
     Dest(Route.Later("flow"), "schedule", "Phase time"),
     Dest(Route.Later("chat"), "forum", "Chat"),
-    Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
-private val CORE_BOTTOM = listOf(Dest(Route.Later("overview"), "home", "Home"), CORE_RAIL[0], CORE_RAIL[3])
+private val CORE_BOTTOM = listOf(
+    Dest(Route.Later("overview"), "home", "Home"),
+    Dest(Route.Backlog, "list", "Backlog", "G B"),
+    Dest(Route.Later("chat"), "forum", "Chat"),
+)
 
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
@@ -259,15 +263,41 @@ private fun TopLeft(route: Route) {
             Span({ classes("faint", "hide-c") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
-        Route.Backlog, Route.Board, Route.Roadmap, is Route.Wiki -> Button({
-            classes("row", "projpill"); attr("title", "Switch project"); attr("aria-haspopup", "menu")
-            onClick { e ->
-                val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; is Route.Wiki -> "wiki"; else -> "items" }
-                space.ditto.web.ui.openMenu(e.nativeEvent, Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
-                    space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == Config.project) { Ui.navigate("/p/${p.id}/$view") }
-                })
+        Route.Backlog, Route.Board, Route.Roadmap, is Route.Wiki -> {
+            val isSharedWiki = route is Route.Wiki && (route.space == "shared" || route.space == "ditto")
+            Button({
+                classes("row", "projpill"); attr("title", if (route is Route.Wiki) "Switch space" else "Switch project"); attr("aria-haspopup", "menu")
+                onClick { e ->
+                    val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; is Route.Wiki -> "wiki"; else -> "items" }
+                    val projItems = Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
+                        space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = !isSharedWiki && p.id == Config.project) { Ui.navigate("/p/${p.id}/$view") }
+                    }
+                    val items = if (route is Route.Wiki) {
+                        val sharedItem = space.ditto.web.ui.MenuItem(
+                            "public",
+                            "ditto.",
+                            lead = { Span({ classes("mark", "xs", "emo") }) { Text("🌐") } },
+                            labelContent = {
+                                Span { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(".") } }
+                            },
+                            checked = isSharedWiki,
+                        ) { Ui.navigate("/wiki/shared") }
+                        listOf(sharedItem) + projItems
+                    } else projItems
+                    space.ditto.web.ui.openMenu(e.nativeEvent, items)
+                }
+            }) {
+                if (isSharedWiki) {
+                    Span({ classes("mark", "sm", "emo") }) { Text("🌐") }
+                    Span({ classes("wordmark"); style { property("font-size", "18px") } }) {
+                        Span({ classes("nw") }) { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(".") } }
+                    }
+                } else {
+                    ProjectMark(); ProjectWordmark(Config.projectName)
+                }
+                Icon("expand_more")
             }
-        }) { ProjectMark(); ProjectWordmark(Config.projectName); Icon("expand_more") }
+        }
         else -> {}
     }
 }

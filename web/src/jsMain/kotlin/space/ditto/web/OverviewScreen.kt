@@ -295,7 +295,13 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
             // Primary Projects card
             LiveProjects(o, coordsByProj, onReload)
 
-            // Middle row: Needs you | Activity + Last 24 hours
+            // Coming up (deadlines) | Completed (last 14 days) — capped height & scrollable
+            E("div", "grid cols-2 ov-bottom") {
+                LiveComingUp(o.comingUp)
+                LiveCompleted14d(o.completed14d, o.completed14dTotal)
+            }
+
+            // Below: Needs you | Activity + Last 24 hours
             E("div", "grid cols-2") {
                 E("div", "col", "gap:16px") {
                     LiveAttention(coords, o, onReload)
@@ -304,12 +310,6 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
                     LiveActivity(o.recent)
                     LiveToday(o)
                 }
-            }
-
-            // Bottom row: Bottom left = "Coming up" (deadlines) | Bottom right = "Completed (last 14 days)"
-            E("div", "grid cols-2 ov-bottom") {
-                LiveComingUp(o.comingUp)
-                LiveCompleted14d(o.completed14d, o.completed14dTotal)
             }
         }
         if (hasAiPlugin) WakeSetupDialog { onReload() }
@@ -822,8 +822,8 @@ private fun LiveComingUp(items: List<OverviewItem>) {
             E("p", "mut", "margin:0") { T("No upcoming deadlines. Add an optional deadline on any item to see it here.") }
             return@E
         }
-        E("div", "rows", "margin:0 -12px -8px") {
-            items.take(15).forEach { item ->
+        E("div", "rows ov-scroll", "margin:0 -12px -8px") {
+            items.take(50).forEach { item ->
                 val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
                 val projName = Projects.byId(item.project)?.name ?: item.project
                 E("a", "ov-due-row", href = "/p/${item.project}/items/${item.id}") {
@@ -854,8 +854,8 @@ private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
             E("p", "mut", "margin:0") { T("No items completed in the last 14 days.") }
             return@E
         }
-        E("div", "rows", "margin:0 -12px -8px") {
-            items.take(15).forEach { item ->
+        E("div", "rows ov-scroll", "margin:0 -12px -8px") {
+            items.take(50).forEach { item ->
                 val projName = Projects.byId(item.project)?.name ?: item.project
                 val doneWhen = ago(item.completedAt.ifBlank { item.updatedAt })
                 E("a", "ov-done-row", href = "/p/${item.project}/items/${item.id}") {
