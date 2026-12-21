@@ -21,6 +21,7 @@ import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.wiki.WikiService
@@ -46,8 +47,17 @@ class AiServerPlugin(
     private val http: HttpClient? = null,
     private val signingKeyPem: String = "",
     private val legacyStateLoader: (suspend () -> String?)? = null,
+    private val wakeSecretResource: String = "",
+    private val gcpTokenProvider: TokenProvider? = null,
     private val accessControl: AccessControl = AccessControl(github = github),
     private val dnsResolver: (String) -> List<String> = ::resolveHostIps,
+    val claudeWakeStore: ClaudeWakeStore = ClaudeWakeStore(
+        http = http,
+        secretResource = wakeSecretResource,
+        tokenProvider = gcpTokenProvider,
+        firestore = firestore,
+        legacyStateLoader = legacyStateLoader,
+    ),
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(
         github = github,
         firestore = firestore,
@@ -56,6 +66,7 @@ class AiServerPlugin(
         projectPrivateResolver = { projId ->
             runCatching { backlog?.listProjects()?.firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
         },
+        claudeWakeStore = claudeWakeStore,
     ),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
 ) : ServerPlugin {
@@ -128,7 +139,14 @@ class AiServerPlugin(
         if (verifier != null) {
             lawbook.install(routing, verifier)
             coordinators.install(routing, verifier)
-            CompanionRoutes(verifier, companionAuth, coordinators, accessControl = accessControl).install(routing)
+            CompanionRoutes(
+                verifier = verifier,
+                companionAuth = companionAuth,
+                coordinators = coordinators,
+                github = github,
+                claudeWakeStore = claudeWakeStore,
+                accessControl = accessControl,
+            ).install(routing)
         }
 
         val combinedMcpAuth = McpAuthenticator { tok ->

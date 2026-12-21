@@ -62,6 +62,7 @@ fun main() {
     } else {
         null
     }
+    val wakeSecretResource = getEnv("DS_WAKE_SECRET")?.trim().orEmpty()
     val aiPlugin = AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
@@ -79,6 +80,8 @@ fun main() {
         http = runtime.http,
         signingKeyPem = runtime.signingKeyPem,
         legacyStateLoader = legacyStateLoader,
+        wakeSecretResource = wakeSecretResource,
+        gcpTokenProvider = gcpTok,
         accessControl = runtime.accessControl,
     )
     val plugins: List<ServerPlugin> = listOf(aiPlugin)

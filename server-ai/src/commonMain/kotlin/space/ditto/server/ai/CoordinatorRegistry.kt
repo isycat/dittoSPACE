@@ -5,6 +5,7 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -71,6 +72,12 @@ private data class PauseReq(
     val reason: String = "",
 )
 
+@Serializable
+private data class WakeTaskReq(
+    @SerialName("fire_url") val fireUrl: String = "",
+    val token: String = "",
+)
+
 /**
  * Isolated coordinator registry and wake queue in :server-ai.
  * Hooks into core [ChatService] via [ChatEventListener] and [BacklogService] via
@@ -88,6 +95,7 @@ class CoordinatorRegistry(
     private val accessControl: AccessControl = AccessControl(),
     private val chat: space.ditto.server.core.chat.ChatService? = null,
     private val projectPrivateResolver: suspend (String) -> Boolean = { false },
+    val claudeWakeStore: ClaudeWakeStore? = null,
 ) : ChatEventListener, BacklogEventListener {
     private val registryMutex = Mutex()
     private val coordinators = linkedMapOf<String, CoordinatorRecord>()
@@ -558,9 +566,13 @@ class CoordinatorRegistry(
                 created += (delivery to coord)
             }
         }
+        val wakeStore = claudeWakeStore
         for ((delivery, coord) in created) {
             persistDelivery(delivery)
             mirrorCompanionDelivery(delivery, coord, authorRole, now, expiresIso)
+            if (coord.runtime.contains("claude", ignoreCase = true) && wakeStore != null) {
+                runCatching { wakeStore.fireCoordinator(coord.id, coord.runtime) }
+            }
         }
     }
 
@@ -702,6 +714,8 @@ class CoordinatorRegistry(
                             else -> c.runtime
                         }
                         val follows = (listOf(c.project) + c.subscriptions).filter { it.isNotBlank() }.distinct()
+                        val wakeTaskSet = if (rtKind == "claude") claudeWakeStore?.hasCoordinatorWakeTask(c.id) == true else false
+                        val wakeTrigger = if (rtKind == "claude") claudeWakeStore?.coordinatorTrigger(c.id).orEmpty() else ""
                         add(buildJsonObject {
                             put("id", c.id)
                             put("project", c.project)
@@ -718,6 +732,8 @@ class CoordinatorRegistry(
                             put("paused", c.paused)
                             put("status", status)
                             put("pause_reason", c.pauseReason)
+                            put("wake_task_set", wakeTaskSet)
+                            if (wakeTrigger.isNotBlank()) put("wake_trigger", wakeTrigger)
                             put("inbox_pending", pending.size)
                             pending.firstOrNull()?.let { put("pending_wake", it.id) }
                             put("budget", buildJsonObject {
@@ -783,6 +799,41 @@ class CoordinatorRegistry(
                         put("id", id)
                     }
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                }
+            }
+        }
+
+        routing.put("/api/coordinators/{id}/wake-task") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
+                val store = claudeWakeStore ?: run {
+                    call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"wake_secret_unconfigured"}""")
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty().trim()
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
+                val req = runCatching { CoreJson.decodeFromString<WakeTaskReq>(raw) }.getOrNull() ?: run {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_json"}""")
+                    return@requireMember
+                }
+                try {
+                    val trigger = store.saveCoordinatorWakeTask(id, req.fireUrl, req.token)
+                    val out = buildJsonObject {
+                        put("ok", true)
+                        put("coordinator", id)
+                        put("wake_task_set", true)
+                        if (trigger.isNotBlank()) put("wake_trigger", trigger)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                } catch (e: IllegalArgumentException) {
+                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "invalid") }))
+                } catch (e: Throwable) {
+                    call.respondJson(HttpStatusCode.BadGateway, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "failed") }))
                 }
             }
         }
