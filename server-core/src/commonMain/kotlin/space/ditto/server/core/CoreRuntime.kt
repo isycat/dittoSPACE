@@ -67,6 +67,7 @@ class CoreRuntime(
     val signingKeyPem: String = "",
     val accessControl: AccessControl = AccessControl(),
     val imageStore: ImageStore = InMemoryImageStore(),
+    val phaseTimeRoutes: PhaseTimeRoutes = PhaseTimeRoutes(verifier, backlog, accessControl),
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -80,6 +81,7 @@ class CoreRuntime(
         bugReportRoutes.install(routing)
         githubSyncRoutes.install(routing)
         overviewRoutes.install(routing)
+        phaseTimeRoutes.install(routing)
     }
 
     companion object {

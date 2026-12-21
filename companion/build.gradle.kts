@@ -1,0 +1,154 @@
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import java.util.zip.GZIPOutputStream
+
+plugins {
+    alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+val generatedWebDir = layout.buildDirectory.dir("generated/embeddedWeb/kotlin")
+
+val generateEmbeddedWeb by tasks.registering {
+    group = "build"
+    description = "Embeds the compiled :web production distribution (gzipped app.js + CSS/HTML/PNG) into the native binary."
+    mustRunAfter(":web:jsBrowserDistribution")
+    val webDistDir = rootProject.layout.projectDirectory.dir("web/build/dist/js/productionExecutable")
+    inputs.dir(webDistDir).optional()
+    outputs.dir(generatedWebDir)
+
+    doLast {
+        val outDir = generatedWebDir.get().asFile.resolve("space/ditto/companion")
+        outDir.mkdirs()
+        val outFile = outDir.resolve("EmbeddedWebAssets.kt")
+        val distRoot = webDistDir.asFile
+
+        val entries = linkedMapOf<String, ByteArray>()
+        if (distRoot.isDirectory) {
+            distRoot.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { it.relativeTo(distRoot).path }
+                .forEach { file ->
+                    val rel = file.relativeTo(distRoot).path.replace('\\', '/')
+                    if (rel.endsWith(".map") || rel.endsWith(".LICENSE.txt") || rel == "config.js") {
+                        return@forEach
+                    }
+                    val raw = file.readBytes()
+                    if (rel == "app.js") {
+                        val bos = ByteArrayOutputStream()
+                        GZIPOutputStream(bos).use { it.write(raw) }
+                        entries["app.js.gz"] = bos.toByteArray()
+                    } else {
+                        entries[rel] = raw
+                    }
+                }
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine("package space.ditto.companion")
+        sb.appendLine()
+        sb.appendLine("import kotlin.io.encoding.Base64")
+        sb.appendLine("import kotlin.io.encoding.ExperimentalEncodingApi")
+        sb.appendLine()
+        sb.appendLine("/** Build-time embedded static web assets for the self-contained single-exe local server. */")
+        sb.appendLine("object EmbeddedWebAssets {")
+        sb.appendLine("    private val cache = mutableMapOf<String, ByteArray>()")
+        sb.appendLine()
+        val b64 = Base64.getEncoder()
+        var idx = 0
+        val mapLines = mutableListOf<String>()
+        for ((rel, bytes) in entries) {
+            val fnName = "asset_${idx++}"
+            val encoded = b64.encodeToString(bytes)
+            sb.appendLine("    private fun $fnName(): String = buildString(${encoded.length}) {")
+            var pos = 0
+            val chunk = 16000
+            while (pos < encoded.length) {
+                val end = minOf(pos + chunk, encoded.length)
+                sb.append("        append(\"")
+                sb.append(encoded, pos, end)
+                sb.appendLine("\")")
+                pos = end
+            }
+            sb.appendLine("    }")
+            sb.appendLine()
+            mapLines += "        \"$rel\" -> $fnName()"
+        }
+        sb.appendLine("    @OptIn(ExperimentalEncodingApi::class)")
+        sb.appendLine("    fun read(relPath: String): ByteArray? {")
+        sb.appendLine("        cache[relPath]?.let { return it }")
+        sb.appendLine("        val b64 = when (relPath) {")
+        for (line in mapLines) {
+            sb.appendLine(line)
+        }
+        sb.appendLine("            else -> return null")
+        sb.appendLine("        }")
+        sb.appendLine("        val decoded = Base64.decode(b64)")
+        sb.appendLine("        cache[relPath] = decoded")
+        sb.appendLine("        return decoded")
+        sb.appendLine("    }")
+        sb.appendLine("}")
+        outFile.writeText(sb.toString())
+        logger.lifecycle("generateEmbeddedWeb: embedded ${entries.size} web assets (${entries.values.sumOf { it.size }} bytes)")
+    }
+}
+
+kotlin {
+    mingwX64 {
+        compilations.getByName("main") {
+            cinterops {
+                val wincred by creating {
+                    defFile(project.file("src/nativeInterop/cinterop/wincred.def"))
+                }
+            }
+        }
+        binaries {
+            executable {
+                entryPoint = "space.ditto.companion.main"
+                baseName = "dittospace-companion"
+                linkerOpts(
+                    "-Wl,--subsystem,windows",
+                    "-lgdi32",
+                    "-luser32",
+                    "-lshell32",
+                    "-ladvapi32",
+                    "-lole32",
+                    "-lcomctl32",
+                    "-ldwmapi",
+                    "-lcomdlg32",
+                )
+            }
+        }
+    }
+
+    sourceSets {
+        val commonMain by getting {
+            kotlin.srcDir(generatedWebDir)
+            dependencies {
+                implementation(project(":server-core"))
+                implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.kotlinx.serialization.json)
+                implementation(libs.ktor.server.core)
+                implementation(libs.ktor.server.cio)
+                implementation(libs.ktor.client.core)
+            }
+        }
+        val commonTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+                implementation(libs.kotlinx.coroutines.test)
+            }
+        }
+        val mingwX64Main by getting {
+            dependencies {
+                implementation(libs.ktor.client.winhttp)
+            }
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("compileKotlin") || name.startsWith("compileTestKotlin")) {
+        dependsOn(generateEmbeddedWeb)
+    }
+}

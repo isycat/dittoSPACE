@@ -484,6 +484,7 @@ class McpHandler(
                 bodyMd = strArg(args, "body_md"),
                 actorRole = "robot",
                 roadmap = strArg(args, "roadmap"),
+                deadline = strArg(args, "deadline"),
             )
             CoreJson.encodeToString(item)
         }
@@ -572,6 +573,7 @@ class McpHandler(
                 tagsRemove = strListArg(args, "tags_remove"),
                 enumTags = enumTags,
                 roadmap = optStrArg(args, "roadmap"),
+                deadline = optStrArg(args, "deadline"),
                 actorRole = "robot",
             )
             CoreJson.encodeToString(item)
@@ -1796,6 +1798,10 @@ class McpHandler(
                     put("roadmap", buildJsonObject {
                         put("type", "string")
                         put("description", "Optional roadmap epic slug; item ID prefix is auto-derived server-side.")
+                    })
+                    put("deadline", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional calendar deadline in YYYY-MM-DD format.")
                     })
                     put("body_md", buildJsonObject { put("type", "string") })
                 })

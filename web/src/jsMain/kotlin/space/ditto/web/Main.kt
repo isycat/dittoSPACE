@@ -44,6 +44,7 @@ fun App() {
                     AiWebPlugin(
                         renderCoordinators = { tab -> CoordinatorsScreen(initialTab = tab) },
                         renderDeliveries = { DeliveriesScreen() },
+                        renderOverviewRobotsCell = { pid -> OverviewRobotsCell(pid) },
                     ),
                 ),
             )

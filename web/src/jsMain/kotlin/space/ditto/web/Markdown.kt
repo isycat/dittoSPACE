@@ -21,6 +21,7 @@ object Markdown {
     private val OL = Regex("^\\s*(\\d{1,3})[.)] ")
     private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\((/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif)|/api/chat/images/[0-9a-f]{32})\\)")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
+    private val WIKILINK_ITEM = Regex("\\[\\[([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z0-9]{1,8})?-\\d+)(?:\\|([^\\]\\n]+))?\\]\\]")
 
     /** Known channel names (open channels + reserved `#<projectid>` project handles), lowercased. */
     fun knownChannels(): Set<String> {
@@ -145,6 +146,12 @@ object Markdown {
             } else {
                 m.value
             }
+        }
+        h = WIKILINK_ITEM.replace(h) { m ->
+            val itemId = m.groupValues[1].uppercase()
+            val label = m.groupValues[2].ifBlank { itemId }
+            anchors += "<a class=\"ref\" href=\"${Route.Item(itemId).path}\">$label</a>"
+            "\u0001${anchors.size - 1}\u0001"
         }
         h = LINK.replace(h) { m ->
             val rawHref = m.groupValues[2].replace("&amp;", "&")

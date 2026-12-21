@@ -89,7 +89,7 @@ object SampleData : DataSource {
             id = i.id, kind = i.kind, title = i.title, state = i.state, priority = i.priority, assignees = i.assignees, area = i.area,
             updated = i.updated, claim = i.claim, invalid = null, enumTags = i.enumTags, tags = i.tags,
             comments = maxOf(x?.comments ?: 0, i.log.count { it.bodyHtml != null }), approvals = if (rx > 0) rx else x?.approvals ?: 0,
-            pr = x?.pr, issue = x?.issue,
+            pr = x?.pr, issue = x?.issue, deadline = i.deadline,
         )
     }
 
@@ -160,6 +160,7 @@ object SampleData : DataSource {
         bodyMd: String,
         project: String,
         roadmap: String,
+        deadline: String,
     ): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
@@ -168,7 +169,7 @@ object SampleData : DataSource {
         items[id] = Item(
             id, kind, "examplecad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at,
             html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(),
-            roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd,
+            roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd, deadline = deadline.trim(),
         )
         changed(id)
         return id
@@ -196,6 +197,7 @@ object SampleData : DataSource {
         var next = i.copy(updated = at)
         (body.priority as? String)?.removePrefix("P")?.toIntOrNull()?.let { next = next.copy(priority = it) }
         (body.kind as? String)?.let { next = next.copy(kind = it) }
+        if (body.deadline != undefined) next = next.copy(deadline = (body.deadline as? String).orEmpty().trim())
         val add = (body.tags_add as? Array<String>)?.toList().orEmpty()
         val rem = (body.tags_remove as? Array<String>)?.toSet().orEmpty()
         if (add.isNotEmpty() || rem.isNotEmpty()) {

@@ -1,0 +1,607 @@
+package space.ditto.server.core.local
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import space.ditto.core.ChatMessageDto
+import space.ditto.core.ProjectDto
+import space.ditto.server.core.ClientConfig
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.CoreRuntime
+import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.OverviewRoutes
+import space.ditto.server.core.PhaseTimeRoutes
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.SignInInfo
+import space.ditto.server.core.auth.UnauthenticatedSessionVerifier
+import space.ditto.server.core.auth.parseMembersYaml
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.BacklogStore
+import space.ditto.server.core.backlog.ItemRecord
+import space.ditto.server.core.backlog.RoadmapService
+import space.ditto.server.core.chat.ChannelRecord
+import space.ditto.server.core.chat.ChatExtensions
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.ChatStore
+import space.ditto.server.core.chat.ReadCursorRecord
+import space.ditto.server.core.createHttpClient
+import space.ditto.server.core.deleteFile
+import space.ditto.server.core.ensureDir
+import space.ditto.server.core.git.GitHubBacklogStore
+import space.ditto.server.core.git.GitHubSyncRoutes
+import space.ditto.server.core.git.ResyncReport
+import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.listFilesRecursive
+import space.ditto.server.core.profile.MemberProfile
+import space.ditto.server.core.profile.ProfileRoutes
+import space.ditto.server.core.profile.ProfileStore
+import space.ditto.server.core.readFileBytes
+import space.ditto.server.core.reports.BugReportRoutes
+import space.ditto.server.core.wiki.WikiPage
+import space.ditto.server.core.wiki.WikiService
+import space.ditto.server.core.wiki.WikiStore
+import space.ditto.server.core.writeFileBytes
+
+/**
+ * Auto-authenticated owner verifier used ONLY by the companion app's localhost-only
+ * (`127.0.0.1`) vault server. Never installed on network-facing deployments.
+ */
+class LocalNoAuthSessionVerifier(
+    private val localMember: Member = Member(
+        id = "local",
+        name = "Local",
+        role = "owner",
+    ),
+) : UnauthenticatedSessionVerifier {
+    override suspend fun verify(cookieValue: String): MemberPrincipal = MemberPrincipal(
+        member = localMember,
+        signIn = SignInInfo(),
+    )
+}
+
+/**
+ * Local directory vault backed [BacklogStore] compatible with `dittoSPACE-data` and Obsidian vaults:
+ * - `<vaultDir>/config/projects.yaml`
+ * - `<vaultDir>/items/<project>/<id>.md`
+ * - `<vaultDir>/config/<icon>` or `<vaultDir>/<icon>`
+ */
+class LocalVaultBacklogStore(
+    rawVaultDir: String,
+    private val rootPrefix: String = "items",
+) : BacklogStore {
+    private val vaultDir: String = rawVaultDir.trimEnd('/', '\\')
+    private val mutex = Mutex()
+    private val projects = linkedMapOf<String, ProjectDto>()
+    private val projectIconPaths = mutableMapOf<String, String>()
+    private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+    private val counters = mutableMapOf<String, Int>()
+    private var loaded = false
+
+    private fun projectsPath(): String = "$vaultDir/config/projects.yaml"
+
+    private fun itemPath(project: String, id: String): String =
+        "$vaultDir/${rootPrefix.trimEnd('/')}/$project/$id.md"
+
+    private suspend fun ensureLoaded(forceReload: Boolean = false) {
+        if (loaded && !forceReload) return
+        mutex.withLock {
+            if (loaded && !forceReload) return
+            ensureDir(vaultDir)
+            projects.clear()
+            projectIconPaths.clear()
+            items.clear()
+            counters.clear()
+
+            val yamlBytes = readFileBytes(projectsPath())
+            if (yamlBytes != null) {
+                val parsed = GitHubBacklogStore.parseProjectsYaml(yamlBytes.decodeToString())
+                for (p in parsed) {
+                    if (p.hidden) continue
+                    projects[p.dto.id] = p.dto
+                    if (p.iconRepoPath.isNotBlank()) {
+                        projectIconPaths[p.dto.id] = p.iconRepoPath
+                    }
+                }
+            }
+
+            val itemsRoot = "$vaultDir/${rootPrefix.trimEnd('/')}"
+            for (rel in listFilesRecursive(itemsRoot)) {
+                if (!rel.endsWith(".md", ignoreCase = true)) continue
+                val clean = rel.removeSuffix(".md").removeSuffix(".MD")
+                val slash = clean.indexOf('/')
+                if (slash <= 0 || slash >= clean.lastIndex) continue
+                val proj = clean.substring(0, slash)
+                val id = clean.substring(slash + 1)
+                if ('/' in id) continue
+                val raw = readFileBytes("$itemsRoot/$rel")?.decodeToString() ?: continue
+                val rec = GitHubBacklogStore.parseItemMarkdown(proj, id, "local-${raw.hashCode()}", raw)
+                items[proj to rec.id] = rec
+                val num = rec.id.substringAfterLast('-', "").toIntOrNull()
+                if (num != null && num > (counters[proj] ?: 0)) {
+                    counters[proj] = num
+                }
+                if (proj !in projects) {
+                    val key = proj.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" }
+                    projects[proj] = ProjectDto(id = proj, key = key, name = proj)
+                }
+            }
+            loaded = true
+        }
+    }
+
+    override suspend fun listProjects(): List<ProjectDto> {
+        ensureLoaded()
+        return projects.values.toList()
+    }
+
+    override suspend fun getProject(id: String): ProjectDto? {
+        ensureLoaded()
+        return projects[id] ?: projects.values.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    }
+
+    override suspend fun saveProject(project: ProjectDto) {
+        ensureLoaded()
+        mutex.withLock {
+            projects[project.id] = project
+            val existingYaml = readFileBytes(projectsPath())?.decodeToString().orEmpty()
+            val updatedYaml = GitHubBacklogStore.upsertProjectInYaml(existingYaml, project)
+            writeFileBytes(projectsPath(), updatedYaml.encodeToByteArray())
+        }
+    }
+
+    override suspend fun listItems(project: String?): List<ItemRecord> {
+        ensureLoaded()
+        return if (project.isNullOrBlank()) {
+            items.values.toList()
+        } else {
+            items.values.filter { it.project.equals(project, ignoreCase = true) }
+        }
+    }
+
+    override suspend fun getItem(project: String, id: String): ItemRecord? {
+        ensureLoaded()
+        items[project to id]?.let { return it }
+        return items.values.firstOrNull { item ->
+            item.project.equals(project, ignoreCase = true) && (
+                item.id.equals(id, ignoreCase = true) ||
+                    item.aliases.any { a -> a.equals(id, ignoreCase = true) }
+                )
+        }
+    }
+
+    override suspend fun findItem(id: String): ItemRecord? {
+        ensureLoaded()
+        return items.values.firstOrNull { item ->
+            item.id.equals(id, ignoreCase = true) ||
+                item.aliases.any { a -> a.equals(id, ignoreCase = true) }
+        }
+    }
+
+    override suspend fun saveItem(item: ItemRecord) {
+        ensureLoaded()
+        mutex.withLock {
+            val rendered = GitHubBacklogStore.renderItemMarkdown(item)
+            val saved = item.copy(sha = "local-${rendered.hashCode()}")
+            items[saved.project to saved.id] = saved
+            val num = saved.id.substringAfterLast('-', "").toIntOrNull()
+            if (num != null && num > (counters[saved.project] ?: 0)) {
+                counters[saved.project] = num
+            }
+            writeFileBytes(itemPath(saved.project, saved.id), rendered.encodeToByteArray())
+        }
+    }
+
+    override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
+        ensureLoaded()
+        return mutex.withLock {
+            val mergedAliases = (updated.aliases + oldId)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(updated.id, ignoreCase = true) }
+                .distinctBy { it.uppercase() }
+            val rendered = GitHubBacklogStore.renderItemMarkdown(updated.copy(aliases = mergedAliases))
+            val finalItem = updated.copy(aliases = mergedAliases, sha = "local-${rendered.hashCode()}")
+            val oldKey = items.keys.firstOrNull { (p, id) ->
+                p.equals(project, ignoreCase = true) && id.equals(oldId, ignoreCase = true)
+            } ?: (project to oldId)
+            items.remove(oldKey)
+            items[finalItem.project to finalItem.id] = finalItem
+            writeFileBytes(itemPath(finalItem.project, finalItem.id), rendered.encodeToByteArray())
+            if (!oldId.equals(finalItem.id, ignoreCase = true)) {
+                deleteFile(itemPath(project, oldId))
+            }
+            finalItem
+        }
+    }
+
+    override suspend fun nextSeq(projectId: String): Int {
+        ensureLoaded()
+        return mutex.withLock {
+            val next = (counters[projectId] ?: 0) + 1
+            counters[projectId] = next
+            next
+        }
+    }
+
+    override suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? {
+        ensureLoaded()
+        val rawPath = projectIconPaths[projectId]?.takeIf { it.isNotBlank() } ?: return null
+        val candidates = if (rawPath.startsWith("config/")) {
+            listOf("$vaultDir/$rawPath")
+        } else {
+            listOf("$vaultDir/config/$rawPath", "$vaultDir/$rawPath")
+        }
+        val bytes = candidates.firstNotNullOfOrNull { readFileBytes(it) } ?: return null
+        val mime = when {
+            rawPath.endsWith(".svg", ignoreCase = true) -> "image/svg+xml"
+            rawPath.endsWith(".png", ignoreCase = true) -> "image/png"
+            rawPath.endsWith(".webp", ignoreCase = true) -> "image/webp"
+            rawPath.endsWith(".jpg", ignoreCase = true) || rawPath.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
+            rawPath.endsWith(".ico", ignoreCase = true) -> "image/x-icon"
+            else -> "application/octet-stream"
+        }
+        return bytes to mime
+    }
+
+    suspend fun reload(): ResyncReport {
+        ensureLoaded(forceReload = true)
+        return ResyncReport(projectsSynced = projects.size, itemsSynced = items.size)
+    }
+}
+
+/**
+ * Local directory vault backed [WikiStore] reading/writing `<vaultDir>/wiki/<space>/<path>.md`.
+ */
+class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
+    private val vaultDir: String = rawVaultDir.trimEnd('/', '\\')
+    private val mutex = Mutex()
+    private val pages = linkedMapOf<Pair<String, String>, WikiPage>()
+    private var loaded = false
+
+    private fun pagePath(space: String, path: String): String = "$vaultDir/wiki/$space/$path.md"
+
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        mutex.withLock {
+            if (loaded) return
+            pages.clear()
+            val wikiRoot = "$vaultDir/wiki"
+            for (rel in listFilesRecursive(wikiRoot)) {
+                if (!rel.endsWith(".md", ignoreCase = true)) continue
+                val clean = rel.removeSuffix(".md").removeSuffix(".MD")
+                val slash = clean.indexOf('/')
+                if (slash <= 0 || slash >= clean.lastIndex) continue
+                val space = clean.substring(0, slash)
+                val path = clean.substring(slash + 1)
+                val body = readFileBytes("$wikiRoot/$rel")?.decodeToString() ?: continue
+                val title = body.lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { it.startsWith("# ") }
+                    ?.removePrefix("# ")
+                    ?.trim()
+                    ?: path.substringAfterLast('/').replace('-', ' ').replaceFirstChar { it.uppercase() }
+                pages[space to path] = WikiPage(
+                    space = space,
+                    path = path,
+                    title = title,
+                    bodyMd = body,
+                    sha = "local-${body.hashCode()}",
+                )
+            }
+            loaded = true
+        }
+    }
+
+    override suspend fun listPages(space: String?): List<WikiPage> {
+        ensureLoaded()
+        return if (space.isNullOrBlank()) pages.values.toList()
+        else pages.values.filter { it.space == space }
+    }
+
+    override suspend fun getPage(space: String, path: String): WikiPage? {
+        ensureLoaded()
+        return pages[space to path]
+    }
+
+    override suspend fun savePage(page: WikiPage) {
+        ensureLoaded()
+        mutex.withLock {
+            val saved = page.copy(sha = "local-${page.bodyMd.hashCode()}")
+            pages[saved.space to saved.path] = saved
+            writeFileBytes(pagePath(saved.space, saved.path), saved.bodyMd.encodeToByteArray())
+        }
+    }
+
+    override suspend fun deletePage(space: String, path: String): Boolean {
+        ensureLoaded()
+        return mutex.withLock {
+            val removed = pages.remove(space to path) != null
+            if (removed) deleteFile(pagePath(space, path))
+            removed
+        }
+    }
+}
+
+@Serializable
+private data class LocalChatSnapshot(
+    val channels: List<ChannelRecord> = emptyList(),
+    val messages: Map<String, List<ChatMessageDto>> = emptyMap(),
+    val cursors: Map<String, ReadCursorRecord> = emptyMap(),
+)
+
+/** Local JSON-persisted [ChatStore] under `<vaultDir>/.dittospace-local/chat.json`. */
+class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
+    private val stateFile: String = "${rawVaultDir.trimEnd('/', '\\')}/.dittospace-local/chat.json"
+    private val mutex = Mutex()
+    private val channels = linkedMapOf<String, ChannelRecord>()
+    private val messages = mutableMapOf<String, MutableList<ChatMessageDto>>()
+    private val cursors = mutableMapOf<Pair<String, String>, ReadCursorRecord>()
+    private var loaded = false
+
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        mutex.withLock {
+            if (loaded) return
+            val raw = readFileBytes(stateFile)?.decodeToString()
+            if (!raw.isNullOrBlank()) {
+                val snap = runCatching { CoreJson.decodeFromString<LocalChatSnapshot>(raw) }.getOrNull()
+                if (snap != null) {
+                    snap.channels.forEach { channels[it.id] = it }
+                    snap.messages.forEach { (k, v) -> messages[k] = v.toMutableList() }
+                    snap.cursors.forEach { (k, v) ->
+                        val sep = k.indexOf('|')
+                        if (sep > 0) cursors[k.substring(0, sep) to k.substring(sep + 1)] = v
+                    }
+                }
+            }
+            if (channels.isEmpty()) {
+                channels["general"] = ChannelRecord(
+                    id = "general",
+                    name = "general",
+                    kind = "channel",
+                    topic = "Local vault chat",
+                    public = true,
+                )
+            }
+            loaded = true
+        }
+    }
+
+    private fun persistLocked() {
+        val snap = LocalChatSnapshot(
+            channels = channels.values.toList(),
+            messages = messages.mapValues { it.value.toList() },
+            cursors = cursors.entries.associate { (k, v) -> "${k.first}|${k.second}" to v },
+        )
+        writeFileBytes(stateFile, CoreJson.encodeToString(snap).encodeToByteArray())
+    }
+
+    override suspend fun listChannels(): List<ChannelRecord> {
+        ensureLoaded()
+        return channels.values.toList()
+    }
+
+    override suspend fun getChannel(id: String): ChannelRecord? {
+        ensureLoaded()
+        return channels[id]
+    }
+
+    override suspend fun saveChannel(channel: ChannelRecord) {
+        ensureLoaded()
+        mutex.withLock {
+            channels[channel.id] = channel
+            persistLocked()
+        }
+    }
+
+    override suspend fun deleteChannel(id: String): Boolean {
+        ensureLoaded()
+        return mutex.withLock {
+            messages.remove(id)
+            cursors.keys.removeAll { it.first == id }
+            val ok = channels.remove(id) != null
+            if (ok) persistLocked()
+            ok
+        }
+    }
+
+    override suspend fun listMessages(channelId: String): List<ChatMessageDto> {
+        ensureLoaded()
+        return messages[channelId]?.toList() ?: emptyList()
+    }
+
+    override suspend fun saveMessage(channelId: String, message: ChatMessageDto) {
+        ensureLoaded()
+        mutex.withLock {
+            val list = messages.getOrPut(channelId) { mutableListOf() }
+            val idx = list.indexOfFirst { it.seq == message.seq }
+            if (idx >= 0) list[idx] = message else list.add(message)
+            persistLocked()
+        }
+    }
+
+    override suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord {
+        ensureLoaded()
+        return cursors[channelId to actorId] ?: ReadCursorRecord()
+    }
+
+    override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) {
+        ensureLoaded()
+        mutex.withLock {
+            cursors[channelId to actorId] = cursor
+            persistLocked()
+        }
+    }
+}
+
+/** Local JSON-persisted [ProfileStore] under `<vaultDir>/.dittospace-local/profiles.json`. */
+class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
+    private val stateFile: String = "${rawVaultDir.trimEnd('/', '\\')}/.dittospace-local/profiles.json"
+    private val mutex = Mutex()
+    private val profiles = mutableMapOf<String, MemberProfile>()
+    private var loaded = false
+
+    private suspend fun ensureLoaded() {
+        if (loaded) return
+        mutex.withLock {
+            if (loaded) return
+            val raw = readFileBytes(stateFile)?.decodeToString()
+            if (!raw.isNullOrBlank()) {
+                runCatching { CoreJson.decodeFromString<Map<String, MemberProfile>>(raw) }
+                    .getOrNull()
+                    ?.let { profiles.putAll(it) }
+            }
+            loaded = true
+        }
+    }
+
+    override suspend fun getProfile(memberId: String): MemberProfile {
+        ensureLoaded()
+        return profiles[memberId] ?: MemberProfile(name = if (memberId == "local") "Local" else memberId)
+    }
+
+    override suspend fun saveProfile(memberId: String, profile: MemberProfile) {
+        ensureLoaded()
+        mutex.withLock {
+            profiles[memberId] = profile
+            writeFileBytes(stateFile, CoreJson.encodeToString(profiles).encodeToByteArray())
+        }
+    }
+}
+
+/** Local file-backed [ImageStore] under `<vaultDir>/assets/uploads/`. */
+class LocalVaultImageStore(rawVaultDir: String) : ImageStore {
+    private val rootDir: String = "${rawVaultDir.trimEnd('/', '\\')}/assets/uploads"
+
+    private fun safeKey(objectPath: String): String =
+        objectPath.replace('\\', '/').trimStart('/').replace("..", "_")
+
+    override suspend fun put(objectPath: String, contentType: String, data: ByteArray) {
+        val clean = safeKey(objectPath)
+        writeFileBytes("$rootDir/$clean", data)
+        writeFileBytes("$rootDir/$clean.ct", contentType.encodeToByteArray())
+    }
+
+    override suspend fun get(objectPath: String): Pair<String, ByteArray>? {
+        val clean = safeKey(objectPath)
+        val bytes = readFileBytes("$rootDir/$clean") ?: return null
+        val ct = readFileBytes("$rootDir/$clean.ct")?.decodeToString()?.trim()?.ifBlank { null }
+            ?: "application/octet-stream"
+        return ct to bytes
+    }
+}
+
+/**
+ * Builds a complete, localhost-only (`127.0.0.1`), no-auth [CoreRuntime] backed by [vaultDir].
+ * Used by the companion app's built-in local server mode.
+ */
+fun createLocalVaultRuntime(
+    vaultDir: String,
+    port: Int,
+    version: String,
+    webDir: String? = null,
+    embeddedWebReader: ((String) -> ByteArray?)? = null,
+    serverName: String = "dittoSPACE Local",
+): CoreRuntime {
+    val cleanVault = vaultDir.trimEnd('/', '\\')
+    ensureDir(cleanVault)
+    val http = createHttpClient()
+
+    val localOwner = Member(id = "local", name = "Local", role = "owner")
+    val membersProvider: suspend () -> List<Member> = {
+        val fromVault = readFileBytes("$cleanVault/config/members.yaml")
+            ?.decodeToString()
+            ?.let(::parseMembersYaml)
+            .orEmpty()
+        if (fromVault.any { it.id == localOwner.id }) fromVault else listOf(localOwner) + fromVault
+    }
+
+    val verifier = LocalNoAuthSessionVerifier(localOwner)
+    val accessControl = AccessControl()
+    val roadmapService = RoadmapService(localVaultDir = cleanVault)
+    val backlogStore = LocalVaultBacklogStore(cleanVault)
+    val backlogService = BacklogService(
+        store = backlogStore,
+        accessControl = accessControl,
+        roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
+    )
+    val chatStore = LocalVaultChatStore(cleanVault)
+    val chatService = ChatService(chatStore, accessControl = accessControl)
+    val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
+        addGroupResolver { g ->
+            when (g.lowercase()) {
+                "all-people", "everyone" -> membersProvider().map { it.id }
+                else -> emptyList()
+            }
+        }
+    }
+    val wikiStore = LocalVaultWikiStore(cleanVault)
+    val profileStore = LocalVaultProfileStore(cleanVault)
+    val imageStore = LocalVaultImageStore(cleanVault)
+
+    val initialProjects = readFileBytes("$cleanVault/config/projects.yaml")
+        ?.decodeToString()
+        ?.let(GitHubBacklogStore::parseProjectsYaml)
+        ?.filterNot { it.hidden }
+        .orEmpty()
+    val defaultProj = initialProjects.firstOrNull()?.dto
+
+    val cfg = CoreServerConfig(
+        host = "127.0.0.1",
+        port = port,
+        version = version,
+        webDir = webDir,
+        clientConfig = ClientConfig(
+            board = defaultProj?.id ?: "local",
+            boardName = defaultProj?.name ?: serverName,
+            local = true,
+        ),
+        localhostOnly = true,
+        embeddedWebReader = embeddedWebReader,
+    )
+
+    return CoreRuntime(
+        config = cfg,
+        http = http,
+        members = listOf(localOwner),
+        verifier = verifier,
+        sessionHandler = null,
+        profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore, uploadsEnabled = true),
+        chat = chatService,
+        chatExtensions = chatExtensions,
+        backlog = backlogService,
+        roadmap = roadmapService,
+        wiki = WikiService(wikiStore),
+        imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService),
+        bugReportRoutes = BugReportRoutes(
+            verifier = verifier,
+            backlog = backlogService,
+            imageStore = imageStore,
+            accessControl = accessControl,
+            publicOrigin = "http://127.0.0.1:$port",
+        ),
+        githubSyncRoutes = GitHubSyncRoutes(
+            verifier = verifier,
+            webhookSecret = "",
+            dataWebhookSecret = "",
+            backlog = backlogService,
+            chat = chatService,
+            dataRepo = "",
+            dataBranch = "",
+            dataAppConfigured = false,
+            eventsAppConfigured = false,
+            publicOrigin = "http://127.0.0.1:$port",
+            onResync = { backlogStore.reload() },
+            onDataPush = { backlogStore.reload() },
+            accessControl = accessControl,
+            http = http,
+        ),
+        overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = null),
+        accessControl = accessControl,
+        imageStore = imageStore,
+        phaseTimeRoutes = PhaseTimeRoutes(verifier, backlogService, accessControl),
+    )
+}

@@ -64,6 +64,28 @@ object BacklogPrefs {
         sort = Sort.entries.firstOrNull { it.key == localStorage.getItem("$k-sort") } ?: Sort.Priority
         collapsed = localStorage.getItem("$k-collapsed")?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: setOf("done", "dropped")
     }
+
+    /** Applies a deep-link `?state=` or `?filter=` query (e.g. from Overview's In progress / Blocked columns). */
+    fun applyUrlFilter(stateParam: String?, filterParam: String?) {
+        loadedFor = Config.project
+        val st = stateParam?.trim()?.lowercase().orEmpty()
+        if (st == "done") {
+            done = true
+            setFilter(filterParam.orEmpty())
+            return
+        }
+        done = false
+        val next = when {
+            !filterParam.isNullOrBlank() -> filterParam.trim()
+            st.isNotEmpty() -> "state:$st"
+            else -> ""
+        }
+        setFilter(next)
+        if (st.isNotEmpty() && st in collapsed) {
+            collapsed = collapsed - st
+            localStorage.setItem("$k-collapsed", collapsed.joinToString(","))
+        }
+    }
 }
 
 /**
@@ -383,6 +405,14 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         Div({ classes("meta") }) {
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
+            if (r.deadline.isNotBlank()) {
+                val (dLabel, dTone) = deadlineDisplay(r.deadline)
+                Span({
+                    classes("pill", "due-chip")
+                    if (dTone.isNotEmpty()) classes(dTone)
+                    attr("title", "Deadline: ${r.deadline}")
+                }) { Icon("schedule", "s"); Text(dLabel) }
+            }
             val upd = ago(r.updated)
             if (upd.isNotEmpty()) Span({ classes("upd") }) { Text("updated $upd") }
         }
@@ -709,7 +739,7 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                         }
                         key(r.id) {
                             // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card).
-                            val hasFooter = r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
+                            val hasFooter = r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
                             Div({
                                 classes("tc")
                                 attr("data-row", r.id)
@@ -758,8 +788,16 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                                 r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
                                 if (hasFooter) {
                                     Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
-                                        if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                        if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
                                             Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                                if (r.deadline.isNotBlank()) {
+                                                    val (dLabel, dTone) = deadlineDisplay(r.deadline)
+                                                    Span({
+                                                        classes("pill", "due-chip")
+                                                        if (dTone.isNotEmpty()) classes(dTone)
+                                                        attr("title", "Deadline: ${r.deadline}")
+                                                    }) { Icon("schedule", "s"); Text(dLabel) }
+                                                }
                                                 Tags(r.enumTags, r.tags)
                                             }
                                         }

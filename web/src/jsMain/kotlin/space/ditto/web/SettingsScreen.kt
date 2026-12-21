@@ -10,6 +10,7 @@ import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import kotlin.js.json
 import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Input
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
@@ -356,6 +357,26 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                             ProjectWordmark(p.name, "17px")
                             E("div", "small mut mono") { T(if (p.key.isNotEmpty()) "${p.id} · ${p.key}" else p.id) }
                         }
+                        val stTone = projectStatusTone(p.status)
+                        val stLabel = projectStatusLabel(p.status)
+                        if (owner) {
+                            Button({
+                                classes("pill")
+                                if (stTone.isNotEmpty()) classes(stTone)
+                                attr("type", "button")
+                                attr("title", "Change project status")
+                                attr("aria-haspopup", "menu")
+                                onClick { e ->
+                                    e.stopPropagation()
+                                    openProjectStatusMenu(e.nativeEvent, p) { onReload() }
+                                }
+                            }) {
+                                T(stLabel)
+                                Icon("expand_more", "s")
+                            }
+                        } else {
+                            E("span", "pill ${stTone}".trim()) { T(stLabel) }
+                        }
                         if (isPrivate) {
                             E("span", "pill warn") { Icon("lock"); T("Private") }
                         }
@@ -396,6 +417,34 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                 ) {
                                     Icon("group")
                                     T("Access")
+                                }
+                            }
+                            E(
+                                "button",
+                                "btn sm out",
+                                title = "Edit custom Overview columns / external links",
+                                onClick = { editProjectCustomFieldsDialog(p) { onReload() } },
+                            ) {
+                                Icon("link")
+                                T("Columns")
+                            }
+                        }
+                    }
+                    if (p.customFields.isNotEmpty()) {
+                        E("div", "lab") { T("Custom columns") }
+                        E("div", "row wrap", "gap:6px") {
+                            p.customFields.forEach { (ck, cv) ->
+                                val safeHref = if ("://" in cv) Sanitize.safeUrl(cv, allowRelative = false, allowFragment = false) else null
+                                if (safeHref != null) {
+                                    E("a", "chip in", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer")) {
+                                        Icon("open_in_new", "s")
+                                        E("span") { T(ck) }
+                                    }
+                                } else {
+                                    E("span", "chip in") {
+                                        E("span", "small mut") { T("$ck:") }
+                                        E("span") { T(cv) }
+                                    }
                                 }
                             }
                         }

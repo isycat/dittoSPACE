@@ -10,6 +10,7 @@ import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.parseIsoDateDays
 
 @Serializable
 data class ItemComment(
@@ -42,6 +43,16 @@ data class ItemRecord(
     @SerialName("enum_tags") val enumTags: Map<String, String> = emptyMap(),
     val roadmap: String = "",
     val aliases: List<String> = emptyList(),
+    /** Optional ISO calendar deadline (`YYYY-MM-DD`), empty when unset. */
+    val deadline: String = "",
+    /** Optional sortable rank within a priority tier. */
+    val rank: String = "",
+    /** UTC ISO timestamp when the item was last moved to `done`. */
+    @SerialName("completed_at") val completedAt: String = "",
+    /** UTC ISO timestamp when the item entered its current `state`. */
+    @SerialName("state_changed_at") val stateChangedAt: String = "",
+    /** Machine-readable phase transition entries (`<iso>|<from>|<to>|<actor>`). */
+    @SerialName("phase_history") val phaseHistory: List<String> = emptyList(),
     @SerialName("body_md") val bodyMd: String = "",
     val comments: List<ItemComment> = emptyList(),
     val links: List<ItemLink> = emptyList(),
@@ -216,6 +227,8 @@ class BacklogService(
         repos: List<String> = emptyList(),
         shared: Boolean = false,
         icon: String = "",
+        status: String = "active",
+        customFields: Map<String, String> = emptyMap(),
     ): ProjectDto {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) throw BacklogException("invalid", "project name is required")
@@ -238,10 +251,52 @@ class BacklogService(
                 throw BacklogException("invalid", "unsafe project icon url")
             }
         }
+        val cleanStatus = sanitizeProjectStatus(status)
+        val cleanCustom = sanitizeCustomFields(customFields)
         // Every project reserves `#<projectid>` as its primary channel handle.
-        val dto = ProjectDto(id = id, key = derivedKey, name = cleanName, repos = repos, shared = shared, icon = cleanIcon)
+        val dto = ProjectDto(
+            id = id,
+            key = derivedKey,
+            name = cleanName,
+            repos = repos,
+            shared = shared,
+            icon = cleanIcon,
+            status = cleanStatus,
+            customFields = cleanCustom,
+        )
         store.saveProject(dto)
         return dto
+    }
+
+    suspend fun updateProject(
+        id: String,
+        name: String? = null,
+        repos: List<String>? = null,
+        private: Boolean? = null,
+        status: String? = null,
+        customFields: Map<String, String>? = null,
+    ): ProjectDto {
+        val existing = store.getProject(id)
+            ?: throw BacklogException("not_found", "project $id not found")
+        val nextName = name?.trim()?.also {
+            if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
+        } ?: existing.name
+        val nextRepos = repos?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing.repos
+        val nextStatus = if (status != null) sanitizeProjectStatus(status) else existing.status
+        val nextCustom = if (customFields != null) {
+            sanitizeCustomFields(customFields)
+        } else {
+            existing.customFields
+        }
+        val updated = existing.copy(
+            name = nextName,
+            repos = nextRepos,
+            private = private ?: existing.private,
+            status = nextStatus,
+            customFields = nextCustom,
+        )
+        store.saveProject(updated)
+        return updated
     }
 
     /** Returns true when [ref] (with or without leading `#`) matches a project's reserved `#<projectid>` handle. */
@@ -310,7 +365,7 @@ class BacklogService(
             "created" -> filtered.sortedByDescending { it.createdAt }
             else -> filtered
         }
-        return sorted.take(limit.coerceIn(1, 200)) to sorted.size
+        return sorted.take(limit.coerceIn(1, 5000)) to sorted.size
     }
 
     suspend fun listItems(
@@ -338,6 +393,7 @@ class BacklogService(
         bodyMd: String = "",
         actorRole: String = "owner",
         roadmap: String = "",
+        deadline: String = "",
     ): ItemRecord {
         val proj = store.getProject(project)
         val projectKey = proj?.id ?: project.trim().lowercase()
@@ -347,6 +403,7 @@ class BacklogService(
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
+        val cleanDeadline = validateDeadline(deadline)
 
         val cleanRoadmap = roadmap.trim()
         val subPrefix = if (cleanRoadmap.isNotEmpty() && !cleanRoadmap.startsWith("ditto/", ignoreCase = true)) {
@@ -369,6 +426,10 @@ class BacklogService(
             assignees = assignees.distinct(),
             tags = tags.distinct(),
             roadmap = cleanRoadmap,
+            deadline = cleanDeadline,
+            completedAt = if (state == "done") now else "",
+            stateChangedAt = now,
+            phaseHistory = listOf("$now||$state|$actorId"),
             bodyMd = bodyMd,
             sha = "v1-$now",
             approved = preApproved,
@@ -477,6 +538,7 @@ class BacklogService(
         tagsRemove: List<String>? = null,
         enumTags: Map<String, String>? = null,
         roadmap: String? = null,
+        deadline: String? = null,
         bodyMd: String? = null,
         actorRole: String = "owner",
     ): ItemRecord {
@@ -487,6 +549,7 @@ class BacklogService(
         }
         if (state != null && state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
+        val nextDeadline = if (deadline != null) validateDeadline(deadline) else cur.deadline
 
         val nextAssignees = run {
             val base = (assignees ?: cur.assignees).toMutableList()
@@ -520,15 +583,32 @@ class BacklogService(
             ?.trim()
             ?.ifEmpty { cur.title }
             ?: cur.title
+        val nextState = state ?: cur.state
+        val stateChanged = nextState != cur.state
+        val nextCompletedAt = when {
+            stateChanged && nextState == "done" -> now
+            stateChanged && cur.state == "done" && nextState != "done" -> ""
+            else -> cur.completedAt
+        }
+        val nextStateChangedAt = if (stateChanged) now else cur.stateChangedAt
+        val nextPhaseHistory = if (stateChanged) {
+            (cur.phaseHistory + "$now|${cur.state}|$nextState|$actorId").takeLast(64)
+        } else {
+            cur.phaseHistory
+        }
         val next = cur.copy(
             title = nextTitle,
-            state = state ?: cur.state,
+            state = nextState,
             kind = kind ?: cur.kind,
             priority = priority?.lowercase() ?: cur.priority,
             assignees = nextAssignees,
             tags = nextTags,
             enumTags = nextEnumTags,
             roadmap = roadmap?.trim() ?: cur.roadmap,
+            deadline = nextDeadline,
+            completedAt = nextCompletedAt,
+            stateChangedAt = nextStateChangedAt,
+            phaseHistory = nextPhaseHistory,
             bodyMd = bodyMd ?: cur.bodyMd,
             sha = "v-${now}-${cur.comments.size}",
             updatedAt = now,
@@ -687,6 +767,70 @@ class BacklogService(
                 throw BacklogException("invalid", "project prefix '$base' is too generic and not allowed")
             }
             return upper
+        }
+
+        /** Validates optional ISO calendar date (`YYYY-MM-DD`); blank returns `""`. */
+        fun validateDeadline(raw: String): String {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return ""
+            if (parseIsoDateDays(clean) == null) {
+                throw BacklogException("invalid", "deadline must be a valid YYYY-MM-DD date")
+            }
+            return clean
+        }
+
+        /**
+         * Canonical project status presets. Custom values (e.g. "Idea", "Parked", "Retired")
+         * are also allowed because projects live in human-editable YAML/Markdown source.
+         */
+        val PROJECT_STATUS_PRESETS: List<String> = listOf(
+            "planning", "active", "paused", "done", "archived", "cancelled",
+        )
+
+        fun sanitizeProjectStatus(raw: String): String {
+            val clean = raw.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ")
+                .trim()
+                .take(40)
+            if (clean.isEmpty()) return "active"
+            val lower = clean.lowercase()
+            return if (lower in PROJECT_STATUS_PRESETS) lower else clean
+        }
+
+        private val CUSTOM_FIELD_MD_LINK_RE = Regex("^\\[([^\\]]+)\\]\\(([^)\\s]+)\\)$")
+        private val DANGEROUS_SCHEME_RE = Regex("(?i)(?:javascript|data|vbscript)\\s*:")
+
+        /**
+         * Validates optional per-project custom properties / links (e.g. `Azure DevOps` -> `https://...`
+         * or `[Board](https://...)`). Rejects dangerous URL schemes (`javascript:`, `data:`, `vbscript:`)
+         * and control chars.
+         */
+        fun sanitizeCustomFields(raw: Map<String, String>): Map<String, String> {
+            val out = linkedMapOf<String, String>()
+            for ((k, v) in raw) {
+                if (out.size >= 24) break
+                val cleanKey = k.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029:]+"), " ")
+                    .trim()
+                    .take(48)
+                val cleanVal = v.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ")
+                    .trim()
+                    .take(512)
+                if (cleanKey.isEmpty() || cleanVal.isEmpty()) continue
+                if (DANGEROUS_SCHEME_RE.containsMatchIn(cleanVal)) {
+                    throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
+                }
+                val mdMatch = CUSTOM_FIELD_MD_LINK_RE.matchEntire(cleanVal)
+                if (mdMatch != null) {
+                    val rawHref = mdMatch.groupValues[2].trim()
+                    val candidate = if (rawHref.startsWith("www.", ignoreCase = true)) "https://$rawHref" else rawHref
+                    if (SecurityValidators.safeUrl(candidate, allowRelative = false) == null) {
+                        throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
+                    }
+                } else if ("://" in cleanVal && SecurityValidators.safeUrl(cleanVal, allowRelative = false) == null) {
+                    throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
+                }
+                out[cleanKey] = cleanVal
+            }
+            return out
         }
 
         /** Reserved channel handle for a project (`#<projectid>`). */

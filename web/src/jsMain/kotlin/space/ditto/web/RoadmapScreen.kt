@@ -469,7 +469,7 @@ private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
         hint = "Pick this project's entry when there is one; it counts toward its ditto goal too.")), "Save") { v ->
         val chosenSlug = v["slug"].orEmpty().trim()
         api("PATCH", "/api/items/${Config.project}/${item.id}", json("roadmap" to chosenSlug))
-        FirestoreData.reload(item.id)
+        reloadItemData(item.id)
         if (Roadmaps.project == Config.project) Roadmaps.refresh()
         val chosenEntry = es.firstOrNull { it.slug == chosenSlug }
         val sub = chosenEntry?.subPrefix?.trim()?.uppercase().orEmpty()

@@ -2,6 +2,7 @@ package space.ditto.web.ai
 
 import androidx.compose.runtime.Composable
 import space.ditto.web.core.EnumTagSpec
+import space.ditto.web.core.OverviewProjectColumn
 import space.ditto.web.core.WebNavItem
 import space.ditto.web.core.WebPlugin
 
@@ -13,6 +14,7 @@ import space.ditto.web.core.WebPlugin
 class AiWebPlugin(
     private val renderCoordinators: @Composable (initialTab: String) -> Unit = {},
     private val renderDeliveries: @Composable () -> Unit = {},
+    private val renderOverviewRobotsCell: (@Composable (projectId: String) -> Unit)? = null,
 ) : WebPlugin {
     override val name: String = "ai"
 
@@ -24,6 +26,22 @@ class AiWebPlugin(
     override val itemEnumTags: List<EnumTagSpec> = listOf(
         EnumTagSpec("model", "Model", listOf("haiku", "sonnet", "opus", "gpt", "gemini")),
     )
+
+    override val overviewProjectColumns: List<OverviewProjectColumn> =
+        if (renderOverviewRobotsCell != null) {
+            listOf(
+                OverviewProjectColumn(
+                    id = "robots",
+                    label = "Robots",
+                    icon = "smart_toy",
+                    alignCenter = true,
+                    hideCompact = true,
+                    renderCell = renderOverviewRobotsCell,
+                ),
+            )
+        } else {
+            emptyList()
+        }
 
     override fun matchesRoute(routeId: String): Boolean =
         routeId == "coordinators" || routeId == "lawbook" || routeId == "deliveries"

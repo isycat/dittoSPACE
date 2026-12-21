@@ -27,6 +27,23 @@ class Filter(val text: String) {
         "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
         "assignee" -> (if (t.value == "me") me else t.value)?.let { it in r.assignees } ?: false
         "coordinator", "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")
+        "has" -> when (t.value) {
+            "deadline", "due" -> r.deadline.isNotBlank()
+            "assignee" -> r.assignees.isNotEmpty()
+            else -> false
+        }
+        "deadline", "due" -> {
+            val days = deadlineDaysUntil(r.deadline)
+            when (t.value) {
+                "overdue" -> days != null && days < 0
+                "today" -> days == 0
+                "tomorrow" -> days == 1
+                "soon" -> days != null && days <= 7
+                "any" -> r.deadline.isNotBlank()
+                "none" -> r.deadline.isBlank()
+                else -> r.deadline.startsWith(t.value)
+            }
+        }
         else -> r.enumTags[t.key].orEmpty().any { it.lowercase() == t.value }
     }
 

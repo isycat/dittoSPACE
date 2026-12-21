@@ -29,6 +29,7 @@ import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
@@ -107,8 +108,7 @@ class ImagesRoutes(
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
-            val cookie = call.request.cookies["__session"]
-            val principal = cookie?.takeIf { it.isNotBlank() }?.let { verifier.verify(it) }
+            val principal = call.resolveMember(verifier)
             if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@post
@@ -125,8 +125,7 @@ class ImagesRoutes(
         }
 
         routing.get("/img/{id}") {
-            val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            if (call.resolveMember(verifier) == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
@@ -134,8 +133,7 @@ class ImagesRoutes(
         }
 
         routing.get("/img/{year}/{name}") {
-            val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            if (call.resolveMember(verifier) == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
@@ -147,8 +145,7 @@ class ImagesRoutes(
         }
 
         routing.post("/api/chat/channels/{c}/images") {
-            val cookie = call.request.cookies["__session"]
-            val principal = cookie?.takeIf { it.isNotBlank() }?.let { verifier.verify(it) }
+            val principal = call.resolveMember(verifier)
             if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@post
@@ -181,8 +178,7 @@ class ImagesRoutes(
         }
 
         routing.get("/api/chat/images/{id}") {
-            val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            if (call.resolveMember(verifier) == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
@@ -190,8 +186,7 @@ class ImagesRoutes(
         }
 
         routing.get("/api/chat/images/{year}/{name}") {
-            val cookie = call.request.cookies["__session"]
-            if (cookie.isNullOrBlank() || verifier.verify(cookie) == null) {
+            if (call.resolveMember(verifier) == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }

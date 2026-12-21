@@ -212,8 +212,10 @@ private fun WSpace.displayName(): String = if (id == SHARED) "ditto." else name
 private fun SpaceName(s: WSpace?, fallback: String = "") {
     val isDitto = s?.id == SHARED || s?.name == "ditto." || (s == null && (fallback == SHARED || fallback == "shared"))
     if (isDitto) {
-        T("ditto")
-        E("span", style = "color:var(--pri);font-weight:700") { T(".") }
+        E("span") {
+            T("ditto")
+            E("span", style = "color:var(--pri);font-weight:700") { T(".") }
+        }
     } else {
         T(s?.name ?: fallback)
     }
@@ -295,16 +297,8 @@ private fun WikiSpaceView(space: String, path: String) {
 
     E("div", "wiki" + if (treeOpen) " tree-on" else "") {
         E("aside", "wside") {
-            E("div", "row", "gap:8px;padding:4px 4px 10px") {
-                Button({
-                    classes("row", "wspacepick"); attr("title", "Switch space"); attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        openMenu(e.nativeEvent, WikiUi.spaces.map { s ->
-                            MenuItem("folder", s.displayName(), lead = { SpaceMark(s, "xs") }, labelContent = { SpaceName(s) }, checked = s.id == space) { Ui.navigate(wikiUrl(s.id)) }
-                        })
-                    }
-                }) { SpaceMark(sp); E("b", "ell grow", "text-align:left") { SpaceName(sp, space) }; Icon("expand_more") }
-                E("button", "ib wnarrow", title = "Close", onClick = { treeOpen = false }) { Icon("close") }
+            E("div", "row wnarrow", "justify-content:flex-end;padding:0 0 6px") {
+                E("button", "ib", title = "Close", onClick = { treeOpen = false }) { Icon("close") }
             }
             E("a", "wnode" + if (path.isEmpty()) " on" else "", href = wikiUrl(space), onClick = { treeOpen = false }) {
                 Icon("home"); E("span", "ell") { T("Home") }

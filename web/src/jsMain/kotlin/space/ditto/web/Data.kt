@@ -42,6 +42,7 @@ interface DataSource {
         bodyMd: String = "",
         project: String = Config.project,
         roadmap: String = "",
+        deadline: String = "",
     ): String
     /** Migrates an item ID to its epic sub-prefix and returns the new canonical ID. */
     suspend fun migrateItem(id: String, roadmap: String): String
@@ -131,11 +132,13 @@ object FirestoreData : DataSource {
         bodyMd: String,
         project: String,
         roadmap: String,
+        deadline: String,
     ): String {
         val targetProject = project.trim().lowercase().ifBlank { Config.project }
         val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
         if (bodyMd.isNotBlank()) payload["body_md"] = bodyMd
         if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
+        if (deadline.isNotBlank()) payload["deadline"] = deadline.trim()
         val d = api("POST", "/api/items", payload)
         return (d.front?.id ?: d.id) as String
     }
@@ -162,4 +165,152 @@ object FirestoreData : DataSource {
         api("PATCH", path(itemId), body)
         refresh(itemId)
     }
+}
+
+/**
+ * REST-only [DataSource] for localhost-only companion vault mode (`Config.local == true`).
+ * Uses `/api/items` and `/api/members` directly with zero Firebase or Firestore calls.
+ */
+object RestData : DataSource {
+    override val note: String? = null
+    private val scope = kotlinx.coroutines.MainScope()
+    private var itemListeners = mapOf<String, List<(Item?) -> Unit>>()
+    private var boardListeners = mapOf<String, List<(Board?) -> Unit>>()
+
+    private fun path(id: String) = "/api/items/${Config.project}/$id"
+
+    private suspend fun fetchBoard(project: String): Board {
+        val d = api("GET", "/api/items?project=$project&limit=2000")
+        val rawRows = (d?.items ?: d?.rows) as Array<dynamic>?
+        val all = rawRows?.map { parseBoardRow(it) }.orEmpty()
+        val open = all.filter { it.state !in setOf("done", "dropped", "wontfix") }
+        val doneCount = all.count { it.state == "done" }
+        return Board(project, open, doneCount)
+    }
+
+    private suspend fun refreshBoards(project: String = Config.project) {
+        val listeners = boardListeners[project].orEmpty()
+        if (listeners.isEmpty()) return
+        runCatching { fetchBoard(project) }.getOrNull()?.let { b ->
+            listeners.forEach { it(b) }
+        }
+    }
+
+    override fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (String, String) -> Unit): () -> Unit {
+        boardListeners = boardListeners + (project to (boardListeners[project].orEmpty() + onNext))
+        scope.launch {
+            try {
+                onNext(fetchBoard(project))
+            } catch (e: ApiError) {
+                onError("http_${e.status}", e.message ?: "Could not load board")
+            } catch (e: Throwable) {
+                onError("local_error", e.message ?: "Could not load board")
+            }
+        }
+        return {
+            boardListeners = boardListeners + (project to (boardListeners[project].orEmpty() - onNext))
+        }
+    }
+
+    override suspend fun people(): Map<String, Person> =
+        runCatching { loadMembers() }.getOrDefault(emptyMap())
+
+    override fun watchItem(id: String, onNext: (Item?) -> Unit, onError: (String) -> Unit): () -> Unit {
+        itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() + onNext))
+        scope.launch {
+            try { onNext(parseApiItem(api("GET", path(id)))) }
+            catch (e: ApiError) { if (e.status == 404) onNext(null) else onError(e.message ?: "Could not load $id") }
+            catch (e: Throwable) { onError(e.message ?: "Could not load $id") }
+        }
+        return { itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() - onNext)) }
+    }
+
+    suspend fun reload(id: String) {
+        refresh(id)
+        refreshBoards(Config.project)
+    }
+
+    private suspend fun refresh(id: String) {
+        val i = parseApiItem(api("GET", path(id)))
+        itemListeners[id].orEmpty().forEach { it(i) }
+        if (i.id.isNotBlank() && i.id != id) {
+            itemListeners[i.id].orEmpty().forEach { it(i) }
+        }
+    }
+
+    override suspend fun react(itemId: String, target: String, code: String, me: String) {
+        val item = parseApiItem(api("GET", path(itemId)))
+        val on = me !in item.reactions[target]?.get(code).orEmpty()
+        api("POST", "${path(itemId)}/reactions", json("part" to target, "emoji" to code, "on" to on))
+        refresh(itemId)
+    }
+
+    override suspend fun comment(itemId: String, me: String, markdown: String) {
+        api("POST", "${path(itemId)}/comments", json("text_md" to markdown))
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun setState(itemId: String, state: String, me: String) {
+        api("PATCH", path(itemId), json("state" to state))
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun assign(itemId: String, add: List<String>, remove: List<String>) {
+        api("PATCH", path(itemId), json("assign_add" to add.toTypedArray(), "assign_remove" to remove.toTypedArray()))
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun create(
+        kind: String,
+        title: String,
+        priority: Int,
+        me: String,
+        bodyMd: String,
+        project: String,
+        roadmap: String,
+        deadline: String,
+    ): String {
+        val targetProject = project.trim().lowercase().ifBlank { Config.project }
+        val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
+        if (bodyMd.isNotBlank()) payload["body_md"] = bodyMd
+        if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
+        if (deadline.isNotBlank()) payload["deadline"] = deadline.trim()
+        val d = api("POST", "/api/items", payload)
+        refreshBoards(targetProject)
+        return (d.front?.id ?: d.id) as String
+    }
+
+    override suspend fun migrateItem(id: String, roadmap: String): String {
+        val d = api("POST", "${path(id)}/migrate", json("roadmap" to roadmap.trim()))
+        val newId = (d.id as? String)?.ifBlank { null } ?: id
+        val parsed = d.item?.let(::parseApiItem)
+        if (parsed != null) {
+            itemListeners[id].orEmpty().forEach { it(parsed) }
+            if (newId != id) itemListeners[newId].orEmpty().forEach { it(parsed) }
+        } else {
+            refresh(newId)
+        }
+        refreshBoards(Config.project)
+        return newId
+    }
+
+    override suspend fun edit(itemId: String, title: String, bodyMd: String) {
+        api("PATCH", path(itemId), json("title" to title, "body_md" to bodyMd))
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun patch(itemId: String, body: dynamic) {
+        api("PATCH", path(itemId), body)
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+}
+
+/** Reloads an item in whichever real data source is active (`RestData` in local mode, `FirestoreData` otherwise). */
+suspend fun reloadItemData(id: String) {
+    if (Config.local) RestData.reload(id) else FirestoreData.reload(id)
 }

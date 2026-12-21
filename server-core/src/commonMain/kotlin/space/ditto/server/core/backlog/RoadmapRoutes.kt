@@ -28,7 +28,10 @@ import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.listFilesRecursive
 import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.readFileBytes
+import space.ditto.server.core.writeFileBytes
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 
@@ -79,6 +82,7 @@ private data class PatchRoadmapReq(
 class RoadmapService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val github: GitHubClient? = null,
+    private val localVaultDir: String? = null,
 ) {
     private val entries = linkedMapOf<Pair<String, String>, RoadmapEntry>()
     private val knownPaths = linkedMapOf<Pair<String, String>, String>()
@@ -88,6 +92,30 @@ class RoadmapService(
     private val allowedStates = setOf("planned", "active", "done", "dropped")
 
     private suspend fun ensureHydrated(project: String) {
+        val vault = localVaultDir?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() }
+        if (vault != null) {
+            if (treeLoaded) return
+            hydrateMutex.withLock {
+                if (treeLoaded) return
+                treeLoaded = true
+                val roadmapRoot = "$vault/roadmap"
+                val relFiles = listFilesRecursive(roadmapRoot)
+                for (rel in relFiles) {
+                    if (!rel.endsWith(".md", ignoreCase = true)) continue
+                    val clean = rel.removeSuffix(".md").removeSuffix(".MD")
+                    val slash = clean.indexOf('/')
+                    if (slash <= 0 || slash >= clean.lastIndex) continue
+                    val proj = clean.substring(0, slash)
+                    val slug = clean.substring(slash + 1)
+                    if ('/' in slug) continue
+                    val content = readFileBytes("$roadmapRoot/$rel")?.decodeToString() ?: continue
+                    val key = proj to slug
+                    knownPaths[key] = "roadmap/$rel"
+                    entries[key] = parseRoadmapMarkdown(proj, slug, "local-${content.hashCode()}", content)
+                }
+            }
+            return
+        }
         val gh = github ?: return
         if (project in hydratedProjects) return
         hydrateMutex.withLock {
@@ -197,6 +225,11 @@ class RoadmapService(
             updated = now,
             log = listOf("$now $actorId created"),
         )
+        localVaultDir?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() }?.let { vault ->
+            val relPath = "roadmap/$project/$derivedSlug.md"
+            writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(entry).encodeToByteArray())
+            knownPaths[project to derivedSlug] = relPath
+        }
         github?.let { gh ->
             val repoPath = "roadmap/$project/$derivedSlug.md"
             val newSha = runCatching {
@@ -216,6 +249,10 @@ class RoadmapService(
     }
 
     suspend fun listAll(): List<RoadmapEntry> {
+        if (!localVaultDir.isNullOrBlank()) {
+            ensureHydrated("ditto")
+            return entries.values.toList()
+        }
         val projectsToHydrate = if (github != null && !treeLoaded) {
             ensureHydrated("ditto")
             knownPaths.keys.map { it.first }.distinct()
@@ -267,6 +304,11 @@ class RoadmapService(
             updated = now,
             log = (cur.log + logEntry).takeLast(50),
         )
+        localVaultDir?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() }?.let { vault ->
+            val relPath = knownPaths[project to slug] ?: "roadmap/$project/$slug.md"
+            writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(next).encodeToByteArray())
+            knownPaths[project to slug] = relPath
+        }
         github?.let { gh ->
             val repoPath = knownPaths[project to slug] ?: "roadmap/$project/$slug.md"
             val ghSha = cur.sha.takeIf { !it.startsWith("rm-") }

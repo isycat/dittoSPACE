@@ -25,6 +25,7 @@ data class ClientConfigPayload(
     val providers: List<String> = emptyList(),
     val project: String = "",
     val projectName: String = "",
+    val local: Boolean = false,
 )
 
 data class ClientConfig(
@@ -35,6 +36,7 @@ data class ClientConfig(
     val providers: List<String> = emptyList(),
     val board: String = "",
     val boardName: String = "",
+    val local: Boolean = false,
 ) {
     fun toScriptBytes(): ByteArray {
         val payload = ClientConfigPayload(
@@ -43,6 +45,7 @@ data class ClientConfig(
             providers = providers,
             project = board,
             projectName = boardName,
+            local = local,
         )
         return ("window.DITTOSPACE_CONFIG = " + CoreJson.encodeToString(payload) + ";\n").encodeToByteArray()
     }
@@ -154,6 +157,82 @@ fun Routing.installStaticWeb(
         // SPA fallback for client-side routes (e.g. /chat/general, /roadmap, /wiki/home).
         if (!rel.contains('.')) {
             val indexBytes = readBytes("$root/index.html")
+            if (indexBytes != null) {
+                call.respondBytes(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.OK)
+                return@get
+            }
+        }
+
+        call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.NotFound)
+    }
+}
+
+/**
+ * Serves static web assets from an in-memory provider [readAsset] (keyed by clean relative path
+ * like `"index.html"`, `"app.js"`, `"app.css"`), used by the self-contained single-exe companion.
+ */
+fun Routing.installEmbeddedStaticWeb(
+    clientConfig: ClientConfig,
+    readAsset: (String) -> ByteArray?,
+) {
+    val configScript = clientConfig.toScriptBytes()
+
+    get("/config.js") {
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        call.respondBytes(configScript, JsContentType, HttpStatusCode.OK)
+    }
+
+    get("/{path...}") {
+        val rawRequestPath = call.request.uri.substringBefore('?')
+        if (STATIC_ENCODED_TRAVERSAL_RE.containsMatchIn(rawRequestPath) ||
+            rawRequestPath.contains("..") ||
+            rawRequestPath.contains('\\') ||
+            rawRequestPath.contains('\u0000') ||
+            rawRequestPath.any { it.code < 0x20 || it.code == 0x7F }
+        ) {
+            call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.BadRequest)
+            return@get
+        }
+        val rawPath = call.parameters.getAll("path")?.joinToString("/") ?: ""
+        if (rawPath == "api" || rawPath.startsWith("api/") || rawPath == "mcp" || rawPath.startsWith("mcp/")) {
+            call.respondBytes(
+                """{"error":"not_found"}""".encodeToByteArray(),
+                ContentType.Application.Json,
+                HttpStatusCode.NotFound,
+            )
+            return@get
+        }
+        val rel = sanitizeStaticRelativePath(rawPath)
+        if (rel == null) {
+            call.respondBytes(ByteArray(0), ContentType.Text.Plain, HttpStatusCode.BadRequest)
+            return@get
+        }
+
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        call.response.header(HttpHeaders.Vary, "Accept-Encoding")
+
+        val acceptsGzip = call.request.headers[HttpHeaders.AcceptEncoding]
+            ?.contains("gzip", ignoreCase = true) == true
+        if (rel.endsWith(".js") && acceptsGzip) {
+            val gzBytes = readAsset("$rel.gz")
+            if (gzBytes != null) {
+                call.response.header(HttpHeaders.ContentEncoding, "gzip")
+                call.respondBytes(gzBytes, JsContentType, HttpStatusCode.OK)
+                return@get
+            }
+        }
+
+        val directBytes = readAsset(rel)
+        if (directBytes != null) {
+            if (rel.endsWith(".svg", ignoreCase = true)) {
+                call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
+            }
+            call.respondBytes(directBytes, guessContentType(rel), HttpStatusCode.OK)
+            return@get
+        }
+
+        if (!rel.contains('.')) {
+            val indexBytes = readAsset("index.html")
             if (indexBytes != null) {
                 call.respondBytes(indexBytes, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.OK)
                 return@get

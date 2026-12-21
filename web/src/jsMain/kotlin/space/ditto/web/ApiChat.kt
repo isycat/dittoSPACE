@@ -183,6 +183,7 @@ object ApiChat : ChatSource {
     }
 
     private fun watchSidebar() {
+        if (Config.local) return
         val mid = (Session.state as? SessionState.Member)?.mid ?: return
         sidebarStops.forEach { it() }
         val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err -> console.error("chat sidebar listener", err) }
@@ -284,12 +285,31 @@ object ApiChat : ChatSource {
     private fun listen(channel: String) {
         stop?.invoke(); stop = null; stopChunk?.invoke(); stopChunk = null; chunkN = -1
         listening = channel
+        if (Config.local) {
+            loadLocalMessages(channel)
+            return
+        }
         // The sidebar listeners already carry this channel's doc (and its chunk list), so no extra listener is needed.
         if (sidebarStops.isNotEmpty() && channel in live) { chunkOf[channel]?.let { follow(channel, it) }; return }
         stop = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel), { snap ->
             val n = ((snap.data()?.chunks as Array<dynamic>?)?.lastOrNull()?.n as Number?)?.toInt() ?: return@onSnapshot
             if (n != chunkN) follow(channel, n)
         }, chunkFail(channel))
+    }
+
+    private fun loadLocalMessages(channel: String) {
+        scope.launch {
+            try {
+                val p = api("GET", "/api/chat/channels/$channel/messages?limit=200")
+                val list = (p?.messages as Array<dynamic>?).orEmpty().map { msg(it) }
+                top[channel] = list.filter { it.threadOf == 0L }.sortedBy { it.seq }
+                problem = null
+                version++
+            } catch (e: Throwable) {
+                problem = "Could not load channel: ${e.message ?: "unknown error"}"
+                version++
+            }
+        }
     }
 
     private fun chunkFail(channel: String): (space.ditto.web.fb.FirestoreError) -> Unit = { err ->
@@ -393,6 +413,7 @@ object ApiChat : ChatSource {
         scope.launch {
             try {
                 api("POST", "/api/chat/channels/$channel/messages/$seq/reactions", json("emoji" to code, "add" to add))
+                if (Config.local) loadLocalMessages(channel)
                 threads.keys.filter { it.first == channel }.forEach { loadThread(it.first, it.second) }
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not react") }
         }
