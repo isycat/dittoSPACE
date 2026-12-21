@@ -105,6 +105,9 @@ data class CompanionConfig(
     @SerialName("ai_enabled") val aiEnabled: Boolean = false,
     /** Launches dittoSPACE companion (and active server if local) on Windows sign-in. Default OFF. */
     @SerialName("launch_on_startup") val launchOnStartup: Boolean = false,
+    /** Enables the private local ActivityWatch MCP/REST plugin on 127.0.0.1 (data stored in ~/.dittospace/activity). */
+    @SerialName("activity_plugin_enabled") val activityPluginEnabled: Boolean = true,
+    @SerialName("activity_plugin_port") val activityPluginPort: Int = space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT,
     val ai: AiIntegrationConfig = AiIntegrationConfig(),
 ) {
     fun activeServer(): ServerProfile? =
@@ -129,6 +132,7 @@ object CompanionPaths {
     fun logsDir(): String = "${rootDir()}\\logs"
     fun logFilePath(): String = "${logsDir()}\\companion.log"
     fun defaultVaultDir(): String = "${rootDir()}\\local-vault"
+    fun activityDir(): String = "${rootDir()}\\activity"
 }
 
 object CompanionConfigStore {

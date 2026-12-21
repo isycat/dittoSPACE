@@ -466,7 +466,25 @@ object PreferencesWindow {
             "Start dittoSPACE on sign-in, including the active server if local (default off).",
             controlW = 60,
         )
-        y += 12
+        y += 4
+
+        // Row 3: ActivityWatch local plugin switch (private ~/.dittospace/activity, MCP on 127.0.0.1)
+        val awY = y + 6
+        val awId = "general:activity_plugin"
+        GdiTheme.drawSwitch(hdc, swX, awY, cfg.activityPluginEnabled, hoveredId == awId)
+        outHits += RectHit(swX, awY, swX + 44, awY + 26, awId) {
+            cb.updateConfig { it.copy(activityPluginEnabled = !it.activityPluginEnabled) }
+        }
+        y = drawSettingRow(
+            hdc,
+            l,
+            y,
+            r,
+            "ActivityWatch local plugin",
+            "Private local MCP at http://127.0.0.1:${cfg.activityPluginPort}/mcp  ·  Saved in ~/.dittospace/activity",
+            controlW = 60,
+        )
+        y += 10
 
         // Active server status card
         val cardH = 104

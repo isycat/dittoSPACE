@@ -106,7 +106,7 @@ private val CORE_RAIL = listOf(
     Dest(Route.Board, "view_kanban", "Board", "G K"),
     Dest(Route.Roadmap, "flag", "Roadmap", "G R"),
     Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
-    Dest(Route.Later("flow"), "schedule", "Phase time"),
+    Dest(Route.Later("activity"), "schedule", "Activity"),
     Dest(Route.Later("chat"), "forum", "Chat"),
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
@@ -124,7 +124,13 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
     val bottom = CORE_BOTTOM + plugins.navItems.filter { it.showInBottomNav }.map { Dest(Route.Later(it.id), it.icon, it.label) }
     val bottomRoutes = bottom.map { it.route }.toSet()
     val route = Ui.route
-    val navRoute = when (route) { is Route.Item -> Route.Backlog; Route.DittoRoadmap -> Route.Roadmap; is Route.Wiki -> Route.Wiki(); else -> route }
+    val navRoute = when (route) {
+        is Route.Item -> Route.Backlog
+        Route.DittoRoadmap -> Route.Roadmap
+        is Route.Wiki -> Route.Wiki()
+        Route.Later("flow") -> Route.Later("activity")
+        else -> route
+    }
     val sidebarOpen = if (Ui.compact()) Ui.drawer else Ui.railOpen
     Div({
         classes("app"); id("shell")
@@ -180,7 +186,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Wiki -> WikiScreen(route)
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
-                    "flow" -> FlowScreen()
+                    "activity", "flow" -> FlowScreen()
                     "chat" -> ChatScreen(s)
                     "settings" -> SettingsScreen()
                     else -> {

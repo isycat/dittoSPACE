@@ -72,6 +72,8 @@ data class FlowPeriodBucket(
 
 data class PhaseTimeReport(
     val range: String,
+    val from: String = "",
+    val to: String = "",
     val project: String,
     val assignee: String,
     val itemCount: Int,
@@ -101,6 +103,8 @@ class PhaseTimeRoutes(
                 }
                 val assigneeFilter = q["assignee"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("all", ignoreCase = true) }
                 val rangeFilter = normalizeRange(q["range"])
+                val fromDate = q["from"]?.trim()?.takeIf { parseIsoDateDays(it) != null }
+                val toDate = q["to"]?.trim()?.takeIf { parseIsoDateDays(it) != null }
 
                 val projectsById = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
                     .associateBy { it.id.lowercase() }
@@ -115,10 +119,14 @@ class PhaseTimeRoutes(
                     projectFilter = projectFilter.orEmpty(),
                     assigneeFilter = assigneeFilter.orEmpty(),
                     range = rangeFilter,
+                    fromDate = fromDate,
+                    toDate = toDate,
                 )
 
                 val payload = buildJsonObject {
                     put("range", report.range)
+                    if (report.from.isNotBlank()) put("from", report.from)
+                    if (report.to.isNotBlank()) put("to", report.to)
                     put("project", report.project)
                     put("assignee", report.assignee)
                     put("item_count", report.itemCount)
@@ -208,9 +216,51 @@ class PhaseTimeRoutes(
             RegexOption.IGNORE_CASE,
         )
         private val LOG_CREATED_RE = Regex(
-            """^\s*-\s+c\d+\s+·\s+([0-9T:\-+Z.]+)\s+·\s+.*?·\s+created\s*$""",
+            """^\s*-\s+c\d+\s+·\s+([0-9T:\-+Z.]+)\s+·\s+([^·]+?)\s+·\s+created\s*$""",
             RegexOption.IGNORE_CASE,
         )
+
+        private fun normUser(raw: String): String =
+            raw.trim().removePrefix("@").trim().lowercase()
+
+        /** Resolves the creator handle of [item] from `createdBy`, `## Log`, or initial `phaseHistory`. */
+        fun resolveCreator(item: ItemRecord): String {
+            val direct = normUser(item.createdBy)
+            if (direct.isNotEmpty()) return direct
+            if (item.bodyMd.contains("## Log")) {
+                for (line in item.bodyMd.lineSequence()) {
+                    val m = LOG_CREATED_RE.matchEntire(line)
+                    if (m != null) {
+                        val actor = normUser(m.groupValues[2])
+                        if (actor.isNotEmpty()) return actor
+                    }
+                }
+            }
+            for (raw in item.phaseHistory) {
+                val parts = raw.split('|')
+                if (parts.size >= 4 && parts[1].trim().isEmpty()) {
+                    val actor = normUser(parts[3])
+                    if (actor.isNotEmpty()) return actor
+                }
+            }
+            return ""
+        }
+
+        /**
+         * Matches a user dropdown filter:
+         * - blank -> everyone
+         * - "unassigned" -> items with no assignees
+         * - user handle -> assigned to OR created by that user (applies to created, closed, and open)
+         */
+        fun matchesUserFilter(item: ItemRecord, userFilter: String): Boolean {
+            if (userFilter.isBlank()) return true
+            if (userFilter.equals("unassigned", ignoreCase = true)) {
+                return item.assignees.isEmpty()
+            }
+            val target = normUser(userFilter)
+            if (target.isEmpty()) return true
+            return item.assignees.any { normUser(it) == target } || resolveCreator(item) == target
+        }
 
         fun normalizeRange(raw: String?): String = when (raw?.trim()?.lowercase()) {
             "7d", "14d", "30d", "90d", "all" -> raw.trim().lowercase()
@@ -363,21 +413,30 @@ class PhaseTimeRoutes(
             projectFilter: String = "",
             assigneeFilter: String = "",
             range: String = "30d",
+            fromDate: String? = null,
+            toDate: String? = null,
         ): PhaseTimeReport {
-            val assigneesList = allItems.flatMap { it.assignees }.distinct().sorted()
+            val assigneesList = buildSet {
+                for (item in allItems) {
+                    item.assignees.map(::normUser).filter { it.isNotEmpty() }.forEach(::add)
+                    resolveCreator(item).takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }.sorted()
+            val dayMs = 86_400_000L
+            val parsedFrom = fromDate?.let(::parseIsoDateDays)
+            val parsedTo = toDate?.let(::parseIsoDateDays)
+            val customStartMs = parsedFrom?.let { it * dayMs }
+            val customEndMs = parsedTo?.let { (it + 1L) * dayMs }
             val windowDur = rangeDurationMs(range)
-            val windowStartMs = windowDur?.let { nowMs - it }
+            val windowStartMs = customStartMs ?: windowDur?.let { nowMs - it }
+            val effectiveNowMs = if (customEndMs != null) minOf(nowMs, customEndMs) else nowMs
 
             val filtered = allItems.filter { item ->
                 if (projectFilter.isNotBlank() && !item.project.equals(projectFilter, ignoreCase = true)) {
                     return@filter false
                 }
-                if (assigneeFilter.isNotBlank()) {
-                    if (assigneeFilter.equals("unassigned", ignoreCase = true)) {
-                        if (item.assignees.isNotEmpty()) return@filter false
-                    } else if (item.assignees.none { it.equals(assigneeFilter, ignoreCase = true) }) {
-                        return@filter false
-                    }
+                if (!matchesUserFilter(item, assigneeFilter)) {
+                    return@filter false
                 }
                 if (windowStartMs != null) {
                     val isClosed = OverviewRoutes.isClosedState(item.state)
@@ -391,7 +450,7 @@ class PhaseTimeRoutes(
                 true
             }
 
-            val breakdowns = filtered.map { computeItemDurations(it, nowMs, windowStartMs) }
+            val breakdowns = filtered.map { computeItemDurations(it, effectiveNowMs, windowStartMs) }
             val byPhase = TRACKED_PHASES.associateWith { mutableListOf<Double>() }
             val currentCounts = TRACKED_PHASES.associateWith { 0 }.toMutableMap()
 
@@ -434,10 +493,14 @@ class PhaseTimeRoutes(
                 projectFilter = projectFilter,
                 assigneeFilter = assigneeFilter,
                 range = range,
+                fromDate = fromDate,
+                toDate = toDate,
             )
 
             return PhaseTimeReport(
                 range = range,
+                from = series.firstOrNull()?.date.orEmpty(),
+                to = series.lastOrNull()?.endDate.orEmpty(),
                 project = projectFilter,
                 assignee = assigneeFilter,
                 itemCount = filtered.size,
@@ -488,17 +551,15 @@ class PhaseTimeRoutes(
             projectFilter: String = "",
             assigneeFilter: String = "",
             range: String = "30d",
+            fromDate: String? = null,
+            toDate: String? = null,
         ): List<FlowPeriodBucket> {
             val matched = allItems.filter { item ->
                 if (projectFilter.isNotBlank() && !item.project.equals(projectFilter, ignoreCase = true)) {
                     return@filter false
                 }
-                if (assigneeFilter.isNotBlank()) {
-                    if (assigneeFilter.equals("unassigned", ignoreCase = true)) {
-                        if (item.assignees.isNotEmpty()) return@filter false
-                    } else if (item.assignees.none { it.equals(assigneeFilter, ignoreCase = true) }) {
-                        return@filter false
-                    }
+                if (!matchesUserFilter(item, assigneeFilter)) {
+                    return@filter false
                 }
                 true
             }
@@ -533,22 +594,37 @@ class PhaseTimeRoutes(
 
             val dayMs = 86_400_000L
             val todayDay = nowMs / dayMs
-            val (startDay, stepDays) = when (range) {
-                "7d" -> (todayDay - 6L) to 1L
-                "14d" -> (todayDay - 13L) to 1L
-                "30d" -> (todayDay - 29L) to 1L
-                "90d" -> (todayDay - 89L) to 7L
-                else -> {
-                    val earliestDay = timed.minOfOrNull { it.createdMs / dayMs }?.coerceAtMost(todayDay - 6L)
-                        ?: (todayDay - 29L)
-                    val span = (todayDay - earliestDay + 1L).coerceAtLeast(7L)
-                    val step = when {
-                        span <= 35L -> 1L
-                        span <= 210L -> 7L
-                        span <= 420L -> 14L
-                        else -> 30L
+            val customFrom = fromDate?.let(::parseIsoDateDays)
+            val customTo = toDate?.let(::parseIsoDateDays)
+            val (startDay, endDay, stepDays) = if (customFrom != null && customTo != null) {
+                val s = minOf(customFrom, customTo)
+                val e = maxOf(customFrom, customTo)
+                val span = (e - s + 1L).coerceAtLeast(1L)
+                val step = when {
+                    span <= 35L -> 1L
+                    span <= 180L -> 7L
+                    span <= 420L -> 14L
+                    else -> 30L
+                }
+                Triple(s, e, step)
+            } else {
+                when (range) {
+                    "7d" -> Triple(todayDay - 6L, todayDay, 1L)
+                    "14d" -> Triple(todayDay - 13L, todayDay, 1L)
+                    "30d" -> Triple(todayDay - 29L, todayDay, 1L)
+                    "90d" -> Triple(todayDay - 89L, todayDay, 7L)
+                    else -> {
+                        val earliestDay = timed.minOfOrNull { it.createdMs / dayMs }?.coerceAtMost(todayDay - 6L)
+                            ?: (todayDay - 29L)
+                        val span = (todayDay - earliestDay + 1L).coerceAtLeast(7L)
+                        val step = when {
+                            span <= 35L -> 1L
+                            span <= 210L -> 7L
+                            span <= 420L -> 14L
+                            else -> 30L
+                        }
+                        Triple(earliestDay, todayDay, step)
                     }
-                    earliestDay to step
                 }
             }
 
@@ -558,8 +634,8 @@ class PhaseTimeRoutes(
                 .thenByDescending { it.item.updatedAt }
                 .thenBy { it.item.id }
 
-            while (cur <= todayDay) {
-                val endInclusiveDay = minOf(cur + stepDays - 1L, todayDay)
+            while (cur <= endDay) {
+                val endInclusiveDay = minOf(cur + stepDays - 1L, endDay)
                 val startMs = cur * dayMs
                 val endExclusiveMs = (endInclusiveDay + 1L) * dayMs
 
@@ -574,8 +650,9 @@ class PhaseTimeRoutes(
                 val dateIso = formatEpochMillisDate(startMs)
                 val endIso = formatEpochMillisDate(endInclusiveDay * dayMs)
                 val isSingleDay = cur == endInclusiveDay
+                val totalSpan = endDay - startDay + 1L
                 val label = when {
-                    isSingleDay && range == "7d" -> WEEKDAYS_SHORT[weekdayIndex(cur)]
+                    isSingleDay && totalSpan <= 7L -> WEEKDAYS_SHORT[weekdayIndex(cur)]
                     else -> formatShortDay(cur)
                 }
                 val fullLabel = if (isSingleDay) {

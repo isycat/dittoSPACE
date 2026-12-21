@@ -61,7 +61,9 @@ object CompanionApp : PreferencesCallbacks {
     private const val TRAY_CLASS = "DittoSpaceCompanionTrayHost"
 
     private var config: CompanionConfig = CompanionConfig()
-    private val localServer = LocalServerManager()
+    private val activityStore = space.ditto.server.core.local.LocalActivityStore(CompanionPaths.activityDir())
+    private val localServer = LocalServerManager(activityStore)
+    private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
     private var iconActive: HICON? = null
     private var iconNone: HICON? = null
@@ -91,8 +93,10 @@ object CompanionApp : PreferencesCallbacks {
             config = CompanionConfigStore.load()
             // Sync Windows Run registry with config.launchOnStartup (default OFF).
             WindowsPlatform.setStartupEnabled(config.launchOnStartup)
+            // Start local ActivityWatch MCP plugin on 127.0.0.1 if enabled.
+            activityPlugin.syncWith(config.activityPluginEnabled, config.activityPluginPort)
             // Automatically start local server on startup if active server is LOCAL.
-            localServer.syncWith(config.activeServer())
+            localServer.syncWith(config.activeServer(), config.activityPluginEnabled, config.activityPluginPort)
 
             iconApp = WindowsPlatform.createDittoIcon(32, null)
             iconActive = WindowsPlatform.createDittoIcon(32, 0x81C784)
@@ -116,6 +120,7 @@ object CompanionApp : PreferencesCallbacks {
         } finally {
             removeTrayIcon()
             localServer.stop()
+            activityPlugin.stop()
             PreferencesWindow.close()
             iconApp?.let { DestroyIcon(it) }
             iconActive?.let { DestroyIcon(it) }
@@ -293,7 +298,8 @@ object CompanionApp : PreferencesCallbacks {
         if (prev.launchOnStartup != next.launchOnStartup) {
             WindowsPlatform.setStartupEnabled(next.launchOnStartup)
         }
-        localServer.syncWith(next.activeServer())
+        activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
+        localServer.syncWith(next.activeServer(), next.activityPluginEnabled, next.activityPluginPort)
         refreshTrayIcon()
         PreferencesWindow.refresh()
     }
@@ -315,7 +321,7 @@ object CompanionApp : PreferencesCallbacks {
 
     override fun openServer(server: ServerProfile) {
         if (server.kind == ServerKind.LOCAL) {
-            localServer.syncWith(server)
+            localServer.syncWith(server, config.activityPluginEnabled, config.activityPluginPort)
         }
         val url = server.browserUrl()
         if (url.isNotBlank()) {

@@ -129,12 +129,28 @@ private const val MENU_W = 220
 fun MenuLayer() {
     val p = Ui.popMenu ?: return
     val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
-    val h = p.items.size * 44.0 + 16
-    val left = (p.right - MENU_W).coerceIn(8.0, (vw - MENU_W - 8).coerceAtLeast(8.0))
-    val below = p.bottom + 6 + h <= vh - 8
-    val top = if (below) p.bottom + 6 else (p.top - 6 - h).coerceAtLeast(8.0)
+    val coarse = window.matchMedia("(pointer: coarse)").matches
+    val rowH = if (coarse) 48.0 else 44.0
+    val h = p.items.size * rowH + 16.0
+    val w = minOf(MENU_W.toDouble(), (vw - 16.0).coerceAtLeast(160.0))
+    val left = (p.right - w).coerceIn(8.0, (vw - w - 8.0).coerceAtLeast(8.0))
+    val spaceBelow = (vh - p.bottom - 14.0).coerceAtLeast(120.0)
+    val spaceAbove = (p.top - 14.0).coerceAtLeast(120.0)
+    val below = spaceBelow >= h || spaceBelow >= spaceAbove
+    val availH = minOf(if (below) spaceBelow else spaceAbove, (vh - 16.0).coerceAtLeast(120.0))
+    val actualH = minOf(h, availH)
+    val top = if (below) {
+        (p.bottom + 6.0).coerceAtMost((vh - actualH - 8.0).coerceAtLeast(8.0))
+    } else {
+        (p.top - 6.0 - actualH).coerceAtLeast(8.0)
+    }
     E("div", "pickscrim", onClick = { Ui.popMenu = null })
-    E("div", "pop popmenu", "left:${left}px;top:${top}px;width:${MENU_W}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu")) {
+    E(
+        "div",
+        "pop popmenu",
+        "left:${left}px;top:${top}px;width:${w}px;max-height:${availH.toInt()}px;transform-origin:${if (below) "top" else "bottom"}",
+        attrs = mapOf("role" to "menu"),
+    ) {
         p.items.forEach { it ->
             if (it.dividerBefore) E("div", "mdiv", attrs = mapOf("role" to "separator"))
             E("div", "mi" + (if (it.checked) " on" else "") + (if (it.danger) " danger" else ""), attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
