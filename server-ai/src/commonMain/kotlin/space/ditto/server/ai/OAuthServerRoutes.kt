@@ -1,5 +1,8 @@
 package space.ditto.server.ai
 
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -102,8 +105,10 @@ class OAuthServer(
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(),
     publicOrigin: String = "https://dittospace.example.com",
+    private val http: HttpClient? = null,
 ) : McpAuthenticator {
     private val origin = publicOrigin.trimEnd('/')
+    private val cimdCache = linkedMapOf<String, Pair<OAuthClient, Long>>()
     private val es256PublicKey: Es256Verifier.P256PublicKey? =
         signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
     private val mutex = Mutex()
@@ -543,14 +548,50 @@ class OAuthServer(
     }
 
     private suspend fun resolveClient(clientId: String): OAuthClient? {
-        if (clientId == ANTIGRAVITY_CIMD_ID) {
-            return OAuthClient(
-                clientId = ANTIGRAVITY_CIMD_ID,
-                clientName = "Antigravity",
-                redirectUris = listOf("https://antigravity.google/oauth-callback"),
-            )
+        KNOWN_CIMD_CLIENTS[clientId]?.let { return it }
+        if (clientId.startsWith("https://", ignoreCase = true)) {
+            return resolveCimdClient(clientId)
         }
         return loadClient(clientId)
+    }
+
+    private suspend fun resolveCimdClient(clientId: String): OAuthClient? {
+        val safeUrl = SecurityValidators.safePublicFetchUrl(clientId) ?: return null
+        val host = SecurityValidators.extractHostFromHttpsUrl(safeUrl) ?: return null
+        if (host !in ALLOWED_CIMD_HOSTS) return null
+        val now = nowMillis()
+        mutex.withLock {
+            cimdCache[safeUrl]?.let { (cached, exp) ->
+                if (now < exp) return cached
+                cimdCache.remove(safeUrl)
+            }
+        }
+        val hc = http ?: return null
+        val text = runCatching {
+            val resp = hc.get(safeUrl)
+            if (resp.status.value !in 200..299) return@runCatching null
+            resp.bodyAsText().take(64 * 1024)
+        }.getOrNull() ?: return null
+        val obj = runCatching { CoreJson.parseToJsonElement(text) as JsonObject }.getOrNull() ?: return null
+        val docClientId = obj["client_id"]?.jsonPrimitive?.content.orEmpty()
+        if (docClientId != clientId) return null
+        val uris = obj["redirect_uris"]?.jsonArray
+            ?.mapNotNull { SecurityValidators.safeOAuthRedirectUri(it.jsonPrimitive.content) }
+            ?.distinct()
+            .orEmpty()
+        if (uris.isEmpty() || uris.size > MAX_REDIRECT_URIS_PER_CLIENT) return null
+        val name = SecurityValidators.safeHeaderValue(
+            obj["client_name"]?.jsonPrimitive?.content.orEmpty(),
+        ).trim().take(100).ifBlank { host }
+        val client = OAuthClient(clientId = clientId, clientName = name, redirectUris = uris)
+        mutex.withLock {
+            while (cimdCache.size >= 64) {
+                val oldest = cimdCache.keys.firstOrNull() ?: break
+                cimdCache.remove(oldest)
+            }
+            cimdCache[safeUrl] = client to (now + CIMD_CACHE_TTL_MS)
+        }
+        return client
     }
 
     private suspend fun issueAuthCode(
@@ -1133,6 +1174,49 @@ class OAuthServer(
 
     companion object {
         const val ANTIGRAVITY_CIMD_ID = "https://antigravity.google/oauth/client-metadata.json"
+        const val CLAUDE_CIMD_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+        const val CLAUDE_COM_CIMD_ID = "https://claude.com/oauth/mcp-oauth-client-metadata"
+        const val CHATGPT_CIMD_ID = "https://chatgpt.com/oauth/client-metadata.json"
+        private val ALLOWED_CIMD_HOSTS = setOf(
+            "claude.ai",
+            "claude.com",
+            "chatgpt.com",
+            "openai.com",
+            "antigravity.google",
+        )
+        private val KNOWN_CIMD_CLIENTS: Map<String, OAuthClient> = mapOf(
+            CLAUDE_CIMD_ID to OAuthClient(
+                clientId = CLAUDE_CIMD_ID,
+                clientName = "Claude",
+                redirectUris = listOf(
+                    "https://claude.ai/api/mcp/auth_callback",
+                    "https://claude.com/api/mcp/auth_callback",
+                ),
+            ),
+            CLAUDE_COM_CIMD_ID to OAuthClient(
+                clientId = CLAUDE_COM_CIMD_ID,
+                clientName = "Claude",
+                redirectUris = listOf(
+                    "https://claude.com/api/mcp/auth_callback",
+                    "https://claude.ai/api/mcp/auth_callback",
+                ),
+            ),
+            ANTIGRAVITY_CIMD_ID to OAuthClient(
+                clientId = ANTIGRAVITY_CIMD_ID,
+                clientName = "Antigravity",
+                redirectUris = listOf("https://antigravity.google/oauth-callback"),
+            ),
+            CHATGPT_CIMD_ID to OAuthClient(
+                clientId = CHATGPT_CIMD_ID,
+                clientName = "ChatGPT",
+                redirectUris = listOf(
+                    "https://chatgpt.com/connector_platform_oauth_redirect",
+                    "http://localhost/callback",
+                    "http://127.0.0.1/callback",
+                ),
+            ),
+        )
+        private const val CIMD_CACHE_TTL_MS = 10 * 60_000L
         const val COLLECTION_CLIENTS = "oauth_clients"
         const val COLLECTION_CODES = "oauth_codes"
         const val COLLECTION_TOKENS = "oauth_tokens"

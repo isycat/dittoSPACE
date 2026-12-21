@@ -497,5 +497,29 @@ class AiSecurityHardeningTest {
         val tokObj = CoreJson.parseToJsonElement(tokResp.bodyAsText()).jsonObject
         val accessTok = tokObj["access_token"]!!.jsonPrimitive.content
         assertEquals("claude-1", oauth.authenticate(accessTok))
+
+        // 6. Claude CIMD flow (exact client_id URL Claude sends when client_id_metadata_document_supported=true)
+        val cimdGet = noRedirectClient.get(
+            "/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fclaude.ai%2Foauth%2Fmcp-oauth-client-metadata&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=$challenge&code_challenge_method=S256&state=cimd1&resource=https%3A%2F%2Fspace.example.test%2Fmcp%2Fclaude-1&scope=offline_access",
+        ) {
+            cookie("__session", "ella")
+        }
+        assertEquals(HttpStatusCode.OK, cimdGet.status, "Claude CIMD GET /oauth/authorize must succeed: ${cimdGet.bodyAsText()}")
+        assertTrue(cimdGet.bodyAsText().contains("Connect Claude"))
+        val cimdPost = noRedirectClient.post("/oauth/authorize") {
+            cookie("__session", "ella")
+            header("Sec-Fetch-Site", "same-origin")
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("client_id=https%3A%2F%2Fclaude.ai%2Foauth%2Fmcp-oauth-client-metadata&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=$challenge&state=cimd1&resource=https%3A%2F%2Fspace.example.test%2Fmcp%2Fclaude-1&runtime=claude-1")
+        }
+        assertEquals(HttpStatusCode.Found, cimdPost.status)
+        val cimdCode = cimdPost.headers[HttpHeaders.Location]!!.substringAfter("code=").substringBefore("&")
+        val cimdTok = client.post("/oauth/token") {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody("grant_type=authorization_code&code=$cimdCode&code_verifier=$pkceVerifier&client_id=https%3A%2F%2Fclaude.ai%2Foauth%2Fmcp-oauth-client-metadata&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback")
+        }
+        assertEquals(HttpStatusCode.OK, cimdTok.status)
+        val cimdAccess = CoreJson.parseToJsonElement(cimdTok.bodyAsText()).jsonObject["access_token"]!!.jsonPrimitive.content
+        assertEquals("claude-1", oauth.authenticate(cimdAccess))
     }
 }
