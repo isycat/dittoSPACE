@@ -556,16 +556,22 @@ private fun GitHub() {
                 E("span", "pill " + if (g.dataHook) "ok" else "warn") { T(if (g.dataHook) "Webhook active" else "Webhook secret unset") }
             }
             E("div", "set") {
-                E("span", "av sys") { Icon("commit"); E("i", "st " + if (g.eventsApp) "ok" else "warn") }
+                E("span", "av sys") { Icon("commit"); E("i", "st " + if (g.eventsApp || g.eventsHook) "ok" else "warn") }
                 E("div", "l") {
                     E("b") { T("dittospace-events") }
                     E("div", "small mut") {
-                        T("Project repos: auto-link commits & PRs, route issue/PR events")
+                        T("Project repos: auto-link commits, branches & PRs, default-branch CI alerts")
                         g.lastEventAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last event $it") }
                         g.lastResyncAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · resynced $it") }
                     }
                 }
-                E("span", "pill " + if (g.eventsApp) "ok" else "warn") { T(if (g.eventsApp) "App connected" else "Not configured yet") }
+                if (g.eventsApp) {
+                    E("span", "pill ok") { T("App connected") }
+                } else {
+                    E("button", "b sm", onClick = {
+                        kotlinx.browser.window.location.assign(withBasePath("/github/app-manifest/start"))
+                    }) { Icon("add_link"); T("Connect GitHub App") }
+                }
                 E("span", "pill " + if (g.eventsHook) "ok" else "warn") { T(if (g.eventsHook) "Webhook active" else "Webhook secret unset") }
             }
             if (g.webhookUrl.isNotBlank()) {
@@ -587,11 +593,6 @@ private fun GitHub() {
                             }
                         }
                     }
-                }
-            }
-            if (!g.eventsApp || !g.dataHook) {
-                E("p", "small mut", "margin-top:12px") {
-                    T("To enable live GitHub events, install the dittospace-events GitHub App on project repos and add events_app_id, events_app_key_pem, events_webhook_secret, and data_webhook_secret to the backend secrets file.")
                 }
             }
         }

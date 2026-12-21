@@ -108,6 +108,14 @@ const version = await call("POST", `sites/${SITE}/versions`, {
         },
       },
       {
+        glob: "/github/app-manifest/**",
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com",
+          ...commonSecHeaders,
+        },
+      },
+      {
         glob: "/img/**",
         headers: {
           "Content-Security-Policy": "sandbox; default-src 'none'",

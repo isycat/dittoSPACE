@@ -73,11 +73,12 @@ class FirestoreClient(
         path: String,
         fields: JsonObject,
         updateMask: List<String>? = null,
+        timestampFields: Set<String> = emptySet(),
     ): FirestoreDocument {
         val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
         val body = buildJsonObject {
-            put("fields", encodeFields(fields))
+            put("fields", encodeFields(fields, timestampFields))
         }
         val resp = http.patch("$documentsRoot/$safePath") {
             header(HttpHeaders.Authorization, "Bearer $token")
@@ -149,13 +150,17 @@ class FirestoreClient(
     }
 
     companion object {
-        fun encodeFields(obj: JsonObject): JsonObject = buildJsonObject {
+        fun encodeFields(obj: JsonObject, timestampFields: Set<String> = emptySet()): JsonObject = buildJsonObject {
             for ((k, v) in obj) {
-                put(k, encodeValue(v))
+                if (k in timestampFields && v is JsonPrimitive && v.isString && v.content.isNotBlank()) {
+                    put(k, buildJsonObject { put("timestampValue", v.content) })
+                } else {
+                    put(k, encodeValue(v, timestampFields))
+                }
             }
         }
 
-        fun encodeValue(el: JsonElement): JsonObject = when (el) {
+        fun encodeValue(el: JsonElement, timestampFields: Set<String> = emptySet()): JsonObject = when (el) {
             is JsonNull -> buildJsonObject { put("nullValue", JsonNull) }
             is JsonPrimitive -> {
                 if (el.isString) {
@@ -175,13 +180,13 @@ class FirestoreClient(
             is JsonArray -> buildJsonObject {
                 put("arrayValue", buildJsonObject {
                     put("values", buildJsonArray {
-                        el.forEach { add(encodeValue(it)) }
+                        el.forEach { add(encodeValue(it, timestampFields)) }
                     })
                 })
             }
             is JsonObject -> buildJsonObject {
                 put("mapValue", buildJsonObject {
-                    put("fields", encodeFields(el))
+                    put("fields", encodeFields(el, timestampFields))
                 })
             }
         }

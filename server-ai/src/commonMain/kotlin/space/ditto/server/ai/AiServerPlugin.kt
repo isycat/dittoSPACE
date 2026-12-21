@@ -119,6 +119,7 @@ class AiServerPlugin(
                 legacyStateLoader = legacyStateLoader,
                 accessControl = accessControl,
                 publicOrigin = publicOrigin,
+                http = http,
             ).also { it.install(routing) }
         } else {
             null
