@@ -128,7 +128,8 @@ button:disabled { cursor: default; }
 .msgtools .ib.s svg { width: 18px; height: 18px; }
 .popmenu .mi .ico svg { width: 20px; height: 20px; fill: currentColor; }
 .popmenu .mi.danger { color: var(--err); }
-.popmenu { position: fixed; z-index: 201; }
+.pop:not(.rxpick):not(.assignpick) { max-height: min(520px, calc(100dvh - 24px)); max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.popmenu { position: fixed; z-index: 201; max-height: calc(100dvh - 16px); }
 
 /* Slack-style compact stream (owner 13:41-13:42): no bubbles, square-rounded small avatar, name + time on one line,
    text right under it, tight spacing; follow-ups from the same author within 5 min fold under one header. */
@@ -387,7 +388,7 @@ button:disabled { cursor: default; }
 
 /* @mention / #channel picker above the composer (owner 13:53). */
 .send.anchor { position: relative; }
-.mentionpick { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 30; background: var(--sc-h); border-radius: 16px; box-shadow: var(--md-sys-elevation-3); padding: 6px; max-height: 320px; overflow: auto; animation: pop .2s var(--spring); transform-origin: bottom; }
+.mentionpick { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 30; background: var(--sc-h); border-radius: 16px; box-shadow: var(--md-sys-elevation-3); padding: 6px; max-height: min(320px, calc(100dvh - 120px)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; animation: pop .2s var(--spring); transform-origin: bottom; }
 .mentionpick .mi { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 10px; cursor: pointer; }
 .mentionpick .mi.on, .mentionpick .mi:hover { background: var(--sc-hh); }
 .mentionpick .mi .end { margin-left: auto; }
@@ -539,7 +540,7 @@ a.at { text-decoration: none; }
 .assignpick { position: fixed; z-index: 1200; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .assignpick .aphead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--mut); }
 .assignpick .apsearch { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--on-s); font: inherit; }
-.assignpick .aplist { overflow-y: auto; padding: 6px; }
+.assignpick .aplist { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 6px; }
 .assignpick .apopt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; cursor: pointer; }
 .assignpick .apopt:hover { background: var(--sc-hh); }
 .assignpick .apopt.on { background: var(--sec-c); color: var(--on-sec-c); }
@@ -564,7 +565,7 @@ a.at { text-decoration: none; }
 @media (max-width: 599px) {
   .only-c.ib { display: inline-grid !important; }
   /* Sheets & filter menus: symmetrical 8px-inset bottom sheet on phones. */
-  .pop.sheet { left: 8px !important; right: 8px !important; top: auto !important; width: auto !important; max-height: calc(100dvh - 80px); overflow-y: auto; }
+  .pop.sheet { left: 8px !important; right: 8px !important; top: auto !important; bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important; width: auto !important; max-height: calc(100dvh - 80px) !important; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   /* Long rows and headers never push the page sideways. */
   .page { overflow-x: clip; }
   .page[data-screen="board"] { padding-bottom: 8px; }
@@ -1138,8 +1139,9 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .act-exp-empty { padding: 18px 6px; font-size: 13.5px; }
 .act-exp-split { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr); gap: 18px; align-items: stretch; }
 .act-exp-chart { min-width: 0; height: 320px; display: flex; align-items: center; }
-.act-stack-svg { user-select: none; }
+.act-stack-svg { user-select: none; -webkit-user-select: none; touch-action: none; }
 .act-stack-svg.dragging { cursor: col-resize; }
+.flow-touch-svg { user-select: none; -webkit-user-select: none; touch-action: none; }
 .act-range-dim { fill: var(--sc-l); opacity: .55; pointer-events: none; }
 .act-range-sel { fill: color-mix(in srgb, var(--pri) 14%, transparent); pointer-events: none; }
 .act-range-edge { stroke: var(--pri); stroke-width: 1.5; stroke-dasharray: 3 3; pointer-events: none; }

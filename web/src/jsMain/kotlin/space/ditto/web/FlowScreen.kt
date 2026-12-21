@@ -20,6 +20,7 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
 import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.Element
+import org.w3c.dom.events.Event
 import org.w3c.dom.events.MouseEvent
 import org.w3c.fetch.RequestInit
 import space.ditto.web.ui.Avatar
@@ -962,11 +963,13 @@ private fun TimeExpenditureCard(
     var hoveredBucketIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
     var selectedSubRange by remember(data.from, data.to, data.project) { mutableStateOf<IntRange?>(null) }
 
-    // Drag selection state across the stacked area graph
+    // Drag selection state across the stacked area graph (unified Pointer Events for mouse + mobile touch)
     var pointerDownIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
     var pointerDownClientX by remember(data.from, data.to, data.project) { mutableStateOf(0.0) }
+    var activePointerId by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
     var dragCurrentIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
     var isDragging by remember(data.from, data.to, data.project) { mutableStateOf(false) }
+    var suppressClickUntil by remember(data.from, data.to, data.project) { mutableStateOf(0.0) }
 
     val activeRange: IntRange? = when {
         isDragging && pointerDownIdx != null && dragCurrentIdx != null -> {
@@ -1112,11 +1115,10 @@ private fun TimeExpenditureCard(
             cumTops += top
         }
 
-        fun bucketIndexFromEvent(e: MouseEvent): Int {
-            val svg = (e.currentTarget as? Element)?.closest("svg") ?: (e.currentTarget as? Element) ?: return 0
+        fun bucketIndexFromClientX(svg: Element, clientX: Double): Int {
             val rect = svg.getBoundingClientRect()
             if (rect.width <= 0.0) return 0
-            val svgX = ((e.clientX.toDouble() - rect.left) / rect.width) * svgW
+            val svgX = ((clientX - rect.left) / rect.width) * svgW
             if (n <= 1) return 0
             val frac = ((svgX - padL) / plotW).coerceIn(0.0, 1.0)
             return (frac * (n - 1)).roundToInt().coerceIn(0, n - 1)
@@ -1127,10 +1129,65 @@ private fun TimeExpenditureCard(
                 val a = pointerDownIdx!!
                 val b = dragCurrentIdx!!
                 selectedSubRange = min(a, b)..max(a, b)
+                suppressClickUntil = Date.now() + 250.0
             }
+            activePointerId = null
             pointerDownIdx = null
             dragCurrentIdx = null
             isDragging = false
+        }
+
+        // Mutable callback bridge so native PointerEvent listeners always invoke fresh state/geometry
+        val ptrBridge = remember {
+            object {
+                var onDown: (Element, dynamic) -> Unit = { _, _ -> }
+                var onMove: (Element, dynamic) -> Unit = { _, _ -> }
+                var onUp: (Element, dynamic) -> Unit = { _, _ -> }
+            }
+        }
+        ptrBridge.onDown = { svg, pe ->
+            val pType = (pe.pointerType ?: "mouse").toString()
+            val btn = (pe.button as? Number)?.toInt() ?: 0
+            if (pType != "mouse" || btn == 0) {
+                val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+                val cx = (pe.clientX as? Number)?.toDouble() ?: 0.0
+                val idx = bucketIndexFromClientX(svg, cx)
+                activePointerId = pid
+                pointerDownIdx = idx
+                dragCurrentIdx = idx
+                pointerDownClientX = cx
+                isDragging = false
+                hoveredBucketIdx = idx
+                runCatching { svg.asDynamic().setPointerCapture(pid) }
+            }
+        }
+        ptrBridge.onMove = { svg, pe ->
+            val cx = (pe.clientX as? Number)?.toDouble() ?: 0.0
+            val idx = bucketIndexFromClientX(svg, cx)
+            hoveredBucketIdx = idx
+            val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+            if (activePointerId == pid && pointerDownIdx != null) {
+                if (!isDragging && abs(cx - pointerDownClientX) >= 6.0) {
+                    isDragging = true
+                }
+                if (isDragging) {
+                    dragCurrentIdx = idx
+                    runCatching { pe.preventDefault() }
+                }
+            }
+        }
+        ptrBridge.onUp = { svg, pe ->
+            val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+            if (activePointerId == pid) {
+                runCatching { svg.asDynamic().releasePointerCapture(pid) }
+                if (isDragging) {
+                    finishDrag()
+                } else {
+                    activePointerId = null
+                    pointerDownIdx = null
+                    dragCurrentIdx = null
+                }
+            }
         }
 
         val tickStep = when {
@@ -1141,7 +1198,7 @@ private fun TimeExpenditureCard(
         }
 
         E("div", "act-exp-split") {
-            // Left: Stacked Area SVG
+            // Left: Stacked Area SVG (Pointer Events work seamlessly on desktop mouse & mobile touch)
             E("div", "act-exp-chart") {
                 SvgEl(
                     "svg",
@@ -1152,43 +1209,26 @@ private fun TimeExpenditureCard(
                         attr("preserveAspectRatio", "xMidYMid meet")
                         attr("role", "img")
                         attr("aria-label", "Stacked area graph of time expenditure")
-                        onMouseDown { ev ->
-                            val me = ev.nativeEvent as MouseEvent
-                            if (me.button.toInt() != 0) return@onMouseDown
-                            val idx = bucketIndexFromEvent(me)
-                            pointerDownIdx = idx
-                            dragCurrentIdx = idx
-                            pointerDownClientX = me.clientX.toDouble()
-                            isDragging = false
-                        }
-                        onMouseMove { ev ->
-                            val me = ev.nativeEvent as MouseEvent
-                            val idx = bucketIndexFromEvent(me)
-                            hoveredBucketIdx = idx
-                            if (pointerDownIdx != null) {
-                                if (!isDragging && abs(me.clientX.toDouble() - pointerDownClientX) >= 5.0) {
-                                    isDragging = true
-                                }
-                                if (isDragging) {
-                                    dragCurrentIdx = idx
-                                }
-                            }
-                        }
-                        onMouseUp {
-                            if (isDragging) finishDrag()
-                            else {
-                                pointerDownIdx = null
-                                dragCurrentIdx = null
+                        ref { svg ->
+                            val downL: (Event) -> Unit = { ev -> ptrBridge.onDown(svg, ev.asDynamic()) }
+                            val moveL: (Event) -> Unit = { ev -> ptrBridge.onMove(svg, ev.asDynamic()) }
+                            val upL: (Event) -> Unit = { ev -> ptrBridge.onUp(svg, ev.asDynamic()) }
+                            svg.addEventListener("pointerdown", downL)
+                            svg.addEventListener("pointermove", moveL)
+                            svg.addEventListener("pointerup", upL)
+                            svg.addEventListener("pointercancel", upL)
+                            onDispose {
+                                svg.removeEventListener("pointerdown", downL)
+                                svg.removeEventListener("pointermove", moveL)
+                                svg.removeEventListener("pointerup", upL)
+                                svg.removeEventListener("pointercancel", upL)
                             }
                         }
                         onMouseLeave {
-                            if (isDragging) finishDrag()
-                            else {
-                                pointerDownIdx = null
-                                dragCurrentIdx = null
+                            if (!isDragging) {
+                                hoveredBucketIdx = null
+                                hoveredKey = null
                             }
-                            hoveredBucketIdx = null
-                            hoveredKey = null
                         }
                     },
                 ) {
@@ -1244,7 +1284,7 @@ private fun TimeExpenditureCard(
                                 onMouseEnter { if (!isDragging) hoveredKey = s.key }
                                 onMouseLeave { if (!isDragging && hoveredKey == s.key) hoveredKey = null }
                                 onClick {
-                                    if (!isDragging && clickable) handleSeriesClick(s)
+                                    if (!isDragging && Date.now() >= suppressClickUntil && clickable) handleSeriesClick(s)
                                 }
                             },
                         ) {
@@ -1501,15 +1541,78 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, periodKey: String)
                 }
             }
 
+            // Touch/pointer horizontal scrub on Task Flow chart so dragging a finger across columns selects each day on mobile
+            val flowPtr = remember {
+                object {
+                    var activeId: Int? = null
+                    var onDown: (Element, dynamic) -> Unit = { _, _ -> }
+                    var onMove: (Element, dynamic) -> Unit = { _, _ -> }
+                    var onUp: (Element, dynamic) -> Unit = { _, _ -> }
+                }
+            }
+            fun flowIdxFromClientX(svg: Element, clientX: Double): Int {
+                val rect = svg.getBoundingClientRect()
+                if (rect.width <= 0.0 || n <= 1) return 0
+                val svgX = ((clientX - rect.left) / rect.width) * svgW
+                val idx = ((svgX - padL) / colW).toInt()
+                return idx.coerceIn(0, n - 1)
+            }
+            flowPtr.onDown = { svg, pe ->
+                val pType = (pe.pointerType ?: "mouse").toString()
+                val btn = (pe.button as? Number)?.toInt() ?: 0
+                if (pType != "mouse" || btn == 0) {
+                    val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+                    val cx = (pe.clientX as? Number)?.toDouble() ?: 0.0
+                    val idx = flowIdxFromClientX(svg, cx)
+                    flowPtr.activeId = pid
+                    selectedIdx = idx
+                    hoveredIdx = idx
+                    runCatching { svg.asDynamic().setPointerCapture(pid) }
+                }
+            }
+            flowPtr.onMove = { svg, pe ->
+                val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+                if (flowPtr.activeId == pid) {
+                    val cx = (pe.clientX as? Number)?.toDouble() ?: 0.0
+                    val idx = flowIdxFromClientX(svg, cx)
+                    selectedIdx = idx
+                    hoveredIdx = idx
+                    runCatching { pe.preventDefault() }
+                }
+            }
+            flowPtr.onUp = { svg, pe ->
+                val pid = (pe.pointerId as? Number)?.toInt() ?: 0
+                if (flowPtr.activeId == pid) {
+                    runCatching { svg.asDynamic().releasePointerCapture(pid) }
+                    flowPtr.activeId = null
+                    hoveredIdx = null
+                }
+            }
+
             E("div", "flow-svg-wrap") {
                 SvgEl(
                     "svg",
                     attrs = {
-                        classes("flow-svg")
+                        classes("flow-svg", "flow-touch-svg")
                         attr("viewBox", "0 0 ${svgW.toInt()} ${svgH.toInt()}")
                         attr("preserveAspectRatio", "xMidYMid meet")
                         attr("role", "img")
                         attr("aria-label", "Created, closed, and end-of-day open tasks over time")
+                        ref { svg ->
+                            val downL: (Event) -> Unit = { ev -> flowPtr.onDown(svg, ev.asDynamic()) }
+                            val moveL: (Event) -> Unit = { ev -> flowPtr.onMove(svg, ev.asDynamic()) }
+                            val upL: (Event) -> Unit = { ev -> flowPtr.onUp(svg, ev.asDynamic()) }
+                            svg.addEventListener("pointerdown", downL)
+                            svg.addEventListener("pointermove", moveL)
+                            svg.addEventListener("pointerup", upL)
+                            svg.addEventListener("pointercancel", upL)
+                            onDispose {
+                                svg.removeEventListener("pointerdown", downL)
+                                svg.removeEventListener("pointermove", moveL)
+                                svg.removeEventListener("pointerup", upL)
+                                svg.removeEventListener("pointercancel", upL)
+                            }
+                        }
                         onMouseLeave {
                             hoveredIdx = null
                             hoveredSeries = null
