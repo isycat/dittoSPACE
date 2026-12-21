@@ -73,14 +73,9 @@ try {
     }
 
     Write-Host "Authenticating Docker to $registry via short-lived gcloud token..."
-    $token = (& gcloud auth print-access-token).Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $token) {
-        throw "Failed to obtain gcloud access token. Run 'gcloud auth login' first."
-    }
     $loggedIn = $false
     try {
-        $token | & docker login -u oauth2accesstoken --password-stdin "https://$registry" | Out-Null
-        $token = $null
+        & cmd /c "gcloud auth print-access-token --quiet | docker login -u oauth2accesstoken --password-stdin https://$registry"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $loggedIn = $true
 
@@ -89,7 +84,6 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     finally {
-        $token = $null
         if ($loggedIn) {
             $null = & docker logout "https://$registry" 2>$null
         }
