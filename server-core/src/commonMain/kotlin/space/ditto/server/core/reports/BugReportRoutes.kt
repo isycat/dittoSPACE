@@ -26,6 +26,7 @@ import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogService
@@ -505,10 +506,8 @@ class BugReportRoutes(
         }
     }
 
-    private suspend fun optionalPrincipal(call: ApplicationCall): MemberPrincipal? {
-        val cookie = call.request.cookies["__session"]?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { verifier.verify(cookie) }.getOrNull()
-    }
+    private suspend fun optionalPrincipal(call: ApplicationCall): MemberPrincipal? =
+        runCatching { call.resolveMember(verifier) }.getOrNull()
 
     private suspend fun findReport(token: String): StagedReport? {
         val safeToken = SecurityValidators.safePathSegment(token) ?: return null

@@ -44,9 +44,17 @@ fun Workspace(s: SessionState.Member) {
     val project = Config.project
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
-    // Demo config (local preview) uses the sample backlog. The live site never shows sample data (owner 15:08):
-    // a project with no board doc yet is simply empty.
-    var data: DataSource by remember(project) { mutableStateOf(if (Config.demo) SampleData else FirestoreData) }
+    // Demo config (local preview) uses the sample backlog. Local mode uses REST directly with no Firebase.
+    // The live site never shows sample data (owner 15:08): a project with no board doc yet is simply empty.
+    var data: DataSource by remember(project) {
+        mutableStateOf(
+            when {
+                Config.demo -> SampleData
+                Config.local -> RestData
+                else -> FirestoreData
+            }
+        )
+    }
 
     // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
     DisposableEffect(data, Config.project) {

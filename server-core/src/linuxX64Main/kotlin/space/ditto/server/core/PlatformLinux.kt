@@ -19,20 +19,33 @@ import kotlinx.cinterop.value
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
+import platform.posix.DT_DIR
+import platform.posix.EEXIST
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix.SOCK_STREAM
 import platform.posix.addrinfo
+import platform.posix.closedir
+import platform.posix.errno
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.freeaddrinfo
 import platform.posix.fseek
 import platform.posix.ftell
+import platform.posix.fwrite
 import platform.posix.getaddrinfo
 import platform.posix.getenv
+import platform.posix.mkdir
+import platform.posix.opendir
+import platform.posix.readdir
+import platform.posix.remove
+import platform.posix.rename
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
+import platform.posix.stat
+import platform.posix.S_IFDIR
+import platform.posix.S_IFMT
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
@@ -72,6 +85,88 @@ actual fun fileExists(path: String): Boolean {
     val file = fopen(path, "rb") ?: return false
     fclose(file)
     return true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun ensureDir(path: String): Boolean {
+    val norm = path.trimEnd('/')
+    if (norm.isEmpty()) return false
+    val leadingSlash = norm.startsWith('/')
+    val parts = norm.split('/').filter { it.isNotEmpty() }
+    val sb = StringBuilder()
+    if (leadingSlash) sb.append('/')
+    for (i in parts.indices) {
+        if (i > 0) sb.append('/')
+        sb.append(parts[i])
+        val cur = sb.toString()
+        val rc = mkdir(cur, 0x1EDu) // 0755
+        if (rc != 0 && errno != EEXIST && i == parts.lastIndex) {
+            return false
+        }
+    }
+    return true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun writeFileBytes(path: String, bytes: ByteArray): Boolean {
+    val parent = path.substringBeforeLast('/', "")
+    if (parent.isNotEmpty()) ensureDir(parent)
+    val tmp = "$path.tmp.${currentEpochMillis()}"
+    val file = fopen(tmp, "wb") ?: return false
+    val wroteOk = try {
+        if (bytes.isEmpty()) {
+            true
+        } else {
+            val written = bytes.usePinned { pinned ->
+                fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file)
+            }
+            written.toInt() == bytes.size
+        }
+    } finally {
+        fclose(file)
+    }
+    if (!wroteOk) {
+        remove(tmp)
+        return false
+    }
+    if (rename(tmp, path) == 0) return true
+    remove(tmp)
+    return false
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun deleteFile(path: String): Boolean = remove(path) == 0
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun listFilesRecursive(dir: String): List<String> {
+    val root = dir.trimEnd('/')
+    if (root.isEmpty()) return emptyList()
+    val out = mutableListOf<String>()
+    fun walk(absDir: String, relPrefix: String) {
+        val dp = opendir(absDir) ?: return
+        try {
+            while (true) {
+                val ent = readdir(dp) ?: break
+                val name = ent.pointed.d_name.toKString()
+                if (name == "." || name == "..") continue
+                val full = "$absDir/$name"
+                val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+                val isDir = if (ent.pointed.d_type.toInt() != 0) {
+                    ent.pointed.d_type.toInt() == DT_DIR
+                } else {
+                    memScoped {
+                        val st = alloc<stat>()
+                        stat(full, st.ptr) == 0 && (st.st_mode.toInt() and S_IFMT) == S_IFDIR
+                    }
+                }
+                if (isDir) walk(full, rel) else out += rel
+            }
+        } finally {
+            closedir(dp)
+        }
+    }
+    walk(root, "")
+    return out.sorted()
 }
 
 @OptIn(ExperimentalForeignApi::class)

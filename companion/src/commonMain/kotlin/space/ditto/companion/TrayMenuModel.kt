@@ -1,0 +1,155 @@
+package space.ditto.companion
+
+sealed interface TrayAction {
+    data object OpenActiveServer : TrayAction
+    data class SelectServer(val serverId: String) : TrayAction
+    data object OpenPreferences : TrayAction
+    data object ToggleQuiet : TrayAction
+    data class QuietForHours(val hours: Int) : TrayAction
+    data object ToggleAutoSteam : TrayAction
+    data object TogglePauseWakes : TrayAction
+    data object OpenAppsSettings : TrayAction
+    data object OpenLogs : TrayAction
+    data object Restart : TrayAction
+    data object Unpair : TrayAction
+    data object Quit : TrayAction
+}
+
+enum class TrayDotTone {
+    NONE,
+    GREEN,
+    AMBER,
+    RED,
+    GREY,
+}
+
+sealed interface TrayEntry {
+    data class Header(
+        val title: String,
+        val subtitle: String,
+        val dot: TrayDotTone,
+        val clickable: Boolean,
+        val action: TrayAction,
+    ) : TrayEntry
+
+    data object Separator : TrayEntry
+
+    data class SectionLabel(val text: String) : TrayEntry
+
+    data class Row(
+        val label: String,
+        val right: String = "",
+        val checked: Boolean = false,
+        val dot: TrayDotTone = TrayDotTone.NONE,
+        val danger: Boolean = false,
+        val action: TrayAction,
+    ) : TrayEntry
+}
+
+/**
+ * Pure builder for the system tray popup menu.
+ * - Zero background phone-home / no robots list.
+ * - Clicking the server name header opens that server in the default browser.
+ * - AI controls (`Quiet mode`, `Pause local wakes`, `Apps`, and `Unpair...`) appear ONLY when `config.aiEnabled` is true.
+ */
+object TrayMenuBuilder {
+    fun build(
+        config: CompanionConfig,
+        localServerRunning: Boolean,
+        localServerError: String?,
+        paired: Boolean,
+    ): List<TrayEntry> {
+        val entries = mutableListOf<TrayEntry>()
+        val active = config.activeServer()
+
+        val headerTitle = active?.name?.ifBlank { "dittoSPACE" } ?: "dittoSPACE"
+        val (headerSub, headerDot) = when {
+            active == null -> "No active server" to TrayDotTone.GREY
+            active.kind == ServerKind.LOCAL && !localServerError.isNullOrBlank() ->
+                "Local error · ${localServerError.take(28)}" to TrayDotTone.RED
+            active.kind == ServerKind.LOCAL && localServerRunning ->
+                active.subtitle() to TrayDotTone.GREEN
+            active.kind == ServerKind.LOCAL ->
+                "Starting local server…" to TrayDotTone.AMBER
+            else -> active.subtitle() to TrayDotTone.GREEN
+        }
+
+        entries += TrayEntry.Header(
+            title = headerTitle,
+            subtitle = headerSub,
+            dot = headerDot,
+            clickable = active != null,
+            action = if (active != null) TrayAction.OpenActiveServer else TrayAction.OpenPreferences,
+        )
+
+        entries += TrayEntry.Separator
+        entries += TrayEntry.SectionLabel("SERVERS")
+        entries += TrayEntry.Row(
+            label = "No active server",
+            checked = active == null,
+            action = TrayAction.SelectServer(""),
+        )
+        for (srv in config.servers) {
+            val badge = if (srv.kind == ServerKind.LOCAL) "Local" else "Remote"
+            entries += TrayEntry.Row(
+                label = srv.name.ifBlank { srv.id },
+                right = badge,
+                checked = active?.id == srv.id,
+                dot = if (active?.id == srv.id) headerDot else TrayDotTone.NONE,
+                action = TrayAction.SelectServer(srv.id),
+            )
+        }
+
+        // AI-gated section: ONLY shown when AI integration is enabled in companion settings.
+        if (config.aiEnabled) {
+            entries += TrayEntry.Separator
+            val quietRight = when {
+                config.ai.quiet.manualOn -> "On"
+                config.ai.quiet.autoSteam -> "Auto"
+                else -> "Off"
+            }
+            entries += TrayEntry.Row(
+                label = "Quiet mode",
+                right = quietRight,
+                checked = config.ai.quiet.manualOn,
+                action = TrayAction.ToggleQuiet,
+            )
+            entries += TrayEntry.Row(
+                label = if (config.ai.paused) "Resume local wakes" else "Pause local wakes",
+                checked = config.ai.paused,
+                action = TrayAction.TogglePauseWakes,
+            )
+            entries += TrayEntry.Row(
+                label = "Apps",
+                right = "›",
+                action = TrayAction.OpenAppsSettings,
+            )
+        }
+
+        entries += TrayEntry.Separator
+        entries += TrayEntry.Row(
+            label = "Preferences…",
+            action = TrayAction.OpenPreferences,
+        )
+        entries += TrayEntry.Row(
+            label = "Open logs",
+            action = TrayAction.OpenLogs,
+        )
+        entries += TrayEntry.Row(
+            label = "Restart",
+            action = TrayAction.Restart,
+        )
+        if (config.aiEnabled && paired) {
+            entries += TrayEntry.Row(
+                label = "Unpair…",
+                danger = true,
+                action = TrayAction.Unpair,
+            )
+        }
+        entries += TrayEntry.Row(
+            label = "Quit",
+            action = TrayAction.Quit,
+        )
+        return entries
+    }
+}

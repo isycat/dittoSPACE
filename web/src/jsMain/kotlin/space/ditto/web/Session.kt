@@ -47,6 +47,8 @@ object Config {
     val demo: Boolean = c.demo == true
     /** Local preview only, with [demo]: the ops screens still call /api (a local mock server answers). */
     val demoApi: Boolean = c.demoApi == true
+    /** Localhost-only companion vault mode: real local REST backend on 127.0.0.1 with no sign-in or Firebase. */
+    val local: Boolean = c.local == true
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
@@ -102,13 +104,23 @@ object Session {
         private set
 
     init {
-        if (Config.demo) startDemo() else startFirebase()
+        when {
+            Config.demo -> startDemo()
+            Config.local -> startLocal()
+            else -> startFirebase()
+        }
     }
 
     private fun startDemo() {
         val u: dynamic = js("({})")
         u.uid = "ella"; u.displayName = "ella"; u.email = null; u.providerData = arrayOf<dynamic>()
         state = SessionState.Member(u.unsafeCast<User>(), "owner", "ella")
+    }
+
+    private fun startLocal() {
+        val u: dynamic = js("({})")
+        u.uid = "local"; u.displayName = "Local"; u.email = null; u.providerData = arrayOf<dynamic>()
+        state = SessionState.Member(u.unsafeCast<User>(), "owner", "local")
     }
 
     private fun startFirebase() {
@@ -161,6 +173,7 @@ object Session {
 
     fun signOutNow() {
         if (Config.demo) { Ui.toast("Demo mode has no sign-in"); return }
+        if (Config.local) { Ui.toast("Local mode has no sign-in"); return }
         scope.launch {
             runCatching {
                 window.fetch(

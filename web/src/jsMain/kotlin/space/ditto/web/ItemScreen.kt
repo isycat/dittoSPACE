@@ -609,7 +609,7 @@ private fun addItemLink(item: Item) {
         val body = if (typ == "wiki") json("type" to typ, "id" to tgt, "label" to v["label"].orEmpty().trim())
         else json("type" to typ, "url" to tgt, "label" to v["label"].orEmpty().trim())
         api("POST", "/api/items/${Config.project}/${item.id}/links", body)
-        FirestoreData.reload(item.id)
+        reloadItemData(item.id)
         Ui.toast("Link added")
     }
 }

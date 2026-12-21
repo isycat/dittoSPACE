@@ -70,6 +70,25 @@ fun interface SessionVerifier {
 }
 
 /**
+ * Marker implemented ONLY by the localhost-only companion local vault verifier.
+ * Production verifiers NEVER implement this interface.
+ */
+interface UnauthenticatedSessionVerifier : SessionVerifier
+
+/** Resolves the authenticated [MemberPrincipal] from the `__session` cookie (or local no-auth verifier). */
+suspend fun ApplicationCall.resolveMember(verifier: SessionVerifier): MemberPrincipal? {
+    val cookie = request.cookies["__session"]
+    if (!cookie.isNullOrBlank()) {
+        return verifier.verify(cookie)
+    }
+    return if (verifier is UnauthenticatedSessionVerifier) {
+        verifier.verify("")
+    } else {
+        null
+    }
+}
+
+/**
  * Enforces signed-in member authentication and JSON-only CSRF protection on
  * non-GET/HEAD writes (exact parity with Go `webapp.Verifier.Require`).
  */
@@ -77,12 +96,7 @@ suspend fun ApplicationCall.requireMember(
     verifier: SessionVerifier,
     block: suspend (MemberPrincipal) -> Unit,
 ) {
-    val cookie = request.cookies["__session"]
-    if (cookie.isNullOrBlank()) {
-        respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
-        return
-    }
-    val principal = verifier.verify(cookie)
+    val principal = resolveMember(verifier)
     if (principal == null) {
         respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
         return

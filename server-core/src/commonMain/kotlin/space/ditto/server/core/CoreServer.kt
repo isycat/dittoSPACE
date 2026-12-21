@@ -112,12 +112,41 @@ interface ServerPlugin {
     fun install(routing: Routing)
 }
 
+/**
+ * Strict loopback guard for local companion servers: rejects any request whose Host header
+ * is not `127.0.0.1`, `localhost`, or `[::1]` (with optional port) to prevent DNS rebinding
+ * or accidental exposure outside localhost.
+ */
+internal fun isLoopbackHostHeader(rawHost: String?): Boolean {
+    val host = rawHost?.trim()?.lowercase() ?: return false
+    if (host.isEmpty()) return false
+    val bare = if (host.startsWith('[')) {
+        val end = host.indexOf(']')
+        if (end < 0) return false
+        host.substring(0, end + 1)
+    } else {
+        host.substringBefore(':')
+    }
+    return bare == "127.0.0.1" || bare == "localhost" || bare == "[::1]"
+}
+
+val LocalhostOnlyPlugin = createApplicationPlugin(name = "LocalhostOnly") {
+    onCall { call ->
+        val hostHeader = call.request.headers["Host"]
+        if (!isLoopbackHostHeader(hostHeader)) {
+            call.respondText("localhost only\n", ContentType.Text.Plain, HttpStatusCode.Forbidden)
+        }
+    }
+}
+
 data class CoreServerConfig(
     val host: String = "0.0.0.0",
     val port: Int = 8080,
     val version: String = "kotlin-native-dev",
     val webDir: String? = null,
     val clientConfig: ClientConfig = ClientConfig(),
+    val localhostOnly: Boolean = false,
+    val embeddedWebReader: ((String) -> ByteArray?)? = null,
 )
 
 val CoreJson = Json {
@@ -130,6 +159,9 @@ fun Application.configureCoreServer(
     plugins: List<ServerPlugin> = emptyList(),
     runtime: CoreRuntime? = null,
 ) {
+    if (config.localhostOnly && pluginOrNull(LocalhostOnlyPlugin) == null) {
+        install(LocalhostOnlyPlugin)
+    }
     if (pluginOrNull(StripBasePathPlugin) == null) {
         install(StripBasePathPlugin)
     }
@@ -157,9 +189,11 @@ fun Application.configureCoreServer(
         plugins.forEach { plugin ->
             plugin.install(this)
         }
+        val embeddedWeb = config.embeddedWebReader
         val webDir = config.webDir
-        if (!webDir.isNullOrBlank()) {
-            installStaticWeb(webDir, config.clientConfig)
+        when {
+            !webDir.isNullOrBlank() -> installStaticWeb(webDir, config.clientConfig)
+            embeddedWeb != null -> installEmbeddedStaticWeb(config.clientConfig, embeddedWeb)
         }
     }
 }

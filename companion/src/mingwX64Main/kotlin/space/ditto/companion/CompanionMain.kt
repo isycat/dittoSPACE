@@ -1,0 +1,353 @@
+package space.ditto.companion
+
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.set
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.wcstr
+import platform.windows.CloseHandle
+import platform.windows.CreateMutexW
+import platform.windows.CreateWindowExW
+import platform.windows.DefWindowProcW
+import platform.windows.DestroyIcon
+import platform.windows.DestroyWindow
+import platform.windows.DispatchMessageW
+import platform.windows.ERROR_ALREADY_EXISTS
+import platform.windows.GetLastError
+import platform.windows.GetMessageW
+import platform.windows.GetModuleHandleW
+import platform.windows.HICON
+import platform.windows.HWND
+import platform.windows.IDYES
+import platform.windows.LPARAM
+import platform.windows.LRESULT
+import platform.windows.MB_ICONWARNING
+import platform.windows.MB_YESNO
+import platform.windows.MSG
+import platform.windows.MessageBoxW
+import platform.windows.NIF_ICON
+import platform.windows.NIF_MESSAGE
+import platform.windows.NIF_TIP
+import platform.windows.NIM_ADD
+import platform.windows.NIM_DELETE
+import platform.windows.NIM_MODIFY
+import platform.windows.NOTIFYICONDATAW
+import platform.windows.PostQuitMessage
+import platform.windows.RegisterClassExW
+import platform.windows.Shell_NotifyIconW
+import platform.windows.TranslateMessage
+import platform.windows.UINT
+import platform.windows.WM_APP
+import platform.windows.WM_DESTROY
+import platform.windows.WM_LBUTTONDBLCLK
+import platform.windows.WM_LBUTTONUP
+import platform.windows.WM_RBUTTONUP
+import platform.windows.WNDCLASSEXW
+import platform.windows.WPARAM
+import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.getEnv
+import space.ditto.server.core.local.createLocalVaultRuntime
+
+private const val WM_TRAY_ICON = WM_APP + 101
+private const val TRAY_UID = 1u
+
+@OptIn(ExperimentalForeignApi::class)
+object CompanionApp : PreferencesCallbacks {
+    private const val TRAY_CLASS = "DittoSpaceCompanionTrayHost"
+
+    private var config: CompanionConfig = CompanionConfig()
+    private val localServer = LocalServerManager()
+    private var trayHwnd: HWND? = null
+    private var iconActive: HICON? = null
+    private var iconNone: HICON? = null
+    private var iconError: HICON? = null
+    private var iconApp: HICON? = null
+
+    fun run(args: Array<String>) {
+        // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470]`)
+        val serveIdx = args.indexOf("--serve-local")
+        if (serveIdx >= 0) {
+            val vaultDir = args.getOrNull(serveIdx + 1)?.takeIf { it.isNotBlank() } ?: CompanionPaths.defaultVaultDir()
+            val portIdx = args.indexOf("--port")
+            val port = portIdx.takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toIntOrNull() } ?: DEFAULT_LOCAL_PORT
+            runForegroundLocalServer(vaultDir, port)
+            return
+        }
+
+        val mutex = CreateMutexW(null, 1, "Local\\dittoSPACE-companion-single")
+        if (GetLastError().toInt() == ERROR_ALREADY_EXISTS) {
+            // Already running: if launched with --open-preferences we still just exit cleanly.
+            if (mutex != null) CloseHandle(mutex)
+            return
+        }
+
+        try {
+            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION starting (zero background phone-home)")
+            config = CompanionConfigStore.load()
+            // Sync Windows Run registry with config.launchOnStartup (default OFF).
+            WindowsPlatform.setStartupEnabled(config.launchOnStartup)
+            // Automatically start local server on startup if active server is LOCAL.
+            localServer.syncWith(config.activeServer())
+
+            iconApp = WindowsPlatform.createDittoIcon(32, null)
+            iconActive = WindowsPlatform.createDittoIcon(32, 0x81C784)
+            iconNone = WindowsPlatform.createDittoIcon(32, 0x7F7F92)
+            iconError = WindowsPlatform.createDittoIcon(32, 0xE57373)
+
+            createTrayHost()
+            addTrayIcon()
+
+            if ("--open-preferences" in args) {
+                PreferencesWindow.show(this, PrefsPage.GENERAL, iconApp)
+            }
+
+            memScoped {
+                val msg = alloc<MSG>()
+                while (GetMessageW(msg.ptr, null, 0u, 0u) > 0) {
+                    TranslateMessage(msg.ptr)
+                    DispatchMessageW(msg.ptr)
+                }
+            }
+        } finally {
+            removeTrayIcon()
+            localServer.stop()
+            PreferencesWindow.close()
+            iconApp?.let { DestroyIcon(it) }
+            iconActive?.let { DestroyIcon(it) }
+            iconNone?.let { DestroyIcon(it) }
+            iconError?.let { DestroyIcon(it) }
+            if (mutex != null) CloseHandle(mutex)
+        }
+    }
+
+    private fun runForegroundLocalServer(vaultDir: String, port: Int) {
+        val cleanPort = port.coerceIn(1024, 65535)
+        val webDirOverride = getEnv("DS_WEB_DIR")?.takeIf { it.isNotBlank() }
+        val runtime = createLocalVaultRuntime(
+            vaultDir = vaultDir,
+            port = cleanPort,
+            version = COMPANION_VERSION,
+            webDir = webDirOverride,
+            embeddedWebReader = EmbeddedWebAssets::read,
+        )
+        embeddedServer(CIO, host = "127.0.0.1", port = cleanPort) {
+            configureCoreServer(config = runtime.config, runtime = runtime)
+        }.start(wait = true)
+    }
+
+    private fun createTrayHost() = memScoped {
+        val hInst = GetModuleHandleW(null)
+        val wc = alloc<WNDCLASSEXW>()
+        wc.cbSize = sizeOf<WNDCLASSEXW>().toUInt()
+        wc.lpfnWndProc = staticCFunction(::trayHostWndProc)
+        wc.hInstance = hInst
+        wc.lpszClassName = TRAY_CLASS.wcstr.ptr
+        RegisterClassExW(wc.ptr)
+        trayHwnd = CreateWindowExW(
+            0u,
+            TRAY_CLASS,
+            "dittoSPACE",
+            0u,
+            0,
+            0,
+            0,
+            0,
+            null,
+            null,
+            hInst,
+            null,
+        )
+    }
+
+    private fun currentTrayIcon(): HICON? {
+        val active = config.activeServer()
+        return when {
+            active == null -> iconNone ?: iconApp
+            active.kind == ServerKind.LOCAL && !localServer.lastError.isNullOrBlank() -> iconError ?: iconApp
+            else -> iconActive ?: iconApp
+        }
+    }
+
+    private fun currentTrayTooltip(): String {
+        val active = config.activeServer()
+        return when {
+            active == null -> "dittoSPACE — No active server"
+            active.kind == ServerKind.LOCAL -> "dittoSPACE — ${active.name} (${active.browserUrl()})"
+            else -> "dittoSPACE — ${active.name}"
+        }.take(120)
+    }
+
+    private fun addTrayIcon() = updateTrayIcon(NIM_ADD.toUInt())
+
+    private fun refreshTrayIcon() = updateTrayIcon(NIM_MODIFY.toUInt())
+
+    private fun updateTrayIcon(action: UInt) {
+        memScoped {
+            val h = trayHwnd ?: return
+            val nid = alloc<NOTIFYICONDATAW>()
+            nid.cbSize = sizeOf<NOTIFYICONDATAW>().toUInt()
+            nid.hWnd = h
+            nid.uID = TRAY_UID
+            nid.uFlags = (NIF_MESSAGE or NIF_ICON or NIF_TIP).toUInt()
+            nid.uCallbackMessage = WM_TRAY_ICON.toUInt()
+            nid.hIcon = currentTrayIcon()
+            val tip = currentTrayTooltip()
+            for (i in tip.indices) {
+                if (i >= 127) break
+                nid.szTip[i] = tip[i].code.toUShort()
+            }
+            nid.szTip[minOf(tip.length, 127)] = 0u
+            Shell_NotifyIconW(action, nid.ptr)
+        }
+    }
+
+    private fun removeTrayIcon() {
+        memScoped {
+            val h = trayHwnd ?: return
+            val nid = alloc<NOTIFYICONDATAW>()
+            nid.cbSize = sizeOf<NOTIFYICONDATAW>().toUInt()
+            nid.hWnd = h
+            nid.uID = TRAY_UID
+            Shell_NotifyIconW(NIM_DELETE.toUInt(), nid.ptr)
+        }
+    }
+
+    internal fun handleTrayMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+        if (msg.toInt() == WM_TRAY_ICON) {
+            when (lParam.toInt()) {
+                WM_LBUTTONDBLCLK -> {
+                    // Double-clicking the tray icon opens the default browser for the active server.
+                    TrayPopupWindow.hide()
+                    openActiveServer()
+                    return 0
+                }
+                WM_LBUTTONUP, WM_RBUTTONUP -> {
+                    if (TrayPopupWindow.isVisible()) {
+                        TrayPopupWindow.hide()
+                    } else {
+                        val menu = TrayMenuBuilder.build(
+                            config = config,
+                            localServerRunning = localServer.isRunning(),
+                            localServerError = localServer.lastError,
+                            paired = WindowsPlatform.hasPairingCreds(),
+                        )
+                        TrayPopupWindow.show(menu, ::dispatchAction)
+                    }
+                    return 0
+                }
+            }
+        }
+        if (msg.toInt() == WM_DESTROY) {
+            PostQuitMessage(0)
+            return 0
+        }
+        return DefWindowProcW(h, msg, wParam, lParam)
+    }
+
+    private fun dispatchAction(action: TrayAction) {
+        when (action) {
+            TrayAction.OpenActiveServer -> openActiveServer()
+            is TrayAction.SelectServer -> updateConfig { it.copy(activeServerId = action.serverId) }
+            TrayAction.OpenPreferences -> PreferencesWindow.show(this, PrefsPage.GENERAL, iconApp)
+            TrayAction.ToggleQuiet -> updateConfig {
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = !it.ai.quiet.manualOn)))
+            }
+            is TrayAction.QuietForHours -> updateConfig {
+                val until = space.ditto.server.core.currentEpochMillis() + action.hours * 3_600_000L
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = true, manualUntilEpochMs = until)))
+            }
+            TrayAction.ToggleAutoSteam -> updateConfig {
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(autoSteam = !it.ai.quiet.autoSteam)))
+            }
+            TrayAction.TogglePauseWakes -> updateConfig {
+                it.copy(ai = it.ai.copy(paused = !it.ai.paused))
+            }
+            TrayAction.OpenAppsSettings -> PreferencesWindow.show(this, PrefsPage.AI, iconApp)
+            TrayAction.OpenLogs -> openLogsDir()
+            TrayAction.Restart -> {
+                localServer.stop()
+                WindowsPlatform.restartSelf()
+                trayHwnd?.let { DestroyWindow(it) }
+            }
+            TrayAction.Unpair -> unpair()
+            TrayAction.Quit -> {
+                trayHwnd?.let { DestroyWindow(it) }
+            }
+        }
+    }
+
+    // ---- PreferencesCallbacks ----
+
+    override fun currentConfig(): CompanionConfig = config
+
+    override fun updateConfig(transform: (CompanionConfig) -> CompanionConfig) {
+        val prev = config
+        val next = transform(prev)
+        config = next
+        CompanionConfigStore.save(next)
+        if (prev.launchOnStartup != next.launchOnStartup) {
+            WindowsPlatform.setStartupEnabled(next.launchOnStartup)
+        }
+        localServer.syncWith(next.activeServer())
+        refreshTrayIcon()
+        PreferencesWindow.refresh()
+    }
+
+    override fun isLocalRunning(): Boolean = localServer.isRunning()
+
+    override fun localError(): String? = localServer.lastError
+
+    override fun isPaired(): Boolean = WindowsPlatform.hasPairingCreds()
+
+    override fun openActiveServer() {
+        val active = config.activeServer()
+        if (active == null) {
+            PreferencesWindow.show(this, PrefsPage.SERVERS, iconApp)
+            return
+        }
+        openServer(active)
+    }
+
+    override fun openServer(server: ServerProfile) {
+        if (server.kind == ServerKind.LOCAL) {
+            localServer.syncWith(server)
+        }
+        val url = server.browserUrl()
+        if (url.isNotBlank()) {
+            WindowsPlatform.openUrl(url)
+        }
+    }
+
+    override fun openLogsDir() {
+        WindowsPlatform.openDirectory(CompanionPaths.logsDir())
+    }
+
+    override fun unpair() {
+        val confirm = MessageBoxW(
+            null,
+            "Remove saved pairing credentials from Windows Credential Manager?",
+            "Unpair dittoSPACE",
+            (MB_YESNO or MB_ICONWARNING).toUInt(),
+        )
+        if (confirm == IDYES) {
+            WindowsPlatform.clearPairingCreds()
+            CompanionLogger.log("Cleared pairing credentials from Windows Credential Manager")
+            PreferencesWindow.refresh()
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun trayHostWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+    if (hwnd == null) return 0
+    return CompanionApp.handleTrayMessage(hwnd, msg, wParam, lParam)
+}
+
+fun main(args: Array<String>) {
+    CompanionApp.run(args)
+}

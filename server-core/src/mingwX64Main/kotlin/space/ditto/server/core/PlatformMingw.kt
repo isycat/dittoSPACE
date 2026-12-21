@@ -23,16 +23,30 @@ import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.fseek
 import platform.posix.ftell
+import platform.posix.fwrite
 import platform.posix.getenv
+import platform.posix.remove
 import platform.windows.AF_INET
 import platform.windows.AF_UNSPEC
 import platform.windows.CRYPT_VERIFYCONTEXT
+import platform.windows.CreateDirectoryW
 import platform.windows.CryptAcquireContextA
 import platform.windows.CryptGenRandom
 import platform.windows.CryptReleaseContext
+import platform.windows.DeleteFileW
+import platform.windows.ERROR_ALREADY_EXISTS
+import platform.windows.FILE_ATTRIBUTE_DIRECTORY
+import platform.windows.FindClose
+import platform.windows.FindFirstFileW
+import platform.windows.FindNextFileW
+import platform.windows.GetLastError
 import platform.windows.HCRYPTPROVVar
+import platform.windows.INVALID_HANDLE_VALUE
+import platform.windows.MOVEFILE_REPLACE_EXISTING
+import platform.windows.MoveFileExW
 import platform.windows.PROV_RSA_FULL
 import platform.windows.SOCK_STREAM
+import platform.windows.WIN32_FIND_DATAW
 import platform.windows.WSAStartup
 import platform.windows.addrinfo
 import platform.windows.freeaddrinfo
@@ -78,6 +92,105 @@ actual fun fileExists(path: String): Boolean {
     val file = fopen(path, "rb") ?: return false
     fclose(file)
     return true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun ensureDir(path: String): Boolean {
+    val norm = path.replace('/', '\\').trimEnd('\\')
+    if (norm.isEmpty()) return false
+    val parts = norm.split('\\')
+    val sb = StringBuilder()
+    for (i in parts.indices) {
+        val part = parts[i]
+        if (i == 0 && part.endsWith(':')) {
+            sb.append(part)
+            continue
+        }
+        if (part.isEmpty()) continue
+        if (sb.isNotEmpty()) sb.append('\\')
+        sb.append(part)
+        val cur = sb.toString()
+        val ok = CreateDirectoryW(cur, null) != 0
+        if (!ok && GetLastError().toInt() != ERROR_ALREADY_EXISTS) {
+            // Could be an existing drive/root or transient parent; keep walking and verify on leaf.
+            if (i == parts.lastIndex) return false
+        }
+    }
+    return true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun writeFileBytes(path: String, bytes: ByteArray): Boolean {
+    val norm = path.replace('/', '\\')
+    val parent = norm.substringBeforeLast('\\', "")
+    if (parent.isNotEmpty() && !parent.endsWith(':')) {
+        ensureDir(parent)
+    }
+    val tmp = "$norm.tmp.${currentEpochMillis()}"
+    val file = fopen(tmp, "wb") ?: return false
+    val wroteOk = try {
+        if (bytes.isEmpty()) {
+            true
+        } else {
+            val written = bytes.usePinned { pinned ->
+                fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file)
+            }
+            written.toInt() == bytes.size
+        }
+    } finally {
+        fclose(file)
+    }
+    if (!wroteOk) {
+        remove(tmp)
+        return false
+    }
+    if (MoveFileExW(tmp, norm, MOVEFILE_REPLACE_EXISTING.toUInt()) != 0) {
+        return true
+    }
+    // Fallback if replace failed
+    DeleteFileW(norm)
+    val moved = MoveFileExW(tmp, norm, MOVEFILE_REPLACE_EXISTING.toUInt()) != 0
+    if (!moved) remove(tmp)
+    return moved
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun deleteFile(path: String): Boolean {
+    val norm = path.replace('/', '\\')
+    return DeleteFileW(norm) != 0 || remove(norm) == 0
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun listFilesRecursive(dir: String): List<String> {
+    val root = dir.replace('/', '\\').trimEnd('\\')
+    if (root.isEmpty()) return emptyList()
+    val out = mutableListOf<String>()
+    fun walk(absDir: String, relPrefix: String) {
+        memScoped {
+            val data = alloc<WIN32_FIND_DATAW>()
+            val handle = FindFirstFileW("$absDir\\*", data.ptr)
+            if (handle == INVALID_HANDLE_VALUE || handle == null) return
+            try {
+                while (true) {
+                    val name = data.cFileName.toKString()
+                    if (name != "." && name != "..") {
+                        val isDir = (data.dwFileAttributes.toInt() and FILE_ATTRIBUTE_DIRECTORY) != 0
+                        val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+                        if (isDir) {
+                            walk("$absDir\\$name", rel)
+                        } else {
+                            out += rel
+                        }
+                    }
+                    if (FindNextFileW(handle, data.ptr) == 0) break
+                }
+            } finally {
+                FindClose(handle)
+            }
+        }
+    }
+    walk(root, "")
+    return out.sorted()
 }
 
 @OptIn(ExperimentalForeignApi::class)

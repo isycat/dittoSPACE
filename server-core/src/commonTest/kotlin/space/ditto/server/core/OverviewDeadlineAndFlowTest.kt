@@ -83,7 +83,7 @@ class OverviewDeadlineAndFlowTest {
               - key: DS
                 id: dittospace
                 name: dittoSPACE
-                repos: [isycat/dittoSPACE]
+                repos: [example-org/dittoSPACE]
                 id_prefixes:
                   - {prefix: DS}
                 icon: icons/dittospace.png
@@ -104,14 +104,14 @@ class OverviewDeadlineAndFlowTest {
         // Upsert updates status & custom_fields while keeping comments and id_prefixes intact
         val updatedDto = parsed[0].dto.copy(
             status = "Idea",
-            customFields = mapOf("Azure DevOps" to "https://dev.azure.com/isycat/ds"),
+            customFields = mapOf("Azure DevOps" to "https://dev.azure.com/example-org/ds"),
         )
         val nextYaml = GitHubBacklogStore.upsertProjectInYaml(originalYaml, updatedDto)
         assertTrue(nextYaml.contains("# Projects config"))
         assertTrue(nextYaml.contains("id_prefixes:"))
         val reparsed = GitHubBacklogStore.parseProjectsYaml(nextYaml)
         assertEquals("Idea", reparsed[0].dto.status)
-        assertEquals("https://dev.azure.com/isycat/ds", reparsed[0].dto.customFields["Azure DevOps"])
+        assertEquals("https://dev.azure.com/example-org/ds", reparsed[0].dto.customFields["Azure DevOps"])
         assertEquals("Parked", reparsed[1].dto.status)
 
         // Unsafe javascript: URL in custom_fields must be rejected

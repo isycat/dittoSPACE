@@ -12,6 +12,15 @@ expect fun readFileBytes(path: String): ByteArray?
 
 expect fun fileExists(path: String): Boolean
 
+expect fun writeFileBytes(path: String, bytes: ByteArray): Boolean
+
+expect fun deleteFile(path: String): Boolean
+
+expect fun ensureDir(path: String): Boolean
+
+/** Recursively lists all regular files under [dir] as forward-slash relative paths. */
+expect fun listFilesRecursive(dir: String): List<String>
+
 /** Cryptographically secure random bytes from the OS CSPRNG (`/dev/urandom` on Linux, `CryptGenRandom` on Windows). */
 expect fun secureRandomBytes(count: Int): ByteArray
 

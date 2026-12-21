@@ -1,0 +1,4 @@
+headers = windows.h wincred.h
+package = platform.wincred
+compilerOpts = -DUNICODE -D_UNICODE
+linkerOpts = -ladvapi32
