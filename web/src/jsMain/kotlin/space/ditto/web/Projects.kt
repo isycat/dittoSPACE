@@ -186,24 +186,24 @@ fun openProjectStatusMenu(
     space.ditto.web.ui.openMenu(event, items)
 }
 
-/** Edit per-project custom columns / links (e.g. Azure DevOps URL) stored in config/projects.yaml. */
+/** Edit per-project custom properties (plain text, URLs, or `[label](url)` links) stored in config/projects.yaml. */
 fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}) {
     val existingText = project.customFields.entries.joinToString("\n") { (k, v) -> "$k: $v" }
     Dlg.form(
-        title = "Custom columns · ${project.name}",
+        title = "Project properties · ${project.name}",
         fields = listOf(
             Dlg.Field(
                 key = "fields",
-                label = "Key: Value (one per line)",
+                label = "Property: Value (one per line)",
                 value = existingText,
-                placeholder = "Azure DevOps: https://dev.azure.com/org/project/_boards\nOwner note: Q1 focus",
-                hint = "URLs render as clickable links in optional Overview columns. Clear all lines to remove.",
+                placeholder = "Azure DevOps: [Board](https://dev.azure.com/org/project/_boards)\nOwner note: Q1 focus",
+                hint = "Supports plain text, URLs, and [label](https://...) links. Properties can be toggled as columns on Overview. Clear all lines to remove.",
                 required = false,
                 multiline = true,
                 mono = true,
             ),
         ),
-        ok = "Save columns",
+        ok = "Save properties",
         okIcon = "check",
     ) { vals ->
         val raw = vals["fields"].orEmpty()
@@ -212,7 +212,7 @@ fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
             val idx = trimmed.indexOf(':')
-            if (idx <= 0) error("Each line must be 'Key: Value' (invalid: $trimmed)")
+            if (idx <= 0) error("Each line must be 'Property: Value' (invalid: $trimmed)")
             val k = trimmed.substring(0, idx).trim()
             val v = trimmed.substring(idx + 1).trim()
             if (k.isNotEmpty() && v.isNotEmpty()) obj[k] = v
@@ -220,11 +220,11 @@ fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}
         api("PATCH", "/api/projects/${project.id}", kotlin.js.json("custom_fields" to obj))
         Projects.reload()
         onSaved()
-        Ui.toast("Updated custom columns for ${project.name}")
+        Ui.toast("Updated properties for ${project.name}")
     }
 }
 
-/** Pick a project and edit its custom Overview columns (launched from the Columns menu). */
+/** Pick a project and edit its custom properties (launched from the Overview Columns menu). */
 fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
     val visible = Projects.list.filter { !it.hidden }
     if (visible.isEmpty()) {
@@ -236,17 +236,17 @@ fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
         return
     }
     Dlg.form(
-        title = "Custom columns",
+        title = "Project properties",
         fields = listOf(
             Dlg.Field(
                 key = "project",
                 label = "Project",
                 value = visible.first().id,
                 options = visible.map { it.id to it.name },
-                hint = "Choose a project to add or edit custom Overview columns (e.g. Azure DevOps link).",
+                hint = "Choose a project to add or edit custom properties (e.g. [Azure DevOps](https://...)).",
             ),
         ),
-        ok = "Edit columns",
+        ok = "Edit properties",
         okIcon = "edit",
     ) { vals ->
         val picked = visible.firstOrNull { it.id == vals["project"] } ?: visible.first()

@@ -114,9 +114,24 @@ class OverviewDeadlineAndFlowTest {
         assertEquals("https://dev.azure.com/example-org/ds", reparsed[0].dto.customFields["Azure DevOps"])
         assertEquals("Parked", reparsed[1].dto.status)
 
-        // Unsafe javascript: URL in custom_fields must be rejected
+        // Markdown links & bare www links in project properties are accepted; dangerous schemes rejected
+        val cleanedLinks = BacklogService.sanitizeCustomFields(
+            mapOf(
+                "Board" to "[potato](http://google.com)",
+                "Docs" to "[docs](www.example.com/guide)",
+                "Raw" to "https://dev.azure.com/example-org/ds",
+            ),
+        )
+        assertEquals("[potato](http://google.com)", cleanedLinks["Board"])
+        assertEquals("[docs](www.example.com/guide)", cleanedLinks["Docs"])
+        assertEquals("https://dev.azure.com/example-org/ds", cleanedLinks["Raw"])
+
+        // Unsafe javascript: URL in custom_fields must be rejected (both bare and inside markdown links)
         assertFailsWith<Exception> {
             BacklogService.sanitizeCustomFields(mapOf("Evil" to "javascript:alert(1)"))
+        }
+        assertFailsWith<Exception> {
+            BacklogService.sanitizeCustomFields(mapOf("EvilMd" to "[click](javascript:alert(1))"))
         }
     }
 

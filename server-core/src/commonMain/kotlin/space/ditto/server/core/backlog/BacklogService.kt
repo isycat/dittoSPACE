@@ -796,9 +796,13 @@ class BacklogService(
             return if (lower in PROJECT_STATUS_PRESETS) lower else clean
         }
 
+        private val CUSTOM_FIELD_MD_LINK_RE = Regex("^\\[([^\\]]+)\\]\\(([^)\\s]+)\\)$")
+        private val DANGEROUS_SCHEME_RE = Regex("(?i)(?:javascript|data|vbscript)\\s*:")
+
         /**
-         * Validates optional per-project custom columns / links (e.g. `Azure DevOps` -> `https://...`).
-         * Rejects dangerous URL schemes (`javascript:`, `data:`, `vbscript:`) and control chars.
+         * Validates optional per-project custom properties / links (e.g. `Azure DevOps` -> `https://...`
+         * or `[Board](https://...)`). Rejects dangerous URL schemes (`javascript:`, `data:`, `vbscript:`)
+         * and control chars.
          */
         fun sanitizeCustomFields(raw: Map<String, String>): Map<String, String> {
             val out = linkedMapOf<String, String>()
@@ -811,12 +815,18 @@ class BacklogService(
                     .trim()
                     .take(512)
                 if (cleanKey.isEmpty() || cleanVal.isEmpty()) continue
-                val lowerVal = cleanVal.lowercase()
-                if (lowerVal.startsWith("javascript:") || lowerVal.startsWith("data:") || lowerVal.startsWith("vbscript:")) {
-                    throw BacklogException("invalid", "unsafe url in custom field '$cleanKey'")
+                if (DANGEROUS_SCHEME_RE.containsMatchIn(cleanVal)) {
+                    throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
                 }
-                if ("://" in cleanVal && SecurityValidators.safeUrl(cleanVal, allowRelative = false) == null) {
-                    throw BacklogException("invalid", "unsafe url in custom field '$cleanKey'")
+                val mdMatch = CUSTOM_FIELD_MD_LINK_RE.matchEntire(cleanVal)
+                if (mdMatch != null) {
+                    val rawHref = mdMatch.groupValues[2].trim()
+                    val candidate = if (rawHref.startsWith("www.", ignoreCase = true)) "https://$rawHref" else rawHref
+                    if (SecurityValidators.safeUrl(candidate, allowRelative = false) == null) {
+                        throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
+                    }
+                } else if ("://" in cleanVal && SecurityValidators.safeUrl(cleanVal, allowRelative = false) == null) {
+                    throw BacklogException("invalid", "unsafe url in project property '$cleanKey'")
                 }
                 out[cleanKey] = cleanVal
             }

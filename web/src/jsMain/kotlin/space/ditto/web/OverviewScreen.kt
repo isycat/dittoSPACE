@@ -26,23 +26,119 @@ import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
 
 /**
- * Per-user Overview column visibility preferences persisted in localStorage.
+ * Per-user Overview column visibility and ordering preferences persisted in localStorage.
  */
 private object OverviewPrefs {
     private const val K_HIDDEN_COLS = "ds-ov-hidden-cols"
+    private const val K_SHOWN_COLS = "ds-ov-shown-cols"
+    private const val K_COL_ORDER = "ds-ov-col-order"
 
     var hiddenCols: Set<String> by mutableStateOf(
         localStorage.getItem(K_HIDDEN_COLS)?.split('\u001F')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
     )
         private set
 
-    fun isColVisible(key: String): Boolean = key !in hiddenCols
+    var shownCols: Set<String> by mutableStateOf(
+        localStorage.getItem(K_SHOWN_COLS)?.split('\u001F')?.filter { it.isNotBlank() }?.toSet() ?: emptySet(),
+    )
+        private set
 
-    fun toggleCol(key: String) {
-        hiddenCols = if (key in hiddenCols) hiddenCols - key else hiddenCols + key
-        localStorage.setItem(K_HIDDEN_COLS, hiddenCols.joinToString("\u001F"))
+    var colOrder: List<String> by mutableStateOf(
+        localStorage.getItem(K_COL_ORDER)?.split('\u001F')?.filter { it.isNotBlank() } ?: emptyList(),
+    )
+        private set
+
+    fun isColVisible(key: String, defaultVisible: Boolean = true): Boolean =
+        if (defaultVisible) key !in hiddenCols else key in shownCols
+
+    fun toggleCol(key: String, defaultVisible: Boolean = true) {
+        if (defaultVisible) {
+            hiddenCols = if (key in hiddenCols) hiddenCols - key else hiddenCols + key
+            localStorage.setItem(K_HIDDEN_COLS, hiddenCols.joinToString("\u001F"))
+        } else {
+            shownCols = if (key in shownCols) shownCols - key else shownCols + key
+            localStorage.setItem(K_SHOWN_COLS, shownCols.joinToString("\u001F"))
+        }
+    }
+
+    fun orderedKeys(defaultKeys: List<String>): List<String> {
+        val avail = defaultKeys.toSet()
+        val kept = colOrder.filter { it in avail }
+        val missing = defaultKeys.filter { it !in kept }
+        return kept + missing
+    }
+
+    fun moveCol(fromKey: String, toKey: String, defaultKeys: List<String>, insertAfter: Boolean = false) {
+        if (fromKey == toKey) return
+        val list = orderedKeys(defaultKeys).toMutableList()
+        val fromIdx = list.indexOf(fromKey)
+        if (fromIdx < 0) return
+        list.removeAt(fromIdx)
+        val rawTo = list.indexOf(toKey)
+        if (rawTo < 0) return
+        val dest = if (insertAfter) rawTo + 1 else rawTo
+        list.add(dest.coerceIn(0, list.size), fromKey)
+        colOrder = list
+        localStorage.setItem(K_COL_ORDER, colOrder.joinToString("\u001F"))
     }
 }
+
+private val OVERVIEW_STATE_ORDER = listOf("in_progress", "blocked", "review", "ready", "backlog", "inbox")
+private val OVERVIEW_STATE_DEFAULT_VISIBLE = setOf("in_progress", "blocked")
+
+private fun stateIconColor(st: String): String = when (st) {
+    "in_progress" -> "var(--pri)"
+    "blocked" -> "var(--err)"
+    "review" -> "var(--warn)"
+    "ready" -> "var(--ter)"
+    else -> "var(--mut)"
+}
+
+private fun stateCountTone(st: String): String = when (st) {
+    "in_progress" -> "pri"
+    "blocked" -> "err"
+    "review" -> "warn"
+    "ready" -> "ter"
+    else -> ""
+}
+
+private val PROP_MD_LINK_RE = Regex("^\\[([^\\]]+)\\]\\(([^)\\s]+)\\)$")
+
+/**
+ * Parses a project property value into `(label, safeHref)` when it is a Markdown link
+ * (`[label](https://...)` / `[label](www....)`) or a bare URL (`https://...` / `www....`).
+ */
+private fun parseProjectPropertyLink(rawValue: String, fallbackLabel: String): Pair<String, String>? {
+    val trimmed = rawValue.trim()
+    if (trimmed.isEmpty()) return null
+    val md = PROP_MD_LINK_RE.matchEntire(trimmed)
+    if (md != null) {
+        val label = md.groupValues[1].trim().ifEmpty { fallbackLabel }
+        val rawUrl = md.groupValues[2].trim()
+        val candidate = if (rawUrl.startsWith("www.", ignoreCase = true)) "https://$rawUrl" else rawUrl
+        val safe = Sanitize.safeUrl(candidate, allowRelative = false, allowFragment = false) ?: return null
+        return label to safe
+    }
+    if ("://" in trimmed || trimmed.startsWith("mailto:", ignoreCase = true) || trimmed.startsWith("www.", ignoreCase = true)) {
+        val candidate = if (trimmed.startsWith("www.", ignoreCase = true)) "https://$trimmed" else trimmed
+        val safe = Sanitize.safeUrl(candidate, allowRelative = false, allowFragment = false) ?: return null
+        return fallbackLabel to safe
+    }
+    return null
+}
+
+private data class OverviewColumnDef(
+    val key: String,
+    val label: String,
+    val icon: String,
+    val iconColor: String? = null,
+    val iconFill: Boolean = false,
+    val defaultVisible: Boolean = true,
+    val centered: Boolean = true,
+    val descNatural: Boolean = false,
+    val track: String,
+    val tooltip: String? = null,
+)
 
 /** Provides loaded robot/coordinator records to the optional :web-ai "Robots" Overview column. */
 private val LocalOverviewCoords = compositionLocalOf<Map<String, List<Coord>>> { emptyMap() }
@@ -399,25 +495,22 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     val pluginCols = LocalWebPlugins.current.overviewProjectColumns
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // null = default sort (Priority: most urgent / highest priority first).
-    // dir: 1 = primary/natural direction for that column, -1 = reversed.
-    var sortCol by remember { mutableStateOf<String?>(null) }
+    var colsOpen by remember { mutableStateOf(false) }
+    var dragColKey by remember { mutableStateOf<String?>(null) }
+    var dropTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    // Default sorted by Priority (highest priority / nearest deadline first).
+    // Clicking any column header cycles: natural (1) -> reversed (-1) -> neutral (null, no sort).
+    var sortCol by remember { mutableStateOf<String?>("priority") }
     var sortDir by remember { mutableStateOf(1) }
 
     fun clickSort(col: String) {
-        if (col == "priority" && sortCol == null) {
-            // Already in default Priority (most-urgent first) -> flip to reversed
-            sortCol = "priority"
-            sortDir = -1
-            return
-        }
         if (sortCol != col) {
             sortCol = col
             sortDir = 1
         } else if (sortDir == 1) {
             sortDir = -1
         } else {
-            // 3rd click cancels back to default Priority sort
             sortCol = null
             sortDir = 1
         }
@@ -468,115 +561,238 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     val hidden = Projects.list.filter { it.hidden }.map { it.id }.toSet()
     val known = Projects.list.filter { !it.hidden }.map { it.id }
     val baseNames = (known + counts.keys + byProjectCoords.keys).distinct().filter { it !in hidden }
-    val activeCol = sortCol ?: "priority"
-    val activeDir = if (sortCol == null) 1 else sortDir
 
-    val names = baseNames.sortedWith(Comparator { a, b ->
-        val primary = when {
-            activeCol == "project" -> nameOf(a).compareTo(nameOf(b), ignoreCase = true) * activeDir
-            activeCol == "priority" -> {
-                val cmp = priorityScore(a).compareTo(priorityScore(b))
-                if (cmp != 0) cmp * activeDir else (counts[b] ?: 0).compareTo(counts[a] ?: 0) * activeDir
-            }
-            activeCol == "status" -> {
-                val sa = infoOf(a)?.status ?: "active"
-                val sb = infoOf(b)?.status ?: "active"
-                val oc = statusOrder(sa).compareTo(statusOrder(sb))
-                (if (oc != 0) oc else sa.compareTo(sb, ignoreCase = true)) * activeDir
-            }
-            activeCol == "in_progress" -> {
-                // Natural first click (dir=1): highest count first (desc)
-                val va = stateByProj[a]?.get("in_progress") ?: 0
-                val vb = stateByProj[b]?.get("in_progress") ?: 0
-                vb.compareTo(va) * activeDir
-            }
-            activeCol == "blocked" -> {
-                val va = stateByProj[a]?.get("blocked") ?: 0
-                val vb = stateByProj[b]?.get("blocked") ?: 0
-                vb.compareTo(va) * activeDir
-            }
-            activeCol == "open" -> {
-                val va = counts[a] ?: 0
-                val vb = counts[b] ?: 0
-                vb.compareTo(va) * activeDir
-            }
-            activeCol == "plugin:robots" -> {
-                val va = byProjectCoords[a]?.size ?: 0
-                val vb = byProjectCoords[b]?.size ?: 0
-                vb.compareTo(va) * activeDir
-            }
-            activeCol.startsWith("cf:") -> {
-                val key = activeCol.removePrefix("cf:")
-                val va = infoOf(a)?.customFields?.get(key).orEmpty()
-                val vb = infoOf(b)?.customFields?.get(key).orEmpty()
-                when {
-                    va.isEmpty() && vb.isEmpty() -> 0
-                    va.isEmpty() -> 1
-                    vb.isEmpty() -> -1
-                    else -> va.compareTo(vb, ignoreCase = true) * activeDir
+    val names = if (sortCol == null) {
+        baseNames
+    } else {
+        val activeCol = sortCol!!
+        val activeDir = sortDir
+        baseNames.sortedWith(Comparator { a, b ->
+            val primary = when {
+                activeCol == "project" -> nameOf(a).compareTo(nameOf(b), ignoreCase = true) * activeDir
+                activeCol == "priority" -> {
+                    val cmp = priorityScore(a).compareTo(priorityScore(b))
+                    if (cmp != 0) cmp * activeDir else (counts[b] ?: 0).compareTo(counts[a] ?: 0) * activeDir
                 }
+                activeCol == "status" -> {
+                    val sa = infoOf(a)?.status ?: "active"
+                    val sb = infoOf(b)?.status ?: "active"
+                    val oc = statusOrder(sa).compareTo(statusOrder(sb))
+                    (if (oc != 0) oc else sa.compareTo(sb, ignoreCase = true)) * activeDir
+                }
+                activeCol == "open" -> {
+                    val va = counts[a] ?: 0
+                    val vb = counts[b] ?: 0
+                    vb.compareTo(va) * activeDir
+                }
+                activeCol.startsWith("state:") -> {
+                    val st = activeCol.removePrefix("state:")
+                    val va = stateByProj[a]?.get(st) ?: 0
+                    val vb = stateByProj[b]?.get(st) ?: 0
+                    vb.compareTo(va) * activeDir
+                }
+                activeCol == "plugin:robots" -> {
+                    val va = byProjectCoords[a]?.size ?: 0
+                    val vb = byProjectCoords[b]?.size ?: 0
+                    vb.compareTo(va) * activeDir
+                }
+                activeCol.startsWith("cf:") -> {
+                    val key = activeCol.removePrefix("cf:")
+                    val rawA = infoOf(a)?.customFields?.get(key).orEmpty()
+                    val rawB = infoOf(b)?.customFields?.get(key).orEmpty()
+                    val va = parseProjectPropertyLink(rawA, key)?.first ?: rawA
+                    val vb = parseProjectPropertyLink(rawB, key)?.first ?: rawB
+                    when {
+                        va.isEmpty() && vb.isEmpty() -> 0
+                        va.isEmpty() -> 1
+                        vb.isEmpty() -> -1
+                        else -> va.compareTo(vb, ignoreCase = true) * activeDir
+                    }
+                }
+                else -> 0
             }
-            else -> 0
-        }
-        if (primary != 0) primary
-        else {
-            val openCmp = (counts[b] ?: 0).compareTo(counts[a] ?: 0)
-            if (openCmp != 0) openCmp else nameOf(a).compareTo(nameOf(b), ignoreCase = true)
-        }
-    })
+            if (primary != 0) primary
+            else {
+                val openCmp = (counts[b] ?: 0).compareTo(counts[a] ?: 0)
+                if (openCmp != 0) openCmp else nameOf(a).compareTo(nameOf(b), ignoreCase = true)
+            }
+        })
+    }
 
-    val customColKeys = names
+    val customPropKeys = baseNames
         .flatMap { pid -> infoOf(pid)?.customFields?.keys.orEmpty() }
         .distinct()
 
-    val showStatus = OverviewPrefs.isColVisible("status")
-    val showOpen = OverviewPrefs.isColVisible("open")
-    val visiblePluginCols = pluginCols.filter { OverviewPrefs.isColVisible("plugin:${it.id}") }
-    val visibleCustomCols = customColKeys.filter { OverviewPrefs.isColVisible("cf:$it") }
+    val pluginByKey = pluginCols.associateBy { "plugin:${it.id}" }
+
+    // Default column order: Status -> Open -> item states (In progress, Blocked, In review, Ready, Backlog, Inbox) -> plugin cols -> project properties
+    val allColDefs = buildList {
+        add(OverviewColumnDef("status", "Status", "flag", defaultVisible = true, centered = true, descNatural = false, track = "96px"))
+        add(
+            OverviewColumnDef(
+                key = "open",
+                label = "Open",
+                icon = "list",
+                defaultVisible = true,
+                centered = true,
+                descNatural = true,
+                track = "72px",
+                tooltip = "Total open items (excludes Done and Dropped)",
+            ),
+        )
+        OVERVIEW_STATE_ORDER.forEach { st ->
+            val si = stateInfo(st)
+            add(
+                OverviewColumnDef(
+                    key = "state:$st",
+                    label = si.label,
+                    icon = si.icon,
+                    iconColor = stateIconColor(st),
+                    iconFill = si.filled,
+                    defaultVisible = st in OVERVIEW_STATE_DEFAULT_VISIBLE,
+                    centered = true,
+                    descNatural = true,
+                    track = if (st == "in_progress" || st == "review") "92px" else "80px",
+                ),
+            )
+        }
+        pluginCols.forEach { pc ->
+            add(
+                OverviewColumnDef(
+                    key = "plugin:${pc.id}",
+                    label = pc.label,
+                    icon = pc.icon,
+                    defaultVisible = true,
+                    centered = pc.alignCenter,
+                    descNatural = true,
+                    track = "minmax(88px, 120px)",
+                ),
+            )
+        }
+        customPropKeys.forEach { pk ->
+            add(
+                OverviewColumnDef(
+                    key = "cf:$pk",
+                    label = pk,
+                    icon = "link",
+                    defaultVisible = true,
+                    centered = true,
+                    descNatural = false,
+                    track = "minmax(112px, 150px)",
+                ),
+            )
+        }
+    }
+    val defByKey = allColDefs.associateBy { it.key }
+    val defaultKeyOrder = allColDefs.map { it.key }
+    val orderedCols = OverviewPrefs.orderedKeys(defaultKeyOrder).mapNotNull { defByKey[it] }
+    val visibleCols = orderedCols.filter { OverviewPrefs.isColVisible(it.key, it.defaultVisible) }
 
     // Synchronized CSS Grid column tracks shared across header and every project row for exact pixel alignment.
     val gridCols = buildList {
         add("minmax(150px, 1.15fr)") // Project
         add("minmax(180px, 1.85fr)") // Priority
-        if (showStatus) add("96px")  // Status
-        add("92px")                  // In progress
-        add("80px")                  // Blocked
-        if (showOpen) add("72px")    // Open
-        visiblePluginCols.forEach { _ -> add("minmax(88px, 120px)") }
-        visibleCustomCols.forEach { _ -> add("minmax(112px, 150px)") }
+        visibleCols.forEach { add(it.track) }
     }.joinToString(" ")
 
     E("section", "card") {
         E("div", "ch") {
             E("h3") { T("Projects") }
-            Button({
-                classes("ib", "s")
-                attr("type", "button")
-                attr("title", "Columns")
-                attr("aria-label", "Columns")
-                attr("aria-haspopup", "menu")
-                onClick { e ->
-                    e.stopPropagation()
-                    val colItems = buildList {
-                        add(space.ditto.web.ui.MenuItem("flag", "Status", checked = OverviewPrefs.isColVisible("status")) { OverviewPrefs.toggleCol("status") })
-                        add(space.ditto.web.ui.MenuItem("list", "Open", checked = OverviewPrefs.isColVisible("open")) { OverviewPrefs.toggleCol("open") })
-                        pluginCols.forEach { pc ->
-                            add(space.ditto.web.ui.MenuItem(pc.icon, pc.label, checked = OverviewPrefs.isColVisible("plugin:${pc.id}")) { OverviewPrefs.toggleCol("plugin:${pc.id}") })
-                        }
-                        customColKeys.forEach { ck ->
-                            add(space.ditto.web.ui.MenuItem("link", ck, checked = OverviewPrefs.isColVisible("cf:$ck")) { OverviewPrefs.toggleCol("cf:$ck") })
+            Div({ classes("anchor") }) {
+                Button({
+                    classes("ib", "s")
+                    if (colsOpen) classes("on")
+                    attr("type", "button")
+                    attr("title", "Columns")
+                    attr("aria-label", "Columns")
+                    attr("aria-haspopup", "menu")
+                    attr("aria-expanded", colsOpen.toString())
+                    onClick { e ->
+                        e.stopPropagation()
+                        colsOpen = !colsOpen
+                    }
+                }) { Icon("tune", "s") }
+                if (colsOpen) {
+                    Div({
+                        classes("scrim-clear")
+                        onClick { colsOpen = false; dragColKey = null; dropTarget = null }
+                    })
+                    Div({
+                        classes("pop", "sheet", "ov-cols-pop")
+                        attr("role", "menu")
+                        onClick { it.stopPropagation() }
+                    }) {
+                        orderedCols.forEach { col ->
+                            val isVis = OverviewPrefs.isColVisible(col.key, col.defaultVisible)
+                            val isDragging = dragColKey == col.key
+                            val dropHere = dropTarget?.takeIf { it.first == col.key }
+                            Div({
+                                classes("ov-col-opt")
+                                if (isVis) classes("on")
+                                if (isDragging) classes("dragging")
+                                if (dropHere != null) classes(if (dropHere.second) "drop-bot" else "drop-top")
+                                attr("draggable", "true")
+                                attr("role", "menuitemcheckbox")
+                                attr("aria-checked", isVis.toString())
+                                onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
+                                onDragStart { ev ->
+                                    dragColKey = col.key
+                                    ev.dataTransfer?.effectAllowed = "move"
+                                    runCatching { ev.dataTransfer?.setData("text/plain", col.key) }
+                                }
+                                onDragOver { ev ->
+                                    if (dragColKey == null || dragColKey == col.key) return@onDragOver
+                                    ev.preventDefault()
+                                    val el = ev.currentTarget as? org.w3c.dom.HTMLElement
+                                    val after = if (el != null) {
+                                        val rect = el.getBoundingClientRect()
+                                        ev.clientY > rect.top + rect.height / 2.0
+                                    } else false
+                                    if (dropTarget?.first != col.key || dropTarget?.second != after) {
+                                        dropTarget = col.key to after
+                                    }
+                                }
+                                onDragLeave {
+                                    if (dropTarget?.first == col.key) dropTarget = null
+                                }
+                                onDrop { ev ->
+                                    ev.preventDefault()
+                                    val from = dragColKey
+                                    val after = dropTarget?.takeIf { it.first == col.key }?.second ?: false
+                                    dragColKey = null
+                                    dropTarget = null
+                                    if (from != null && from != col.key) {
+                                        OverviewPrefs.moveCol(from, col.key, defaultKeyOrder, insertAfter = after)
+                                    }
+                                }
+                                onDragEnd {
+                                    dragColKey = null
+                                    dropTarget = null
+                                }
+                            }) {
+                                E("span", "ov-col-grip", title = "Drag to reorder") { Icon("drag_handle", "s") }
+                                E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s", fill = col.iconFill) }
+                                E("span", "grow ell") { T(col.label) }
+                                if (isVis) E("span", "ov-col-chk") { Icon("check", "s") }
+                            }
                         }
                         if (owner) {
-                            add(
-                                space.ditto.web.ui.MenuItem("edit", "Custom columns…", dividerBefore = true) {
+                            E("div", "ov-col-div") {}
+                            Button({
+                                classes("ov-col-opt", "ov-col-act")
+                                attr("type", "button")
+                                onClick {
+                                    colsOpen = false
                                     manageCustomColumnsDialog { onReload() }
-                                },
-                            )
+                                }
+                            }) {
+                                E("span", "ov-col-ic") { Icon("edit", "s") }
+                                E("span", "grow ell") { T("Project properties…") }
+                            }
                         }
                     }
-                    space.ditto.web.ui.openMenu(e.nativeEvent, colItems)
                 }
-            }) { Icon("tune", "s") }
+            }
             if (owner) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
         }
 
@@ -584,16 +800,16 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
 
         E("div", "ov-tbl-wrap") {
             E("div", "ov-grid", "--ov-cols:$gridCols") {
-                // Sortable header row (sorted by Priority by default; clicking cycles natural -> reversed -> cancel)
+                // Sortable header row (sorted by Priority by default; clicking cycles natural -> reversed -> neutral)
                 @Composable
-                fun SortHead(colKey: String, label: String, centered: Boolean, descNatural: Boolean = false) {
-                    val isActive = activeCol == colKey
-                    val isExplicit = sortCol == colKey
-                    val isDown = if (descNatural) activeDir == 1 else activeDir == -1
+                fun SortHead(colKey: String, label: String, centered: Boolean, descNatural: Boolean = false, tooltip: String? = null) {
+                    val isActive = sortCol == colKey
+                    val isDown = if (descNatural) sortDir == 1 else sortDir == -1
+                    val tip = if (!tooltip.isNullOrBlank()) "$tooltip — click to sort" else "Sort by $label"
                     E(
                         "button",
-                        "ov-h ov-h-btn" + (if (centered) " ov-c" else "") + (if (isActive) " sorted" else "") + (if (isExplicit) " explicit" else ""),
-                        title = "Sort by $label",
+                        "ov-h ov-h-btn" + (if (centered) " ov-c" else "") + (if (isActive) " sorted explicit" else ""),
+                        title = tip,
                         attrs = mapOf("type" to "button"),
                         onClick = { clickSort(colKey) },
                     ) {
@@ -606,15 +822,8 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                 E("div", "ov-head") {
                     SortHead("project", "Project", centered = false, descNatural = false)
                     SortHead("priority", "Priority", centered = false, descNatural = true)
-                    if (showStatus) SortHead("status", "Status", centered = true, descNatural = false)
-                    SortHead("in_progress", "In progress", centered = true, descNatural = true)
-                    SortHead("blocked", "Blocked", centered = true, descNatural = true)
-                    if (showOpen) SortHead("open", "Open", centered = true, descNatural = true)
-                    visiblePluginCols.forEach { pc ->
-                        SortHead("plugin:${pc.id}", pc.label, centered = pc.alignCenter, descNatural = true)
-                    }
-                    visibleCustomCols.forEach { ck ->
-                        SortHead("cf:$ck", ck, centered = true, descNatural = false)
+                    visibleCols.forEach { col ->
+                        SortHead(col.key, col.label, centered = col.centered, descNatural = col.descNatural, tooltip = col.tooltip)
                     }
                 }
 
@@ -623,8 +832,6 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     val info = infoOf(pid)
                     val name = nameOf(pid)
                     val stMap = stateByProj[pid].orEmpty()
-                    val inProg = stMap["in_progress"] ?: 0
-                    val blocked = stMap["blocked"] ?: 0
                     val openCnt = counts[pid] ?: 0
                     val topItems = prioByProj[pid].orEmpty()
                     val isExp = pid in expanded
@@ -677,84 +884,81 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 }
                             }
 
-                            // 3. Status (centered)
-                            if (showStatus) {
-                                E("div", "ov-cell ov-c") {
-                                    val stRaw = info?.status ?: "active"
-                                    val stTone = projectStatusTone(stRaw)
-                                    val stLbl = projectStatusLabel(stRaw)
-                                    if (owner && info != null) {
-                                        Button({
-                                            classes("pill")
-                                            if (stTone.isNotEmpty()) classes(stTone)
-                                            attr("type", "button")
-                                            attr("title", "Change project status")
-                                            attr("aria-haspopup", "menu")
-                                            onClick { e ->
-                                                e.stopPropagation()
-                                                openProjectStatusMenu(e.nativeEvent, info) { onReload() }
+                            // 3+. Ordered configurable columns (Status, Open, States, Plugin cols, Project properties)
+                            visibleCols.forEach { col ->
+                                when {
+                                    col.key == "status" -> {
+                                        E("div", "ov-cell ov-c") {
+                                            val stRaw = info?.status ?: "active"
+                                            val stTone = projectStatusTone(stRaw)
+                                            val stLbl = projectStatusLabel(stRaw)
+                                            if (owner && info != null) {
+                                                Button({
+                                                    classes("pill")
+                                                    if (stTone.isNotEmpty()) classes(stTone)
+                                                    attr("type", "button")
+                                                    attr("title", "Change project status")
+                                                    attr("aria-haspopup", "menu")
+                                                    onClick { e ->
+                                                        e.stopPropagation()
+                                                        openProjectStatusMenu(e.nativeEvent, info) { onReload() }
+                                                    }
+                                                }) { T(stLbl) }
+                                            } else {
+                                                E("span", "pill ${stTone}".trim()) { T(stLbl) }
                                             }
-                                        }) { T(stLbl) }
-                                    } else {
-                                        E("span", "pill ${stTone}".trim()) { T(stLbl) }
+                                        }
                                     }
-                                }
-                            }
-
-                            // 4. In progress count (centered, clickable to filtered backlog)
-                            E("div", "ov-cell ov-c") {
-                                E(
-                                    "a",
-                                    if (inProg > 0) "ov-cnt pri num" else "ov-cnt zero num",
-                                    href = "/p/$pid/items?state=in_progress",
-                                    title = "View $inProg in-progress items in $name",
-                                ) { T(inProg.toString()) }
-                            }
-
-                            // 5. Blocked count (centered, clickable to filtered backlog)
-                            E("div", "ov-cell ov-c") {
-                                E(
-                                    "a",
-                                    if (blocked > 0) "ov-cnt err num" else "ov-cnt zero num",
-                                    href = "/p/$pid/items?state=blocked",
-                                    title = "View $blocked blocked items in $name",
-                                ) { T(blocked.toString()) }
-                            }
-
-                            // 6. Open count (centered, clickable to project backlog)
-                            if (showOpen) {
-                                E("div", "ov-cell ov-c") {
-                                    E(
-                                        "a",
-                                        if (openCnt > 0) "ov-cnt num" else "ov-cnt zero num",
-                                        href = "/p/$pid/items",
-                                        title = "View all $openCnt open items in $name",
-                                    ) { T(openCnt.toString()) }
-                                }
-                            }
-
-                            // 7. Plugin-contributed columns (e.g. "Robots" from :web-ai)
-                            visiblePluginCols.forEach { pc ->
-                                E("div", if (pc.alignCenter) "ov-cell ov-c" else "ov-cell") {
-                                    pc.renderCell(pid)
-                                }
-                            }
-
-                            // 8. User-preferenced custom columns
-                            visibleCustomCols.forEach { ck ->
-                                E("div", "ov-cell ov-c") {
-                                    val v = info?.customFields?.get(ck).orEmpty()
-                                    if (v.isEmpty()) {
-                                        E("span", "small mut") { T("—") }
-                                    } else {
-                                        val safeHref = if ("://" in v) Sanitize.safeUrl(v, allowRelative = false, allowFragment = false) else null
-                                        if (safeHref != null) {
-                                            E("a", "pill line", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer"), title = safeHref) {
-                                                Icon("open_in_new", "s")
-                                                T(ck)
+                                    col.key == "open" -> {
+                                        E("div", "ov-cell ov-c") {
+                                            E(
+                                                "a",
+                                                if (openCnt > 0) "ov-cnt num" else "ov-cnt zero num",
+                                                href = "/p/$pid/items",
+                                                title = "View all $openCnt open items in $name (excludes Done and Dropped)",
+                                            ) { T(openCnt.toString()) }
+                                        }
+                                    }
+                                    col.key.startsWith("state:") -> {
+                                        val st = col.key.removePrefix("state:")
+                                        val cnt = stMap[st] ?: 0
+                                        val tone = stateCountTone(st)
+                                        val cls = if (cnt > 0) "ov-cnt $tone num".trim() else "ov-cnt zero num"
+                                        E("div", "ov-cell ov-c") {
+                                            E(
+                                                "a",
+                                                cls,
+                                                href = "/p/$pid/items?state=$st",
+                                                title = "View $cnt ${col.label.lowercase()} items in $name",
+                                            ) { T(cnt.toString()) }
+                                        }
+                                    }
+                                    col.key.startsWith("plugin:") -> {
+                                        val pc = pluginByKey[col.key]
+                                        if (pc != null) {
+                                            E("div", if (pc.alignCenter) "ov-cell ov-c" else "ov-cell") {
+                                                pc.renderCell(pid)
                                             }
-                                        } else {
-                                            E("span", "small ell", title = v) { T(v) }
+                                        }
+                                    }
+                                    col.key.startsWith("cf:") -> {
+                                        val propKey = col.key.removePrefix("cf:")
+                                        E("div", "ov-cell ov-c") {
+                                            val v = info?.customFields?.get(propKey).orEmpty()
+                                            if (v.isEmpty()) {
+                                                E("span", "small mut") { T("—") }
+                                            } else {
+                                                val parsedLink = parseProjectPropertyLink(v, propKey)
+                                                if (parsedLink != null) {
+                                                    val (linkLabel, safeHref) = parsedLink
+                                                    E("a", "pill line", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer"), title = safeHref) {
+                                                        Icon("open_in_new", "s")
+                                                        T(linkLabel)
+                                                    }
+                                                } else {
+                                                    E("span", "small ell", title = v) { T(v) }
+                                                }
+                                            }
                                         }
                                     }
                                 }
