@@ -856,19 +856,13 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 }
                             }
 
-                            // 2. Priority (abridged colored icon only + top item title; click to expand/collapse 5 items)
-                            E("div", "ov-cell") {
+                            // 2. Priority (abridged colored icon + top item link; ellipsis pill toggles top-5 expansion)
+                            E("div", "ov-cell ov-prio-cell") {
                                 val top = topItems.firstOrNull()
-                                E(
-                                    "button",
-                                    if (isExp) "ov-prio-btn active" else "ov-prio-btn",
-                                    title = if (topItems.isEmpty()) "No open priority items" else "Click to ${if (isExp) "collapse" else "show"} top ${topItems.size} priority items",
-                                    attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString()),
-                                    onClick = { toggleRow() },
-                                ) {
-                                    if (top == null) {
-                                        E("span", "small mut") { T("—") }
-                                    } else {
+                                if (top == null) {
+                                    E("span", "small mut") { T("—") }
+                                } else {
+                                    E("a", "ov-prio-link", href = "/p/$pid/items/${top.id}", title = "${top.id}: ${top.title}") {
                                         val urgentDue = top.deadline.isNotBlank() && (top.daysUntil ?: deadlineDaysUntil(top.deadline) ?: 99) <= 1
                                         if (urgentDue) {
                                             val (dLbl, dTone) = deadlineDisplay(top.deadline, top.daysUntil)
@@ -877,9 +871,15 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                             Prio(top.priority, label = false)
                                         }
                                         E("span", "ov-prio-title ell") { T(top.title) }
-                                        if (topItems.size > 1) {
-                                            E("span", "ov-prio-more num") { T("+${topItems.size - 1}") }
-                                        }
+                                    }
+                                    if (topItems.size > 1) {
+                                        E(
+                                            "button",
+                                            if (isExp) "ov-prio-more active" else "ov-prio-more",
+                                            title = if (isExp) "Hide priority items" else "Show top ${topItems.size} priority items",
+                                            attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString(), "aria-label" to "Toggle priority items"),
+                                            onClick = { toggleRow() },
+                                        ) { Icon("more_horiz", "s") }
                                     }
                                 }
                             }
