@@ -201,12 +201,13 @@ class GitHubSyncRoutes(
         val eventType = call.request.headers["X-GitHub-Event"].orEmpty()
         val payload = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
         val repoFullName = payload?.get("repository")?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val isDataPush = eventType == "push" && dataRepo.isNotBlank() && repoFullName.equals(dataRepo, ignoreCase = true)
-        if (isDataPush && dataWebhookSecret.isNotBlank() && !sigMatchesData) {
+        val isDataRepoEvent = dataRepo.isNotBlank() && repoFullName.equals(dataRepo, ignoreCase = true)
+        val isDataPush = eventType == "push" && isDataRepoEvent
+        if (isDataRepoEvent && dataWebhookSecret.isNotBlank() && !sigMatchesData) {
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
             return
         }
-        if (!isDataPush && webhookSecret.isNotBlank() && !sigMatchesEvents) {
+        if (!isDataRepoEvent && webhookSecret.isNotBlank() && !sigMatchesEvents) {
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
             return
         }
