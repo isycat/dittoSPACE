@@ -212,8 +212,10 @@ private fun WSpace.displayName(): String = if (id == SHARED) "ditto." else name
 private fun SpaceName(s: WSpace?, fallback: String = "") {
     val isDitto = s?.id == SHARED || s?.name == "ditto." || (s == null && (fallback == SHARED || fallback == "shared"))
     if (isDitto) {
-        T("ditto")
-        E("span", style = "color:var(--pri);font-weight:700") { T(".") }
+        E("span") {
+            T("ditto")
+            E("span", style = "color:var(--pri);font-weight:700") { T(".") }
+        }
     } else {
         T(s?.name ?: fallback)
     }
