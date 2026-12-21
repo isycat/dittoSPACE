@@ -3,6 +3,7 @@ package space.ditto.server.core
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -42,6 +43,7 @@ import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubEventsAppStore
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.ResyncReport
 import kotlin.io.encoding.Base64
@@ -643,5 +645,84 @@ class GitHubBacklogSyncTest {
         assertNotNull(branchLink, "Expected branch link to be auto-added on branch create")
         assertEquals("feat/${item.id.lowercase()}-fast-boot", branchLink.id)
         assertEquals("https://github.com/example-org/dittoCODE/tree/feat/${item.id.lowercase()}-fast-boot", branchLink.url)
+    }
+
+    @Test
+    fun githubAppManifestFlowExchangesCodeSavesSecretAndActivatesWebhook() = testApplication {
+        val isy = Member(id = "isy", name = "Isy", role = "owner")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier {
+            when (it) {
+                "isy" -> MemberPrincipal(isy)
+                "bob" -> MemberPrincipal(bob)
+                else -> null
+            }
+        }
+        var savedSecretPayload = ""
+        val mockHttp = HttpClient(
+            MockEngine { req ->
+                val url = req.url.toString()
+                when {
+                    url.contains("/app-manifests/gh-code-123/conversions") -> respond(
+                        """{"id":998877,"slug":"dittospace-events","pem":"-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----\n","webhook_secret":"dyn-hook-secret"}""",
+                        HttpStatusCode.Created,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                    url.contains(":addVersion") -> {
+                        savedSecretPayload = req.body.toByteArray().decodeToString()
+                        respond("""{"name":"projects/p/secrets/ev/versions/1"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                    }
+                    url.contains(":access") -> respond("""{"error":"not_found"}""", HttpStatusCode.NotFound)
+                    else -> respond("""{}""", HttpStatusCode.NotFound)
+                }
+            },
+        )
+        val eventsStore = GitHubEventsAppStore(
+            http = mockHttp,
+            secretResource = "projects/p/secrets/ev",
+            tokenProvider = object : TokenProvider { override suspend fun accessToken(): String = "tok" },
+        )
+        val ghSync = GitHubSyncRoutes(
+            verifier = verifier,
+            publicOrigin = "https://dittospace.example.com",
+            http = mockHttp,
+            eventsAppStore = eventsStore,
+        )
+        application { routing { ghSync.install(this) } }
+
+        // Non-owner rejected
+        assertEquals(HttpStatusCode.Forbidden, client.get("/github/app-manifest/start") { cookie("__session", "bob") }.status)
+
+        // Owner gets manifest form with CSRF state
+        val startResp = client.get("/github/app-manifest/start") { cookie("__session", "isy") }
+        assertEquals(HttpStatusCode.OK, startResp.status)
+        val html = startResp.bodyAsText()
+        assertTrue(html.contains("https://github.com/settings/apps/new"))
+        val state = Regex("""/github/app-manifest/callback\?state=([A-Za-z0-9_-]+)""").find(html)?.groupValues?.get(1)
+        assertNotNull(state, "Expected CSRF state in manifest redirect_url")
+
+        // Callback exchanges code, persists to Secret Manager, and redirects to GitHub installation page
+        val noRedirectClient = createClient { followRedirects = false }
+        val cbResp = noRedirectClient.get("/github/app-manifest/callback?code=gh-code-123&state=$state") {
+            cookie("__session", "isy")
+        }
+        assertEquals(HttpStatusCode.Found, cbResp.status)
+        assertEquals("https://github.com/apps/dittospace-events/installations/new", cbResp.headers[HttpHeaders.Location])
+        assertTrue(savedSecretPayload.contains("data"), "Expected Secret Manager addVersion payload")
+
+        // Hot-reloaded status reports events_app_configured=true & webhook accepts dyn-hook-secret immediately
+        val stResp = client.get("/api/github/status") { cookie("__session", "isy") }
+        val stJson = CoreJson.parseToJsonElement(stResp.bodyAsText()).jsonObject
+        assertEquals(true, stJson["events_app_configured"]!!.jsonPrimitive.boolean)
+        assertEquals(true, stJson["events_webhook_configured"]!!.jsonPrimitive.boolean)
+
+        val pingPayload = """{"zen":"ok","repository":{"full_name":"example-org/dittoSPACE"}}"""
+        val pingSig = "sha256=" + GitHubSyncRoutes.hmacSha256Hex("dyn-hook-secret".encodeToByteArray(), pingPayload.encodeToByteArray())
+        val whResp = client.post("/github/webhook") {
+            header("X-GitHub-Event", "ping")
+            header("X-Hub-Signature-256", pingSig)
+            setBody(pingPayload)
+        }
+        assertEquals(HttpStatusCode.OK, whResp.status)
     }
 }

@@ -25,6 +25,7 @@ import space.ditto.server.core.gcp.GcpTokenProvider
 import space.ditto.server.core.git.GitHubAppTokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubEventsAppStore
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
 import space.ditto.server.core.git.ResyncReport
@@ -274,6 +275,12 @@ class CoreRuntime(
                 accessControl = accessControl,
                 publicOrigin = publicUrl,
             )
+            val eventsAppSecret = env("DS_EVENTS_APP_SECRET")
+            val eventsAppStore = if (eventsAppSecret.isNotBlank()) {
+                GitHubEventsAppStore(http = http, secretResource = eventsAppSecret, tokenProvider = tokenProvider)
+            } else {
+                null
+            }
             val githubSyncRoutes = GitHubSyncRoutes(
                 verifier = verifier,
                 webhookSecret = coreSecrets?.eventsWebhookSecret.orEmpty(),
@@ -292,6 +299,8 @@ class CoreRuntime(
                     (backlogStore as? GitHubBacklogStore)?.resyncPaths(paths) ?: ResyncReport()
                 },
                 accessControl = accessControl,
+                http = http,
+                eventsAppStore = eventsAppStore,
             )
             val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 

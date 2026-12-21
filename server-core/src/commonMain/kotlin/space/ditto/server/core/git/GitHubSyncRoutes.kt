@@ -1,10 +1,23 @@
 package space.ditto.server.core.git
 
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLQueryComponent
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.response.header
+import io.ktor.server.response.respondRedirect
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -15,6 +28,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
@@ -30,6 +44,9 @@ import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.secureRandomBytes
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 private const val MAX_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024
 private const val MAX_RESYNC_BODY_BYTES = 16 * 1024
@@ -62,7 +79,12 @@ class GitHubSyncRoutes(
     private val onDataPush: suspend (paths: List<String>) -> ResyncReport = { ResyncReport() },
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
+    private val http: HttpClient? = null,
+    private val eventsAppStore: GitHubEventsAppStore? = null,
+    private val githubApiBase: String = "https://api.github.com",
 ) {
+    private val manifestMutex = Mutex()
+    private val manifestStates = linkedMapOf<String, Long>()
     private var lastDataPushAt: String = ""
     private var lastEventAt: String = ""
     private var lastEventSummary: String = ""
@@ -73,8 +95,16 @@ class GitHubSyncRoutes(
 
     private fun nowIso(): String = formatEpochMillisIso(nowMillis())
 
-    private fun configuredSecrets(): List<String> =
-        listOf(webhookSecret, dataWebhookSecret).filter { it.isNotBlank() }.distinct()
+    private suspend fun effectiveEventsSecrets(): List<String> {
+        val dyn = eventsAppStore?.current()?.webhookSecret.orEmpty()
+        return listOf(webhookSecret, dyn).filter { it.isNotBlank() }.distinct()
+    }
+
+    private suspend fun configuredSecrets(): List<String> =
+        (effectiveEventsSecrets() + dataWebhookSecret).filter { it.isNotBlank() }.distinct()
+
+    private suspend fun isEventsAppReady(): Boolean =
+        eventsAppConfigured || (eventsAppStore?.current()?.isValid == true)
 
     fun install(routing: Routing) {
         routing.get("/api/github/status") {
@@ -94,13 +124,16 @@ class GitHubSyncRoutes(
                     projects.any { proj -> proj.repos.any { it.equals(lastEventRepo, ignoreCase = true) } }
                 val origin = publicOrigin.trimEnd('/')
                 val webhookUrl = if (origin.isNotBlank()) "$origin/github/webhook" else "/github/webhook"
+                val eventsAppReady = isEventsAppReady()
+                val eventsHooks = effectiveEventsSecrets()
                 val out = buildJsonObject {
                     put("data_repo", dataRepo)
                     put("data_branch", dataBranch.ifBlank { "main" })
                     put("data_app_configured", dataAppConfigured)
                     put("data_webhook_configured", dataWebhookSecret.isNotBlank())
-                    put("events_app_configured", eventsAppConfigured)
-                    put("events_webhook_configured", webhookSecret.isNotBlank())
+                    put("events_app_configured", eventsAppReady)
+                    put("events_webhook_configured", eventsHooks.isNotEmpty())
+                    put("events_app_setup_supported", http != null && eventsAppStore != null && origin.isNotBlank())
                     put("webhook_url", webhookUrl)
                     put(
                         "repos",
@@ -161,7 +194,7 @@ class GitHubSyncRoutes(
                     put("resync_count", resyncCount)
                     put("projects_synced", report.projectsSynced)
                     put("items_synced", report.itemsSynced)
-                    put("events_app_configured", eventsAppConfigured)
+                    put("events_app_configured", isEventsAppReady())
                     put("repos_checked", report.reposChecked)
                     put("commits_linked", report.commitsLinked)
                     put("prs_linked", report.prsLinked)
@@ -175,6 +208,180 @@ class GitHubSyncRoutes(
         routing.post("/github/webhook") { handleWebhook(call) }
         routing.post("/github/events") { handleWebhook(call) }
         routing.post("/webhooks/github") { handleWebhook(call) }
+        routing.get("/github/app-manifest/start") { handleManifestStart(call) }
+        routing.get("/github/app-manifest/callback") { handleManifestCallback(call) }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun handleManifestStart(call: ApplicationCall) {
+        val cookie = call.request.cookies["__session"]
+        val principal = if (!cookie.isNullOrBlank()) verifier.verify(cookie) else null
+        if (principal == null) {
+            val back = "/?next=" + "/github/app-manifest/start".encodeURLQueryComponent()
+            call.respondManifestHtml(
+                HttpStatusCode.Unauthorized,
+                "Sign in required",
+                """<p class="mut">Sign in as a dittoSPACE owner to connect the GitHub Events App.</p><div class="actions"><a class="btn pri" href="${escapeHtml(back)}">Sign in to dittoSPACE</a></div>""",
+            )
+            return
+        }
+        if (!accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+            call.respondManifestHtml(
+                HttpStatusCode.Forbidden,
+                "Owner only",
+                """<p class="err">Only a workspace owner can connect the GitHub Events App.</p>""",
+            )
+            return
+        }
+        val origin = publicOrigin.trimEnd('/')
+        if (http == null || eventsAppStore == null || origin.isBlank()) {
+            call.respondManifestHtml(
+                HttpStatusCode.ServiceUnavailable,
+                "Not configured",
+                """<p class="err">Self-service GitHub App setup requires DS_EVENTS_APP_SECRET and DS_PUBLIC_URL on the backend.</p>""",
+            )
+            return
+        }
+        val now = nowMillis()
+        val state = Base64.UrlSafe.encode(secureRandomBytes(24)).trimEnd('=')
+        manifestMutex.withLock {
+            manifestStates.entries.removeAll { it.value <= now }
+            while (manifestStates.size >= 32) {
+                val oldest = manifestStates.keys.firstOrNull() ?: break
+                manifestStates.remove(oldest)
+            }
+            manifestStates[state] = now + 10 * 60_000L
+        }
+        val manifestJson = CoreJson.encodeToString(
+            buildJsonObject {
+                put("name", "dittospace-events")
+                put("url", origin)
+                put("hook_attributes", buildJsonObject {
+                    put("url", "$origin/github/webhook")
+                    put("active", true)
+                })
+                put("redirect_url", "$origin/github/app-manifest/callback?state=${state.encodeURLQueryComponent()}")
+                put("public", false)
+                put("default_permissions", buildJsonObject {
+                    put("actions", "read")
+                    put("contents", "read")
+                    put("issues", "read")
+                    put("pull_requests", "read")
+                    put("metadata", "read")
+                })
+                put("default_events", buildJsonArray {
+                    for (ev in listOf("create", "issues", "issue_comment", "pull_request", "pull_request_review", "push", "workflow_run")) {
+                        add(JsonPrimitive(ev))
+                    }
+                })
+            },
+        )
+        val body = """
+            <p class="mut">Creates a private <b>dittospace-events</b> GitHub App on your account with read-only permissions and automatic webhooks for commits, branches, PRs, and default-branch CI alerts.</p>
+            <form method="POST" action="https://github.com/settings/apps/new">
+              <input type="hidden" name="manifest" value="${escapeHtml(manifestJson)}">
+              <div class="actions">
+                <button class="btn pri" type="submit">Continue to GitHub</button>
+                <a class="btn txt" href="/settings">Cancel</a>
+              </div>
+            </form>
+        """.trimIndent()
+        call.respondManifestHtml(HttpStatusCode.OK, "Connect GitHub Events App", body)
+    }
+
+    private suspend fun handleManifestCallback(call: ApplicationCall) {
+        val cookie = call.request.cookies["__session"]
+        val principal = if (!cookie.isNullOrBlank()) verifier.verify(cookie) else null
+        if (principal == null || !accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+            call.respondManifestHtml(HttpStatusCode.Forbidden, "Owner only", """<p class="err">Workspace owner sign-in required.</p>""")
+            return
+        }
+        val code = call.request.queryParameters["code"].orEmpty().trim()
+        val state = call.request.queryParameters["state"].orEmpty().trim()
+        val now = nowMillis()
+        val stateOk = manifestMutex.withLock {
+            val exp = manifestStates.remove(state)
+            exp != null && now <= exp
+        }
+        if (code.isBlank() || !stateOk || http == null || eventsAppStore == null) {
+            call.respondManifestHtml(HttpStatusCode.BadRequest, "Invalid or expired setup link", """<p class="err">Start again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="/settings">Back to Settings</a></div>""")
+            return
+        }
+        val convResp = runCatching {
+            http.post("${githubApiBase.trimEnd('/')}/app-manifests/${code.encodeURLPathPart()}/conversions") {
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+            }
+        }.getOrNull()
+        if (convResp == null || convResp.status.value !in 200..299) {
+            call.respondManifestHtml(HttpStatusCode.BadGateway, "GitHub setup failed", """<p class="err">Could not exchange the GitHub App manifest code. Try again from Settings › GitHub.</p><div class="actions"><a class="btn pri" href="/settings">Back to Settings</a></div>""")
+            return
+        }
+        val obj = runCatching { CoreJson.parseToJsonElement(convResp.bodyAsText()).jsonObject }.getOrNull()
+        val appId = obj?.get("id")?.jsonPrimitive?.longOrNull ?: 0L
+        val slug = obj?.get("slug")?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val pem = obj?.get("pem")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val secret = obj?.get("webhook_secret")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (appId <= 0L || pem.isBlank() || secret.isBlank()) {
+            call.respondManifestHtml(HttpStatusCode.BadGateway, "Incomplete GitHub response", """<p class="err">GitHub returned incomplete App credentials.</p>""")
+            return
+        }
+        val saved = runCatching {
+            eventsAppStore.save(
+                EventsAppCredentials(
+                    appId = appId,
+                    slug = slug,
+                    webhookSecret = secret,
+                    privateKeyPem = pem,
+                ),
+            )
+        }
+        if (saved.isFailure) {
+            call.respondManifestHtml(HttpStatusCode.InternalServerError, "Save failed", """<p class="err">Could not save credentials to Secret Manager.</p>""")
+            return
+        }
+        val installUrl = if (slug.isNotBlank() && SecurityValidators.safePathSegment(slug) != null) {
+            "https://github.com/apps/${slug.encodeURLPathPart()}/installations/new"
+        } else {
+            "/settings"
+        }
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.respondRedirect(installUrl)
+    }
+
+    private suspend fun ApplicationCall.respondManifestHtml(status: HttpStatusCode, title: String, innerHtml: String) {
+        response.header(HttpHeaders.CacheControl, "no-store")
+        response.header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com",
+        )
+        val html = """
+            <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>dittoSPACE · ${escapeHtml(title)}</title>
+            <style>
+              body{margin:0;min-height:100vh;display:grid;place-items:center;background:#121318;color:#e4e2ea;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px}
+              .card{max-width:460px;width:100%;background:#1e1f26;border-radius:28px;padding:28px;box-sizing:border-box}
+              .brand{font-size:16px;font-weight:500;margin-bottom:14px;color:#c7c5d0}.brand b{color:#c9bcff;font-weight:700}
+              h1{margin:0 0 10px;font-size:21px;font-weight:600}.mut{color:#c7c5d0;margin:0 0 18px}.err{color:#ffb4ab;margin:0 0 18px}
+              .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+              .btn{display:inline-flex;align-items:center;justify-content:center;height:40px;padding:0 20px;border-radius:20px;border:0;font:500 14px/1 system-ui,-apple-system,sans-serif;text-decoration:none;cursor:pointer}
+              .btn.pri{background:#c9bcff;color:#2f2162}.btn.txt{background:transparent;color:#c9bcff}
+            </style></head><body><main class="card"><div class="brand">ditto<b>SPACE</b></div><h1>${escapeHtml(title)}</h1>$innerHtml</main></body></html>
+        """.trimIndent()
+        respondText(html, ContentType.Text.Html, status)
+    }
+
+    private fun escapeHtml(raw: String): String = buildString(raw.length) {
+        for (c in raw) {
+            when (c) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(c)
+            }
+        }
     }
 
     private suspend fun handleWebhook(call: ApplicationCall) {
@@ -191,7 +398,8 @@ class GitHubSyncRoutes(
         }
         val sig = call.request.headers["X-Hub-Signature-256"].orEmpty()
         val payloadBytes = body.encodeToByteArray()
-        val sigMatchesEvents = webhookSecret.isNotBlank() && verifyHmacSha256(webhookSecret, payloadBytes, sig)
+        val eventsSecrets = effectiveEventsSecrets()
+        val sigMatchesEvents = eventsSecrets.any { verifyHmacSha256(it, payloadBytes, sig) }
         val sigMatchesData = dataWebhookSecret.isNotBlank() && verifyHmacSha256(dataWebhookSecret, payloadBytes, sig)
         if (!sigMatchesEvents && !sigMatchesData) {
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
@@ -207,7 +415,7 @@ class GitHubSyncRoutes(
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
             return
         }
-        if (!isDataRepoEvent && webhookSecret.isNotBlank() && !sigMatchesEvents) {
+        if (!isDataRepoEvent && eventsSecrets.isNotEmpty() && !sigMatchesEvents) {
             call.respondJson(HttpStatusCode.Unauthorized, """{"error":"bad_signature"}""")
             return
         }
