@@ -51,6 +51,9 @@ import platform.windows.WM_RBUTTONUP
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
 import platform.windows.WaitForSingleObject
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.winhttp.WinHttp
+import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -59,6 +62,7 @@ import kotlinx.coroutines.launch
 import space.ditto.companion.wake.AntigravitySender
 import space.ditto.companion.wake.CodexLocator
 import space.ditto.companion.wake.CodexSender
+import space.ditto.companion.wake.DeliveryListener
 import space.ditto.companion.wake.WakeService
 import space.ditto.companion.wake.WindowsProcesses
 import space.ditto.server.core.configureCoreServer
@@ -87,6 +91,13 @@ object CompanionApp : PreferencesCallbacks {
     private val wakes = WakeService(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         http = createHttpClient(),
+        streamHttp = HttpClient(WinHttp) {
+            expectSuccess = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = 10_000
+                socketTimeoutMillis = DeliveryListener.SILENCE_MS
+            }
+        },
         senders = mapOf(
             "codex-app-server" to CodexSender(
                 WindowsProcesses,

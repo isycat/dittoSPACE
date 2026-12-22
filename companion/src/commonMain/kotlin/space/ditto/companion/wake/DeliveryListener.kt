@@ -1,8 +1,6 @@
 package space.ditto.companion.wake
 
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.HttpTimeoutConfig
-import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.header
@@ -35,6 +33,7 @@ class ListenFailed(val status: Int, message: String) : Exception(message)
  */
 class DeliveryListener(
     private val http: HttpClient,
+    private val streamHttp: HttpClient,
     private val project: String,
     database: String,
     private val device: String,
@@ -69,7 +68,7 @@ class DeliveryListener(
         var connected = false
         while (true) {
             val before = last
-            http.prepareGet(CHANNEL_URL) {
+            streamHttp.prepareGet(CHANNEL_URL) {
                 channel(bearer)
                 if (session.isNotEmpty()) parameter("gsessionid", session)
                 parameter("RID", "rpc")
@@ -77,10 +76,6 @@ class DeliveryListener(
                 parameter("AID", last)
                 parameter("CI", 0)
                 parameter("TYPE", "xmlhttp")
-                timeout {
-                    requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-                    socketTimeoutMillis = SILENCE_MS
-                }
             }.execute { reply ->
                 if (reply.status.value != 200) throw ListenFailed(reply.status.value, "listen: HTTP ${reply.status.value}")
                 val body = reply.bodyAsChannel()
@@ -162,7 +157,7 @@ class DeliveryListener(
         private const val CHANNEL_URL = "https://firestore.googleapis.com/google.firestore.v1.Firestore/Listen/channel"
 
         /** The server sends a keep-alive about every 30 to 45 seconds, so a longer silence means a dead connection. */
-        private const val SILENCE_MS = 100_000L
+        const val SILENCE_MS = 100_000L
         const val UNAUTHENTICATED = 16
     }
 }

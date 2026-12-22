@@ -48,6 +48,8 @@ data class WakeTarget(
 class WakeService(
     private val scope: CoroutineScope,
     private val http: HttpClient,
+    /** Used only for the listen stream. WinHTTP timeouts belong to the whole client, so the stream needs its own. */
+    private val streamHttp: HttpClient,
     private val senders: Map<String, WakeSender>,
     private val version: String,
     private val readRefreshToken: () -> String?,
@@ -81,7 +83,7 @@ class WakeService(
 
     private suspend fun run(target: WakeTarget) {
         val session = FirebaseSession(http, target.apiKey, readRefreshToken, saveRefreshToken)
-        val listener = DeliveryListener(http, target.project, target.database, target.device, session::idToken)
+        val listener = DeliveryListener(http, streamHttp, target.project, target.database, target.device, session::idToken)
         val seen = mutableSetOf<String>()
         var wait = FIRST_WAIT_MS
         while (true) {
