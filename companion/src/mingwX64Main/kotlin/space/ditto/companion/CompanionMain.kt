@@ -71,6 +71,9 @@ object CompanionApp : PreferencesCallbacks {
     private var iconApp: HICON? = null
 
     fun run(args: Array<String>) {
+        // Must run BEFORE any window/UI call so Windows renders at true native DPI (never blurry DWM scaling).
+        WindowsPlatform.initUiRuntime()
+
         // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470]`)
         val serveIdx = args.indexOf("--serve-local")
         if (serveIdx >= 0) {
@@ -98,10 +101,10 @@ object CompanionApp : PreferencesCallbacks {
             // Automatically start local server on startup if active server is LOCAL.
             localServer.syncWith(config.activeServer(), config.activityPluginEnabled, config.activityPluginPort)
 
-            iconApp = WindowsPlatform.createDittoIcon(32, null)
-            iconActive = WindowsPlatform.createDittoIcon(32, 0x81C784)
-            iconNone = WindowsPlatform.createDittoIcon(32, 0x7F7F92)
-            iconError = WindowsPlatform.createDittoIcon(32, 0xE57373)
+            iconApp = WindowsPlatform.createDittoIcon(64, null)
+            iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
+            iconNone = WindowsPlatform.createDittoIcon(64, 0x7F7F92)
+            iconError = WindowsPlatform.createDittoIcon(64, 0xF2B8B5)
 
             createTrayHost()
             addTrayIcon()
@@ -260,7 +263,13 @@ object CompanionApp : PreferencesCallbacks {
             is TrayAction.SelectServer -> updateConfig { it.copy(activeServerId = action.serverId) }
             TrayAction.OpenPreferences -> PreferencesWindow.show(this, PrefsPage.GENERAL, iconApp)
             TrayAction.ToggleQuiet -> updateConfig {
-                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = !it.ai.quiet.manualOn)))
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = !it.ai.quiet.manualOn, manualUntilEpochMs = 0L)))
+            }
+            TrayAction.SetQuietOff -> updateConfig {
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = false, manualUntilEpochMs = 0L)))
+            }
+            TrayAction.SetQuietOn -> updateConfig {
+                it.copy(ai = it.ai.copy(quiet = it.ai.quiet.copy(manualOn = true, manualUntilEpochMs = 0L)))
             }
             is TrayAction.QuietForHours -> updateConfig {
                 val until = space.ditto.server.core.currentEpochMillis() + action.hours * 3_600_000L
@@ -273,6 +282,14 @@ object CompanionApp : PreferencesCallbacks {
                 it.copy(ai = it.ai.copy(paused = !it.ai.paused))
             }
             TrayAction.OpenAppsSettings -> PreferencesWindow.show(this, PrefsPage.AI, iconApp)
+            TrayAction.OpenWebApps -> {
+                val url = config.activeServer()?.browserUrl()
+                if (!url.isNullOrBlank()) {
+                    WindowsPlatform.openUrl("$url/#/settings")
+                } else {
+                    PreferencesWindow.show(this, PrefsPage.AI, iconApp)
+                }
+            }
             TrayAction.OpenLogs -> openLogsDir()
             TrayAction.Restart -> {
                 localServer.stop()

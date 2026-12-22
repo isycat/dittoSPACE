@@ -109,10 +109,21 @@ class CompanionConfigTest {
             localServerError = null,
             paired = true,
         )
-        val onLabels = onEntries.filterIsInstance<TrayEntry.Row>().map { it.label }
+        val onRows = onEntries.filterIsInstance<TrayEntry.Row>()
+        val onLabels = onRows.map { it.label }
         assertTrue(onLabels.contains("Quiet mode"))
         assertTrue(onLabels.contains("Pause local wakes"))
         assertTrue(onLabels.contains("Apps"))
         assertTrue(onLabels.contains("Unpair…"))
+
+        val quietRow = onRows.first { it.label == "Quiet mode" }
+        assertEquals(TrayIcon.QUIET, quietRow.icon)
+        assertTrue(quietRow.hasSubmenu)
+        assertTrue(quietRow.submenu.filterIsInstance<TrayEntry.Row>().any { it.label == "On for 1 hour" })
+
+        val appsRow = onRows.first { it.label == "Apps" }
+        assertEquals(TrayIcon.APPS, appsRow.icon)
+        assertTrue(appsRow.hasSubmenu)
+        assertTrue(appsRow.submenu.isNotEmpty())
     }
 }

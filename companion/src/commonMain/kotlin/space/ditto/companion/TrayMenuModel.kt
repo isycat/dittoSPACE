@@ -5,10 +5,13 @@ sealed interface TrayAction {
     data class SelectServer(val serverId: String) : TrayAction
     data object OpenPreferences : TrayAction
     data object ToggleQuiet : TrayAction
+    data object SetQuietOff : TrayAction
+    data object SetQuietOn : TrayAction
     data class QuietForHours(val hours: Int) : TrayAction
     data object ToggleAutoSteam : TrayAction
     data object TogglePauseWakes : TrayAction
     data object OpenAppsSettings : TrayAction
+    data object OpenWebApps : TrayAction
     data object OpenLogs : TrayAction
     data object Restart : TrayAction
     data object Unpair : TrayAction
@@ -23,6 +26,15 @@ enum class TrayDotTone {
     GREY,
 }
 
+enum class TrayIcon {
+    NONE,
+    QUIET,
+    PAUSE,
+    PLAY,
+    APPS,
+    OPEN_IN_NEW,
+}
+
 sealed interface TrayEntry {
     data class Header(
         val title: String,
@@ -34,23 +46,24 @@ sealed interface TrayEntry {
 
     data object Separator : TrayEntry
 
-    data class SectionLabel(val text: String) : TrayEntry
-
     data class Row(
         val label: String,
         val right: String = "",
+        val icon: TrayIcon = TrayIcon.NONE,
         val checked: Boolean = false,
         val dot: TrayDotTone = TrayDotTone.NONE,
         val danger: Boolean = false,
-        val action: TrayAction,
+        val hasSubmenu: Boolean = false,
+        val submenu: List<TrayEntry> = emptyList(),
+        val action: TrayAction? = null,
     ) : TrayEntry
 }
 
 /**
- * Pure builder for the system tray popup menu.
+ * Pure builder for the system tray popup menu and its hover flyouts.
  * - Zero background phone-home / no robots list.
  * - Clicking the server name header opens that server in the default browser.
- * - AI controls (`Quiet mode`, `Pause local wakes`, `Apps`, and `Unpair...`) appear ONLY when `config.aiEnabled` is true.
+ * - AI controls (`Quiet mode`, `Pause local wakes`, `Apps`, and `Unpair…`) appear ONLY when `config.aiEnabled` is true.
  */
 object TrayMenuBuilder {
     fun build(
@@ -83,7 +96,6 @@ object TrayMenuBuilder {
         )
 
         entries += TrayEntry.Separator
-        entries += TrayEntry.SectionLabel("SERVERS")
         entries += TrayEntry.Row(
             label = "No active server",
             checked = active == null,
@@ -95,7 +107,6 @@ object TrayMenuBuilder {
                 label = srv.name.ifBlank { srv.id },
                 right = badge,
                 checked = active?.id == srv.id,
-                dot = if (active?.id == srv.id) headerDot else TrayDotTone.NONE,
                 action = TrayAction.SelectServer(srv.id),
             )
         }
@@ -103,25 +114,80 @@ object TrayMenuBuilder {
         // AI-gated section: ONLY shown when AI integration is enabled in companion settings.
         if (config.aiEnabled) {
             entries += TrayEntry.Separator
+            val quiet = config.ai.quiet
+            val timed = quiet.manualOn && quiet.manualUntilEpochMs > 0L
             val quietRight = when {
-                config.ai.quiet.manualOn -> "On"
-                config.ai.quiet.autoSteam -> "Auto"
+                quiet.manualOn -> "On"
+                quiet.autoSteam -> "Auto"
                 else -> "Off"
             }
+            val quietSubmenu = listOf(
+                TrayEntry.Row(
+                    label = "Off",
+                    checked = !quiet.manualOn,
+                    action = TrayAction.SetQuietOff,
+                ),
+                TrayEntry.Row(
+                    label = "On until I turn it off",
+                    checked = quiet.manualOn && !timed,
+                    action = TrayAction.SetQuietOn,
+                ),
+                TrayEntry.Row(
+                    label = "On for 1 hour",
+                    checked = timed,
+                    action = TrayAction.QuietForHours(1),
+                ),
+                TrayEntry.Row(
+                    label = "On for 3 hours",
+                    action = TrayAction.QuietForHours(3),
+                ),
+                TrayEntry.Separator,
+                TrayEntry.Row(
+                    label = "When a Steam game runs",
+                    checked = quiet.autoSteam,
+                    action = TrayAction.ToggleAutoSteam,
+                ),
+                TrayEntry.Row(
+                    label = "Configure quiet mode…",
+                    action = TrayAction.OpenAppsSettings,
+                ),
+            )
             entries += TrayEntry.Row(
                 label = "Quiet mode",
                 right = quietRight,
-                checked = config.ai.quiet.manualOn,
+                icon = TrayIcon.QUIET,
+                hasSubmenu = true,
+                submenu = quietSubmenu,
                 action = TrayAction.ToggleQuiet,
             )
             entries += TrayEntry.Row(
                 label = if (config.ai.paused) "Resume local wakes" else "Pause local wakes",
-                checked = config.ai.paused,
+                icon = if (config.ai.paused) TrayIcon.PLAY else TrayIcon.PAUSE,
                 action = TrayAction.TogglePauseWakes,
             )
+
+            val appsSubmenu = buildList {
+                if (active != null) {
+                    add(
+                        TrayEntry.Row(
+                            label = "Connect apps in browser…",
+                            icon = TrayIcon.OPEN_IN_NEW,
+                            action = TrayAction.OpenWebApps,
+                        )
+                    )
+                }
+                add(
+                    TrayEntry.Row(
+                        label = "AI Integration settings…",
+                        action = TrayAction.OpenAppsSettings,
+                    )
+                )
+            }
             entries += TrayEntry.Row(
                 label = "Apps",
-                right = "›",
+                icon = TrayIcon.APPS,
+                hasSubmenu = true,
+                submenu = appsSubmenu,
                 action = TrayAction.OpenAppsSettings,
             )
         }
