@@ -1,7 +1,12 @@
 package space.ditto.server.core.auth
 
 import kotlinx.serialization.Serializable
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.git.FIRST_LOAD_WAIT
+import space.ditto.server.core.git.GitWorker
+import space.ditto.server.core.git.REFRESH_WAIT
+import kotlin.concurrent.Volatile
 
 @Serializable
 data class Member(
@@ -43,23 +48,24 @@ class CachedMembersProvider(
     private val ownerGithubId: Long = 0L,
     private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    git: GitWorker = GitWorker.shared,
 ) {
-    private var cached: List<Member> = emptyList()
-    private var loadedAtMillis: Long = 0L
-    private var hasLoaded: Boolean = false
+    private class Loaded(val members: List<Member>, val atMillis: Long)
+
+    private val refresh = SingleFlight(git.scope)
+
+    @Volatile
+    private var loaded: Loaded? = null
 
     suspend fun getMembers(): List<Member> {
-        val now = nowMillis()
-        if (hasLoaded && cached.isNotEmpty() && (now - loadedAtMillis) < cacheTtlMillis) {
-            return cached
+        val cur = loaded
+        if (if (cur != null) refresh.coolingDown || (nowMillis() - cur.atMillis) < cacheTtlMillis else refresh.stalledRecently) return cur?.members.orEmpty()
+        refresh.run(if (cur != null) REFRESH_WAIT else FIRST_LOAD_WAIT) {
+            val now = nowMillis()
+            val fresh = loader()
+            if (!fresh.isNullOrEmpty()) loaded = Loaded(applyOwnerOverrides(fresh), now)
         }
-        val fresh = runCatching { loader() }.getOrNull()
-        if (!fresh.isNullOrEmpty()) {
-            cached = applyOwnerOverrides(fresh)
-            loadedAtMillis = now
-            hasLoaded = true
-        }
-        return cached
+        return loaded?.members.orEmpty()
     }
 
     private fun applyOwnerOverrides(list: List<Member>): List<Member> {

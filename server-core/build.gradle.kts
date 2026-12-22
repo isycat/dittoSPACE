@@ -11,6 +11,7 @@ kotlin {
         commonMain.dependencies {
             api(project(":shared-core"))
             api(libs.kotlinx.coroutines.core)
+            implementation(libs.kotlinx.atomicfu)
             api(libs.kotlinx.serialization.json)
             api(libs.ktor.server.core)
             api(libs.ktor.server.cio)

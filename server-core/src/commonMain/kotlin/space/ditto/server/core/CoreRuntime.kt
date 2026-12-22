@@ -214,7 +214,8 @@ class CoreRuntime(
                 roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
             )
             val projectPrivateResolver: suspend (String) -> Boolean = { projId ->
-                val dtoPriv = runCatching { backlogService.listProjects().firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
+                val dtoPriv = runCatching { backlogService.listProjects().firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }
+                    .getOrDefault(true) // not known yet: treat it as private
                 accessControl.isProjectPrivate(projId, dtoPriv)
             }
             val chatStore = if (fs != null) {

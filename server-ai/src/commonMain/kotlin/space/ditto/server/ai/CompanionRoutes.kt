@@ -6,8 +6,6 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -16,6 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
@@ -23,8 +22,11 @@ import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.git.FIRST_LOAD_WAIT
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitWorker
 import space.ditto.server.core.receiveBoundedText
+import kotlin.concurrent.Volatile
 
 @Serializable
 data class RuntimeInfo(
@@ -101,17 +103,18 @@ class CompanionRoutes(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
 ) {
-    private val runtimesMutex = Mutex()
+    private val runtimesLoad = SingleFlight(GitWorker.shared.scope)
+
+    @Volatile
     private var yamlRuntimes: List<RuntimeInfo>? = null
 
     private suspend fun loadRuntimes(): List<RuntimeInfo> {
         runtimesProvider?.let { return it() }
-        val base = runtimesMutex.withLock {
-            yamlRuntimes ?: run {
-                val raw = github?.let { runCatching { it.getFile("config/runtimes.yaml") }.getOrNull()?.content }.orEmpty()
-                parseRuntimesYaml(raw).also { yamlRuntimes = it }
-            }
+        val gh = github
+        if (yamlRuntimes == null && gh != null && !runtimesLoad.stalledRecently) {
+            runtimesLoad.run(FIRST_LOAD_WAIT) { yamlRuntimes = parseRuntimesYaml(gh.getFile("config/runtimes.yaml")?.content.orEmpty()) }
         }
+        val base = yamlRuntimes.orEmpty()
         val coords = coordinators.list()
         val effective = if (base.isNotEmpty()) {
             base

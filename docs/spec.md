@@ -924,7 +924,13 @@ Two apps (plan, review G11), both owned by the owner's account.
   - Data repo: `sys/git.head_sha`. On a push whose `before` differs, or on cold start if branch head differs, one compare call catches up. Own pushes (head already indexed) are skipped.
   - Outside pushes to `items/` update the index and create no events. Outside pushes to `config/` are not applied until the owner confirms them in Settings. No coordinator runtime's GitHub access includes the data repo.
   - Project repos: a missed issue/PR event is lost; "Resync" on the project settings page lists open issues/PRs and fills gaps (manual, rare).
-- Git writer: in-process queue, max 1 instance (plan). Single field change = one Contents PUT with blob sha. Two or more queued = one Git Data commit (blobs → tree → commit → non-force ref update). On 409/422: re-read, re-apply field ops, retry up to 3 times. Queue cap 200 → `unavailable`.
+- **Git pushes and pulls have their own thread** (owner rule, 2026-12-22). Requests never do git work themselves:
+  - Pushes run one after the other in the order they were asked for. An item, wiki or project change is answered as soon as it is saved in the server; the commit follows. Changes to config files and the lawbook wait up to 15 s for their commit, roadmap changes up to 10 s.
+  - Pulls (webhook, resync, config refresh) run on the same thread next to the queue. A webhook is answered after 8 s at most and a resync after 45 s; the work goes on. While a newer copy of a config file is being fetched, requests use the one they have.
+  - Each change is one Contents PUT with the last known blob sha. On 409/422: read the sha again and retry once. A failed push is logged. A pull never replaces an item whose own push is still waiting.
+- **Everything else runs side by side.** Shared data in memory is only kept in the types in `SharedState.kt` or behind a mutex. Changes to one channel or one project run one after the other; reads never wait for them.
+- **Every request ends:** tool calls after 25 s with a clear error, other requests after 30 s, uploads and resyncs after 50 s. Access tokens and key lists are fetched once for everyone who needs them, with a limit of 10 s.
+- **Timing logs:** one line per tool call and git job, and one per outgoing call that fails or takes over 1 s. They hold names, durations and error types, never message text or arguments.
 - Directory reads only via the Trees API (Contents lists cap at 1,000) [V review E10].
 - Rate limits: 5,000 requests/h per installation, 80 content-creating requests/min and 500/h [V review E10]. At ~210 commits/day we are far below.
 - Links out: item → issue/PR/commit/code permalink. v1 is one-way (no issue mirroring).

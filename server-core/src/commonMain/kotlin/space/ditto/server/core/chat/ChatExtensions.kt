@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedList
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
@@ -58,8 +59,8 @@ class ChatExtensions(
 ) {
     private val announcements = mutableListOf<AnnouncementRecord>()
     private val annMutex = Mutex()
-    private val robotTargetResolvers = mutableListOf<suspend (String) -> Boolean>()
-    private val groupResolvers = mutableListOf<suspend (String) -> List<String>>()
+    private val robotTargetResolvers = SharedList<suspend (String) -> Boolean>()
+    private val groupResolvers = SharedList<suspend (String) -> List<String>>()
     private var annSeq = 0
 
     fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
@@ -110,8 +111,7 @@ class ChatExtensions(
             owners = participants,
             public = false,
         )
-        store.saveChannel(rec)
-        return rec
+        return service.createIfAbsent(rec).first
     }
 
     suspend fun search(query: String, limit: Int = 20, actorId: String? = null, actorRole: String = "owner"): List<ChatSearchHit> {

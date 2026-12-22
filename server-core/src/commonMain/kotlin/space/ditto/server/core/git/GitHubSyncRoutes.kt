@@ -47,9 +47,14 @@ import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.secureRandomBytes
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024
 private const val MAX_RESYNC_BODY_BYTES = 16 * 1024
+
+/** GitHub gives up on a webhook after 10 s. The work goes on after the answer. */
+private val WEBHOOK_WAIT = 8.seconds
+private val RESYNC_WAIT = 45.seconds
 
 /**
  * Core GitHub sync status, manual resync, and HMAC-SHA256 webhook receiver
@@ -82,6 +87,7 @@ class GitHubSyncRoutes(
     private val http: HttpClient? = null,
     private val eventsAppStore: GitHubEventsAppStore? = null,
     private val githubApiBase: String = "https://api.github.com",
+    private val git: GitWorker = GitWorker.shared,
 ) {
     private val manifestMutex = Mutex()
     private val manifestStates = linkedMapOf<String, Long>()
@@ -186,7 +192,12 @@ class GitHubSyncRoutes(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid project"}""")
                     return@requireMember
                 }
-                val report = onResync(projectFilter)
+                val done = git.pull("resync", RESYNC_WAIT) { onResync(projectFilter) }
+                val report = if (done == null) {
+                    ResyncReport(errors = listOf("still running; it finishes in the background"))
+                } else {
+                    done.getOrThrow()
+                }
                 resyncCount++
                 lastResyncAt = nowIso()
                 val out = buildJsonObject {
@@ -429,14 +440,16 @@ class GitHubSyncRoutes(
                 lastDataPushAt = ts
                 val touchedPaths = extractTouchedPaths(payload)
                 lastEventSummary = "data push $repoFullName (${touchedPaths.size} file(s))"
-                runCatching { onDataPush(touchedPaths) }.getOrNull()
+                git.pull("pull changed files", WEBHOOK_WAIT) { onDataPush(touchedPaths) }
             } else {
                 lastEventSummary = summarizeEvent(eventType, repoFullName, payload)
-                when (eventType) {
-                    "push" -> handlePush(payload)
-                    "create" -> handleCreate(payload)
-                    "pull_request" -> handlePullRequest(payload)
-                    "workflow_run" -> handleWorkflowRun(payload)
+                git.pull("webhook event", WEBHOOK_WAIT) {
+                    when (eventType) {
+                        "push" -> handlePush(payload)
+                        "create" -> handleCreate(payload)
+                        "pull_request" -> handlePullRequest(payload)
+                        "workflow_run" -> handleWorkflowRun(payload)
+                    }
                 }
             }
         } else if (eventType.isNotBlank()) {

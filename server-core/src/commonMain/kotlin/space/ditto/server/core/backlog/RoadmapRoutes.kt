@@ -2,7 +2,6 @@ package space.ditto.server.core.backlog
 
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -18,7 +17,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
-import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.KeyedMutex
+import space.ditto.server.core.SharedMap
+import space.ditto.server.core.SharedSet
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.MemberPrincipal
@@ -28,12 +29,17 @@ import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.git.GitHubBacklogStore
+import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitHubConflictException
+import space.ditto.server.core.git.GitWorker
 import space.ditto.server.core.listFilesRecursive
 import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.readFileBytes
+import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.writeFileBytes
-import space.ditto.server.core.git.GitHubBacklogStore
-import space.ditto.server.core.git.GitHubClient
+import kotlin.concurrent.Volatile
+import kotlin.time.Duration.Companion.seconds
 
 @Serializable
 data class RoadmapEntry(
@@ -83,11 +89,18 @@ class RoadmapService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val github: GitHubClient? = null,
     private val localVaultDir: String? = null,
+    private val git: GitWorker = GitWorker.shared,
 ) {
-    private val entries = linkedMapOf<Pair<String, String>, RoadmapEntry>()
-    private val knownPaths = linkedMapOf<Pair<String, String>, String>()
-    private val hydratedProjects = mutableSetOf<String>()
+    private val entries = SharedMap<Pair<String, String>, RoadmapEntry>()
+    private val knownPaths = SharedMap<Pair<String, String>, String>()
+    private val shas = SharedMap<Pair<String, String>, String>()
+    private val hydratedProjects = SharedSet<String>()
     private val hydrateMutex = Mutex()
+
+    /** Changes in one project run one after the other. Reads never wait. */
+    private val projectWrites = KeyedMutex<String>()
+
+    @Volatile
     private var treeLoaded = false
     private val allowedStates = setOf("planned", "active", "done", "dropped")
 
@@ -97,7 +110,6 @@ class RoadmapService(
             if (treeLoaded) return
             hydrateMutex.withLock {
                 if (treeLoaded) return
-                treeLoaded = true
                 val roadmapRoot = "$vault/roadmap"
                 val relFiles = listFilesRecursive(roadmapRoot)
                 for (rel in relFiles) {
@@ -113,6 +125,7 @@ class RoadmapService(
                     knownPaths[key] = "roadmap/$rel"
                     entries[key] = parseRoadmapMarkdown(proj, slug, "local-${content.hashCode()}", content)
                 }
+                treeLoaded = true
             }
             return
         }
@@ -121,8 +134,7 @@ class RoadmapService(
         hydrateMutex.withLock {
             if (project in hydratedProjects) return
             if (!treeLoaded) {
-                treeLoaded = true
-                val tree = runCatching { gh.listTree("roadmap/") }.getOrDefault(emptyList())
+                val tree = runCatching { gh.listTree("roadmap/") }.getOrNull() ?: return
                 for (entry in tree) {
                     if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
                     val rel = entry.path.removePrefix("roadmap/").removeSuffix(".md").removeSuffix(".MD")
@@ -133,23 +145,44 @@ class RoadmapService(
                     if ('/' in slug) continue
                     knownPaths[proj to slug] = entry.path
                 }
+                treeLoaded = true
+            }
+            val paths = knownPaths.entries.filter { it.first.first == project && it.first !in entries }
+            for (batch in paths.chunked(10)) {
+                val files = coroutineScope {
+                    batch.map { (_, repoPath) -> async { runCatching { gh.getFile(repoPath) }.getOrNull() } }.awaitAll()
+                }
+                batch.zip(files) { (key, _), file ->
+                    if (file != null) {
+                        shas.putIfAbsent(key, file.sha)
+                        entries.putIfAbsent(key, parseRoadmapMarkdown(key.first, key.second, file.sha, file.content))
+                    }
+                }
             }
             hydratedProjects += project
-            val paths = knownPaths.entries.filter { it.key.first == project && it.key !in entries }
-            for (batch in paths.chunked(10)) {
-                val fetched = coroutineScope {
-                    batch.map { (key, repoPath) ->
-                        async {
-                            val file = runCatching { gh.getFile(repoPath) }.getOrNull() ?: return@async null
-                            key to parseRoadmapMarkdown(key.first, key.second, file.sha, file.content)
-                        }
-                    }.awaitAll()
-                }
-                for (pair in fetched) {
-                    if (pair != null) entries[pair.first] = pair.second
-                }
-            }
         }
+    }
+
+    /** Commits [entry] in the background, and returns it with its new sha when that is quick. */
+    private suspend fun push(entry: RoadmapEntry, action: String): RoadmapEntry {
+        val gh = github ?: return entry
+        val key = entry.project to entry.slug
+        val repoPath = knownPaths.putIfAbsent(key, "roadmap/${entry.project}/${entry.slug}.md")
+        val pushed = git.runQueued("push roadmap", PUSH_WAIT) {
+            val content = renderRoadmapMarkdown(entry)
+            val message = "roadmap(${entry.project}): $action ${entry.slug}"
+            val newSha = try {
+                gh.putFile(path = repoPath, content = content, message = message, sha = shas[key])
+            } catch (_: GitHubConflictException) {
+                gh.putFile(path = repoPath, content = content, message = message, sha = gh.getFile(repoPath)?.sha)
+            }
+            if (newSha.isBlank()) return@runQueued entry
+            shas[key] = newSha
+            val withSha = entry.copy(sha = newSha)
+            entries.update(key) { cur -> if (cur === entry) withSha else cur }
+            withSha
+        }
+        return pushed?.getOrNull() ?: entry
     }
 
     private fun parseRoadmapMarkdown(project: String, slug: String, sha: String, content: String): RoadmapEntry =
@@ -162,7 +195,7 @@ class RoadmapService(
         val entry = entries[project to cleanSlug]
             ?: entries.entries.firstOrNull { (k, _) ->
                 k.first.equals(project, ignoreCase = true) && k.second.equals(cleanSlug, ignoreCase = true)
-            }?.value
+            }?.second
             ?: return null
         return entry.subPrefix.takeIf { it.isNotBlank() }
     }
@@ -196,7 +229,7 @@ class RoadmapService(
         bodyMd: String,
         actorId: String,
         subPrefix: String = "",
-    ): RoadmapEntry {
+    ): RoadmapEntry = projectWrites.withLock(project) {
         ensureHydrated(project)
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
@@ -209,7 +242,7 @@ class RoadmapService(
         if ((project to derivedSlug) in entries) throw BacklogException("invalid", "entry $derivedSlug already exists")
         val cleanSubPrefix = validateSubPrefix(subPrefix)
         val now = formatEpochMillisIso(nowMillis())
-        var entry = RoadmapEntry(
+        val entry = RoadmapEntry(
             slug = derivedSlug,
             project = project,
             title = cleanTitle,
@@ -230,28 +263,14 @@ class RoadmapService(
             writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(entry).encodeToByteArray())
             knownPaths[project to derivedSlug] = relPath
         }
-        github?.let { gh ->
-            val repoPath = "roadmap/$project/$derivedSlug.md"
-            val newSha = runCatching {
-                gh.putFile(
-                    path = repoPath,
-                    content = renderRoadmapMarkdown(entry),
-                    message = "roadmap($project): create $derivedSlug",
-                )
-            }.getOrNull().orEmpty()
-            if (newSha.isNotBlank()) {
-                entry = entry.copy(sha = newSha)
-            }
-            knownPaths[project to derivedSlug] = repoPath
-        }
         entries[project to derivedSlug] = entry
-        return entry
+        push(entry, "create")
     }
 
     suspend fun listAll(): List<RoadmapEntry> {
         if (!localVaultDir.isNullOrBlank()) {
             ensureHydrated("ditto")
-            return entries.values.toList()
+            return entries.values
         }
         val projectsToHydrate = if (github != null && !treeLoaded) {
             ensureHydrated("ditto")
@@ -260,7 +279,7 @@ class RoadmapService(
             knownPaths.keys.map { it.first }.distinct()
         }
         for (p in projectsToHydrate) ensureHydrated(p)
-        return entries.values.toList()
+        return entries.values
     }
 
     suspend fun update(
@@ -277,7 +296,7 @@ class RoadmapService(
         bodyMd: String?,
         note: String?,
         subPrefix: String? = null,
-    ): RoadmapEntry {
+    ): RoadmapEntry = projectWrites.withLock(project) {
         val cur = get(project, slug)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
             throw BacklogException("stale", "roadmap entry changed since $baseSha")
@@ -290,7 +309,7 @@ class RoadmapService(
         val nextState = state ?: cur.state
         val nextDoneAt = if (nextState == "done" && cur.doneAt.isBlank()) now else cur.doneAt
         val logEntry = "$now $actorId updated" + (note?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
-        var next = cur.copy(
+        val next = cur.copy(
             title = title?.trim()?.ifEmpty { cur.title } ?: cur.title,
             section = section?.trim()?.ifEmpty { cur.section } ?: cur.section,
             state = nextState,
@@ -309,27 +328,14 @@ class RoadmapService(
             writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(next).encodeToByteArray())
             knownPaths[project to slug] = relPath
         }
-        github?.let { gh ->
-            val repoPath = knownPaths[project to slug] ?: "roadmap/$project/$slug.md"
-            val ghSha = cur.sha.takeIf { !it.startsWith("rm-") }
-            val newSha = runCatching {
-                gh.putFile(
-                    path = repoPath,
-                    content = renderRoadmapMarkdown(next),
-                    message = "roadmap($project): update $slug",
-                    sha = ghSha,
-                )
-            }.getOrNull().orEmpty()
-            if (newSha.isNotBlank()) {
-                next = next.copy(sha = newSha)
-            }
-            knownPaths[project to slug] = repoPath
-        }
         entries[project to slug] = next
-        return next
+        push(next, "update")
     }
 
     companion object {
+        /** How long a roadmap change waits for its commit before it answers without the new sha. */
+        private val PUSH_WAIT = 10.seconds
+
         private val SUB_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,7}$")
 
         /**

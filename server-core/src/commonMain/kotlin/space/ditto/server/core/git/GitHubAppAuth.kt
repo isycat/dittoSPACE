@@ -7,17 +7,17 @@ import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.UnsignedBigInt
 import space.ditto.server.core.currentEpochMillis
+import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -49,48 +49,53 @@ class GitHubAppTokenProvider(
     private val apiBase: String = "https://api.github.com",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
-    private val mutex = Mutex()
+    private class Token(val value: String, val expiresAtMillis: Long)
+
+    private val refresh = SingleFlight()
     private val key: RsaPrivateKey = parseRsaPrivateKeyPem(privateKeyPem)
         ?: error("Invalid RSA private key PEM for GitHub App $appId")
+
+    @Volatile
     private var installationId: Long = 0L
-    private var cachedToken: String? = null
-    private var expiresAtMillis: Long = 0L
+
+    @Volatile
+    private var cached: Token? = null
 
     suspend fun accessToken(): String {
+        cached?.let { if (nowMillis() < it.expiresAtMillis - 120_000L) return it.value }
+        val result = refresh.run { fetch() }
+        // A token in its last two minutes still works, so a slow refresh does not fail the call.
+        cached?.let { if (nowMillis() < it.expiresAtMillis - 5_000L) return it.value }
+        throw result?.exceptionOrNull() ?: IllegalStateException("GitHub App token exchange timed out")
+    }
+
+    private suspend fun fetch() {
         val now = nowMillis()
-        cachedToken?.let { if (now < expiresAtMillis - 120_000L) return it }
-        return mutex.withLock {
-            val lockedNow = nowMillis()
-            cachedToken?.let { if (lockedNow < expiresAtMillis - 120_000L) return@withLock it }
-            val jwt = createAppJwt(appId, key, lockedNow / 1000L)
-            if (installationId == 0L) {
-                val instResp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/installation") {
-                    header(HttpHeaders.Authorization, "Bearer $jwt")
-                    header(HttpHeaders.Accept, "application/vnd.github+json")
-                    header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
-                }
-                if (instResp.status != HttpStatusCode.OK) {
-                    error("GitHub App installation lookup failed: HTTP ${instResp.status.value}: ${instResp.bodyAsText().take(200)}")
-                }
-                val id = CoreJson.parseToJsonElement(instResp.bodyAsText()).jsonObject["id"]?.jsonPrimitive?.longOrNull
-                    ?: error("GitHub App installation response missing id")
-                installationId = id
-            }
-            val tokResp = http.post("${apiBase.trimEnd('/')}/app/installations/$installationId/access_tokens") {
+        val jwt = createAppJwt(appId, key, now / 1000L)
+        if (installationId == 0L) {
+            val instResp = http.get("${apiBase.trimEnd('/')}/repos/$owner/$repo/installation") {
                 header(HttpHeaders.Authorization, "Bearer $jwt")
                 header(HttpHeaders.Accept, "application/vnd.github+json")
                 header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
             }
-            if (tokResp.status != HttpStatusCode.Created && tokResp.status != HttpStatusCode.OK) {
-                error("GitHub App token exchange failed: HTTP ${tokResp.status.value}: ${tokResp.bodyAsText().take(200)}")
+            if (instResp.status != HttpStatusCode.OK) {
+                error("GitHub App installation lookup failed: HTTP ${instResp.status.value}: ${instResp.bodyAsText().take(200)}")
             }
-            val parsed = CoreJson.decodeFromString<InstallationTokenResponse>(tokResp.bodyAsText())
-            if (parsed.token.isBlank()) error("GitHub App token response missing token")
-            cachedToken = parsed.token
-            // GitHub installation tokens live 60 minutes; cache for 50 minutes.
-            expiresAtMillis = lockedNow + 50L * 60L * 1000L
-            parsed.token
+            installationId = CoreJson.parseToJsonElement(instResp.bodyAsText()).jsonObject["id"]?.jsonPrimitive?.longOrNull
+                ?: error("GitHub App installation response missing id")
         }
+        val tokResp = http.post("${apiBase.trimEnd('/')}/app/installations/$installationId/access_tokens") {
+            header(HttpHeaders.Authorization, "Bearer $jwt")
+            header(HttpHeaders.Accept, "application/vnd.github+json")
+            header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+        }
+        if (tokResp.status != HttpStatusCode.Created && tokResp.status != HttpStatusCode.OK) {
+            error("GitHub App token exchange failed: HTTP ${tokResp.status.value}: ${tokResp.bodyAsText().take(200)}")
+        }
+        val parsed = CoreJson.decodeFromString<InstallationTokenResponse>(tokResp.bodyAsText())
+        if (parsed.token.isBlank()) error("GitHub App token response missing token")
+        // GitHub installation tokens live 60 minutes; cache for 50 minutes.
+        cached = Token(parsed.token, now + 50L * 60L * 1000L)
     }
 
     companion object {

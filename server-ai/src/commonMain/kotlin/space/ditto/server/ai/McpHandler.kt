@@ -12,6 +12,10 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.post
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -24,7 +28,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -39,22 +42,23 @@ import space.ditto.server.core.backlog.ItemLink
 import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
-import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.logTimed
+import space.ditto.server.core.notifySafely
 import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiSpaceInfo
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 private const val MCP_MAX_REQUEST_BYTES = 16 * 1024 * 1024
 private const val MCP_CHAT_BUDGET_BYTES = 10_000
@@ -65,6 +69,8 @@ private const val MCP_MAX_ICON_BYTES = 32 * 1024
 private const val INBOX_LIMIT = 10
 private const val MCP_DEFAULT_CLAIM_MINUTES = 60
 private const val MCP_MAX_CLAIM_MINUTES = 120
+private const val TOOL_TIMEOUT_TEXT =
+    "timed out on the server. The change may or may not have been made: check before you try again"
 
 @Serializable
 private data class JsonRpcRequest(
@@ -103,6 +109,7 @@ class McpHandler(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private val dnsResolver: (String) -> List<String> = ::resolveHostIps,
+    private val toolLimit: Duration = 25.seconds,
 ) {
     private data class ItemClaim(
         val project: String,
@@ -129,14 +136,15 @@ class McpHandler(
     private val stateMutex = Mutex()
     private val claims = linkedMapOf<Pair<String, String>, ItemClaim>()
     private val agentStatuses = linkedMapOf<String, AgentStatusOverlay>()
-    private val projectIconOverrides = linkedMapOf<String, String>()
-    private val wakeErrors = mutableListOf<WakeErrorRecord>()
+
+    /** One for the process: closing a client made from [http] would also close the connections of [http]. */
+    private val imageFetchClient by lazy { (http ?: createHttpClient()).config { followRedirects = false } }
 
     fun install(routing: Routing) {
         for (path in listOf("/mcp", "/mcp/{rt}")) {
             routing.post(path) {
                 handle(call)
-                coordinators.lastUse.saveIfDue()
+                notifySafely("save last use") { coordinators.lastUse.saveIfDue() }
             }
         }
     }
@@ -166,7 +174,8 @@ class McpHandler(
             return
         }
 
-        recordAppUse(connectionId)
+        // Only for the status page: it must not hold up or fail the call.
+        withTimeoutOrNull(1.seconds) { notifySafely("last use") { recordAppUse(connectionId) } }
 
         val raw = call.receiveBoundedText(MCP_MAX_REQUEST_BYTES)
         if (raw == null) {
@@ -224,14 +233,19 @@ class McpHandler(
             "tools/call" -> {
                 val toolName = req.params["name"]?.jsonPrimitive?.content.orEmpty()
                 val args = req.params["arguments"]?.jsonObject ?: JsonObject(emptyMap())
-                val text = runCatching {
-                    when (toolName) {
-                        "whoami" -> handleWhoami(connectionId, args)
-                        "register" -> handleRegister(connectionId, args)
-                        else -> executeTool(resolveActor(connectionId, toolName, args), toolName, args)
-                    }
+                val logName = if (toolName in ALL_TOOL_NAMES) toolName else "unknown"
+                val outcome = logTimed("tool", "$logName $connectionId") {
+                    withTimeoutOrNull(toolLimit) {
+                        runCatching {
+                            when (toolName) {
+                                "whoami" -> handleWhoami(connectionId, args)
+                                "register" -> handleRegister(connectionId, args)
+                                else -> executeTool(resolveActor(connectionId, toolName, args), toolName, args)
+                            }
+                        }
+                    } ?: Result.failure(IllegalStateException(TOOL_TIMEOUT_TEXT))
                 }
-                    .getOrElse { e -> "error: ${e.message}" }
+                val text = outcome.getOrElse { e -> "error: ${e.message}" }
                 val result = buildJsonObject {
                     put("content", buildJsonArray {
                         add(buildJsonObject {
@@ -1573,46 +1587,38 @@ class McpHandler(
         if (!SecurityValidators.verifyPublicDnsResolution(safeUrl, dnsResolver)) {
             error("url host resolved to a forbidden private/internal IP or could not be resolved")
         }
-        val ownedClient = if (http == null) createHttpClient() else null
-        val baseClient = http ?: ownedClient!!
-        val noRedirectClient = baseClient.config { followRedirects = false }
-        val bytes = try {
-            withTimeout(15_000L) {
-                val resp = noRedirectClient.get(safeUrl)
-                if (resp.status != HttpStatusCode.OK) {
-                    error("failed to fetch image URL")
-                }
-                val declaredLen = resp.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull()
-                if (declaredLen != null && declaredLen > MCP_MAX_IMAGE_BYTES.toLong()) {
-                    error("image exceeds 10 MB limit")
-                }
-                val ch = resp.bodyAsChannel()
-                val chunks = mutableListOf<ByteArray>()
-                var total = 0
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = ch.readAvailable(buf, 0, buf.size)
-                    if (n < 0) break
-                    if (n == 0) continue
-                    total += n
-                    if (total > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
-                    chunks += buf.copyOf(n)
-                }
-                if (chunks.isEmpty()) ByteArray(0)
-                else if (chunks.size == 1) chunks[0]
-                else {
-                    val out = ByteArray(total)
-                    var pos = 0
-                    for (c in chunks) {
-                        c.copyInto(out, destinationOffset = pos)
-                        pos += c.size
-                    }
-                    out
-                }
+        val bytes = withTimeout(15_000L) {
+            val resp = imageFetchClient.get(safeUrl)
+            if (resp.status != HttpStatusCode.OK) {
+                error("failed to fetch image URL")
             }
-        } finally {
-            noRedirectClient.close()
-            ownedClient?.close()
+            val declaredLen = resp.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull()
+            if (declaredLen != null && declaredLen > MCP_MAX_IMAGE_BYTES.toLong()) {
+                error("image exceeds 10 MB limit")
+            }
+            val ch = resp.bodyAsChannel()
+            val chunks = mutableListOf<ByteArray>()
+            var total = 0
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = ch.readAvailable(buf, 0, buf.size)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
+                chunks += buf.copyOf(n)
+            }
+            if (chunks.isEmpty()) ByteArray(0)
+            else if (chunks.size == 1) chunks[0]
+            else {
+                val out = ByteArray(total)
+                var pos = 0
+                for (c in chunks) {
+                    c.copyInto(out, destinationOffset = pos)
+                    pos += c.size
+                }
+                out
+            }
         }
         val filename = strArg(args, "filename").ifBlank {
             safeUrl.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }.orEmpty()
@@ -1706,7 +1712,6 @@ class McpHandler(
             else -> error("provide icon, emoji, image_base64, or clear=true")
         }
 
-        projectIconOverrides[proj.id] = resolvedIcon
         firestore?.let { fs ->
             runCatching {
                 fs.patchDocument(
@@ -1744,8 +1749,6 @@ class McpHandler(
             ?: error("error or message is required")
         val at = formatEpochMillisIso(nowMillis())
         val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg.take(500), at = at)
-        if (wakeErrors.size >= 500) wakeErrors.removeAt(0)
-        wakeErrors += record
         coordinators.reportWakeError(targetCoord, wakeId, errMsg)
         firestore?.let { fs ->
             val docId = wakeId.ifBlank { "err_${nowMillis()}" }

@@ -296,17 +296,17 @@ class GitHubBacklogSyncTest {
         })
 
         // Seed Firestore with drifted board where DS-31 and DS-32 are still wrongly listed as open
-        val fsDocs = mutableMapOf<String, JsonObject>(
-            "boards/dittospace" to buildJsonObject {
-                put("rows", buildJsonArray {
-                    add(buildJsonObject { put("id", "DS-31"); put("title", "Old DS-31"); put("state", "in_progress") })
-                    add(buildJsonObject { put("id", "DS-32"); put("title", "Old DS-32"); put("state", "ready") })
-                    add(buildJsonObject { put("id", "DS-33"); put("title", "Old DS-33"); put("state", "backlog") })
-                })
-                put("counts", buildJsonObject { put("in_progress", 1); put("ready", 1); put("backlog", 1) })
-            },
-        )
-        val deletedFsDocs = mutableListOf<String>()
+        // Shared types: the store saves several documents at once.
+        val fsDocs = SharedMap<String, JsonObject>()
+        fsDocs["boards/dittospace"] = buildJsonObject {
+            put("rows", buildJsonArray {
+                add(buildJsonObject { put("id", "DS-31"); put("title", "Old DS-31"); put("state", "in_progress") })
+                add(buildJsonObject { put("id", "DS-32"); put("title", "Old DS-32"); put("state", "ready") })
+                add(buildJsonObject { put("id", "DS-33"); put("title", "Old DS-33"); put("state", "backlog") })
+            })
+            put("counts", buildJsonObject { put("in_progress", 1); put("ready", 1); put("backlog", 1) })
+        }
+        val deletedFsDocs = SharedList<String>()
 
         val fsMock = HttpClient(MockEngine { req ->
             val relPath = req.url.encodedPath.substringAfter("/documents/")

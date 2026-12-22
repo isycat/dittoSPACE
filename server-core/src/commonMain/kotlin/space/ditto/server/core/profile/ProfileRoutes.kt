@@ -1,7 +1,6 @@
 package space.ditto.server.core.profile
 
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receiveText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -13,12 +12,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
-import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.receiveBoundedText
 
 @Serializable
 data class MemberProfile(
@@ -45,7 +45,7 @@ interface ProfileStore {
 }
 
 class InMemoryProfileStore : ProfileStore {
-    private val profiles = mutableMapOf<String, MemberProfile>()
+    private val profiles = SharedMap<String, MemberProfile>()
     override suspend fun getProfile(memberId: String): MemberProfile = profiles[memberId] ?: MemberProfile()
     override suspend fun saveProfile(memberId: String, profile: MemberProfile) {
         profiles[memberId] = profile

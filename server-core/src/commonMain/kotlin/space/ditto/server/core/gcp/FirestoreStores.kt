@@ -1,7 +1,5 @@
 package space.ditto.server.core.gcp
 
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -12,18 +10,19 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ChatMessageDto
-import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.KeyedMutex
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
+import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.profile.MemberProfile
 import space.ditto.server.core.profile.ProfileStore
+import kotlin.concurrent.Volatile
 
 /**
  * Firestore-backed [ProfileStore] reading/writing `profiles/{memberId}`.
@@ -65,13 +64,16 @@ class FirestoreProfileStore(
  * - Read cursors at `chat_state/{actorId}` with nested `channels.{channelId}` map
  *
  * Keeps a write-through in-memory channel & cursor cache to minimize Firestore read costs.
+ * Reads never wait for a write: changes to one channel, and to one actor's cursors, run one after the other.
  */
 class FirestoreChatStore(
     private val fs: FirestoreClient,
     private val chunkMaxMessages: Int = DEFAULT_CHUNK_MAX_MESSAGES,
     private val projectAccessResolver: (suspend (String) -> Pair<Boolean, List<String>>)? = null,
 ) : ChatStore {
-    private val storeMutex = Mutex()
+    private val channelWrites = KeyedMutex<String>()
+    private val cursorWrites = KeyedMutex<String>()
+
     private data class ChunkMeta(
         val n: Int,
         val firstSeq: Long = 0L,
@@ -86,46 +88,45 @@ class FirestoreChatStore(
         val wakeOn: String = "",
     )
 
-    private var cachedChannels: MutableMap<String, ChannelRecord>? = null
-    private val channelChunks = mutableMapOf<String, MutableList<ChunkMeta>>()
-    private val channelExtras = mutableMapOf<String, ChannelExtras>()
-    private val channelHeadSeqs = mutableMapOf<String, Long>()
-    private val cachedChatStates = mutableMapOf<String, MutableMap<String, JsonObject>>()
+    private val cachedChannels = SharedMap<String, ChannelRecord>()
+
+    @Volatile
+    private var allChannelsCached = false
+    private val channelChunks = SharedMap<String, List<ChunkMeta>>()
+    private val channelExtras = SharedMap<String, ChannelExtras>()
+    private val channelHeadSeqs = SharedMap<String, Long>()
+
+    /** Per actor, an immutable map that is replaced on every change. */
+    private val cachedChatStates = SharedMap<String, Map<String, JsonObject>>()
 
     override suspend fun listChannels(): List<ChannelRecord> {
-        storeMutex.withLock { cachedChannels?.values?.toList() }?.let { return it }
+        if (allChannelsCached) return cachedChannels.values
         val docs = fs.listDocuments("channels")
-        val map = linkedMapOf<String, ChannelRecord>()
         val needsBackfill = mutableListOf<ChannelRecord>()
         for (doc in docs) {
-            val rec = storeMutex.withLock { decodeAndCacheChannelDoc(doc) }
-            map[rec.id] = rec
+            val rec = decodeAndCacheChannelDoc(doc)
             if (doc.fields["public_visible"] == null) {
                 needsBackfill += rec
             }
         }
-        storeMutex.withLock { cachedChannels = map }
+        allChannelsCached = true
         // Backfill public_visible & members on legacy channel docs once so strict Firestore rules match immediately.
         for (rec in needsBackfill) {
-            runCatching { saveChannel(rec) }
+            runCatching { saveChannel(cachedChannels[rec.id] ?: rec) }
         }
-        return map.values.toList()
+        return cachedChannels.values
     }
 
     override suspend fun getChannel(id: String): ChannelRecord? {
-        storeMutex.withLock { cachedChannels?.get(id) }?.let { return it }
-        if (storeMutex.withLock { cachedChannels == null }) {
+        cachedChannels[id]?.let { return it }
+        if (!allChannelsCached) {
             return listChannels().firstOrNull { it.id == id }
         }
         val doc = fs.getDocument("channels/$id") ?: return null
-        return storeMutex.withLock {
-            val rec = decodeAndCacheChannelDoc(doc)
-            cachedChannels?.put(rec.id, rec)
-            rec
-        }
+        return decodeAndCacheChannelDoc(doc)
     }
 
-    override suspend fun saveChannel(channel: ChannelRecord) {
+    override suspend fun saveChannel(channel: ChannelRecord) = channelWrites.withLock(channel.id) {
         val resolver = projectAccessResolver
         val (isPrivProject, projectAllowed) = if (channel.project.isNotBlank() && resolver != null) {
             runCatching { resolver.invoke(channel.project) }.getOrDefault(false to emptyList())
@@ -133,22 +134,16 @@ class FirestoreChatStore(
             false to emptyList()
         }
         val publicVisible = channel.kind == "channel" && channel.public && !isPrivProject
-        val (extras, existingChunks) = storeMutex.withLock {
-            val prevExtras = channelExtras[channel.id]
-            val chunks = channelChunks[channel.id].orEmpty().toList()
-            val resolvedMembers = when {
-                channel.kind != "channel" || !channel.public -> channel.owners.distinct()
-                isPrivProject -> (channel.owners + projectAllowed).distinct()
-                else -> prevExtras?.members.orEmpty()
-            }
-            val nextExtras = prevExtras?.copy(members = resolvedMembers)
-                ?: ChannelExtras(members = resolvedMembers, wakeOn = "mentions")
-            channelExtras[channel.id] = nextExtras
-            if (channel.id !in channelChunks) {
-                channelChunks[channel.id] = chunks.toMutableList()
-            }
-            nextExtras to chunks
+        val existingChunks = channelChunks.putIfAbsent(channel.id, emptyList())
+        val prevExtras = channelExtras[channel.id]
+        val resolvedMembers = when {
+            channel.kind != "channel" || !channel.public -> channel.owners.distinct()
+            isPrivProject -> (channel.owners + projectAllowed).distinct()
+            else -> prevExtras?.members.orEmpty()
         }
+        val extras = prevExtras?.copy(members = resolvedMembers)
+            ?: ChannelExtras(members = resolvedMembers, wakeOn = "mentions")
+        channelExtras[channel.id] = extras
 
         val fields = buildJsonObject {
             put("kind", channel.kind)
@@ -169,23 +164,21 @@ class FirestoreChatStore(
             put("private_project", isPrivProject)
         }
         fs.patchDocument("channels/${channel.id}", fields)
-        storeMutex.withLock {
-            channelHeadSeqs[channel.id] = maxOf(channelHeadSeqs[channel.id] ?: 0L, channel.headSeq)
-            cachedChannels?.put(channel.id, channel)
-        }
+        channelHeadSeqs.update(channel.id) { maxOf(it ?: 0L, channel.headSeq) }
+        cachedChannels[channel.id] = channel
     }
 
-    override suspend fun deleteChannel(id: String): Boolean {
+    override suspend fun deleteChannel(id: String): Boolean = channelWrites.withLock(id) {
         val chunkDocs = runCatching { fs.listDocuments("channels/$id/chunks") }.getOrDefault(emptyList())
         for (doc in chunkDocs) {
             runCatching { fs.deleteDocument("channels/$id/chunks/${doc.id}") }
         }
         val deleted = fs.deleteDocument("channels/$id")
-        cachedChannels?.remove(id)
+        cachedChannels.remove(id)
         channelChunks.remove(id)
         channelExtras.remove(id)
         channelHeadSeqs.remove(id)
-        return deleted
+        deleted
     }
 
     override suspend fun listMessages(channelId: String): List<ChatMessageDto> {
@@ -206,10 +199,12 @@ class FirestoreChatStore(
         return bySeq.values.sortedBy { it.seq }
     }
 
-    override suspend fun saveMessage(channelId: String, message: ChatMessageDto) {
+    override suspend fun saveMessage(channelId: String, message: ChatMessageDto) =
+        channelWrites.withLock(channelId) { saveMessageLocked(channelId, message) }
+
+    private suspend fun saveMessageLocked(channelId: String, message: ChatMessageDto) {
         ensureChannelMetaLoaded(channelId)
-        val chunks = channelChunks.getOrPut(channelId) { mutableListOf() }
-        chunks.sortBy { it.n }
+        val chunks = channelChunks[channelId].orEmpty().sortedBy { it.n }.toMutableList()
 
         // 1. Check if updating an existing message in place (edit / delete / reaction).
         if (chunks.isNotEmpty()) {
@@ -273,9 +268,8 @@ class FirestoreChatStore(
         )
     }
 
-    override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) {
-        val state = loadActorChatState(actorId)
-        val prev = state[channelId]
+    override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) = cursorWrites.withLock(actorId) {
+        val prev = loadActorChatState(actorId)[channelId]
         val prevReadSeq = prev?.get("last_read_seq")?.jsonPrimitive?.longOrNull ?: 0L
         val prevMentions = prev?.get("mentions")?.jsonPrimitive?.intOrNull ?: 0
         val nextMentions = if (cursor.lastReadSeq > prevReadSeq) 0 else prevMentions
@@ -285,20 +279,17 @@ class FirestoreChatStore(
             put("starred", cursor.starred)
             put("mentions", nextMentions)
         }
-        state[channelId] = updatedEntry
-        val channelsObj = buildJsonObject {
-            for ((k, v) in state) {
-                put(k, v)
-            }
-        }
+        val state = cachedChatStates.update(actorId) { it.orEmpty() + (channelId to updatedEntry) }.orEmpty()
+        val channelsObj = JsonObject(state)
         fs.patchDocument(
             path = "chat_state/$actorId",
             fields = buildJsonObject { put("channels", channelsObj) },
             updateMask = listOf("channels"),
         )
+        Unit
     }
 
-    private suspend fun loadActorChatState(actorId: String): MutableMap<String, JsonObject> {
+    private suspend fun loadActorChatState(actorId: String): Map<String, JsonObject> {
         cachedChatStates[actorId]?.let { return it }
         val doc = fs.getDocument("chat_state/$actorId")
         val map = linkedMapOf<String, JsonObject>()
@@ -310,17 +301,17 @@ class FirestoreChatStore(
                 }
             }
         }
-        cachedChatStates[actorId] = map
-        return map
+        // Someone else may have loaded and changed it meanwhile: theirs is newer.
+        return cachedChatStates.putIfAbsent(actorId, map)
     }
 
     private suspend fun ensureChannelMetaLoaded(channelId: String) {
         if (channelId in channelChunks) return
         val doc = fs.getDocument("channels/$channelId") ?: return
-        val rec = decodeAndCacheChannelDoc(doc)
-        cachedChannels?.put(rec.id, rec)
+        decodeAndCacheChannelDoc(doc)
     }
 
+    /** Keeps what is already cached: a write made while [doc] was being read is newer. Returns the cached record. */
     private fun decodeAndCacheChannelDoc(doc: FirestoreDocument): ChannelRecord {
         val f = doc.fields
         val kind = f["kind"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "channel" }
@@ -331,16 +322,17 @@ class FirestoreChatStore(
             ?: f["head_seq"]?.jsonPrimitive?.longOrNull
             ?: 0L
         val chunks = parseChunks(f["chunks"])
-        channelChunks[doc.id] = chunks.toMutableList()
-        channelHeadSeqs[doc.id] = maxOf(channelHeadSeqs[doc.id] ?: 0L, headSeq)
-        channelExtras[doc.id] = ChannelExtras(
+        channelChunks.putIfAbsent(doc.id, chunks)
+        channelHeadSeqs.update(doc.id) { maxOf(it ?: 0L, headSeq) }
+        val extras = ChannelExtras(
             members = members,
             coordinators = coordinators,
             createdBy = f["created_by"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             createdAt = normalizeTimestamp(f["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()),
             wakeOn = f["wake_on"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
-        return ChannelRecord(
+        channelExtras.putIfAbsent(doc.id, extras)
+        val rec = ChannelRecord(
             id = doc.id,
             name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { doc.id },
             kind = kind,
@@ -351,6 +343,7 @@ class FirestoreChatStore(
             pins = longList(f["pins"]),
             public = f["public"]?.jsonPrimitive?.booleanOrNull ?: (kind == "channel"),
         )
+        return cachedChannels.putIfAbsent(doc.id, rec)
     }
 
     private suspend fun appendMessageToChunk(
@@ -401,18 +394,15 @@ class FirestoreChatStore(
         messageSeq: Long,
         chunks: List<ChunkMeta>,
     ) {
-        val cached = cachedChannels?.get(channelId)
-        val knownSeq = maxOf(channelHeadSeqs[channelId] ?: 0L, cached?.headSeq ?: 0L)
-        val nextSeq = maxOf(knownSeq, messageSeq)
-        channelHeadSeqs[channelId] = nextSeq
+        val cachedSeq = cachedChannels[channelId]?.headSeq ?: 0L
+        val nextSeq = channelHeadSeqs.update(channelId) { maxOf(it ?: 0L, cachedSeq, messageSeq) } ?: messageSeq
+        channelChunks[channelId] = chunks.toList()
         val fields = buildJsonObject {
             put("seq", nextSeq)
             put("chunks", encodeChunks(chunks))
         }
         fs.patchDocument("channels/$channelId", fields, updateMask = listOf("seq", "chunks"))
-        if (cached != null && nextSeq != cached.headSeq) {
-            cachedChannels?.put(channelId, cached.copy(headSeq = nextSeq))
-        }
+        cachedChannels.update(channelId) { it?.copy(headSeq = maxOf(it.headSeq, nextSeq)) }
     }
 
     private fun locateChunkForSeq(chunks: List<ChunkMeta>, seq: Long): Int? {

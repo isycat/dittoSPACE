@@ -5,12 +5,12 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
+import kotlin.concurrent.Volatile
 
 @Serializable
 private data class MetadataTokenResponse(
@@ -34,33 +34,31 @@ class GcpTokenProvider(
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : TokenProvider {
-    private val mutex = Mutex()
-    private var cachedToken: String? = null
-    private var expiresAtMillis: Long = 0L
+    private class Token(val value: String, val expiresAtMillis: Long)
+
+    private val refresh = SingleFlight()
+
+    @Volatile
+    private var cached: Token? = null
 
     override suspend fun accessToken(): String {
         if (!staticToken.isNullOrBlank()) return staticToken
+        cached?.let { if (nowMillis() < it.expiresAtMillis - 60_000L) return it.value }
+        val result = refresh.run { fetch() }
+        // A token in its last minute still works, so a slow refresh does not fail the call.
+        cached?.let { if (nowMillis() < it.expiresAtMillis - 5_000L) return it.value }
+        throw result?.exceptionOrNull() ?: IllegalStateException("GCP metadata token request timed out")
+    }
+
+    private suspend fun fetch() {
         val now = nowMillis()
-        val existing = cachedToken
-        if (existing != null && now < expiresAtMillis - 60_000L) {
-            return existing
+        val resp = http.get(metadataUrl) {
+            header("Metadata-Flavor", "Google")
         }
-        return mutex.withLock {
-            val lockedNow = nowMillis()
-            val lockedToken = cachedToken
-            if (lockedToken != null && lockedNow < expiresAtMillis - 60_000L) {
-                return@withLock lockedToken
-            }
-            val resp = http.get(metadataUrl) {
-                header("Metadata-Flavor", "Google")
-            }
-            if (resp.status != HttpStatusCode.OK) {
-                error("GCP metadata token request failed: HTTP ${resp.status.value}")
-            }
-            val parsed = CoreJson.decodeFromString<MetadataTokenResponse>(resp.bodyAsText())
-            cachedToken = parsed.accessToken
-            expiresAtMillis = lockedNow + parsed.expiresIn * 1000L
-            parsed.accessToken
+        if (resp.status != HttpStatusCode.OK) {
+            error("GCP metadata token request failed: HTTP ${resp.status.value}")
         }
+        val parsed = CoreJson.decodeFromString<MetadataTokenResponse>(resp.bodyAsText())
+        cached = Token(parsed.accessToken, now + parsed.expiresIn * 1000L)
     }
 }

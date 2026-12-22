@@ -12,19 +12,17 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
-import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
-import io.ktor.utils.io.toByteArray
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
-import space.ditto.server.core.receiveBoundedBytes
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
@@ -35,6 +33,7 @@ import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.TokenProvider
+import space.ditto.server.core.receiveBoundedBytes
 
 private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
 
@@ -52,7 +51,7 @@ interface ImageStore {
 }
 
 class InMemoryImageStore : ImageStore {
-    private val map = mutableMapOf<String, Pair<String, ByteArray>>()
+    private val map = SharedMap<String, Pair<String, ByteArray>>()
     override suspend fun put(objectPath: String, contentType: String, data: ByteArray) {
         map[objectPath] = contentType to data
     }

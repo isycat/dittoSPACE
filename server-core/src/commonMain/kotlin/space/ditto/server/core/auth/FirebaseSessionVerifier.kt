@@ -5,15 +5,15 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
+import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -53,9 +53,14 @@ class FirebaseSessionVerifier(
     private val keysUrl: String = "https://www.googleapis.com/identitytoolkit/v3/relyingparty/publicKeys",
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : SessionVerifier {
-    private val mutex = Mutex()
-    private var keys: Map<String, Rs256Verifier.RsaPublicKey> = emptyMap()
-    private var expiresAtMillis: Long = 0L
+    private class KeySet(val keys: Map<String, Rs256Verifier.RsaPublicKey>, val expiresAtMillis: Long)
+
+    private val refresh = SingleFlight()
+
+    @Volatile
+    private var keySet = KeySet(emptyMap(), 0L)
+
+    @Volatile
     private var lastRefreshMillis: Long = 0L
 
     override suspend fun verify(cookieValue: String): MemberPrincipal? {
@@ -98,23 +103,17 @@ class FirebaseSessionVerifier(
 
     private suspend fun getKey(kid: String): Rs256Verifier.RsaPublicKey? {
         val now = nowMillis()
-        keys[kid]?.let { if (now < expiresAtMillis) return it }
-        // Prevent unknown-kid cache-miss storms from hammering Google's publicKeys endpoint.
-        if (keys.isNotEmpty() && now < expiresAtMillis && (now - lastRefreshMillis) < UNKNOWN_KID_COOLDOWN_MS) {
+        val current = keySet
+        current.keys[kid]?.let { if (now < current.expiresAtMillis) return it }
+        // Prevent unknown-kid cache-miss storms from hammering Google's key endpoint.
+        if (current.keys.isNotEmpty() && now < current.expiresAtMillis && (now - lastRefreshMillis) < UNKNOWN_KID_COOLDOWN_MS) {
             return null
         }
-        return mutex.withLock {
-            val lockedNow = nowMillis()
-            keys[kid]?.let { if (lockedNow < expiresAtMillis) return@withLock it }
-            if (keys.isNotEmpty() && lockedNow < expiresAtMillis && (lockedNow - lastRefreshMillis) < UNKNOWN_KID_COOLDOWN_MS) {
-                return@withLock null
-            }
-            refreshKeysLocked(lockedNow)
-            keys[kid]
-        }
+        refresh.run { refreshKeys(now) }
+        return keySet.keys[kid]
     }
 
-    private suspend fun refreshKeysLocked(now: Long) {
+    private suspend fun refreshKeys(now: Long) {
         lastRefreshMillis = now
         val resp = runCatching { http.get(keysUrl) }.getOrNull() ?: return
         if (resp.status != HttpStatusCode.OK) return
@@ -126,8 +125,7 @@ class FirebaseSessionVerifier(
         }
         val cc = resp.headers[HttpHeaders.CacheControl].orEmpty()
         val maxAgeSec = Regex("max-age=(\\d+)").find(cc)?.groupValues?.get(1)?.toLongOrNull() ?: 3600L
-        keys = parsed
-        expiresAtMillis = now + maxAgeSec.coerceAtLeast(60L) * 1000L
+        keySet = KeySet(parsed, now + maxAgeSec.coerceAtLeast(60L) * 1000L)
     }
 
     private fun matchMember(members: List<Member>, cl: FirebaseSessionClaims): Member? {
