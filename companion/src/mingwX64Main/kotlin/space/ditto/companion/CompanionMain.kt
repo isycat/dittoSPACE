@@ -49,12 +49,16 @@ import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_RBUTTONUP
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
+import platform.windows.WaitForSingleObject
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
 
 private const val WM_TRAY_ICON = WM_APP + 101
 private const val TRAY_UID = 1u
+private const val RESTART_WAIT_MILLIS = 15_000u
+private const val WAIT_OBJECT_0 = 0u
+private const val WAIT_ABANDONED = 0x80u
 
 @OptIn(ExperimentalForeignApi::class)
 object CompanionApp : PreferencesCallbacks {
@@ -87,9 +91,14 @@ object CompanionApp : PreferencesCallbacks {
 
         val mutex = CreateMutexW(null, 1, "Local\\dittoSPACE-companion-single")
         if (GetLastError().toInt() == ERROR_ALREADY_EXISTS) {
-            // Already running: if launched with --open-preferences we still just exit cleanly.
-            if (mutex != null) CloseHandle(mutex)
-            return
+            // Started by Restart: the old process still owns the mutex, so wait until it has closed.
+            val tookOver = "--restarted" in args &&
+                WaitForSingleObject(mutex, RESTART_WAIT_MILLIS) in setOf(WAIT_OBJECT_0, WAIT_ABANDONED)
+            if (!tookOver) {
+                // Already running: if launched with --open-preferences we still just exit cleanly.
+                if (mutex != null) CloseHandle(mutex)
+                return
+            }
         }
 
         try {
