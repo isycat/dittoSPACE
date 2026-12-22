@@ -37,7 +37,7 @@ Owner rule (2026-12-15 13:03): "nothing like this should be hardcoded, otherwise
 | `DS_IMAGE_BUCKET` | per deployment | env |
 | `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
 | `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
-| Budget: amount, currency, soft and hard stop % | 500 SEK, 50%, 100% | env of the budget function |
+| Budget: amount, currency | 500 SEK | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
 | OAuth signing key, session cookie secret | generated at first deploy | Secret Manager |
 
@@ -782,7 +782,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - **Mixed runtimes in one project**. Coordinators of any runtime can share a project; each keeps its own route (Claude wake task, Codex app-server thread, Antigravity conversation). Claims, assignment, the board and the log are the same records for all of them, so a Codex coordinator's claim blocks a Claude coordinator and the other way round.
 - **Worked example (onboarding):** dittoCAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). She creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. Her 👍 on the review comment is the approval (§2.7).
 - **Limits stay per coordinator** (budgets above). The per-runtime cap is shared: ten Claudes on one account share the account's 100 fires/hour [V review E3], so `runtimes.yaml` sets the per-runtime cap (default 60/h) and a wake over it waits as `pending` with `not_before`, rather than pausing anyone. Spread coordinators over `claude-1` and `claude-2` for more headroom.
-- **Bill guard at 10×:** at the default per-agent budget (80 wakes/day), ten coordinators are at most 800 wakes/day. At roughly 10 Firestore writes and 15 reads per wake (§2.6), that is about 8k writes and 12k reads a day, inside the free tier (20k / 50k) and under the global breaker (15k writes / 40k reads), with the 500 SEK guard behind it. The Claude usage itself is billed to the owner's Claude plans, not GCP.
+- **Bill guard at 10×:** at the default per-agent budget (80 wakes/day), ten coordinators are at most 800 wakes/day. At roughly 10 Firestore writes and 15 reads per wake (§2.6), that is about 8k writes and 12k reads a day, inside the free tier (20k / 50k) and under the global breaker (15k writes / 40k reads), with only the 500 SEK budget warnings (§10) behind it. The Claude usage itself is billed to the owner's Claude plans, not GCP.
 
 ### 5.7 Trust
 
@@ -943,7 +943,7 @@ Two apps (plan, review G11), both owned by the owner's account.
 7. `GET /img/<id>`: needs session cookie (people) or bearer (coordinators). Headers: stored `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Cache-Control: private, max-age=31536000, immutable`.
 8. The markdown renderer allows images only from `/img/` (CSP `img-src 'self'`).
 
-Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V today: https://cloud.google.com/storage/pricing-summary/]. **All cloud resources are in `europe-north1` (Finland)**, so the bucket is outside the Storage free tier and is billed from the first byte; at a few GB of images that is a few SEK a month [I: check the Storage pricing page for europe-north1], inside the 500 SEK guard (§10). Browser caching keeps Class B reads low.
+Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V today: https://cloud.google.com/storage/pricing-summary/]. **All cloud resources are in `europe-north1` (Finland)**, so the bucket is outside the Storage free tier and is billed from the first byte; at a few GB of images that is a few SEK a month [I: check the Storage pricing page for europe-north1], inside the 500 SEK budget (§10). Browser caching keeps Class B reads low.
 
 ---
 
@@ -988,9 +988,8 @@ From day one (plan).
 | Guard | Setting |
 |---|---|
 | Cloud Run | `max-instances=1`, no min instances, request-based CPU, concurrency 40, 512 MiB, timeout 60 s (`/mcp`, webhooks), 300 s (import only) |
-| Budget alerts | Budget on project `isycat`: 500 SEK/month (about USD 50; the billing account is in SEK; owner 2026-12-15 11:55), email at 10%, 50%, 90%, 100% |
-| Soft stop | At 50% of budget (250 SEK) the same function sets Cloud Run ingress to internal: all traffic stops, nothing is deleted. Owner turns it back on. |
-| Hard stop (Q33) | At 100% (500 SEK) the same function stops dittoSPACE only; billing stays on for `isycat`, because detaching billing would stop every service in the project, including her package repo [V today: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications]. Steps: Cloud Run ingress stays internal and the service's IAM invoker binding is removed; Firestore rules for the `dittospace` database are set to deny all client access; the image bucket's public read is removed. Nothing is deleted, and the owner undoes it by hand. Caveats: budget notifications lag behind cost, so this does not guarantee the cap; storage and anything already running still cost a little while billing stays on. |
+| Budget alerts | Budget on project `isycat`: 500 SEK/month (about USD 50; the billing account is in SEK; owner 2026-12-15 11:55), email at 10%, 50%, 90%, 100% (50, 250, 450 and 500 SEK). These only warn: nothing stops traffic or spending automatically. |
+| Automatic stop | None. The shut-off at 250 and 500 SEK (`dittospace-kill`) was removed on 2026-12-22 at the owner's request. |
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
 | Cheap rejects | HMAC and JWT checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
@@ -1161,9 +1160,9 @@ Each has a recommended default that this spec already assumes.
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
 | Q13 | GCP region? | Decided: `europe-north1` (Finland) for everything: Cloud Run, the `dittospace` Firestore database, the image bucket, Pub/Sub and the budget function. Cost: the Storage free tier is US-only [V today: https://cloud.google.com/storage/pricing-summary/], so images are billed (§8). Whether the Cloud Run and Firestore free tiers apply in europe-north1 is to be checked on their pricing pages before deploy. Exception: Firebase Hosting serves the static web bundle from its global CDN, with no region setting (§11). |
-| Q14 | Budget and kill switch threshold? | Decided: project `isycat`, 500 SEK/month (about USD 50), alerts at 10/50/90/100%, ingress off at 250 SEK, dittoSPACE hard-stopped at 500 SEK, billing stays on (Q33). |
+| Q14 | Budget and kill switch threshold? | Decided: project `isycat`, 500 SEK/month (about USD 50), alerts at 10/50/90/100%. Changed by the owner on 2026-12-22: no kill switch, the alerts only warn. |
 | Q32 | Does isycat already have a Firestore database? | Resolved (2026-12-15): no, so `dittospace` gets the free quota. Any other Firestore database added to isycat later pays for every read and write. |
-| Q33 | Should the 100% step detach billing from all of isycat? | Decided: no. At 500 SEK stop only dittoSPACE (§10 Hard stop) and keep billing on for isycat. |
+| Q33 | Should the 100% step detach billing from all of isycat? | Decided: no. Since 2026-12-22 nothing is stopped automatically (Q14). |
 | Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now: Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
 | Q35 | Antigravity wake route? | Always her real conversation, never a separate run. Remote Control (what she uses from her phone) has no API and needs the PC on anyway, so the wake goes through the tray's local `agentapi send-message` into the same conversation; recheck Remote Control later. Owner to confirm. `agentapi` on Windows is being tested now (proof 5). |
 | Q36 | Rename wire names from agent to coordinator? | Yes, once, before v1 data exists: `agents.yaml` → `coordinators.yaml`, Firestore `agents/{id}` → `coordinators/{id}`, MCP parameter `agent` → `coordinator`, `ANTIGRAVITY_*` untouched. Scheduled (2026-12-15 13:26): the backlog engine thread makes the one wire rename (config, Firestore, MCP parameter, API paths), then the companion and web follow. Until it lands the spec's wire names stay `agent`. |

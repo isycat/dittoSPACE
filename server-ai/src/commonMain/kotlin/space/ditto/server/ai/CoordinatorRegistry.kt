@@ -38,6 +38,7 @@ import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.parseIsoTimestampMillis
 import space.ditto.server.core.receiveBoundedText
 
 @Serializable
@@ -114,6 +115,10 @@ class CoordinatorRegistry(
     private var wakeSeq = 0
     private var loaded = false
 
+    /** False when the stored wakes could not be read, so counting them would give a false number. */
+    private var deliveriesKnown = true
+    val lastUse = LastUse(firestore, nowMillis)
+
     private suspend fun ensureLoaded() {
         if (loaded) return
         loaded = true
@@ -147,7 +152,9 @@ class CoordinatorRegistry(
                 coordinators[rec.id] = rec
             }
 
-            val delivDocs = runCatching { fs.listDocuments(COLLECTION_DELIVERIES) }.getOrDefault(emptyList())
+            val delivDocs = runCatching { fs.listDocuments(COLLECTION_DELIVERIES) }
+                .onFailure { deliveriesKnown = false }
+                .getOrDefault(emptyList())
             val loadedDeliveries = delivDocs.mapNotNull { doc -> decodeDelivery(doc.id, doc.fields) }
                 .sortedWith(compareBy<WakeDelivery>({ wakeNumericId(it.id) ?: Long.MAX_VALUE }, { it.createdAt }))
             for (d in loadedDeliveries) {
@@ -282,6 +289,21 @@ class CoordinatorRegistry(
                 .filter { coordinatorId.isNullOrBlank() || it.coordinator == coordinatorId }
                 .take(limit.coerceIn(1, 200))
         }
+    }
+
+    /** Wakes created in the last [windowMs], newest last, or null when the stored wakes could not be read. */
+    suspend fun wakesWithin(windowMs: Long): List<WakeDelivery>? {
+        ensureLoaded()
+        if (!deliveriesKnown) return null
+        flagUnread()
+        val from = nowMillis() - windowMs
+        return registryMutex.withLock { deliveries.filter { d -> (parseIsoTimestampMillis(d.createdAt) ?: 0L) > from } }
+    }
+
+    /** The paired PC that runs [runtime], or null when none is known. */
+    suspend fun deviceForRuntime(runtime: String): String? {
+        ensureLoaded()
+        return deviceRuntimes.entries.firstOrNull { (_, rts) -> rts.any { it.equals(runtime, ignoreCase = true) } }?.key
     }
 
     suspend fun ackWake(wakeId: String, coordinatorId: String): WakeDelivery? {
@@ -788,10 +810,14 @@ class CoordinatorRegistry(
                     val isPriv = accessControl.isProjectPrivate(c.project, projectPrivateResolver(c.project))
                     !isPriv || accessControl.canViewProject(p.member.id, p.member.role, c.project, true)
                 }
+                val dayWakes = wakesWithin(DAY_MS)?.filter { it.state != "skipped" }?.groupBy { it.coordinator }
+                val hourAgo = nowMillis() - HOUR_MS
                 val arr = kotlinx.serialization.json.buildJsonArray {
                     for (c in coords) {
                         val pending = pendingFor(c.id)
-                        val lastWake = registryMutex.withLock { deliveries.lastOrNull { it.coordinator == c.id } }
+                        val used = lastUse.ofCoordinator(c.id)
+                        val wakes = registryMutex.withLock { deliveries.filter { it.coordinator == c.id } }
+                        val lastWake = wakes.lastOrNull()
                         val status = when {
                             !c.enabled -> "disabled"
                             c.paused -> "paused"
@@ -813,7 +839,7 @@ class CoordinatorRegistry(
                             put("runtime", c.runtime)
                             put("runtime_kind", rtKind)
                             put("runtime_label", c.runtime)
-                            put("route", c.where)
+                            put("route", RobotNames.route(c.runtime).ifBlank { c.where })
                             put("where", c.where)
                             put("address_kind", c.addressKind)
                             put("address_id", c.addressId)
@@ -827,12 +853,18 @@ class CoordinatorRegistry(
                             if (wakeTrigger.isNotBlank()) put("wake_trigger", wakeTrigger)
                             put("inbox_pending", pending.size)
                             pending.firstOrNull()?.let { put("pending_wake", it.id) }
-                            put("budget", buildJsonObject {
-                                put("wakes_per_hour", 0)
-                                put("wakes_per_day", 0)
-                                put("writes_per_hour", 0)
-                                put("writes_per_day", 0)
-                            })
+                            // A field that is not known is left out; the page then says so instead of showing 0.
+                            if (used != null) {
+                                put("last_seen", formatEpochMillisIso(used))
+                                put("use_state", lastUse.state(used))
+                            }
+                            wakes.maxOfOrNull { it.createdAt }?.takeIf { it.isNotBlank() }?.let { put("last_wake", it) }
+                            wakes.filter { it.state == "acked" }.maxOfOrNull { it.ackedAt }?.takeIf { it.isNotBlank() }?.let { put("last_read", it) }
+                            if (dayWakes != null) {
+                                val day = dayWakes[c.id].orEmpty()
+                                put("wakes_last_hour", day.count { (parseIsoTimestampMillis(it.createdAt) ?: 0L) > hourAgo })
+                                put("wakes_last_day", day.size)
+                            }
                         })
                     }
                 }
@@ -1034,6 +1066,8 @@ class CoordinatorRegistry(
         const val COLLECTION_COORDINATORS = "coordinators"
         private const val MAX_DELIVERIES = 2_000
         private const val ACK_WINDOW_MS = 2 * 60 * 1000L
+        private const val HOUR_MS = 3_600_000L
+        const val DAY_MS = 24 * HOUR_MS
         const val COLLECTION_DELIVERIES = "wake_deliveries"
         const val COLLECTION_COMPANION_DELIVERIES = "deliveries"
         const val COLLECTION_DEVICES = "devices"

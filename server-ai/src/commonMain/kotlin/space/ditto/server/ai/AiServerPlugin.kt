@@ -93,7 +93,7 @@ class AiServerPlugin(
         }
         overview?.addContributor {
             val coords = coordinators.list()
-            val delivs = coordinators.listDeliveries(limit = 50)
+            val delivs = coordinators.wakesWithin(CoordinatorRegistry.DAY_MS)
             val byStatus = coords.groupingBy { c ->
                 when {
                     !c.enabled -> "disabled"
@@ -101,18 +101,15 @@ class AiServerPlugin(
                     else -> "idle"
                 }
             }.eachCount()
-            val byDelivState = delivs.groupingBy { it.state }.eachCount()
-            mapOf(
+            val byDelivState = delivs?.groupingBy { it.state }?.eachCount()
+            listOfNotNull(
                 "coordinators_total" to JsonPrimitive(coords.size),
-                "deliveries_recent" to JsonPrimitive(delivs.size),
                 "coordinators" to buildJsonObject {
                     put("total", coords.size)
                     put("by_status", buildJsonObject { byStatus.forEach { (k, v) -> put(k, v) } })
                 },
-                "deliveries_last_24h" to buildJsonObject {
-                    byDelivState.forEach { (k, v) -> put(k, v) }
-                },
-            )
+                byDelivState?.let { m -> "deliveries_last_24h" to buildJsonObject { m.forEach { (k, v) -> put(k, v) } } },
+            ).toMap()
         }
 
         routing.get("/api/ai/status") {

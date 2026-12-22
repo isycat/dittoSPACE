@@ -33,7 +33,7 @@ fun connectThisPc() {
 private val SECTIONS = listOf(
     "s-people" to ("group" to "People"), "s-access" to ("shield" to "Access"), "s-projects" to ("folder" to "Projects"),
     "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
-    "s-github" to ("hub" to "GitHub"), "s-limits" to ("tune" to "Limits"), "s-billing" to ("bolt" to "Spend guard"),
+    "s-github" to ("hub" to "GitHub"),
 )
 
 private val ROLE_ORDER = listOf("owner", "member", "robot", "default")
@@ -107,7 +107,7 @@ fun SettingsScreen() {
             People()
             Access(access) { accessTick++ }
             Projects(access) { accessTick++ }
-            Devices(); Apps(); GitHub(); Limits(); Billing()
+            Devices(); Apps(); GitHub()
         }
     }
 }
@@ -648,70 +648,6 @@ private fun GitHub() {
     }
 }
 
-/** Real per-coordinator limits from /api/coordinators; they are set in coordinators.yaml. */
-@Composable
-private fun Limits() {
-    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    Sec("s-limits", "Limits") {
-        Loaded(coords, "limits") { cs ->
-            if (cs.isEmpty()) { E("p", "mut small") { T("No coordinators yet.") }; return@Loaded }
-            fun lim(v: Int) = if (v > 0) v.toString() else "—"
-            E("div", style = "overflow-x:auto") {
-                E("div", "dg", "grid-template-columns:minmax(140px,1.4fr) repeat(4,minmax(max-content,1fr))") {
-                    E("div", "h") { listOf("Coordinator", "Wakes / h", "Wakes / day", "Writes / h", "Writes / day").forEach { E("span") { T(it) } } }
-                    cs.forEach { c ->
-                        E("div", "r") {
-                            E("span", "who bot w100") { T(c.id) }
-                            listOf(c.budget.wakesH, c.budget.wakesD, c.budget.writesH, c.budget.writesD).forEach { v ->
-                                E("span", "num hide-c") { T(lim(v)) }
-                            }
-                            E("div", "only-c row wrap w100", "gap:6px") {
-                                E("span", "pill num", "background:var(--sc-hh);color:var(--ink);font-weight:500") {
-                                    T("Wakes: ${lim(c.budget.wakesH)}/h · ${lim(c.budget.wakesD)}/d")
-                                }
-                                E("span", "pill num", "background:var(--sc-hh);color:var(--ink);font-weight:500") {
-                                    T("Writes: ${lim(c.budget.writesH)}/h · ${lim(c.budget.writesD)}/d")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        E("p", "small mut", "margin-top:12px") { T("Limits are set in coordinators.yaml and config/limits.yaml in the data repo.") }
-    }
-}
-
-/** Spend guard from /api/overview guard; spent stays "unknown" until the backend reports it. */
-@Composable
-private fun Billing() {
-    val ov = useApi("/api/overview") { parseOverview(it) }
-    Sec("s-billing", "Spend guard") {
-        Loaded(ov, "the spend guard") { o ->
-            val cur = o.currency ?: ""
-            if (o.budget == null) { E("p", "mut small") { T("No spend guard is configured.") }; return@Loaded }
-            val budget = o.budget
-            E("div", "set") {
-                E("div", "l") { E("b") { T("Monthly budget") } }
-                E("div", "num") { T("${budget.toInt()} $cur") }
-            }
-            E("div", style = "padding:8px 0 16px") {
-                E("div", "row sp wrap small", "gap:4px 12px;margin-bottom:8px") {
-                    E("span") { T(o.spent?.let { "${formatSpend(it)} $cur spent" + (o.spentAt?.let { t -> ago(t) }?.takeIf { it.isNotEmpty() }?.let { t -> " · updated $t" } ?: "") } ?: "Spend not reported yet") }
-                    E("span", "mut") { T(listOfNotNull(o.softStop?.let { "Traffic stops at ${it.toInt()} $cur" }, "dittoSPACE shuts down at ${budget.toInt()} $cur").joinToString(" · ")) }
-                }
-                if (o.spent != null) {
-                    val pct = if (budget <= 0.0 || o.spent <= 0.0) 0 else (o.spent * 100 / budget).toInt().coerceIn(0, 100)
-                    E("div", "bar") {
-                        if (pct > 0) E("i", style = "width:$pct%")
-                        if (pct < 100) E("i", "rest")
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
  * Asks the companion to (re)connect its desktop apps to dittoSPACE: POST /api/devices/control {cmd: connect_apps, device?}
  * (backend 3b39b9d, companion 147ca00). The companion connects every app on that PC, so [label] is only for messages.
@@ -746,12 +682,7 @@ private fun Apps() {
         if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return@Sec }
         if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return@Sec }
         list.forEach { r ->
-            val (tone, label) = when (r.state) {
-                "connected" -> "ok" to "Connected" + (r.lastSeen?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { " · seen $it" } ?: "")
-                "idle" -> "" to "Idle" + (r.lastSeen?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { " · seen $it" } ?: "")
-                "never_used" -> "warn" to "Signed in, never used"
-                else -> if (r.connected) "warn" to "Signed in" else "err" to "Not signed in"
-            }
+            val (tone, label) = useShown(r.state, r.lastSeen)
             val cloud = r.kind == "claude"
             E("div", "set") {
                 E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }

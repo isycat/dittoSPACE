@@ -133,8 +133,12 @@ class McpHandler(
     private val wakeErrors = mutableListOf<WakeErrorRecord>()
 
     fun install(routing: Routing) {
-        routing.post("/mcp") { handle(call) }
-        routing.post("/mcp/{rt}") { handle(call) }
+        for (path in listOf("/mcp", "/mcp/{rt}")) {
+            routing.post(path) {
+                handle(call)
+                coordinators.lastUse.saveIfDue()
+            }
+        }
     }
 
     private suspend fun handle(call: ApplicationCall) {
@@ -161,6 +165,8 @@ class McpHandler(
             call.respondText("""{"error":"unauthorized"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
             return
         }
+
+        recordAppUse(connectionId)
 
         val raw = call.receiveBoundedText(MCP_MAX_REQUEST_BYTES)
         if (raw == null) {
@@ -628,6 +634,17 @@ class McpHandler(
      * The actor of one call. A connection signed in as an app acts as the coordinator it names, which
      * must be registered to that app. A connection approved for one coordinator acts only as that one.
      */
+    private suspend fun recordAppUse(connectionId: String) {
+        if (coordinators.isApp(connectionId)) {
+            coordinators.lastUse.app(connectionId)
+            return
+        }
+        // Approved for one coordinator: its app made this call.
+        val rec = coordinators.get(connectionId) ?: return
+        coordinators.lastUse.coordinator(rec.id)
+        if (rec.runtime.isNotBlank()) coordinators.lastUse.app(rec.runtime)
+    }
+
     private suspend fun resolveActor(connectionId: String, tool: String, args: JsonObject): String {
         val named = strArg(args, "coordinator").trim()
         // agent_status without an update only looks at the coordinator it names.
@@ -643,7 +660,7 @@ class McpHandler(
         }
         val rec = coordinators.get(named)
         return when {
-            rec != null && rec.runtime == connectionId -> rec.id
+            rec != null && rec.runtime == connectionId -> rec.id.also { coordinators.lastUse.coordinator(it) }
             onlyLooks -> connectionId
             rec == null -> error("unknown coordinator $named: call register with your project first")
             else -> error("forbidden: coordinator $named does not belong to $connectionId")
@@ -712,6 +729,7 @@ class McpHandler(
                 addressId = addressId.ifEmpty { base.addressId },
             ),
         )
+        coordinators.lastUse.coordinator(rec.id)
         return CoreJson.encodeToString(rec)
     }
 

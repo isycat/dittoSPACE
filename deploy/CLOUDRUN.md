@@ -4,15 +4,12 @@ Every value that belongs to one deployment (GCP project, region, budget, databas
 URLs) comes from `deploy.yaml`, kept outside the code repo (spec §0). Copy
 `deploy/deploy.example.yaml` to `~/.dittospace/deploy.yaml`, fill it in, and
 `source deploy/env.sh` before the commands below. The project may host other
-services: the budget counts the whole project, but the guard only ever stops
-dittoSPACE and never touches billing. At 50 % of the budget the backend's ingress
-goes internal; at 100 % its public access is removed and the Firestore rules go
-deny-all. Nothing is deleted. Run from `backend/` on a machine where `gcloud` is
+services: the budget counts the whole project. It only sends warnings: nothing stops
+dittoSPACE or the spending automatically (owner, 2026-12-22). Run from `backend/` on a machine where `gcloud` is
 signed in as the owner. Git Bash syntax.
 
-What gets created (all in one project, all deletable): APIs enabled, two
-service accounts, one private bucket, one secret, one Pub/Sub topic and push
-subscription, two Cloud Run services (backend and kill switch), one Artifact
+What gets created (all in one project, all deletable): APIs enabled, one
+service account, one private bucket, one secret, one Cloud Run service, one Artifact
 Registry repo (made by `--source` deploys), one budget. No billing rights for
 anyone new.
 
@@ -27,18 +24,16 @@ Git Bash on Windows, two fixes before anything else:
   stops that for the two arguments that need it (env.sh sets it); step 6 checks the result.
 
 ```bash
-source deploy/env.sh     # P, R, BUDGET, DB, B, SA, KSA from ~/.dittospace/deploy.yaml
+source deploy/env.sh     # P, R, BUDGET, DB, B, SA from ~/.dittospace/deploy.yaml
 gcloud config set project $P
 
 # 1. APIs
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   secretmanager.googleapis.com storage.googleapis.com billingbudgets.googleapis.com \
-  pubsub.googleapis.com cloudbilling.googleapis.com
+  cloudbilling.googleapis.com
 
-# 2. Service accounts: one for the backend, one for the kill switch
+# 2. Service account for the backend
 gcloud iam service-accounts create dittospace-run --display-name "dittoSPACE backend"
-gcloud iam service-accounts create dittospace-kill --display-name "dittoSPACE budget kill switch"
-KSA=dittospace-kill@$P.iam.gserviceaccount.com
 
 # 3. Private bucket for the state snapshot
 gcloud storage buckets create gs://$B --location=$R --uniform-bucket-level-access --public-access-prevention
@@ -85,50 +80,15 @@ gcloud iam roles create dittospaceSession --project $P --title "dittoSPACE sessi
   --permissions firebaseauth.users.get,firebaseauth.users.update,firebaseauth.users.createSession
 gcloud projects add-iam-policy-binding $P --member=serviceAccount:$SA --role=projects/$P/roles/dittospaceSession --condition=None
 
-# 4c. Web bundle into the build context. Needed before every deploy from backend/, the kill
-#     switch included (same image); the image build stops if it is missing.
+# 4c. Web bundle into the build context. Needed before every deploy from backend/; the image build stops if it is missing.
 (cd ../web && ./gradlew --no-daemon jsBrowserDistribution)
 rm -rf web-dist && cp -r ../web/build/dist/js/productionExecutable web-dist
 
-# 5. Kill switch BEFORE the backend (bill protection from day one, spec §10).
-#    Budget → Pub/Sub topic → push to the kill-switch service:
-#    ≥ 50 % sets the backend's ingress to internal (soft stop, R24),
-#    ≥ 100 % also removes allUsers from the backend's invoker role and sets the
-#    Firestore database's rules to deny-all (hard stop).
-#    Billing is never touched.
+# 5. Budget from deploy.yaml, in the billing account's currency [I]. It only e-mails at 10/50/90/100 %; it stops nothing.
 BA=$(gcloud billing projects describe $P --format='value(billingAccountName)' | sed 's#billingAccounts/##')
-gcloud pubsub topics create dittospace-budget
-#    Kill-switch rights: change the backend service's ingress and IAM policy
-#    (roles/run.admin), and act as the backend's service account to update it.
-#    Granted after step 6 on the backend service only (see there), so it cannot
-#    touch anything else in the project. Here only the actAs grant:
-gcloud iam service-accounts add-iam-policy-binding $SA --member=serviceAccount:$KSA --role=roles/iam.serviceAccountUser
-#    Rules lock at the hard stop: only these four Firebase Rules permissions.
-gcloud iam roles create dittospaceRulesLock --project $P --title "dittoSPACE rules lock" --stage GA \
-  --permissions firebaserules.rulesets.create,firebaserules.rulesets.get,firebaserules.releases.get,firebaserules.releases.update
-gcloud projects add-iam-policy-binding $P --member=serviceAccount:$KSA --role=projects/$P/roles/dittospaceRulesLock --condition=None
-#    Same image, kill-switch mode, private (no unauthenticated calls), simulate first.
-gcloud run deploy dittospace-kill --source . --region $R --service-account $KSA \
-  --no-allow-unauthenticated --max-instances 1 --min-instances 0 --memory 256Mi --cpu-throttling --timeout 60 \
-  --set-env-vars DS_MODE=killswitch,DS_KILL_PROJECT=$P,DS_KILL_REGION=$R,DS_KILL_SERVICE=dittospace,DS_KILL_BUDGET=dittoSPACE,DS_KILL_FIRESTORE_DB=$DB,DS_KILL_SIMULATE=true
-KURL=$(gcloud run services describe dittospace-kill --region $R --format='value(status.url)')
-gcloud run services add-iam-policy-binding dittospace-kill --region $R --member=serviceAccount:$KSA --role=roles/run.invoker
-gcloud pubsub subscriptions create dittospace-budget-push --topic dittospace-budget \
-  --push-endpoint=$KURL --push-auth-service-account=$KSA --ack-deadline=60
-#    Budget from deploy.yaml, in the billing account's currency [I]. E-mails at 10/50/90/100 %.
 gcloud billing budgets create --billing-account=$BA --display-name="dittoSPACE" --budget-amount=$BUDGET \
   --filter-projects=projects/$P \
-  --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0 \
-  --notifications-rule-pubsub-topic=projects/$P/topics/dittospace-budget
-#    Test in simulate mode: a fake 120 % notification must log both SIMULATE lines.
-gcloud pubsub topics publish dittospace-budget \
-  --message='{"budgetDisplayName":"dittoSPACE","costAmount":12,"budgetAmount":10,"currencyCode":"USD"}'
-sleep 20
-gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="dittospace-kill" AND jsonPayload.msg:"killswitch"' --limit 10 --freshness 5m --format='value(jsonPayload.msg)'
-#    Expect "killswitch SIMULATE: would set ingress internal", "... would remove public access"
-#    and "... would lock Firestore rules".
-#    Then arm it:
-gcloud run services update dittospace-kill --region $R --update-env-vars DS_KILL_SIMULATE=false
+  --threshold-rule=percent=0.1 --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
 
 # 6. Deploy the backend. Bill guards: one instance max, scale to zero,
 #    request-based CPU, 512 MiB, 60 s timeout.
@@ -156,9 +116,7 @@ gcloud run services describe dittospace --region $R --format='value(status.url,m
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Redeploying an existing service: use --update-env-vars, never --set-env-vars. The list above is
 # only the first-deploy set; --set-env-vars would drop live settings added later
-# (DS_FIRESTORE_PROJECT, DS_DATA_REPO, DS_DATA_APP_ID, DS_CHAT_INDEX_GCS, DS_BUDGET, DS_UPDATE_GCS).
-# Give the kill switch admin rights on this one service only (not project-wide).
-gcloud run services add-iam-policy-binding dittospace --region $R --member=serviceAccount:$KSA --role=roles/run.admin
+# (DS_FIRESTORE_PROJECT, DS_DATA_REPO, DS_DATA_APP_ID, DS_CHAT_INDEX_GCS, DS_UPDATE_GCS).
 # Check the path rewrite did not happen: both lines must show /secrets/ds.yaml exactly.
 gcloud run services describe dittospace --region $R --format=yaml | grep -n "ds.yaml"
 
@@ -170,34 +128,12 @@ curl -s $URL/.well-known/oauth-authorization-server | head -c 200; echo
 curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' $URL/mcp     # expect 401
 ```
 
-Turn dittoSPACE back on after a stop:
-`gcloud run services update dittospace --region $R --ingress all` and, after a
-hard stop, `gcloud run services add-iam-policy-binding dittospace --region $R --member=allUsers --role=roles/run.invoker`,
-then put the Firestore rules back by pointing the release at the ruleset it had before the
-lock (the newest one is the deny-all ruleset, the one below it the real rules):
-```bash
-T=$(gcloud auth print-access-token); RA=https://firebaserules.googleapis.com/v1/projects/$P
-curl -s -H "Authorization: Bearer $T" "$RA/rulesets?pageSize=5" | grep '"name"'   # newest first [I]
-RS=projects/$P/rulesets/<id of the ruleset before the lock>
-curl -s -X PATCH -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
-  -d "{\"release\":{\"name\":\"projects/$P/releases/cloud.firestore/$DB\",\"rulesetName\":\"$RS\"}}" \
-  "$RA/releases/cloud.firestore/$DB"
-```
-
-Budget notifications lag behind cost, so the cap is not guaranteed
+Budget e-mails lag behind cost
 [V: https://docs.cloud.google.com/billing/docs/how-to/disable-billing-with-notifications].
-**Gap:** spec §10 also wants the hard stop to remove public read on the image bucket
-once that bucket exists.
-Unverified [I]: that the budget service can publish to the topic without an
-extra grant (gcloud is expected to set it up when the topic is attached).
 
 Tear down everything:
 ```bash
 gcloud billing budgets delete <budget id> --billing-account=$BA   # gcloud billing budgets list --billing-account=$BA
-gcloud pubsub subscriptions delete dittospace-budget-push
-gcloud pubsub topics delete dittospace-budget
-gcloud run services delete dittospace-kill --region $R
-gcloud iam service-accounts delete $KSA
 gcloud run services delete dittospace --region $R
 gcloud secrets delete dittospace-secrets
 gcloud storage rm -r gs://$B

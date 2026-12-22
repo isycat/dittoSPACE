@@ -33,7 +33,10 @@ data class RuntimeInfo(
     val label: String = "",
     val device: String? = null,
     val connected: Boolean = false,
-    val coords: List<String> = emptyList(),
+    val coordinators: List<String> = emptyList(),
+    /** Last recorded call from this app and what it means (connected | idle); null when not known. */
+    @SerialName("last_seen") val lastSeen: String? = null,
+    val state: String? = null,
     @SerialName("wake_ready") val wakeReady: Boolean? = null,
 )
 
@@ -110,8 +113,6 @@ class CompanionRoutes(
             }
         }
         val coords = coordinators.list()
-        val devices = coordinators.listCompanionDevices()
-        val onlineDev = devices.firstOrNull { it.online }?.id ?: devices.firstOrNull()?.id
         val effective = if (base.isNotEmpty()) {
             base
         } else {
@@ -130,10 +131,14 @@ class CompanionRoutes(
             val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
             // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
             val wakeReady = if (isClaude) false else null
+            val used = coordinators.lastUse.ofApp(rt.id)
+            val state = used?.let(coordinators.lastUse::state)
             rt.copy(
-                device = if (isClaude) null else onlineDev,
-                connected = isClaude || onlineDev != null,
-                coords = rtCoords,
+                device = if (isClaude) null else coordinators.deviceForRuntime(rt.id),
+                connected = state == "connected",
+                coordinators = rtCoords,
+                lastSeen = used?.let(::formatEpochMillisIso),
+                state = state,
                 wakeReady = wakeReady,
             )
         }

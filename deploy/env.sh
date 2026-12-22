@@ -14,6 +14,5 @@ for v in P R BUDGET DB B; do
   if [ -z "${!v}" ]; then echo "env.sh: $v is empty in $DS_DEPLOY_FILE" >&2; return 1 2>/dev/null || exit 1; fi
 done
 SA=dittospace-run@$P.iam.gserviceaccount.com
-KSA=dittospace-kill@$P.iam.gserviceaccount.com
 export MSYS2_ARG_CONV_EXCL='/secrets;DS_SECRETS_FILE='   # Git Bash only; harmless elsewhere
 echo "deploy settings: project $P, region $R, budget $BUDGET, database $DB"

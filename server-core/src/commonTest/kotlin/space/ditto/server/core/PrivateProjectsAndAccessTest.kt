@@ -79,7 +79,7 @@ class PrivateProjectsAndAccessTest {
                 BacklogRoutes(verifier, backlog, ac).install(this)
                 RoadmapRoutes(verifier, roadmap, backlog, ac).install(this)
                 WikiRoutes(verifier, wiki, ac, backlog).install(this)
-                OverviewRoutes(verifier, backlog, accessControl = ac, budgetEnv = { null }).install(this)
+                OverviewRoutes(verifier, backlog, accessControl = ac).install(this)
             }
         }
 
@@ -332,67 +332,5 @@ class PrivateProjectsAndAccessTest {
         val parsed = AccessControl.parseAccessYaml(yaml)
         assertEquals(setOf("stealth", "alpha"), parsed.privateProjects)
         assertEquals(listOf("member"), parsed.projects["stealth"]?.get("bob"))
-    }
-
-    @Test
-    fun overviewPopulatesSpendGuardFromEnvAndFirestore() = testApplication {
-        assertEquals(500.0 to "SEK", OverviewRoutes.parseBudgetSpec("500SEK"))
-        assertEquals(120.5 to "USD", OverviewRoutes.parseBudgetSpec("120.5 USD"))
-        assertEquals(100.0 to "$", OverviewRoutes.parseBudgetSpec("$100"))
-
-        val isy = Member(id = "isy", name = "Isy", role = "owner")
-        val verifier = SessionVerifier { if (it == "isy") MemberPrincipal(isy) else null }
-        val backlog = BacklogService(InMemoryBacklogStore())
-
-        val mockFsHttp = HttpClient(MockEngine { req ->
-            val path = req.url.encodedPath
-            when {
-                path.endsWith("/documents/boards") -> respond(
-                    content = """{"documents":[]}""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                )
-                path.endsWith("/documents/meta/guard") -> {
-                    val doc = buildJsonObject {
-                        put("name", "projects/proj/databases/(default)/documents/meta/guard")
-                        put("fields", FirestoreClient.encodeFields(buildJsonObject {
-                            put("spent", 125.5)
-                            put("spent_at", "2026-12-20T03:00:00Z")
-                        }))
-                    }
-                    respond(
-                        content = CoreJson.encodeToString(doc),
-                        status = HttpStatusCode.OK,
-                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                    )
-                }
-                else -> respond("{}", HttpStatusCode.NotFound)
-            }
-        })
-        val fs = FirestoreClient(
-            http = mockFsHttp,
-            tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
-            projectId = "proj",
-        )
-        application {
-            routing {
-                OverviewRoutes(
-                    verifier = verifier,
-                    backlog = backlog,
-                    firestore = fs,
-                    budgetEnv = { "500SEK" },
-                ).install(this)
-            }
-        }
-
-        val resp = client.get("/api/overview") { cookie("__session", "isy") }
-        assertEquals(HttpStatusCode.OK, resp.status)
-        val guard = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject["guard"]?.jsonObject
-        assertNotNull(guard)
-        assertEquals("SEK", guard["currency"]?.jsonPrimitive?.content)
-        assertEquals(500.0, guard["budget"]?.jsonPrimitive?.doubleOrNull)
-        assertEquals(400.0, guard["soft_stop"]?.jsonPrimitive?.doubleOrNull)
-        assertEquals(125.5, guard["spent"]?.jsonPrimitive?.doubleOrNull)
-        assertEquals("2026-12-20T03:00:00Z", guard["spent_at"]?.jsonPrimitive?.content)
     }
 }
