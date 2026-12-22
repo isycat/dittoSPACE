@@ -2069,7 +2069,7 @@ class McpHandler(
                 })
                 put("required", buildJsonArray { add(JsonPrimitive("project")) })
             }
-            else -> buildJsonObject { put("type", "object") }
+            else -> toolArguments(name)
         }
 
         val ALL_TOOL_NAMES: List<String> = listOf(

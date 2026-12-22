@@ -416,6 +416,10 @@ class GitHubBacklogSyncTest {
         assertEquals(0, dsBoardAfter["rows"]!!.jsonArray.size, "Both DS-33 (removed) and DS-34 (done) must be gone from open rows")
         assertTrue("items/dittospace~DS-33" in deletedFsDocs)
         assertEquals("done", fsDocs["items/dittospace~DS-34"]!!["front"]!!.jsonObject["state"]!!.jsonPrimitive.content)
+
+        // DS-35 was created just before a restart and its commit failed: only Firestore has it, and its number stays taken.
+        fsDocs["items/dittospace~DS-35"] = buildJsonObject { put("id", "DS-35") }
+        assertEquals(36, store.nextSeqForPrefix("dittospace", "DS"))
     }
 
     @Test

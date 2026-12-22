@@ -1,5 +1,7 @@
 package space.ditto.server.core.git
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -751,7 +753,25 @@ class GitHubBacklogStore(
             }
         }
         val counterKey = "${project.lowercase()}:$upperPrefix"
-        return counters.update(counterKey) { maxOf(maxSeq, it ?: 0) + 1 } ?: (maxSeq + 1)
+        while (true) {
+            val next = counters.update(counterKey) { maxOf(maxSeq, it ?: 0) + 1 } ?: (maxSeq + 1)
+            if (!isStoredInFirestore(project, "$upperPrefix-$next")) return next
+        }
+    }
+
+    /**
+     * An item whose commit failed before a restart is in Firestore but not in the repo. Its number must
+     * not go to a new item, which would replace it. When Firestore cannot be read, the repo alone decides.
+     */
+    private suspend fun isStoredInFirestore(project: String, id: String): Boolean {
+        val fs = firestore ?: return false
+        return try {
+            fs.getDocument("items/$project~$id") != null
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            println(formatTiming("firestore", "check item number", Duration.ZERO, "failed ${e::class.simpleName}"))
+            false
+        }
     }
 
     override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
