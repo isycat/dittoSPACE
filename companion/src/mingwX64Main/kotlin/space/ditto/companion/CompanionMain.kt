@@ -54,8 +54,15 @@ import platform.windows.WaitForSingleObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import space.ditto.companion.wake.AntigravitySender
+import space.ditto.companion.wake.CodexLocator
+import space.ditto.companion.wake.CodexSender
+import space.ditto.companion.wake.WakeService
+import space.ditto.companion.wake.WindowsProcesses
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
 
@@ -77,6 +84,27 @@ object CompanionApp : PreferencesCallbacks {
     private var trayHwnd: HWND? = null
     private var restarting = false
     private val restartScope = CoroutineScope(Dispatchers.IO)
+    private val wakes = WakeService(
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        http = createHttpClient(),
+        senders = mapOf(
+            "codex-app-server" to CodexSender(
+                WindowsProcesses,
+                CodexLocator(WindowsProcesses) { config.ai.codex.exe }::find,
+                COMPANION_VERSION,
+                CompanionLogger::log,
+            ),
+            "antigravity-sidecar" to AntigravitySender(
+                WindowsProcesses,
+                CompanionPaths.homeDir(),
+                { config.ai.antigravityAgentApi.takeIf { it.isNotBlank() } },
+            ),
+        ),
+        version = COMPANION_VERSION,
+        readRefreshToken = { WindowsPlatform.readSecret("refresh_token") },
+        saveRefreshToken = { WindowsPlatform.writeSecret("refresh_token", it) },
+        log = CompanionLogger::log,
+    )
     private var ignoreNextButtonUp = false
     private var iconActive: HICON? = null
     private var iconNone: HICON? = null
@@ -110,7 +138,7 @@ object CompanionApp : PreferencesCallbacks {
         }
 
         try {
-            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION build $COMPANION_BUILD starting (zero background phone-home)")
+            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION build $COMPANION_BUILD starting")
             config = CompanionConfigStore.load()
             // Sync Windows Run registry with config.launchOnStartup (default OFF).
             WindowsPlatform.setStartupEnabled(config.launchOnStartup)
@@ -118,6 +146,7 @@ object CompanionApp : PreferencesCallbacks {
             activityPlugin.syncWith(config.activityPluginEnabled, config.activityPluginPort)
             // Automatically start local server on startup if active server is LOCAL.
             localServer.syncWith(config.activeServer(), config.activityPluginEnabled)
+            wakes.syncWith(config, isPaired())
 
             iconApp = WindowsPlatform.createDittoIcon(64, null)
             iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
@@ -140,6 +169,7 @@ object CompanionApp : PreferencesCallbacks {
             }
         } finally {
             removeTrayIcon()
+            wakes.stop()
             localServer.stop()
             activityPlugin.stop()
             PreferencesWindow.close()
@@ -366,6 +396,7 @@ object CompanionApp : PreferencesCallbacks {
         }
         activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
         localServer.syncWith(next.activeServer(), next.activityPluginEnabled)
+        wakes.syncWith(next, isPaired())
         refreshTrayIcon()
         PreferencesWindow.refresh()
     }
@@ -408,6 +439,7 @@ object CompanionApp : PreferencesCallbacks {
         )
         if (confirm == IDYES) {
             WindowsPlatform.clearPairingCreds()
+            wakes.syncWith(config, isPaired())
             CompanionLogger.log("Cleared pairing credentials from Windows Credential Manager")
             PreferencesWindow.refresh()
         }

@@ -710,9 +710,9 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - Claude threads keep their native PR wakes; `pr_events: native` by default (plan, review E4).
 
 **Codex local (`codex-app-server`), PC on.**
-- Companion keeps one `codex app-server` child on stdio [V review E6]. `initialize` first.
-- One thread per project coordinator: `thread/start` once, id saved to `agents/{id}.session` via the ack; then `thread/resume` + `turn/start` with the wake sentence. If a turn is running: `turn/steer` with `expectedTurnId`.
-- Targeting the thread open in the desktop app is unverified; fallback (the plan's default) is the bridge-owned thread, viewable at `codex://threads/<id>`.
+- For each wake the companion starts `codex app-server` on stdio, delivers, and closes it [V review E6]. `initialize` first.
+- The wake goes to the thread the coordinator registered. It first tries `codex app-server proxy`, which reaches a running shared app-server: `turn/steer` joins a running turn, else `turn/start`. When that is not reachable, `thread/queue/add` puts the wake on the thread's queue with the wake id, so a repeat is not doubled. The Codex app runs the queue when that thread is open.
+- The companion never loads a thread itself: that would lock the owner's Codex app out of it. A coordinator with no registered thread gets a failed wake with that reason.
 - Personal local use only; app-server auth is not for hosted services [V review E6].
 - The static token goes only into the `codex app-server` child's environment, read from the credential store at launch. No user env var (that is stored in plaintext in the registry) (Q9, R34).
 
@@ -744,6 +744,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 **Later, not v1:** ChatGPT / Codex cloud via MCP Events (plan, review E5).
 
 Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
+The Kotlin companion listens with one Firestore stream over the HTTP channel the Firebase web SDK uses, only while AI features are on and the PC is paired. It reports a wake older than 24 hours as failed instead of sending it.
 
 ### 5.5 Ack, idle and re-send
 
@@ -847,7 +848,7 @@ Owner (2026-12-15 11:49): nothing that does not have to be Windows-only may be f
 | Process | Started by | Does |
 |---|---|---|
 | `dittospace-companion.exe` (tray) | autostart | tray UI, Firestore listener (own device deliveries), supervisor, quiet mode, presence, `codex app-server` parent |
-| `codex app-server` | tray, on first Codex wake or at start | stdio JSON-RPC |
+| `codex app-server` | tray, for each Codex wake | stdio JSON-RPC |
 | second instance with `dittospace://...` | Windows (URI scheme) | hands the URI to the tray over a named pipe, exits |
 
 Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittospace-companion-<user SID>` with a current-user-only ACL.
