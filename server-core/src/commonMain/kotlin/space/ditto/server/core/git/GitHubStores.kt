@@ -41,6 +41,9 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
     /** Changes that are queued but not in the repo yet, per cache key. What is cached for them is newer than the repo. */
     private val pending = SharedMap<Any, Int>()
 
+    /** Counts the changes per key, so that a retry never overwrites a newer change. */
+    private val latest = SharedMap<Any, Int>()
+
     fun isPending(key: Any): Boolean = key in pending
 
     fun remember(path: String, sha: String) {
@@ -49,12 +52,19 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
 
     fun enqueue(key: Any, label: String, work: suspend () -> Unit) {
         pending.update(key) { (it ?: 0) + 1 }
+        val change = latest.update(key) { (it ?: 0) + 1 }
+        fun settled() {
+            pending.update(key) { n -> ((n ?: 1) - 1).takeIf { it > 0 } }
+        }
         git.enqueue(label) {
             try {
                 work()
-            } finally {
-                pending.update(key) { n -> ((n ?: 1) - 1).takeIf { it > 0 } }
+            } catch (e: Exception) {
+                // Still pending: a pull must not replace the change with the older file from the repo.
+                git.retry(label, stillNeeded = { latest[key] == change }, work = work, onEnd = ::settled)
+                throw e
             }
+            settled()
         }
     }
 

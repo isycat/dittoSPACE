@@ -7,12 +7,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import space.ditto.server.core.logTimed
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -20,7 +22,7 @@ import kotlin.time.Duration.Companion.seconds
  * asked for, so commits stay in order and a slow or stuck one never holds up a request.
  */
 @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
-class GitWorker {
+class GitWorker(private val retryDelays: List<Duration> = RETRY_DELAYS) {
     /** For refreshes of single config files, which do not need to wait for queued pushes. */
     val scope = CoroutineScope(SupervisorJob() + newSingleThreadContext("git"))
     private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -53,6 +55,25 @@ class GitWorker {
         return withContext(Dispatchers.Default) { withTimeoutOrNull(wait) { done.await() } }
     }
 
+    /**
+     * Tries [work], which just failed, again after each of [RETRY_DELAYS] until it succeeds or [stillNeeded] is
+     * false. Without this a change stays in memory only and is gone when the instance stops.
+     */
+    fun retry(label: String, stillNeeded: () -> Boolean, work: suspend () -> Unit, onEnd: () -> Unit = {}) {
+        scope.launch {
+            try {
+                for (wait in retryDelays) {
+                    delay(wait)
+                    if (!stillNeeded()) return@launch
+                    if (submit("retry $label") { if (stillNeeded()) work() }.await().isSuccess) return@launch
+                }
+                println("git: gave up on $label, the change is not in the data repo")
+            } finally {
+                onEnd()
+            }
+        }
+    }
+
     private fun <T> submit(label: String, work: suspend () -> T): CompletableDeferred<Result<T>> {
         val done = CompletableDeferred<Result<T>>()
         queue.trySend { done.complete(logTimed("git", label) { runCatching { work() } }) }
@@ -64,6 +85,9 @@ class GitWorker {
         val shared: GitWorker by lazy { GitWorker() }
     }
 }
+
+/** Waits between the tries of a push that failed. */
+private val RETRY_DELAYS: List<Duration> = listOf(5.seconds, 15.seconds, 30.seconds, 1.minutes, 2.minutes, 5.minutes)
 
 /** How long a request waits for a config file it already has an older copy of. It then uses that copy. */
 val REFRESH_WAIT: Duration = 2.seconds

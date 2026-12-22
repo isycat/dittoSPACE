@@ -25,12 +25,14 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.chat.ChannelRecord
+import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.ReadCursorRecord
 import space.ditto.server.core.gcp.FirestoreChatStore
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -41,6 +43,7 @@ class FirestoreChatStoreTest {
         private val projectId: String = "test-proj",
     ) {
         val docs = linkedMapOf<String, JsonObject>() // docPath -> decoded plain JSON fields
+        var failCommits = false
         var getCount = 0
         var patchCount = 0
         var deleteCount = 0
@@ -114,6 +117,19 @@ class FirestoreChatStoreTest {
                         }
                         docs[rel] = merged
                         respond(encodeDocResponse(rel, merged), HttpStatusCode.OK, jsonHeaders)
+                    }
+
+                    HttpMethod.Post -> {
+                        assertTrue(req.url.encodedPath.endsWith("/documents:commit"))
+                        if (failCommits) return@MockEngine respond("{}", HttpStatusCode.ServiceUnavailable, jsonHeaders)
+                        val writes = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject["writes"]!!.jsonArray
+                        for (w in writes.map { it.jsonObject }) {
+                            val update = w["update"]!!.jsonObject
+                            val path = update["name"]!!.jsonPrimitive.content.substringAfter("/documents/")
+                            val incoming = FirestoreClient.decodeFields(update["fields"]!!.jsonObject)
+                            docs[path] = if ("updateMask" in w) JsonObject(docs[path].orEmpty() + incoming) else incoming
+                        }
+                        respond("{}", HttpStatusCode.OK, jsonHeaders)
                     }
 
                     HttpMethod.Delete -> {
@@ -280,6 +296,38 @@ class FirestoreChatStoreTest {
         assertEquals("msg #50 edited", all.first { it.seq == 50L }.text)
         assertEquals("2026-12-20T01:00:00Z", all.first { it.seq == 50L }.editedAt)
         assertEquals(mapOf("eyes" to listOf("ds-ag")), all.first { it.seq == 203L }.reactions)
+    }
+
+    /** On 2026-12-22 a post stored its message but not the channel's new head; the next post would have replaced it. */
+    @Test
+    fun aHeadBehindTheStoredMessagesNeverMakesAPostReplaceOne() = runTest {
+        val server = FakeFirestoreServer()
+        val before = FirestoreChatStore(server.client())
+        before.saveChannel(ChannelRecord(id = "dittocad", name = "dittocad"))
+        val chatBefore = ChatService(before)
+        for (n in 1..3) chatBefore.postMessage("dittocad", "ella", "message $n")
+        val stale = server.docs["channels/dittocad"]!!
+        server.seed("channels/dittocad", JsonObject(stale + ("seq" to JsonPrimitive(2L))))
+
+        // A new server instance reads the stale head.
+        val chat = ChatService(FirestoreChatStore(server.client()))
+        assertEquals(3L, chat.readMessages("dittocad", "ella").headSeq)
+        assertEquals(4L, chat.postMessage("dittocad", "ella", "message 4").seq)
+        assertEquals(listOf("message 1", "message 2", "message 3", "message 4"), chat.readMessages("dittocad", "ella").messages.map { it.text })
+        assertEquals(4L, server.docs["channels/dittocad"]!!["seq"]?.jsonPrimitive?.longOrNull)
+    }
+
+    @Test
+    fun aPostThatFailsStoresNothingAndTheNextOneWorks() = runTest {
+        val server = FakeFirestoreServer()
+        val store = FirestoreChatStore(server.client())
+        store.saveChannel(ChannelRecord(id = "general", name = "general"))
+        val chat = ChatService(store)
+        server.failCommits = true
+        assertFails { chat.postMessage("general", "ella", "lost") }
+        server.failCommits = false
+        assertEquals(1L, chat.postMessage("general", "ella", "kept").seq)
+        assertEquals(listOf("kept"), chat.readMessages("general", "ella").messages.map { it.text })
     }
 
     @Test

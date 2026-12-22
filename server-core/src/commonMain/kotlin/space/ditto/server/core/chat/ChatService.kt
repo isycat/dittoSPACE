@@ -84,6 +84,19 @@ interface ChatStore {
     suspend fun deleteChannel(id: String): Boolean
     suspend fun listMessages(channelId: String): List<ChatMessageDto>
     suspend fun saveMessage(channelId: String, message: ChatMessageDto)
+
+    /**
+     * Stores the message [make] returns under the next free number and moves the channel's head to it.
+     * The caller lets changes to one channel run one after the other.
+     */
+    suspend fun appendMessage(channelId: String, make: (seq: Long) -> ChatMessageDto): ChatMessageDto {
+        val ch = getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val message = make(maxOf(ch.headSeq, listMessages(channelId).maxOfOrNull { it.seq } ?: 0L) + 1L)
+        saveMessage(channelId, message)
+        saveChannel(ch.copy(headSeq = message.seq))
+        return message
+    }
+
     suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord
     suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord)
 }
@@ -346,20 +359,19 @@ class ChatService(
 
         val mentions = ChatMentions.parse(trimmed) { it.lowercase() }
         val (updatedCh, msg) = channelWrites.withLock(channelId) {
-            val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
-            val next = ChatMessageDto(
-                seq = ch.headSeq + 1L,
-                author = author,
-                kind = "member",
-                text = trimmed,
-                mentions = mentions,
-                threadOf = threadOf ?: 0L,
-                at = formatEpochMillisIso(nowMillis()),
-            )
-            store.saveMessage(channelId, next)
-            val updated = ch.copy(headSeq = next.seq)
-            store.saveChannel(updated)
-            updated to next
+            if (store.getChannel(channelId) == null) throw ChatException("not_found", "channel $channelId not found")
+            val stored = store.appendMessage(channelId) { seq ->
+                ChatMessageDto(
+                    seq = seq,
+                    author = author,
+                    kind = "member",
+                    text = trimmed,
+                    mentions = mentions,
+                    threadOf = threadOf ?: 0L,
+                    at = formatEpochMillisIso(nowMillis()),
+                )
+            }
+            (store.getChannel(channelId) ?: before).copy(headSeq = stored.seq) to stored
         }
         // Advance author's own read cursor monotonically.
         val cur = store.getCursor(channelId, author)
@@ -453,7 +465,7 @@ class ChatService(
         return ChatReadResponse(
             channel = channelId,
             messages = selected,
-            headSeq = ch.headSeq,
+            headSeq = maxOf(ch.headSeq, all.lastOrNull()?.seq ?: 0L),
             lastReadSeq = nextReadSeq,
             hasMore = hasMore,
         )

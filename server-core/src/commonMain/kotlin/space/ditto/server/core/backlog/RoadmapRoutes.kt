@@ -168,7 +168,7 @@ class RoadmapService(
         val gh = github ?: return entry
         val key = entry.project to entry.slug
         val repoPath = knownPaths.putIfAbsent(key, "roadmap/${entry.project}/${entry.slug}.md")
-        val pushed = git.runQueued("push roadmap", PUSH_WAIT) {
+        suspend fun commit(): RoadmapEntry {
             val content = renderRoadmapMarkdown(entry)
             val message = "roadmap(${entry.project}): $action ${entry.slug}"
             val newSha = try {
@@ -176,11 +176,19 @@ class RoadmapService(
             } catch (_: GitHubConflictException) {
                 gh.putFile(path = repoPath, content = content, message = message, sha = gh.getFile(repoPath)?.sha)
             }
-            if (newSha.isBlank()) return@runQueued entry
+            if (newSha.isBlank()) return entry
             shas[key] = newSha
             val withSha = entry.copy(sha = newSha)
             entries.update(key) { cur -> if (cur === entry) withSha else cur }
-            withSha
+            return withSha
+        }
+        val pushed = git.runQueued("push roadmap", PUSH_WAIT) {
+            try {
+                commit()
+            } catch (e: Exception) {
+                git.retry("push roadmap", stillNeeded = { entries[key] === entry }, work = { commit() })
+                throw e
+            }
         }
         return pushed?.getOrNull() ?: entry
     }

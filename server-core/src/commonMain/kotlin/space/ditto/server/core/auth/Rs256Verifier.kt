@@ -300,19 +300,58 @@ internal class UnsignedBigInt private constructor(private val limbs: UIntArray) 
     }
 
     operator fun rem(mod: UnsignedBigInt): UnsignedBigInt {
+        require(mod.limbs.isNotEmpty()) { "division by zero" }
         if (this < mod) return this
-        var r = this
-        val modBits = mod.bitLength
-        while (r >= mod) {
-            var shift = r.bitLength - modBits
-            var shifted = mod.shl(shift)
-            if (shifted > r) {
-                shift--
-                shifted = mod.shl(shift)
-            }
-            r -= shifted
+        if (mod.limbs.size == 1) {
+            val d = mod.limbs[0].toULong()
+            var r = 0uL
+            for (i in limbs.indices.reversed()) r = ((r shl 32) or limbs[i].toULong()) % d
+            return normalized(uintArrayOf(r.toUInt()))
         }
-        return r
+        // Knuth, The Art of Computer Programming vol. 2, 4.3.1, algorithm D: one step per 32-bit word.
+        // One step per bit took over 10 s for an RSA signature on Cloud Run and kept its CPU busy.
+        val shift = mod.limbs.last().countLeadingZeroBits()
+        val v = mod.shl(shift).limbs
+        val n = v.size
+        val u = shl(shift).limbs.copyOf(limbs.size + 1)
+        val top = v[n - 1].toULong()
+        val second = v[n - 2].toULong()
+        for (j in limbs.size - n downTo 0) {
+            val head = (u[j + n].toULong() shl 32) or u[j + n - 1].toULong()
+            var q = head / top
+            var rest = head % top
+            while (q > WORD_MASK || q * second > ((rest shl 32) or u[j + n - 2].toULong())) {
+                q--
+                rest += top
+                if (rest > WORD_MASK) break
+            }
+            var carry = 0uL
+            var borrow = 0L
+            for (i in 0 until n) {
+                val product = q * v[i].toULong() + carry
+                carry = product shr 32
+                val diff = u[i + j].toLong() - (product and WORD_MASK).toLong() - borrow
+                u[i + j] = diff.toUInt()
+                borrow = if (diff < 0L) 1L else 0L
+            }
+            val last = u[j + n].toLong() - carry.toLong() - borrow
+            u[j + n] = last.toUInt()
+            if (last < 0L) {
+                // q was one too large: add the divisor back.
+                var c = 0uL
+                for (i in 0 until n) {
+                    val sum = u[i + j].toULong() + v[i].toULong() + c
+                    u[i + j] = sum.toUInt()
+                    c = sum shr 32
+                }
+                u[j + n] = (u[j + n].toULong() + c).toUInt()
+            }
+        }
+        if (shift > 0) {
+            for (i in 0 until n - 1) u[i] = (u[i] shr shift) or (u[i + 1] shl (32 - shift))
+            u[n - 1] = u[n - 1] shr shift
+        }
+        return normalized(u.copyOf(n))
     }
 
     fun modPow(exp: UnsignedBigInt, mod: UnsignedBigInt): UnsignedBigInt {
@@ -341,6 +380,7 @@ internal class UnsignedBigInt private constructor(private val limbs: UIntArray) 
     companion object {
         val ZERO = UnsignedBigInt(UIntArray(0))
         val ONE = UnsignedBigInt(uintArrayOf(1u))
+        private const val WORD_MASK = 0xffffffffuL
 
         private fun normalized(raw: UIntArray): UnsignedBigInt {
             var n = raw.size

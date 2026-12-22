@@ -202,6 +202,23 @@ class FirestoreChatStore(
     override suspend fun saveMessage(channelId: String, message: ChatMessageDto) =
         channelWrites.withLock(channelId) { saveMessageLocked(channelId, message) }
 
+    override suspend fun appendMessage(channelId: String, make: (seq: Long) -> ChatMessageDto): ChatMessageDto =
+        channelWrites.withLock(channelId) {
+            ensureChannelMetaLoaded(channelId)
+            val chunks = channelChunks[channelId].orEmpty().sortedBy { it.n }.toMutableList()
+            val newestN = chunks.lastOrNull()?.n ?: 0
+            val stored = fs.getDocument(chunkPath(channelId, newestN))?.let { decodeChunkMessages(it.fields) }.orEmpty()
+            // The stored messages count too: the head may be behind them.
+            val head = maxOf(
+                channelHeadSeqs[channelId] ?: 0L,
+                cachedChannels[channelId]?.headSeq ?: 0L,
+                stored.maxOfOrNull { it.seq } ?: 0L,
+            )
+            val message = make(head + 1L)
+            appendMessageToChunk(channelId, chunks, newestN, stored.toMutableList(), message)
+            message
+        }
+
     private suspend fun saveMessageLocked(channelId: String, message: ChatMessageDto) {
         ensureChannelMetaLoaded(channelId)
         val chunks = channelChunks[channelId].orEmpty().sortedBy { it.n }.toMutableList()
@@ -221,9 +238,8 @@ class FirestoreChatStore(
                 val msgIdx = existingMsgs.indexOfFirst { it.seq == message.seq }
                 if (msgIdx >= 0) {
                     existingMsgs[msgIdx] = message
-                    writeChunkDoc(channelId, candidateN, existingMsgs, message.at)
                     upsertChunkMeta(chunks, candidateN, existingMsgs)
-                    updateChannelHeadAndChunks(channelId, message.seq, chunks)
+                    writeChunkAndHead(channelId, candidateN, existingMsgs, message, chunks)
                     return
                 }
                 // If this is the newest chunk and seq is strictly greater than its max seq, it's a new append.
@@ -250,9 +266,8 @@ class FirestoreChatStore(
         val existingIdx = newestMsgs.indexOfFirst { it.seq == message.seq }
         if (existingIdx >= 0) {
             newestMsgs[existingIdx] = message
-            writeChunkDoc(channelId, newestN, newestMsgs, message.at)
             upsertChunkMeta(chunks, newestN, newestMsgs)
-            updateChannelHeadAndChunks(channelId, message.seq, chunks)
+            writeChunkAndHead(channelId, newestN, newestMsgs, message, chunks)
             return
         }
         appendMessageToChunk(channelId, chunks, newestN, newestMsgs, message)
@@ -364,45 +379,45 @@ class FirestoreChatStore(
             newestMsgs.sortBy { it.seq }
             targetMsgs = newestMsgs
         }
-        writeChunkDoc(channelId, targetN, targetMsgs, message.at)
         upsertChunkMeta(chunks, targetN, targetMsgs)
-        updateChannelHeadAndChunks(channelId, message.seq, chunks)
+        writeChunkAndHead(channelId, targetN, targetMsgs, message, chunks)
     }
 
-    private suspend fun writeChunkDoc(
+    /**
+     * Writes a chunk and the channel's head in one step. Written one after the other, a failure in between
+     * left a stored message that the head did not count, and the next message took its number.
+     */
+    private suspend fun writeChunkAndHead(
         channelId: String,
         chunkN: Int,
         msgs: List<ChatMessageDto>,
-        updatedAt: String,
+        message: ChatMessageDto,
+        chunks: List<ChunkMeta>,
     ) {
         val sorted = msgs.sortedBy { it.seq }
-        val firstSeq = sorted.firstOrNull()?.seq ?: 0L
         val lastSeq = sorted.lastOrNull()?.seq ?: 0L
-        val fields = buildJsonObject {
+        val chunk = buildJsonObject {
             put("n", chunkN)
-            put("first_seq", firstSeq)
+            put("first_seq", sorted.firstOrNull()?.seq ?: 0L)
             put("last_seq", lastSeq)
             put("count", sorted.size)
             put("msgs", buildJsonArray { sorted.forEach { add(encodeMessage(it)) } })
-            put("updated_at", normalizeTimestamp(updatedAt))
+            put("updated_at", normalizeTimestamp(message.at))
         }
-        fs.patchDocument(chunkPath(channelId, chunkN), fields)
-    }
-
-    private suspend fun updateChannelHeadAndChunks(
-        channelId: String,
-        messageSeq: Long,
-        chunks: List<ChunkMeta>,
-    ) {
-        val cachedSeq = cachedChannels[channelId]?.headSeq ?: 0L
-        val nextSeq = channelHeadSeqs.update(channelId) { maxOf(it ?: 0L, cachedSeq, messageSeq) } ?: messageSeq
-        channelChunks[channelId] = chunks.toList()
-        val fields = buildJsonObject {
-            put("seq", nextSeq)
+        val head = maxOf(channelHeadSeqs[channelId] ?: 0L, cachedChannels[channelId]?.headSeq ?: 0L, lastSeq)
+        val channel = buildJsonObject {
+            put("seq", head)
             put("chunks", encodeChunks(chunks))
         }
-        fs.patchDocument("channels/$channelId", fields, updateMask = listOf("seq", "chunks"))
-        cachedChannels.update(channelId) { it?.copy(headSeq = maxOf(it.headSeq, nextSeq)) }
+        fs.commit(
+            listOf(
+                FirestoreClient.Write(chunkPath(channelId, chunkN), chunk),
+                FirestoreClient.Write("channels/$channelId", channel, updateMask = listOf("seq", "chunks")),
+            ),
+        )
+        channelHeadSeqs.update(channelId) { maxOf(it ?: 0L, head) }
+        channelChunks[channelId] = chunks.toList()
+        cachedChannels.update(channelId) { it?.copy(headSeq = maxOf(it.headSeq, head)) }
     }
 
     private fun locateChunkForSeq(chunks: List<ChunkMeta>, seq: Long): Int? {

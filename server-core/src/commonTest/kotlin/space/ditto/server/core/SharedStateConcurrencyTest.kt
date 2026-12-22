@@ -22,7 +22,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.chat.ChatService
@@ -34,6 +36,8 @@ import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.git.GitWorker
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -43,6 +47,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /** Runs store calls on several real threads at once, as the server does. */
+@OptIn(ExperimentalEncodingApi::class)
 class SharedStateConcurrencyTest {
     // Separate from the test's own scope, so a call that never ends fails the test instead of hanging it.
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -55,6 +60,13 @@ class SharedStateConcurrencyTest {
             if (req.method == HttpMethod.Patch) {
                 val written = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject["fields"]!!.jsonObject
                 docs.update(path) { old -> JsonObject(old.orEmpty() + written) }
+            }
+            if (path.endsWith("/documents:commit")) {
+                val writes = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject["writes"]!!.jsonArray
+                for (update in writes.map { it.jsonObject["update"]!!.jsonObject }) {
+                    docs.update(update["name"]!!.jsonPrimitive.content) { old -> JsonObject(old.orEmpty() + update["fields"]!!.jsonObject) }
+                }
+                return@MockEngine respond("{}", HttpStatusCode.OK)
             }
             val fields = docs[path] ?: return@MockEngine respond("{}", HttpStatusCode.NotFound)
             respond("""{"name":"$path","fields":$fields}""", HttpStatusCode.OK)
@@ -162,6 +174,36 @@ class SharedStateConcurrencyTest {
         assertEquals(10, backlog.listItems("demo").size)
         assertEquals(10, items.map { it.id }.toSet().size)
         assertTrue(started.elapsedNow() < 5.seconds, "took ${started.elapsedNow()}")
+    }
+
+    @Test
+    fun aFailedCommitIsTriedAgainAndNeverReplacesANewerChange() = runBlocking {
+        val contents = SharedList<String>()
+        val refuse = SharedMap<String, Boolean>().also { it["on"] = true }
+        val github = HttpClient(MockEngine { req ->
+            if (req.method == HttpMethod.Put && "/items/" in req.url.encodedPath) {
+                if (refuse["on"] == true) return@MockEngine respond("{}", HttpStatusCode.ServiceUnavailable)
+                val sent = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject["content"]!!.jsonPrimitive.content
+                contents += Base64.decode(sent).decodeToString()
+                return@MockEngine respond("""{"content":{"sha":"s${contents.size}"}}""", HttpStatusCode.OK)
+            }
+            respond(if ("/git/trees/" in req.url.encodedPath) """{"tree":[]}""" else "{}", if ("/git/trees/" in req.url.encodedPath) HttpStatusCode.OK else HttpStatusCode.NotFound)
+        })
+        val store = GitHubBacklogStore(
+            GitHubClient(http = github, owner = "org", repo = "data", tokenProvider = { "tok" }),
+            git = GitWorker(retryDelays = List(20) { 200.milliseconds }),
+        )
+        val backlog = BacklogService(store)
+        backlog.createProject("demo", key = "DEMO")
+        val item = backlog.createItem(project = "demo", title = "first", actorId = "ella")
+        store.saveItem(store.getItem("demo", item.id)!!.copy(title = "second"))
+        delay(300.milliseconds)
+        assertEquals(0, contents.size)
+        refuse["on"] = false
+        assertNotNull(withTimeoutOrNull(5.seconds) { while (contents.size == 0) delay(20.milliseconds) }, "never tried again")
+        delay(600.milliseconds)
+        assertEquals(1, contents.size)
+        assertTrue("second" in contents.toList().single())
     }
 
     @Test
