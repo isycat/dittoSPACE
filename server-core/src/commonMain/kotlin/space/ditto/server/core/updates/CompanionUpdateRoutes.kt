@@ -17,11 +17,10 @@ import space.ditto.server.core.currentEpochMillis
 
 /**
  * Serves the companion release that `companion/scripts/release.ps1` put in the bucket:
- * - `GET /companion/update/latest.json` and `latest.json.sig`
+ * - `GET /companion/update/latest.json`
  * - `GET /companion/update/files/{build}/{platform}`
  *
- * No sign-in: the files hold no secrets, and the companion trusts only the signature. Downloads are capped
- * per hour, because every one costs outgoing traffic.
+ * No sign-in: the files hold no secrets. Downloads are capped per hour, because every one costs outgoing traffic.
  */
 class CompanionUpdateRoutes(
     /** Reads an object below the release prefix, or returns null when it does not exist. */
@@ -30,7 +29,7 @@ class CompanionUpdateRoutes(
 ) : ServerPlugin {
     override val name: String = "companion-update"
 
-    private class Latest(val manifest: ByteArray, val signature: ByteArray, val release: CompanionRelease)
+    private class Latest(val manifest: ByteArray, val release: CompanionRelease)
 
     private val mutex = Mutex()
     private var latest: Latest? = null
@@ -41,13 +40,7 @@ class CompanionUpdateRoutes(
     private suspend fun latest(): Latest? = mutex.withLock {
         val readAt = latestReadAt
         if (readAt != null && nowMillis() - readAt < 60_000L) return@withLock latest
-        val manifest = read("latest.json")
-        val signature = read("latest.json.sig")
-        latest = if (manifest == null || signature == null) {
-            null
-        } else {
-            Latest(manifest, signature, CoreJson.decodeFromString(manifest.decodeToString()))
-        }
+        latest = read("latest.json")?.let { Latest(it, CoreJson.decodeFromString(it.decodeToString())) }
         latestReadAt = nowMillis()
         latest
     }
@@ -68,11 +61,6 @@ class CompanionUpdateRoutes(
             val found = latest() ?: return@get call.notFound()
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondBytes(found.manifest, ContentType.Application.Json)
-        }
-        routing.get("$COMPANION_UPDATE_PATH/latest.json.sig") {
-            val found = latest() ?: return@get call.notFound()
-            call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondBytes(found.signature, ContentType.Text.Plain)
         }
         routing.get("$COMPANION_UPDATE_PATH/files/{build}/{platform}") {
             val release = latest()?.release ?: return@get call.notFound()

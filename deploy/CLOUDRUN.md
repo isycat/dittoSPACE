@@ -143,13 +143,12 @@ gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # o
 
 ## Companion self-update
 
-Clicking Restart in the companion asks the server for a newer build, checks its signature, installs it and starts it.
-There is no timer. The server only passes on what is in the bucket; it holds no key and signs nothing.
+Clicking Restart in the companion asks the server for a newer build, checks its hash, installs it and starts it.
+There is no timer, no sign-in and no signing key (owner, 2026-12-22): whoever can write to the bucket or change the
+server can ship a build.
 
 One-time setup:
-1. `companion/scripts/release.ps1 -CreateKey` makes a non-exportable signing key in the Windows key store and prints
-   its public half. Put that in `RELEASE_PUBLIC_KEY` in `Updater.kt`, and install that build by hand once.
-2. `gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/`
+`gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/`
 
 Publish `origin/dev`: `companion/scripts/release.ps1 -Bucket <bucket>/companion-releases/`.
 Check: `curl -s $URL/companion/update/latest.json`.

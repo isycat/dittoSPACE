@@ -9,8 +9,8 @@ const val COMPANION_UPDATE_PATH = "/companion/update"
 data class CompanionReleaseFile(val name: String, val sha256: String, val size: Long)
 
 /**
- * `latest.json`, written and signed by `companion/scripts/release.ps1`. The server passes the exact bytes
- * and the signature on; only the companion checks them.
+ * `latest.json`, written by `companion/scripts/release.ps1`. The companion checks the file it downloads against
+ * the size and hash in it.
  */
 @Serializable
 data class CompanionRelease(

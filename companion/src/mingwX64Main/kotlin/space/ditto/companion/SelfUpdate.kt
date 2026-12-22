@@ -22,11 +22,10 @@ object SelfUpdate {
         server: String,
         exe: String = WindowsPlatform.currentExecutablePath(),
         build: Long = COMPANION_BUILD,
-        publicKey: String = RELEASE_PUBLIC_KEY,
     ): String {
         val http = createHttpClient()
         try {
-            val updater = Updater(build, publicKey) { path, maxBytes ->
+            val updater = Updater(build) { path, maxBytes ->
                 http.prepareGet(server + path) {
                     timeout { requestTimeoutMillis = TIMEOUT_MILLIS }
                 }.execute { response ->

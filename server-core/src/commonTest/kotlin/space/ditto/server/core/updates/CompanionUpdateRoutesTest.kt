@@ -13,16 +13,14 @@ class CompanionUpdateRoutesTest {
     private val manifest = """{"version":"1","build":100,"files":{"windows-amd64":{"name":"100/a.exe","sha256":"00","size":3}}}"""
     private val objects = mutableMapOf(
         "latest.json" to manifest.encodeToByteArray(),
-        "latest.json.sig" to "c2ln".encodeToByteArray(),
         "100/a.exe" to byteArrayOf(1, 2, 3),
         "secret.txt" to byteArrayOf(9),
     )
 
     @Test
-    fun servesTheSignedBytesAndOnlyTheListedFile() = testApplication {
+    fun servesTheManifestAndOnlyTheListedFile() = testApplication {
         application { routing { CompanionUpdateRoutes(objects::get).install(this) } }
         assertContentEquals(objects["latest.json"], client.get("/companion/update/latest.json").readRawBytes())
-        assertContentEquals(objects["latest.json.sig"], client.get("/companion/update/latest.json.sig").readRawBytes())
         assertContentEquals(byteArrayOf(1, 2, 3), client.get("/companion/update/files/100/windows-amd64").readRawBytes())
         for (path in listOf("99/windows-amd64", "100/linux-amd64", "100/secret.txt", "100/..%2Fsecret.txt")) {
             assertEquals(HttpStatusCode.NotFound, client.get("/companion/update/files/$path").status, path)
@@ -30,8 +28,8 @@ class CompanionUpdateRoutesTest {
     }
 
     @Test
-    fun anUnsignedReleaseIsNotServed() = testApplication {
-        objects.remove("latest.json.sig")
+    fun withoutAReleaseNothingIsServed() = testApplication {
+        objects.remove("latest.json")
         application { routing { CompanionUpdateRoutes(objects::get).install(this) } }
         assertEquals(HttpStatusCode.NotFound, client.get("/companion/update/latest.json").status)
         assertEquals(HttpStatusCode.NotFound, client.get("/companion/update/files/100/windows-amd64").status)
