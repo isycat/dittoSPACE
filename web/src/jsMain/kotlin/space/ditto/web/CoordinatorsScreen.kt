@@ -20,9 +20,8 @@ import space.ditto.web.ui.T
 private class AgentRow(
     val id: String, val project: String, val status: String, val tone: String, val note: String,
     val runtime: String, val routeLabel: String, val cloud: Boolean,
-    val wakesH: Int, val writesH: Int, val wakesD: Int, val writesD: Int,
+    val wakesH: Int, val wakesD: Int,
     val action: String? = null, val actionIcon: String? = null,
-    val maxWakesH: Int = 12, val maxWritesH: Int = 120, val maxWakesD: Int = 80, val maxWritesD: Int = 400,
     val paused: Boolean = status == "Paused", val subscriptions: List<String> = emptyList(), val live: Boolean = false,
     /** A Claude coordinator with no wake task: it can't be woken. */
     val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
@@ -30,20 +29,20 @@ private class AgentRow(
 )
 
 private val AGENTS = listOf(
-    AgentRow("cad-coord", "exampleCAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 31, 19, 162),
-    AgentRow("cad-ui-coord", "exampleCAD", "Idle", "", "Last wake 09:30", "claude-2", "Wake task", true, 1, 6, 4, 22),
-    AgentRow("code-coord", "exampleCODE", "Idle", "", "Last wake 09:12", "codex-local", "App server", false, 1, 8, 6, 40),
-    AgentRow("lsp-coord", "exampleCODE", "Working", "pri", "CODE-57 · read 10:44", "codex-local", "App server", false, 2, 18, 7, 51),
-    AgentRow("cmp-coord", "library", "Not picked up", "warn", "Sent 10:47 · no read after 10 min", "claude-2", "Wake task", true, 2, 3, 9, 20, "Resend", "refresh"),
-    AgentRow("d3d-coord", "example3D", "Paused", "err", "Loop guard · 3 events waiting", "antigravity", "Tray", false, 5, 120, 22, 310, "Resume", "play_arrow"),
-    AgentRow("host-coord", "host", "Stale", "warn", "No inbox read for 22 min", "claude-1", "Wake task", true, 2, 14, 8, 60, "Wake", "send"),
-    AgentRow("dsp-coord", "dittoSPACE", "Idle", "", "Last wake 10:02", "claude-2", "Wake task", true, 3, 22, 12, 90),
+    AgentRow("cad-coord", "exampleCAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 19),
+    AgentRow("cad-ui-coord", "exampleCAD", "Idle", "", "Last wake 09:30", "claude-2", "Wake task", true, 1, 4),
+    AgentRow("code-coord", "exampleCODE", "Idle", "", "Last wake 09:12", "codex-local", "App server", false, 1, 6),
+    AgentRow("lsp-coord", "exampleCODE", "Working", "pri", "CODE-57 · read 10:44", "codex-local", "App server", false, 2, 7),
+    AgentRow("cmp-coord", "library", "Not picked up", "warn", "Sent 10:47 · no read after 10 min", "claude-2", "Wake task", true, 2, 9, "Resend", "refresh"),
+    AgentRow("d3d-coord", "example3D", "Paused", "err", "Loop guard · 3 events waiting", "antigravity", "Tray", false, 5, 22, "Resume", "play_arrow"),
+    AgentRow("host-coord", "host", "Stale", "warn", "No inbox read for 22 min", "claude-1", "Wake task", true, 2, 8, "Wake", "send"),
+    AgentRow("dsp-coord", "dittoSPACE", "Idle", "", "Last wake 10:02", "claude-2", "Wake task", true, 3, 12),
 )
 
 private fun routeLabel(route: String) = when (route) {
-    "wake_task", "claude_wake_task" -> "Wake task"
-    "app_server", "codex_app_server" -> "App server"
-    "tray", "agentapi", "antigravity_tray" -> "Tray"
+    "wake_task", "claude_wake_task", "claude-wake-task" -> "Wake task"
+    "app_server", "codex_app_server", "codex-app-server" -> "App server"
+    "tray", "agentapi", "antigravity_tray", "antigravity-sidecar" -> "Tray"
     "" -> "—"
     else -> route.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
@@ -57,7 +56,8 @@ private fun Coord.toRow(): AgentRow {
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
         !hhmm(lastRead).isEmpty() -> "Read ${hhmm(lastRead)}"
         !hhmm(lastWake).isEmpty() -> "Last wake ${hhmm(lastWake)}"
-        else -> "Never woken"
+        !hhmm(lastSeen).isEmpty() -> "Last used ${hhmm(lastSeen)}"
+        else -> "No wakes recorded"
     }
     val (act, actIcon) = when {
         status == "paused" -> "Resume" to "play_arrow"
@@ -65,10 +65,9 @@ private fun Coord.toRow(): AgentRow {
         else -> null to null
     }
     return AgentRow(
-        id, project, label, tone, noteText, runtimeLabel, routeLabel(route), where != "local" && where != "device",
-        wakesLastHour, -1, wakesLastDay, -1,
+        id, project, label, tone, noteText, runtimeLabel, routeLabel(route), runtimeKind == "claude",
+        wakesLastHour, wakesLastDay,
         action = act, actionIcon = actIcon,
-        maxWakesH = budget.wakesH, maxWritesH = budget.writesH, maxWakesD = budget.wakesD, maxWritesD = budget.writesD,
         paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
     )
 }
@@ -184,7 +183,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
             Icon("pause", fill = true)
             E("div", "grow", "flex-basis:220px") {
                 E("b", "who bot") { T(p.id) }
-                T(if (p.live) " is paused: ${p.note}." else " is paused. It made ${p.writesH} writes in the last hour.")
+                T(" is paused: ${p.note}.")
             }
             E("button", "btn sm inv", onClick = { resume(p) }) { E("span") { T("Resume") } }
         }
@@ -198,8 +197,8 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(92px,auto) minmax(92px,auto) minmax(max-content,auto)") {
-                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "Writes / h", "").forEach { E("span") { T(it) } } }
+                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(92px,auto) minmax(max-content,auto)") {
+                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }) }
                 }
             }
@@ -207,8 +206,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
             if (runtimes is Load.Ready) Runtimes(runtimes.value.map { rt ->
                 val mine = rowsAll.filter { it.runtime == rt.label || it.runtime == rt.id }
                 Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
-                    mine.sumOf { it.wakesH.coerceAtLeast(0) }, rt.wakesH.takeIf { it > 0 } ?: 60, rt.connected, rt.lastSeen, rt.state,
-                    active = (coords as Load.Ready).value.filter { c -> c.useState?.let { it == "connected" || it == "idle" } ?: (c.lastRead != null) }.map { it.id }.toSet())
+                    if (mine.any { it.wakesH < 0 }) null else mine.sumOf { it.wakesH }, rt.lastSeen, rt.state)
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
         AgentAside(a, owner, { if (a.paused) resume(a) else pause(a) }, { removeCoord(a) }, { reload++ })
@@ -220,7 +218,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
 private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px;min-width:0") {
-            E("span", "avwrap") { Avatar(r.id); E("i", "st ${when (r.tone) { "" -> "ok"; else -> r.tone }}") }
+            E("span", "avwrap") { Avatar(r.id); E("i", "st ${r.tone}") }
             E("div", style = "min-width:0;overflow:hidden") {
                 E("div", "who bot ell", "display:block;font-weight:600", title = r.id) { T(r.id) }
                 E("div", "small mut row", "gap:6px") { ProjectWordmark(Projects.list.firstOrNull { it.id == r.project }?.name ?: r.project, "13px") }
@@ -231,8 +229,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
             E("div", "row", "gap:6px;font-weight:500") { Icon(if (r.cloud) "cloud" else "computer", "s"); T(r.runtime) }
             E("div", "mut") { T(r.routeLabel) }
         }
-        E("div", "hide-c") { MiniBar(r.wakesH, r.maxWakesH) }
-        E("div", "hide-c") { MiniBar(r.writesH, r.maxWritesH) }
+        E("div", "hide-c") { E("span", "small num") { T(count(r.wakesH)) } }
         E("div", "end") {
             if (r.action != null) E("button", "btn sm" + if (r.action == "Resume") "" else " tonal", onClick = {
                 when (r.action) {
@@ -256,54 +253,22 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
     }
 }
 
-@Composable
-private fun MiniBar(n: Int, max: Int) {
-    val pct = if (n <= 0 || max <= 0) 0 else (n * 100 / max).coerceIn(0, 100)
-    E("div", "col", "gap:4px;min-width:84px") {
-        E("span", "small num") { T(if (n < 0) "—" else "$n"); E("span", "faint") { T(" / $max") } }
-        E("div", "bar" + if (pct >= 100) " err" else "") {
-            if (pct > 0) E("i", style = "width:$pct%")
-            if (pct < 100) E("i", "rest")
-        }
-    }
-}
+/** A count from the server; negative = the server doesn't know. */
+private fun count(n: Int): String = if (n < 0) "Not known" else "$n"
 
 private class Rt(
     val name: String, val id: String, val cloud: Boolean, val device: String?, val coords: List<String>,
-    val used: Int, val max: Int = 60, val connected: Boolean = true, val lastSeen: String? = null, val state: String? = null,
-    /** Coordinators that have really called dittoSPACE from this app; null = unknown (sample). */
-    val active: Set<String>? = null,
+    /** Wakes of its coordinators in the last hour; null = not known. */
+    val used: Int?, val lastSeen: String? = null, val state: String? = null,
 ) {
-    /** Green only when it really talked to us lately: a token alone is not "connected"). */
-    val link: Pair<String, String> get() {
-        val seen = lastSeen?.takeIf { it.isNotEmpty() }
-        val seenAgo = seen?.let { ago(it) }?.takeIf { it.isNotEmpty() }
-        val seenTxt = seenAgo?.let { " · seen $it" } ?: ""
-        // The server decides (not_signed_in | never_used | connected = used in the last 10 min | idle); local guess only for old servers.
-        when (state) {
-            "not_signed_in" -> return "err" to "Not signed in"
-            "never_used" -> return "warn" to "Signed in, never used"
-            "connected" -> return "ok" to "Connected$seenTxt"
-            "idle" -> return "" to "Idle$seenTxt"
-        }
-        val mins = seen?.let {
-            val t = parseTimestampMillis(it)
-            if (t.isNaN()) null else (kotlin.js.Date.now() - t) / 60_000.0
-        }
-        return when {
-            !connected -> "err" to "Not signed in"
-            seen == null || mins == null || mins.isNaN() -> "warn" to "Signed in, never used"
-            mins < 15 -> "ok" to "Connected$seenTxt"
-            else -> "" to "Idle$seenTxt"
-        }
-    }
+    val link: Pair<String, String> get() = useShown(state, lastSeen)
 }
 
 private val SAMPLE_RTS = listOf(
-    Rt("Claude account 1", "claude-1", true, null, listOf("cad-coord", "code-coord", "space-coord"), 7, lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 120_000.0).toISOString()),
-    Rt("Claude account 2", "claude-2", true, null, listOf("ms-coord"), 5, lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 3 * 3_600_000.0).toISOString()),
+    Rt("Claude account 1", "claude-1", true, null, listOf("cad-coord", "code-coord", "space-coord"), 7, state = "connected", lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 120_000.0).toISOString()),
+    Rt("Claude account 2", "claude-2", true, null, listOf("ms-coord"), 5, state = "idle", lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 3 * 3_600_000.0).toISOString()),
     Rt("Codex", "codex-local", false, "DESKTOP-ERIN", listOf("code-coord", "cad-coord"), 1),
-    Rt("Antigravity", "antigravity", false, "DESKTOP-ERIN", listOf("d3d-coord", "mesh-coord"), 5, connected = false),
+    Rt("Antigravity", "antigravity", false, "DESKTOP-ERIN", listOf("d3d-coord", "mesh-coord"), 5, state = "not_signed_in"),
 )
 
 /** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes: the companion connects the app (connect_apps). */
@@ -353,8 +318,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
                         org.jetbrains.compose.web.dom.Button({ classes("ib", "s"); attr("title", "More actions"); attr("aria-haspopup", "menu"); onClick { ev ->
                             space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
-                                if (!r.connected) space.ditto.web.ui.MenuItem("login", if (r.cloud) "Connect Claude (cloud)" else "Connect") { signIn(r) } else null,
-                                if (r.cloud && r.connected) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
+                                if (r.cloud) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
                                 if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
                                 if (owner) space.ditto.web.ui.MenuItem("edit", "Edit…") { editRuntime(r) } else null,
                                 if (owner) space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
@@ -364,35 +328,22 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                     E("div", "row wrap small", "gap:6px") {
                         val (tone, label) = r.link
                         val tip = when (tone) {
-                            "ok" -> "It called dittoSPACE in the last 15 minutes."
-                            "warn" -> "dittoSPACE gave it a token, but it has never used it. Its coordinators may not get wakes."
+                            "ok" -> "It called dittoSPACE in the last 10 minutes."
                             "err" -> "Not signed in: its coordinators get no wakes until you sign it in."
-                            else -> "Signed in, but quiet lately."
+                            else -> if (r.state == null) "No call from this app has been recorded yet." else "It has not called dittoSPACE in the last 10 minutes."
                         }
                         E("span", "pill $tone", title = tip) { T(label) }
                         E("span", "mut", title = if (r.cloud) "Connects to dittoSPACE over MCP with its own sign-in." else "Runs on ${r.device ?: "a PC"} through the dittoSPACE companion.") {
                             T(if (r.cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "a PC (name not reported yet)"}") }
                     }
                     E("div", "small rtcoords") {
-                        val on = r.active?.let { act -> r.coords.count { it in act } }
-                        E("span", "mut") { T(when {
-                            r.coords.isEmpty() -> "No coordinators"
-                            on == null -> "Coordinators: "
-                            on == 0 -> "${r.coords.size} planned, none registered yet: "
-                            else -> "Coordinators, $on of ${r.coords.size} active: "
-                        }) }
+                        E("span", "mut") { T(if (r.coords.isEmpty()) "No coordinators" else "${r.coords.size} coordinator${if (r.coords.size == 1) "" else "s"}: ") }
                         r.coords.forEachIndexed { i, c ->
                             if (i > 0) T(", ")
-                            val isOn = r.active?.contains(c) != false
-                            E("button", "linkbtn who bot" + if (isOn) "" else " off", title = if (isOn) "Show $c" else "$c has not called dittoSPACE from this app yet", onClick = { onCoord(c) }) { T(c) }
+                            E("button", "linkbtn who bot", title = "Show $c", onClick = { onCoord(c) }) { T(c) }
                         }
                     }
-                    E("div", "row sp small") { E("span", "mut") { T("Wakes this hour") }; E("span", "num") { T("${r.used} / ${r.max}") } }
-                    val rtPct = if (r.used <= 0 || r.max <= 0) 0 else (r.used * 100 / r.max).coerceIn(0, 100)
-                    E("div", "bar" + if (rtPct >= 100) " err" else "") {
-                        if (rtPct > 0) E("i", style = "width:$rtPct%")
-                        if (rtPct < 100) E("i", "rest")
-                    }
+                    E("div", "row sp small") { E("span", "mut") { T("Wakes in the last hour") }; E("span", "num") { T(count(r.used ?: -1)) } }
                     if (r.link.first != "ok") E("button", "btn sm tonal", onClick = { signIn(r) }) { Icon(if (r.cloud) "cloud" else "link"); E("span") { T(if (r.cloud) "Connect Claude (cloud)" else "Connect") } }
                 }
             }
@@ -411,7 +362,6 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
                 E("div", "mut") { T("Coordinator of "); ProjectWordmark(a.project, "15px") }
                 E("div", "row wrap", "gap:6px;margin-top:8px") {
                     E("span", "pill ${a.tone}") { T(a.status) }
-                    if (!a.cloud) E("span", "pill ter") { Icon("bedtime", fill = true); T("Quiet PC") }
                 }
             }
         }
@@ -440,34 +390,16 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             else E("div", "row wrap", "gap:4px") { (listOf(a.project) + a.subscriptions).distinct().forEach { s -> E("span", "lbl") { T(s) } } }
         }
         E("div") {
-            E("div", "lab", "margin-bottom:10px") { T("Budgets") }
-            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:14px 16px") {
-                MeterN("Wakes / hour", a.wakesH, a.maxWakesH)
-                MeterN("Wakes / day", a.wakesD, a.maxWakesD)
-                MeterN("Writes / hour", a.writesH, a.maxWritesH)
-                MeterN("Writes / day", a.writesD, a.maxWritesD)
+            E("div", "lab", "margin-bottom:10px") { T("Wakes") }
+            E("dl", "kv") {
+                E("dt") { T("Last hour") }; E("dd", "num") { T(count(a.wakesH)) }
+                E("dt") { T("Last 24 hours") }; E("dd", "num") { T(count(a.wakesD)) }
             }
         }
         if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {
             E("button", "btn sm dng", onClick = { onRemove() }) {
                 Icon("delete"); T("Deregister coordinator…")
             }
-        }
-    }
-}
-
-@Composable
-private fun MeterN(label: String, n: Int, max: Int) {
-    val pct = if (n <= 0 || max <= 0) 0 else (n * 100 / max).coerceIn(0, 100)
-    val tone = if (pct >= 100) "err" else ""
-    E("div", "col", "gap:6px") {
-        E("div", "row sp small") {
-            E("span") { T(label) }
-            E("span", "mut num") { T("${if (n < 0) "—" else n} / $max") }
-        }
-        E("div", "bar $tone".trim()) {
-            if (pct > 0) E("i", style = "width:$pct%")
-            if (pct < 100) E("i", "rest")
         }
     }
 }

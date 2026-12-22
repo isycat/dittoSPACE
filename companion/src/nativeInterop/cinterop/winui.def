@@ -1,0 +1,405 @@
+headers = windows.h
+package = platform.winui
+compilerOpts = -DUNICODE -D_UNICODE
+linkerOpts = -luser32 -lgdi32 -ldwmapi
+
+---
+#include <windows.h>
+#include <dwmapi.h>
+#include <stdint.h>
+
+/* ---- DPI awareness & monitor metrics (dynamic loading for Win10/11 compatibility) ---- */
+
+typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(void*);
+typedef HRESULT (WINAPI *PFN_SetProcessDpiAwareness)(int);
+typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+typedef UINT (WINAPI *PFN_GetDpiForSystem)(void);
+typedef HRESULT (WINAPI *PFN_GetDpiForMonitor)(HMONITOR, int, UINT*, UINT*);
+
+static void ds_enable_dpi_awareness(void) {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32) {
+        PFN_SetProcessDpiAwarenessContext fn =
+            (PFN_SetProcessDpiAwarenessContext)(void*)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (fn && fn((void*)(intptr_t)-4)) { /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+            return;
+        }
+    }
+    HMODULE sh = LoadLibraryW(L"shcore.dll");
+    if (sh) {
+        PFN_SetProcessDpiAwareness fn =
+            (PFN_SetProcessDpiAwareness)(void*)GetProcAddress(sh, "SetProcessDpiAwareness");
+        if (fn && fn(2) == 0) { /* PROCESS_PER_MONITOR_DPI_AWARE */
+            return;
+        }
+    }
+    SetProcessDPIAware();
+}
+
+static int ds_get_system_dpi(void) {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32) {
+        PFN_GetDpiForSystem fn = (PFN_GetDpiForSystem)(void*)GetProcAddress(u32, "GetDpiForSystem");
+        if (fn) {
+            UINT d = fn();
+            if (d >= 96 && d <= 480) return (int)d;
+        }
+    }
+    HDC dc = GetDC(NULL);
+    if (dc) {
+        int d = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(NULL, dc);
+        if (d >= 96 && d <= 480) return d;
+    }
+    return 96;
+}
+
+static int ds_get_window_dpi(HWND hwnd) {
+    if (hwnd) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (u32) {
+            PFN_GetDpiForWindow fn = (PFN_GetDpiForWindow)(void*)GetProcAddress(u32, "GetDpiForWindow");
+            if (fn) {
+                UINT d = fn(hwnd);
+                if (d >= 96 && d <= 480) return (int)d;
+            }
+        }
+    }
+    return ds_get_system_dpi();
+}
+
+static int ds_get_point_dpi(int x, int y) {
+    POINT pt;
+    pt.x = x;
+    pt.y = y;
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (mon) {
+        static HMODULE sh = NULL;
+        static PFN_GetDpiForMonitor fn = NULL;
+        static int tried = 0;
+        if (!tried) {
+            tried = 1;
+            sh = LoadLibraryW(L"shcore.dll");
+            if (sh) fn = (PFN_GetDpiForMonitor)(void*)GetProcAddress(sh, "GetDpiForMonitor");
+        }
+        if (fn) {
+            UINT dx = 96, dy = 96;
+            if (fn(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy) == 0 && dx >= 96 && dx <= 480) {
+                return (int)dx;
+            }
+        }
+    }
+    return ds_get_system_dpi();
+}
+
+static int ds_get_monitor_work_area(int x, int y, RECT* outRect) {
+    if (!outRect) return 0;
+    POINT pt;
+    pt.x = x;
+    pt.y = y;
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    if (mon) {
+        MONITORINFO mi;
+        mi.cbSize = sizeof(MONITORINFO);
+        if (GetMonitorInfoW(mon, &mi)) {
+            *outRect = mi.rcWork;
+            return 1;
+        }
+    }
+    return SystemParametersInfoW(SPI_GETWORKAREA, 0, outRect, 0) ? 1 : 0;
+}
+
+static void ds_set_window_border_color(HWND hwnd, uint32_t colorref) {
+    if (!hwnd) return;
+    DWORD c = (DWORD)colorref;
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &c, sizeof(c));
+}
+
+static int CALLBACK ds_font_enum_cb(const LOGFONTW* lf, const TEXTMETRICW* tm, DWORD type, LPARAM lp) {
+    (void)lf; (void)tm; (void)type;
+    int* found = (int*)lp;
+    *found = 1;
+    return 0;
+}
+
+static int ds_has_font_family(const wchar_t* face) {
+    HDC dc = GetDC(NULL);
+    if (!dc) return 0;
+    LOGFONTW lf;
+    ZeroMemory(&lf, sizeof(lf));
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    int found = 0;
+    EnumFontFamiliesExW(dc, &lf, ds_font_enum_cb, (LPARAM)&found, 0);
+    ReleaseDC(NULL, dc);
+    return found;
+}
+
+/* ---- Dynamic GDI+ Flat C API (100% anti-aliased vector rendering, zero external deps) ---- */
+
+typedef struct {
+    UINT32 GdiplusVersion;
+    void* DebugEventCallback;
+    BOOL SuppressBackgroundThread;
+    BOOL SuppressExternalCodecs;
+} DsGdiplusStartupInput;
+
+typedef struct {
+    float X;
+    float Y;
+} DsPointF;
+
+typedef int (WINAPI *PFN_GdiplusStartup)(ULONG_PTR*, const DsGdiplusStartupInput*, void*);
+typedef int (WINAPI *PFN_GdipCreateFromHDC)(HDC, void**);
+typedef int (WINAPI *PFN_GdipDeleteGraphics)(void*);
+typedef int (WINAPI *PFN_GdipSetSmoothingMode)(void*, int);
+typedef int (WINAPI *PFN_GdipSetPixelOffsetMode)(void*, int);
+typedef int (WINAPI *PFN_GdipSetCompositingQuality)(void*, int);
+typedef int (WINAPI *PFN_GdipCreateSolidFill)(uint32_t, void**);
+typedef int (WINAPI *PFN_GdipDeleteBrush)(void*);
+typedef int (WINAPI *PFN_GdipCreatePen1)(uint32_t, float, int, void**);
+typedef int (WINAPI *PFN_GdipSetPenLineCap197819)(void*, int, int, int);
+typedef int (WINAPI *PFN_GdipSetPenLineJoin)(void*, int);
+typedef int (WINAPI *PFN_GdipDeletePen)(void*);
+typedef int (WINAPI *PFN_GdipCreatePath)(int, void**);
+typedef int (WINAPI *PFN_GdipDeletePath)(void*);
+typedef int (WINAPI *PFN_GdipStartPathFigure)(void*);
+typedef int (WINAPI *PFN_GdipClosePathFigure)(void*);
+typedef int (WINAPI *PFN_GdipAddPathArc)(void*, float, float, float, float, float, float);
+typedef int (WINAPI *PFN_GdipAddPathLine)(void*, float, float, float, float);
+typedef int (WINAPI *PFN_GdipAddPathBezier)(void*, float, float, float, float, float, float, float, float);
+typedef int (WINAPI *PFN_GdipFillPath)(void*, void*, void*);
+typedef int (WINAPI *PFN_GdipDrawPath)(void*, void*, void*);
+typedef int (WINAPI *PFN_GdipFillRectangle)(void*, void*, float, float, float, float);
+typedef int (WINAPI *PFN_GdipFillEllipse)(void*, void*, float, float, float, float);
+typedef int (WINAPI *PFN_GdipDrawEllipse)(void*, void*, float, float, float, float);
+typedef int (WINAPI *PFN_GdipDrawLine)(void*, void*, float, float, float, float);
+typedef int (WINAPI *PFN_GdipDrawLines)(void*, void*, const DsPointF*, int);
+
+typedef struct {
+    int ready;
+    ULONG_PTR token;
+    PFN_GdipCreateFromHDC CreateFromHDC;
+    PFN_GdipDeleteGraphics DeleteGraphics;
+    PFN_GdipSetSmoothingMode SetSmoothingMode;
+    PFN_GdipSetPixelOffsetMode SetPixelOffsetMode;
+    PFN_GdipSetCompositingQuality SetCompositingQuality;
+    PFN_GdipCreateSolidFill CreateSolidFill;
+    PFN_GdipDeleteBrush DeleteBrush;
+    PFN_GdipCreatePen1 CreatePen1;
+    PFN_GdipSetPenLineCap197819 SetPenLineCap;
+    PFN_GdipSetPenLineJoin SetPenLineJoin;
+    PFN_GdipDeletePen DeletePen;
+    PFN_GdipCreatePath CreatePath;
+    PFN_GdipDeletePath DeletePath;
+    PFN_GdipStartPathFigure StartPathFigure;
+    PFN_GdipClosePathFigure ClosePathFigure;
+    PFN_GdipAddPathArc AddPathArc;
+    PFN_GdipAddPathLine AddPathLine;
+    PFN_GdipAddPathBezier AddPathBezier;
+    PFN_GdipFillPath FillPath;
+    PFN_GdipDrawPath DrawPath;
+    PFN_GdipFillRectangle FillRectangle;
+    PFN_GdipFillEllipse FillEllipse;
+    PFN_GdipDrawEllipse DrawEllipse;
+    PFN_GdipDrawLine DrawLine;
+    PFN_GdipDrawLines DrawLines;
+} DsGdipApi;
+
+static DsGdipApi g_gdip = {0};
+
+static int ds_gdiplus_init(void) {
+    if (g_gdip.ready) return 1;
+    HMODULE mod = LoadLibraryW(L"gdiplus.dll");
+    if (!mod) return 0;
+
+    PFN_GdiplusStartup fnStartup = (PFN_GdiplusStartup)(void*)GetProcAddress(mod, "GdiplusStartup");
+    g_gdip.CreateFromHDC = (PFN_GdipCreateFromHDC)(void*)GetProcAddress(mod, "GdipCreateFromHDC");
+    g_gdip.DeleteGraphics = (PFN_GdipDeleteGraphics)(void*)GetProcAddress(mod, "GdipDeleteGraphics");
+    g_gdip.SetSmoothingMode = (PFN_GdipSetSmoothingMode)(void*)GetProcAddress(mod, "GdipSetSmoothingMode");
+    g_gdip.SetPixelOffsetMode = (PFN_GdipSetPixelOffsetMode)(void*)GetProcAddress(mod, "GdipSetPixelOffsetMode");
+    g_gdip.SetCompositingQuality = (PFN_GdipSetCompositingQuality)(void*)GetProcAddress(mod, "GdipSetCompositingQuality");
+    g_gdip.CreateSolidFill = (PFN_GdipCreateSolidFill)(void*)GetProcAddress(mod, "GdipCreateSolidFill");
+    g_gdip.DeleteBrush = (PFN_GdipDeleteBrush)(void*)GetProcAddress(mod, "GdipDeleteBrush");
+    g_gdip.CreatePen1 = (PFN_GdipCreatePen1)(void*)GetProcAddress(mod, "GdipCreatePen1");
+    g_gdip.SetPenLineCap = (PFN_GdipSetPenLineCap197819)(void*)GetProcAddress(mod, "GdipSetPenLineCap197819");
+    g_gdip.SetPenLineJoin = (PFN_GdipSetPenLineJoin)(void*)GetProcAddress(mod, "GdipSetPenLineJoin");
+    g_gdip.DeletePen = (PFN_GdipDeletePen)(void*)GetProcAddress(mod, "GdipDeletePen");
+    g_gdip.CreatePath = (PFN_GdipCreatePath)(void*)GetProcAddress(mod, "GdipCreatePath");
+    g_gdip.DeletePath = (PFN_GdipDeletePath)(void*)GetProcAddress(mod, "GdipDeletePath");
+    g_gdip.StartPathFigure = (PFN_GdipStartPathFigure)(void*)GetProcAddress(mod, "GdipStartPathFigure");
+    g_gdip.ClosePathFigure = (PFN_GdipClosePathFigure)(void*)GetProcAddress(mod, "GdipClosePathFigure");
+    g_gdip.AddPathArc = (PFN_GdipAddPathArc)(void*)GetProcAddress(mod, "GdipAddPathArc");
+    g_gdip.AddPathLine = (PFN_GdipAddPathLine)(void*)GetProcAddress(mod, "GdipAddPathLine");
+    g_gdip.AddPathBezier = (PFN_GdipAddPathBezier)(void*)GetProcAddress(mod, "GdipAddPathBezier");
+    g_gdip.FillPath = (PFN_GdipFillPath)(void*)GetProcAddress(mod, "GdipFillPath");
+    g_gdip.DrawPath = (PFN_GdipDrawPath)(void*)GetProcAddress(mod, "GdipDrawPath");
+    g_gdip.FillRectangle = (PFN_GdipFillRectangle)(void*)GetProcAddress(mod, "GdipFillRectangle");
+    g_gdip.FillEllipse = (PFN_GdipFillEllipse)(void*)GetProcAddress(mod, "GdipFillEllipse");
+    g_gdip.DrawEllipse = (PFN_GdipDrawEllipse)(void*)GetProcAddress(mod, "GdipDrawEllipse");
+    g_gdip.DrawLine = (PFN_GdipDrawLine)(void*)GetProcAddress(mod, "GdipDrawLine");
+    g_gdip.DrawLines = (PFN_GdipDrawLines)(void*)GetProcAddress(mod, "GdipDrawLines");
+
+    if (!fnStartup || !g_gdip.CreateFromHDC || !g_gdip.CreatePath || !g_gdip.FillPath) return 0;
+
+    DsGdiplusStartupInput in;
+    in.GdiplusVersion = 1;
+    in.DebugEventCallback = NULL;
+    in.SuppressBackgroundThread = FALSE;
+    in.SuppressExternalCodecs = FALSE;
+    if (fnStartup(&g_gdip.token, &in, NULL) != 0) return 0;
+
+    g_gdip.ready = 1;
+    return 1;
+}
+
+static void* ds_gfx_create(HDC hdc) {
+    if (!g_gdip.ready && !ds_gdiplus_init()) return NULL;
+    void* g = NULL;
+    if (g_gdip.CreateFromHDC(hdc, &g) != 0 || !g) return NULL;
+    if (g_gdip.SetSmoothingMode) g_gdip.SetSmoothingMode(g, 4 /* SmoothingModeAntiAlias */);
+    if (g_gdip.SetPixelOffsetMode) g_gdip.SetPixelOffsetMode(g, 2 /* PixelOffsetModeHighQuality */);
+    if (g_gdip.SetCompositingQuality) g_gdip.SetCompositingQuality(g, 2 /* CompositingQualityHighQuality */);
+    return g;
+}
+
+static void ds_gfx_destroy(void* g) {
+    if (g && g_gdip.DeleteGraphics) g_gdip.DeleteGraphics(g);
+}
+
+static void* ds_make_round_rect_path(float x, float y, float w, float h, float r) {
+    if (w <= 0.0f || h <= 0.0f) return NULL;
+    float maxR = (w < h ? w : h) * 0.5f;
+    if (r > maxR) r = maxR;
+    if (r < 0.0f) r = 0.0f;
+    void* p = NULL;
+    if (g_gdip.CreatePath(0 /* FillModeAlternate */, &p) != 0 || !p) return NULL;
+    if (r <= 0.1f) {
+        g_gdip.AddPathLine(p, x, y, x + w, y);
+        g_gdip.AddPathLine(p, x + w, y, x + w, y + h);
+        g_gdip.AddPathLine(p, x + w, y + h, x, y + h);
+        g_gdip.ClosePathFigure(p);
+    } else {
+        float d = r * 2.0f;
+        g_gdip.AddPathArc(p, x, y, d, d, 180.0f, 90.0f);
+        g_gdip.AddPathArc(p, x + w - d, y, d, d, 270.0f, 90.0f);
+        g_gdip.AddPathArc(p, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+        g_gdip.AddPathArc(p, x, y + h - d, d, d, 90.0f, 90.0f);
+        g_gdip.ClosePathFigure(p);
+    }
+    return p;
+}
+
+static void ds_gfx_fill_rect(void* g, float x, float y, float w, float h, uint32_t argb) {
+    if (!g || !g_gdip.ready || w <= 0.0f || h <= 0.0f) return;
+    void* br = NULL;
+    if (g_gdip.CreateSolidFill(argb, &br) == 0 && br) {
+        g_gdip.FillRectangle(g, br, x, y, w, h);
+        g_gdip.DeleteBrush(br);
+    }
+}
+
+static void ds_gfx_fill_round_rect(void* g, float x, float y, float w, float h, float r, uint32_t argb) {
+    if (!g || !g_gdip.ready) return;
+    void* p = ds_make_round_rect_path(x, y, w, h, r);
+    if (!p) return;
+    void* br = NULL;
+    if (g_gdip.CreateSolidFill(argb, &br) == 0 && br) {
+        g_gdip.FillPath(g, br, p);
+        g_gdip.DeleteBrush(br);
+    }
+    g_gdip.DeletePath(p);
+}
+
+static void ds_gfx_stroke_round_rect(void* g, float x, float y, float w, float h, float r, uint32_t argb, float strokeW) {
+    if (!g || !g_gdip.ready || strokeW <= 0.0f) return;
+    float half = strokeW * 0.5f;
+    void* p = ds_make_round_rect_path(x + half, y + half, w - strokeW, h - strokeW, r > half ? r - half : r);
+    if (!p) return;
+    void* pen = NULL;
+    if (g_gdip.CreatePen1(argb, strokeW, 2 /* UnitPixel */, &pen) == 0 && pen) {
+        g_gdip.DrawPath(g, pen, p);
+        g_gdip.DeletePen(pen);
+    }
+    g_gdip.DeletePath(p);
+}
+
+static void ds_gfx_fill_circle(void* g, float cx, float cy, float r, uint32_t argb) {
+    if (!g || !g_gdip.ready || r <= 0.0f) return;
+    void* br = NULL;
+    if (g_gdip.CreateSolidFill(argb, &br) == 0 && br) {
+        g_gdip.FillEllipse(g, br, cx - r, cy - r, r * 2.0f, r * 2.0f);
+        g_gdip.DeleteBrush(br);
+    }
+}
+
+static void ds_gfx_stroke_circle(void* g, float cx, float cy, float r, uint32_t argb, float strokeW) {
+    if (!g || !g_gdip.ready || r <= 0.0f || strokeW <= 0.0f) return;
+    void* pen = NULL;
+    if (g_gdip.CreatePen1(argb, strokeW, 2 /* UnitPixel */, &pen) == 0 && pen) {
+        g_gdip.DrawEllipse(g, pen, cx - r, cy - r, r * 2.0f, r * 2.0f);
+        g_gdip.DeletePen(pen);
+    }
+}
+
+static void ds_gfx_draw_line(void* g, float x1, float y1, float x2, float y2, uint32_t argb, float strokeW) {
+    if (!g || !g_gdip.ready || strokeW <= 0.0f) return;
+    void* pen = NULL;
+    if (g_gdip.CreatePen1(argb, strokeW, 2 /* UnitPixel */, &pen) == 0 && pen) {
+        if (g_gdip.SetPenLineCap) g_gdip.SetPenLineCap(pen, 2 /* LineCapRound */, 2, 2);
+        g_gdip.DrawLine(g, pen, x1, y1, x2, y2);
+        g_gdip.DeletePen(pen);
+    }
+}
+
+static void ds_gfx_draw_polyline(void* g, const float* xy, int count, uint32_t argb, float strokeW) {
+    if (!g || !g_gdip.ready || !xy || count < 2 || count > 64 || strokeW <= 0.0f) return;
+    DsPointF pts[64];
+    for (int i = 0; i < count; i++) {
+        pts[i].X = xy[i * 2];
+        pts[i].Y = xy[i * 2 + 1];
+    }
+    void* pen = NULL;
+    if (g_gdip.CreatePen1(argb, strokeW, 2 /* UnitPixel */, &pen) == 0 && pen) {
+        if (g_gdip.SetPenLineCap) g_gdip.SetPenLineCap(pen, 2 /* LineCapRound */, 2, 2);
+        if (g_gdip.SetPenLineJoin) g_gdip.SetPenLineJoin(pen, 2 /* LineJoinRound */);
+        g_gdip.DrawLines(g, pen, pts, count);
+        g_gdip.DeletePen(pen);
+    }
+}
+
+static void* ds_path_create(void) {
+    if (!g_gdip.ready && !ds_gdiplus_init()) return NULL;
+    void* p = NULL;
+    if (g_gdip.CreatePath(1 /* FillModeWinding */, &p) != 0) return NULL;
+    return p;
+}
+
+static void ds_path_start_figure(void* p) {
+    if (p && g_gdip.StartPathFigure) g_gdip.StartPathFigure(p);
+}
+
+static void ds_path_add_line(void* p, float x1, float y1, float x2, float y2) {
+    if (p && g_gdip.AddPathLine) g_gdip.AddPathLine(p, x1, y1, x2, y2);
+}
+
+static void ds_path_add_cubic(void* p, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4) {
+    if (p && g_gdip.AddPathBezier) g_gdip.AddPathBezier(p, x1, y1, x2, y2, x3, y3, x4, y4);
+}
+
+static void ds_path_close_figure(void* p) {
+    if (p && g_gdip.ClosePathFigure) g_gdip.ClosePathFigure(p);
+}
+
+static void ds_path_fill(void* g, void* p, uint32_t argb) {
+    if (!g || !p || !g_gdip.ready) return;
+    void* br = NULL;
+    if (g_gdip.CreateSolidFill(argb, &br) == 0 && br) {
+        g_gdip.FillPath(g, br, p);
+        g_gdip.DeleteBrush(br);
+    }
+}
+
+static void ds_path_destroy(void* p) {
+    if (p && g_gdip.DeletePath) g_gdip.DeletePath(p);
+}

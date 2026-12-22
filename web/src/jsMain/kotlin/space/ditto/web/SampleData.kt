@@ -207,6 +207,11 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun delete(itemId: String) {
+        items.remove(itemId)
+        changed(itemId)
+    }
+
     private const val CAD142_BODY =
         "<p>Filleting an edge whose two faces are coplanar after a boolean throws <code>ErrDegenerateRollingBall</code>. " +
             "Repro: <code>tests/fillet/regress/bracket-07.step</code>.</p>" +

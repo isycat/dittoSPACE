@@ -182,10 +182,33 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
                     attr("title", "Edit title and description")
                     onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
                 }) { Icon("edit", "s"); Text("Edit") }
+                Button({
+                    classes("ib", "s")
+                    attr("title", "More actions")
+                    attr("aria-label", "More actions")
+                    attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        space.ditto.web.ui.openMenu(
+                            e.nativeEvent,
+                            listOf(
+                                space.ditto.web.ui.MenuItem("edit", "Edit") {
+                                    editTitle = item.title; editBody = item.bodyMd; editing = true
+                                },
+                                space.ditto.web.ui.MenuItem("link", "Copy link") {
+                                    Hotkeys.copyLink(item.id)
+                                },
+                                space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
+                                    confirmDeleteItem(item, data, inModal)
+                                },
+                            ),
+                        )
+                    }
+                }) { Icon("more_vert", "s") }
             }
         }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
-            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: error("Your member id isn't known yet. Reload and try again.")) } }
+            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
             Span({ classes("mut") }) {
                 Text("opened by ")
                 Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
@@ -224,23 +247,39 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
     }
 }
 
-/** Big state pill that opens the state list (spec §2.1 states). */
+/** Big state pill that opens the top-level M3 state menu (works cleanly in modals and on mobile). */
 @Composable
 private fun StateMenu(state: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Div({ classes("anchor") }) {
-        Button({ attr("aria-haspopup", "menu"); attr("title", "Change state"); onClick { open = !open } }) { StatePill(state, big = true) }
-        if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("left", "0"); property("top", "40px"); property("width", "220px") } }) {
-                STATES.keys.filter { it != "dropped" }.forEach { st ->
-                    Div({ classes("mi"); if (st == state) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (st == state).toString()); onClick { open = false; onPick(st) } }) {
-                        StateIcon(st); Span({ classes("grow") }) { Text(stateInfo(st).label) }
-                        Span({ classes("mchk") }) { if (st == state) Icon("check") }
-                    }
-                }
+    Button({
+        attr("type", "button")
+        attr("aria-haspopup", "menu")
+        attr("title", "Change state")
+        onClick { e ->
+            e.stopPropagation()
+            val items = STATES.keys.map { st ->
+                space.ditto.web.ui.MenuItem(
+                    icon = stateInfo(st).icon,
+                    label = stateInfo(st).label,
+                    lead = { StateIcon(st) },
+                    checked = st == state,
+                    dividerBefore = st == "done",
+                ) { onPick(st) }
             }
+            space.ditto.web.ui.openMenu(e.nativeEvent, items)
         }
+    }) { StatePill(state, big = true) }
+}
+
+private fun confirmDeleteItem(item: Item, data: DataSource, inModal: Boolean) {
+    Dlg.confirm(
+        "Delete ${item.id}?",
+        "This removes \"${item.title}\" from the backlog. It remains in the data repo's git history.",
+        "Delete",
+        danger = true,
+    ) {
+        data.delete(item.id)
+        if (inModal) Ui.closeItem() else Ui.navigate(Route.Backlog.path)
+        Ui.toast("Deleted ${item.id}")
     }
 }
 
@@ -585,10 +624,17 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
             }
         }
         Section {
-            Div({ classes("row") }) {
+            val data = LocalData.current
+            Div({ classes("row", "wrap") }) {
                 // Raw markdown for robots and agents (spec §11).
                 A(withBasePath("/items/${item.id}.md"), { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
+                Button({
+                    classes("btn", "sm", "txt")
+                    style { property("color", "var(--err)") }
+                    attr("title", "Delete item")
+                    onClick { confirmDeleteItem(item, data, inModal) }
+                }) { Icon("delete", "s"); Text("Delete") }
             }
         }
     }

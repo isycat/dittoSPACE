@@ -374,6 +374,6 @@ class McpFullToolsTest {
             ),
         ).jsonObject
         assertEquals("true", wakeErr["recorded"]?.jsonPrimitive?.content)
-        assertEquals(0, plugin.coordinators.pendingFor("ds-ag").size)
+        assertEquals("failed", plugin.coordinators.pendingFor("ds-ag").single().state)
     }
 }

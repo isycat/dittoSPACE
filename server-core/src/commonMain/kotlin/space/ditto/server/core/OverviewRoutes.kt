@@ -53,7 +53,6 @@ class OverviewRoutes(
     private val contributors: MutableList<OverviewContributor> = mutableListOf(),
     private val accessControl: AccessControl = AccessControl(),
     private val firestore: FirestoreClient? = null,
-    private val budgetEnv: () -> String? = { getEnv("DS_BUDGET") },
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     fun addContributor(c: OverviewContributor) {
@@ -71,7 +70,6 @@ class OverviewRoutes(
                 for (c in contributors) {
                     extra.putAll(c.contribute())
                 }
-                val guardObj = if ("guard" !in extra) buildGuardJson() else null
                 val byProjectObj = buildJsonObject { snap.byProject.forEach { (k, v) -> put(k, v) } }
                 val byStateObj = buildJsonObject { snap.byState.forEach { (k, v) -> put(k, v) } }
                 val byProjectStateObj = buildJsonObject {
@@ -118,8 +116,6 @@ class OverviewRoutes(
                         put("by_state", byStateObj)
                         put("by_project_state", byProjectStateObj)
                     })
-                    put("recent", buildJsonArray {})
-                    if (guardObj != null) put("guard", guardObj)
                     extra.forEach { (k, v) -> put(k, v) }
                 }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(payload))
@@ -161,46 +157,6 @@ class OverviewRoutes(
         val resolvedId = proj?.id ?: norm
         val isPriv = accessControl.isProjectPrivate(resolvedId, proj?.private ?: false)
         return accessControl.canViewProject(p.member.id, p.member.role, resolvedId, isPriv)
-    }
-
-    private suspend fun buildGuardJson(): JsonObject? {
-        val envSpec = parseBudgetSpec(budgetEnv())
-        var budget = envSpec?.first
-        var currency = envSpec?.second.orEmpty()
-        var softStop: Double? = null
-        var spent: Double? = null
-        var spentAt: String? = null
-
-        val fs = firestore
-        if (fs != null) {
-            for (path in GUARD_DOC_PATHS) {
-                val doc = runCatching { fs.getDocument(path) }.getOrNull() ?: continue
-                if (doc.fields.isEmpty()) continue
-                val docBudget = doc.fields["budget"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
-                val docCurrency = doc.fields["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                val docSoftStop = doc.fields["soft_stop"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
-                val docSpent = doc.fields["spent"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
-                val docSpentAt = doc.fields["spent_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                if (docBudget != null || docSpent != null || docSpentAt != null || docSoftStop != null) {
-                    if (budget == null && docBudget != null && docBudget > 0.0) budget = docBudget
-                    if (currency.isBlank() && docCurrency != null) currency = docCurrency
-                    if (docSoftStop != null && docSoftStop > 0.0) softStop = docSoftStop
-                    if (docSpent != null) spent = docSpent
-                    if (docSpentAt != null) spentAt = normalizeTimestamp(docSpentAt)
-                    break
-                }
-            }
-        }
-
-        val finalBudget = budget?.takeIf { it > 0.0 } ?: return null
-        val finalSoftStop = softStop ?: (finalBudget * 0.8)
-        return buildJsonObject {
-            put("currency", currency)
-            put("budget", finalBudget)
-            put("soft_stop", finalSoftStop)
-            if (spent != null) put("spent", spent)
-            if (!spentAt.isNullOrBlank()) put("spent_at", spentAt)
-        }
     }
 
     private suspend fun computeOverviewSnapshot(p: MemberPrincipal): OverviewSnapshot {
@@ -299,8 +255,6 @@ class OverviewRoutes(
     }
 
     companion object {
-        private val GUARD_DOC_PATHS = listOf("meta/guard", "billing/guard", "guard/current")
-        private val BUDGET_RE = Regex("^([A-Za-z$€£¥]+)?\\s*(\\d+(?:\\.\\d+)?)\\s*([A-Za-z$€£¥]+)?$")
         private const val FOURTEEN_DAYS_MS = 14L * 86_400_000L
         const val PROJECT_PRIORITY_LIMIT = 5
         const val GLOBAL_PRIORITY_FEED_LIMIT = 10
@@ -471,15 +425,6 @@ class OverviewRoutes(
                 completed14dTotal = recentDone.size,
                 todayEpochDays = todayDays,
             )
-        }
-
-        fun parseBudgetSpec(raw: String?): Pair<Double, String>? {
-            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val m = BUDGET_RE.matchEntire(trimmed) ?: return null
-            val amount = m.groupValues[2].toDoubleOrNull()?.takeIf { it > 0.0 } ?: return null
-            val rawCur = m.groupValues[3].ifBlank { m.groupValues[1] }.trim()
-            val currency = if (rawCur.all { it.isLetter() }) rawCur.uppercase() else rawCur
-            return amount to currency
         }
     }
 }

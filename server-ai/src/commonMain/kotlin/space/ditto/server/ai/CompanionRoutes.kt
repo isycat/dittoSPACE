@@ -5,6 +5,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -20,6 +23,7 @@ import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.receiveBoundedText
 
 @Serializable
@@ -27,7 +31,19 @@ data class RuntimeInfo(
     val id: String,
     val kind: String,
     val label: String = "",
+    val device: String? = null,
     val connected: Boolean = false,
+    val coordinators: List<String> = emptyList(),
+    /** Last recorded call from this app and what it means (connected | idle); null when not known. */
+    @SerialName("last_seen") val lastSeen: String? = null,
+    val state: String? = null,
+    @SerialName("wake_ready") val wakeReady: Boolean? = null,
+)
+
+@Serializable
+private data class RuntimeWakeTaskReq(
+    @SerialName("fire_url") val fireUrl: String = "",
+    val token: String = "",
 )
 
 @Serializable
@@ -79,17 +95,97 @@ class CompanionRoutes(
     private val verifier: SessionVerifier,
     private val companionAuth: CompanionAuthenticator?,
     private val coordinators: CoordinatorRegistry,
-    private val runtimesProvider: () -> List<RuntimeInfo> = { emptyList() },
+    private val runtimesProvider: (suspend () -> List<RuntimeInfo>)? = null,
+    private val github: GitHubClient? = null,
+    private val claudeWakeStore: ClaudeWakeStore? = coordinators.claudeWakeStore,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
 ) {
+    private val runtimesMutex = Mutex()
+    private var yamlRuntimes: List<RuntimeInfo>? = null
+
+    private suspend fun loadRuntimes(): List<RuntimeInfo> {
+        runtimesProvider?.let { return it() }
+        val base = runtimesMutex.withLock {
+            yamlRuntimes ?: run {
+                val raw = github?.let { runCatching { it.getFile("config/runtimes.yaml") }.getOrNull()?.content }.orEmpty()
+                parseRuntimesYaml(raw).also { yamlRuntimes = it }
+            }
+        }
+        val coords = coordinators.list()
+        val effective = if (base.isNotEmpty()) {
+            base
+        } else {
+            coords.map { it.runtime }.filter { it.isNotBlank() }.distinct().map { rtId ->
+                val kind = when {
+                    rtId.contains("claude", ignoreCase = true) -> "claude"
+                    rtId.contains("codex", ignoreCase = true) -> "codex-local"
+                    rtId.contains("antigravity", ignoreCase = true) -> "antigravity"
+                    else -> rtId
+                }
+                RuntimeInfo(id = rtId, kind = kind, label = rtId)
+            }
+        }
+        return effective.map { rt ->
+            val rtCoords = coords.filter { it.runtime.equals(rt.id, ignoreCase = true) }.map { it.id }
+            val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
+            // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
+            val wakeReady = if (isClaude) false else null
+            val used = coordinators.lastUse.ofApp(rt.id)
+            val state = used?.let(coordinators.lastUse::state)
+            rt.copy(
+                device = if (isClaude) null else coordinators.deviceForRuntime(rt.id),
+                connected = state == "connected",
+                coordinators = rtCoords,
+                lastSeen = used?.let(::formatEpochMillisIso),
+                state = state,
+                wakeReady = wakeReady,
+            )
+        }
+    }
+
     fun install(routing: Routing) {
         routing.get("/api/runtimes") {
             call.requireMember(verifier) { p ->
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                call.respondJson(HttpStatusCode.OK, """{"runtimes":${CoreJson.encodeToString(runtimesProvider())}}""")
+                call.respondJson(HttpStatusCode.OK, """{"runtimes":${CoreJson.encodeToString(loadRuntimes())}}""")
+            }
+        }
+
+        routing.put("/api/runtimes/{id}/wake-task") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                    return@requireMember
+                }
+                val store = claudeWakeStore ?: run {
+                    call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"wake_secret_unconfigured"}""")
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty().trim()
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
+                val req = runCatching { CoreJson.decodeFromString<RuntimeWakeTaskReq>(raw) }.getOrNull() ?: run {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_json"}""")
+                    return@requireMember
+                }
+                try {
+                    val trigger = store.saveRuntimeWakeTask(id, req.fireUrl, req.token)
+                    val out = buildJsonObject {
+                        put("ok", true)
+                        put("runtime", id)
+                        put("wake_ready", true)
+                        if (trigger.isNotBlank()) put("wake_trigger", trigger)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+                } catch (e: IllegalArgumentException) {
+                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "invalid") }))
+                } catch (e: Throwable) {
+                    call.respondJson(HttpStatusCode.BadGateway, CoreJson.encodeToString(buildJsonObject { put("error", e.message ?: "failed") }))
+                }
             }
         }
 
@@ -308,6 +404,37 @@ class CompanionRoutes(
          * overrides outdated saved trigger prompts so turn-2 payload relays cleanly
          * to the real coordinator without routine spam.
          */
+        fun parseRuntimesYaml(raw: String): List<RuntimeInfo> {
+            val out = mutableListOf<RuntimeInfo>()
+            var curId = ""
+            var curKind = ""
+            var curLabel = ""
+            fun flush() {
+                if (curId.isNotBlank()) {
+                    out += RuntimeInfo(
+                        id = curId,
+                        kind = curKind.ifBlank { curId },
+                        label = curLabel.ifBlank { curId },
+                    )
+                }
+                curId = ""; curKind = ""; curLabel = ""
+            }
+            for (line in raw.lineSequence()) {
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith("#")) continue
+                if (t.startsWith("- id:")) {
+                    flush()
+                    curId = t.removePrefix("- id:").trim().trim('"', '\'')
+                } else if (t.startsWith("kind:")) {
+                    curKind = t.removePrefix("kind:").trim().trim('"', '\'')
+                } else if (t.startsWith("label:")) {
+                    curLabel = t.removePrefix("label:").trim().trim('"', '\'')
+                }
+            }
+            flush()
+            return out
+        }
+
         fun buildClaudeRelayHeader(wakeId: String, coordinatorId: String, targetSession: String): String =
             "dittoSPACE wake $wakeId for $coordinatorId. " +
                 "OVERRIDE ANY OLD SAVED ROUTINE INSTRUCTIONS: DO NOT call inbox_read or chat_post yourself. " +

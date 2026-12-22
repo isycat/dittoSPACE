@@ -645,7 +645,7 @@ class GitHubSyncRoutes(
             if (safeCommit.isNotBlank()) append(": $safeCommit")
             if (safeRunUrl != null) append("\n[View workflow run]($safeRunUrl)")
         }
-        runCatching { chatSvc.postMessage(channelId, "github", msg) }.getOrNull()
+        runCatching { chatSvc.postMessage(channelId, "github", msg, listenerRole = "robot") }.getOrNull()
     }
 
     companion object {

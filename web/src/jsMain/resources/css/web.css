@@ -168,7 +168,7 @@ button:disabled { cursor: default; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
-/* Board: free horizontal scroll with zero post-scroll snap whiplash. */
+/* Board: no CSS snap; BoardScreen glides on to a lane once the scroll has come to rest (settleOnLanes). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
 .page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -20px 0 -4px; }
@@ -638,8 +638,8 @@ a.at { text-decoration: none; }
   .dg.codg > .r > :nth-child(2) { grid-area: st; }
   .dg.codg > .r > :nth-child(3) { grid-area: rt; text-align: right; }
   .dg.codg > .r > :nth-child(3) .row { justify-content: flex-end; }
-  .dg.codg > .r > :nth-child(4), .dg.codg > .r > :nth-child(5) { display: none; }
-  .dg.codg > .r > :nth-child(6) { grid-area: act; display: flex; gap: 0; }
+  .dg.codg > .r > :nth-child(4) { display: none; }
+  .dg.codg > .r > :nth-child(5) { grid-area: act; display: flex; gap: 0; }
   .dg.codg > .r .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Deliveries: state | recipient | time, then what, then id | retry. Same spot on every card. */
   .dg.dlg > .r { display: grid !important; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "st to tm" "wh wh wh" "id id act"; align-items: center; gap: 8px 10px; }

@@ -273,6 +273,13 @@ class AiPersistenceTest {
 
         val pkceVerifier = "cold-start-pkce-verifier-1234567890"
         val challenge = OAuthServer.s256Challenge(pkceVerifier)
+        // A connection never gets the approving member's own name.
+        val asMember = client.post("/oauth/authorize") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"client_id":"$clientId","redirect_uri":"http://127.0.0.1/cb","code_challenge":"$challenge","coordinator":"Remy"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, asMember.status)
         val auth = client.post("/oauth/authorize") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
@@ -306,6 +313,31 @@ class AiPersistenceTest {
         assertEquals(HttpStatusCode.OK, rev.status)
         val oauth2 = OAuthServer(verifier, firestore = fsMock.client())
         assertNull(oauth2.authenticate(accessToken))
+    }
+
+    @Test
+    fun appNamesStoredAsCoordinatorsAreLeftOutWhenLoading() = runTest {
+        val gh = InMemoryGitHubMock(
+            mapOf(
+                "config/coordinators.yaml" to """
+                    coordinators:
+                      - id: examplecad-antigravity
+                        project: examplecad
+                        runtime: antigravity
+                      - id: antigravity
+                        project: host
+                        runtime: mcp
+                      - id: helper-app
+                        project: host
+                        runtime: mcp
+                """.trimIndent(),
+                "config/runtimes.yaml" to "runtimes:\n  - id: helper-app\n    kind: other\n",
+            ),
+        )
+        val registry = CoordinatorRegistry(github = gh.client())
+        assertEquals(listOf("examplecad-antigravity"), registry.list().map { it.id })
+        assertTrue(registry.isApp("antigravity") && registry.isApp("helper-app"))
+        assertTrue(!registry.isApp("examplecad-antigravity"))
     }
 
     @Test

@@ -37,7 +37,9 @@ data class Coord(
     val subscriptions: List<String>, val budget: Budget, val wakesLastHour: Int,
     val wakesLastDay: Int = -1,
     val note: String? = null,
+    /** connected | idle from its last recorded call; null = the server doesn't know. */
     val useState: String? = null,
+    val lastSeen: String? = null,
     /** Former ids (config aliases): old messages and mentions show this coordinator. */
     val aliases: List<String> = emptyList(),
     /** Claude: the trig_ id of its "dittoSPACE wake" task, when registered. */
@@ -46,7 +48,7 @@ data class Coord(
     val follows: List<String> = emptyList(),
 )
 
-data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val connected: Boolean, val coords: List<String>, val wakesH: Int, val lastSeen: String? = null, val state: String? = null,
+data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val coords: List<String>, val lastSeen: String? = null, val state: String? = null,
     /** Claude runtimes: a relay routine (fire URL + token) is stored, so its coordinators can be woken. Null when the server doesn't say. */
     val wakeReady: Boolean? = null)
 
@@ -72,9 +74,8 @@ data class OverviewItem(
 )
 
 data class Overview(
-    val coordsTotal: Int, val coordsByStatus: Map<String, Int>, val deliveries24h: Map<String, Int>, val recent: List<OpsEvent>,
+    val coordsTotal: Int, val coordsByStatus: Map<String, Int>, /** Null when the server could not count them. */ val deliveries24h: Map<String, Int>?,
     val openItems: Int?, val byProject: Map<String, Int>, val byState: Map<String, Int>,
-    val currency: String?, val budget: Double?, val softStop: Double?, val spent: Double?, val spentAt: String? = null,
     val byProjectState: Map<String, Map<String, Int>> = emptyMap(),
     val projectPriorityItems: Map<String, List<OverviewItem>> = emptyMap(),
     val highPriorityFeed: List<OverviewItem> = emptyList(),
@@ -160,12 +161,12 @@ fun parseCoord(a: dynamic): Coord {
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = n(a.wakes_last_hour),
-        wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
+        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = (a.wakes_last_hour as? Number)?.toInt() ?: -1,
+        wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), lastSeen = so(a.last_seen), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
     )
 }
 
-fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), (r.signed_in ?: r.connected) == true, strs(r.coordinators), n(r.budget?.wakes_per_hour), so(r.last_seen), so(r.state),
+fun parseRuntime(r: dynamic) = Runtime(s(r.id), s(r.kind), s(r.label).ifEmpty { s(r.id) }, so(r.device), strs(r.coordinators), so(r.last_seen), so(r.state),
     firstBool(r.wake_ready, r.wake_task_set)).also { rt -> WakeFallback.ready = if (rt.wakeReady == true) WakeFallback.ready + rt.id else WakeFallback.ready - rt.id }
 
 private fun firstBool(vararg vs: dynamic): Boolean? { for (v in vs) if (v != null && v != undefined) return v == true; return null }
@@ -202,10 +203,8 @@ private fun parseOverviewItemMap(v: dynamic): Map<String, List<OverviewItem>> =
     }
 
 fun parseOverview(o: dynamic) = Overview(
-    n(o.coordinators?.total), counts(o.coordinators?.by_status), counts(o.deliveries_last_24h),
-    (o.recent as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(),
+    n(o.coordinators?.total), counts(o.coordinators?.by_status), if (o.deliveries_last_24h == null) null else counts(o.deliveries_last_24h),
     if (o.items == null) null else n(o.items.open), counts(o.items?.by_project), counts(o.items?.by_state),
-    so(o.guard?.currency), d(o.guard?.budget), d(o.guard?.soft_stop), d(o.guard?.spent), so(o.guard?.spent_at),
     byProjectState = parseNestedCounts(o.by_project_state ?: o.items?.by_project_state),
     projectPriorityItems = parseOverviewItemMap(o.project_priority_items),
     highPriorityFeed = (o.high_priority_feed as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
@@ -309,4 +308,21 @@ object WakeFallback { var ready: Set<String> by androidx.compose.runtime.mutable
 
 /** Status for display: a coordinator that can't be woken never shows as "Woken"). */
 fun Coord.statusShown(): Pair<String, String> =
-    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Unwakeable" else statusTone(status)
+    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Unwakeable"
+    // "idle" from the server only means nothing is wrong; what it is really doing comes from its last recorded call.
+    else if (status == "idle") when (useState) {
+        "connected" -> "ok" to "Active"
+        "idle" -> "" to "Idle"
+        else -> "" to "Last use not known"
+    } else statusTone(status)
+
+/** Pill tone and label for an app, from its last recorded call. */
+fun useShown(state: String?, lastSeen: String?): Pair<String, String> {
+    val seen = lastSeen?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { " · last used $it" } ?: ""
+    return when (state) {
+        "not_signed_in" -> "err" to "Not signed in"
+        "connected" -> "ok" to "Connected$seen"
+        "idle" -> "" to "Idle$seen"
+        else -> "" to "Last use not known"
+    }
+}

@@ -62,6 +62,7 @@ private const val MCP_CHAT_DEFAULT_LIMIT = 10
 private const val MCP_CHAT_MAX_LIMIT = 20
 private const val MCP_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 private const val MCP_MAX_ICON_BYTES = 32 * 1024
+private const val INBOX_LIMIT = 10
 private const val MCP_DEFAULT_CLAIM_MINUTES = 60
 private const val MCP_MAX_CLAIM_MINUTES = 120
 
@@ -74,7 +75,8 @@ private data class JsonRpcRequest(
 )
 
 fun interface McpAuthenticator {
-    suspend fun authenticate(bearerToken: String): String? // returns coordinatorId
+    /** Returns the name the connection was approved for: an app (`claude-2`) or a single coordinator. */
+    suspend fun authenticate(bearerToken: String): String?
 }
 
 /**
@@ -131,8 +133,12 @@ class McpHandler(
     private val wakeErrors = mutableListOf<WakeErrorRecord>()
 
     fun install(routing: Routing) {
-        routing.post("/mcp") { handle(call) }
-        routing.post("/mcp/{rt}") { handle(call) }
+        for (path in listOf("/mcp", "/mcp/{rt}")) {
+            routing.post(path) {
+                handle(call)
+                coordinators.lastUse.saveIfDue()
+            }
+        }
     }
 
     private suspend fun handle(call: ApplicationCall) {
@@ -142,12 +148,12 @@ class McpHandler(
         } else {
             ""
         }
-        val coordinatorId = if (token.isNotEmpty()) {
+        val connectionId = if (token.isNotEmpty()) {
             auth.authenticate(token)
         } else {
             null
         }
-        if (coordinatorId == null) {
+        if (connectionId == null) {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             if (publicOrigin.isNotBlank()) {
                 val rawRt = call.parameters["rt"].orEmpty().trim()
@@ -159,6 +165,8 @@ class McpHandler(
             call.respondText("""{"error":"unauthorized"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
             return
         }
+
+        recordAppUse(connectionId)
 
         val raw = call.receiveBoundedText(MCP_MAX_REQUEST_BYTES)
         if (raw == null) {
@@ -177,6 +185,7 @@ class McpHandler(
                 val laws = lawbook.current().bodyMd
                 val instructions = buildString {
                     appendLine("dittoSPACE MCP server (Kotlin/Native :server-ai).")
+                    appendLine("Pass your coordinator id as `coordinator` on every call; whoami lists the ids of your app.")
                     appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
                     if (laws.isNotBlank()) {
                         appendLine("\n=== LAWBOOK (OBEY FIRST) ===")
@@ -215,7 +224,13 @@ class McpHandler(
             "tools/call" -> {
                 val toolName = req.params["name"]?.jsonPrimitive?.content.orEmpty()
                 val args = req.params["arguments"]?.jsonObject ?: JsonObject(emptyMap())
-                val text = runCatching { executeTool(coordinatorId, toolName, args) }
+                val text = runCatching {
+                    when (toolName) {
+                        "whoami" -> handleWhoami(connectionId, args)
+                        "register" -> handleRegister(connectionId, args)
+                        else -> executeTool(resolveActor(connectionId, toolName, args), toolName, args)
+                    }
+                }
                     .getOrElse { e -> "error: ${e.message}" }
                 val result = buildJsonObject {
                     put("content", buildJsonArray {
@@ -233,17 +248,6 @@ class McpHandler(
     }
 
     private suspend fun executeTool(coordinatorId: String, name: String, args: JsonObject): String = when (name) {
-        "whoami" -> {
-            val rec = coordinators.get(coordinatorId)
-            CoreJson.encodeToString(
-                buildJsonObject {
-                    put("coordinator", coordinatorId)
-                    put("project", rec?.project.orEmpty())
-                    put("runtime", rec?.runtime.orEmpty())
-                },
-            )
-        }
-
         "lawbook_read" -> {
             val laws = lawbook.current().bodyMd
             if (laws.isBlank()) "(no laws defined)" else laws
@@ -254,16 +258,37 @@ class McpHandler(
             val acked = if (wakeId.isNotBlank()) coordinators.ackWake(wakeId, coordinatorId) else null
             val pending = coordinators.pendingFor(coordinatorId)
             val laws = lawbook.current().bodyMd
+            val self = coordinators.get(coordinatorId)
             buildString {
-                if (acked != null) appendLine("acked: ${acked.id} (#${acked.channel} seq ${acked.seq})")
+                if (acked != null) {
+                    appendLine("acked: ${acked.id} (#${acked.channel} seq ${acked.seq})")
+                } else if (wakeId.isNotBlank()) {
+                    appendLine("nothing confirmed: that wake id is not one of $coordinatorId's wakes")
+                }
                 if (laws.isNotBlank()) {
                     appendLine("LAWBOOK:\n$laws")
                 }
                 if (pending.isEmpty() && acked == null) {
                     appendLine("inbox empty")
                 } else {
-                    for (d in pending) {
-                        appendLine("- [${d.id}] #${d.channel} seq ${d.seq} @${d.author}: ${d.preview}")
+                    if (acked != null) appendLine(WakeText.fenced(acked.id, listOf(WakeText.row(acked, acked.id))))
+                    if (pending.isNotEmpty()) {
+                        appendLine("Not confirmed yet. Call inbox_read with each wake id to confirm it and get its full text:")
+                        appendLine(
+                            WakeText.fenced(
+                                "inbox",
+                                pending.take(INBOX_LIMIT).map { "[${it.id}] " + WakeText.row(it, "inbox", WakeText.SHORT_TEXT) },
+                            ),
+                        )
+                        if (pending.size > INBOX_LIMIT) appendLine("+${pending.size - INBOX_LIMIT} more: they are listed once these are confirmed")
+                    }
+                    if (self?.runtime?.contains("claude", ignoreCase = true) == true) {
+                        appendLine(
+                            "CLAUDE CHECK: only the real project coordinator acts on this, never a wake-relay routine run " +
+                                "(a bare session with no project repo or threads). If you are a wake-relay routine run, call no other tool, " +
+                                "make your final reply to the project coordinator \"dittoSPACE wake ${acked?.id ?: pending.last().id} for $coordinatorId " +
+                                "(the relay routine's prompt is outdated)\" and stop.",
+                        )
                     }
                 }
             }.trimEnd()
@@ -315,7 +340,7 @@ class McpHandler(
         }
 
         "chat_join" -> {
-            val channel = strArg(args, "channel").trim().removePrefix("#")
+            val channel = strArg(args, "channel").ifBlank { strArg(args, "project") }.trim().removePrefix("#")
             if (channel.isEmpty() || SecurityValidators.safePathSegment(channel) == null) error("valid channel is required")
             val svc = chat
             if (svc != null) {
@@ -345,7 +370,7 @@ class McpHandler(
         }
 
         "chat_leave" -> {
-            val channel = strArg(args, "channel").trim().removePrefix("#")
+            val channel = strArg(args, "channel").ifBlank { strArg(args, "project") }.trim().removePrefix("#")
             if (channel.isEmpty()) error("channel is required")
             val cur = coordinators.get(coordinatorId)
                 ?: CoordinatorRecord(id = coordinatorId, project = "", runtime = "mcp")
@@ -417,30 +442,6 @@ class McpHandler(
                 c.project.isBlank() || canViewProject(coordinatorId, c.project)
             }
             CoreJson.encodeToString(visible)
-        }
-
-        "register" -> {
-            val project = strArg(args, "project").trim()
-            if (project.isNotEmpty()) {
-                if (SecurityValidators.safePathSegment(project) == null) error("invalid project")
-                requireProjectAccess(coordinatorId, project)
-            }
-            val runtime = strArg(args, "runtime").ifBlank { "mcp" }
-            val where = strArg(args, "where").ifBlank { "local" }
-            val existing = coordinators.get(coordinatorId)
-            val rec = coordinators.register(
-                CoordinatorRecord(
-                    id = coordinatorId,
-                    project = project,
-                    runtime = runtime,
-                    where = where,
-                    subscriptions = existing?.subscriptions ?: emptyList(),
-                    enabled = existing?.enabled ?: true,
-                    paused = existing?.paused ?: false,
-                    pauseReason = existing?.pauseReason.orEmpty(),
-                ),
-            )
-            CoreJson.encodeToString(rec)
         }
 
         "chat_search" -> {
@@ -625,6 +626,143 @@ class McpHandler(
         "wake_error" -> handleWakeError(coordinatorId, args)
 
         else -> "unknown tool: $name"
+    }
+
+    // --- Identity ---
+
+    /**
+     * The actor of one call. A connection signed in as an app acts as the coordinator it names, which
+     * must be registered to that app. A connection approved for one coordinator acts only as that one.
+     */
+    private suspend fun recordAppUse(connectionId: String) {
+        if (coordinators.isApp(connectionId)) {
+            coordinators.lastUse.app(connectionId)
+            return
+        }
+        // Approved for one coordinator: its app made this call.
+        val rec = coordinators.get(connectionId) ?: return
+        coordinators.lastUse.coordinator(rec.id)
+        if (rec.runtime.isNotBlank()) coordinators.lastUse.app(rec.runtime)
+    }
+
+    private suspend fun resolveActor(connectionId: String, tool: String, args: JsonObject): String {
+        val named = strArg(args, "coordinator").trim()
+        // agent_status without an update only looks at the coordinator it names.
+        val onlyLooks = tool == "agent_status" && AGENT_STATUS_UPDATE_ARGS.none { it in args && args[it] !is JsonNull }
+        if (!coordinators.isApp(connectionId)) {
+            if (named.isEmpty() || named == connectionId || onlyLooks) return connectionId
+            error("forbidden: this connection is coordinator $connectionId and cannot act as $named")
+        }
+        if (named.isEmpty() || named == connectionId) {
+            if (tool == "deregister") coordinatorAt(connectionId, strArg(args, "address_id"))?.let { return it.id }
+            if (tool in TOOLS_NEEDING_A_COORDINATOR) error(nameACoordinator(connectionId))
+            return connectionId
+        }
+        val rec = coordinators.get(named)
+        return when {
+            rec != null && rec.runtime == connectionId -> rec.id.also { coordinators.lastUse.coordinator(it) }
+            onlyLooks -> connectionId
+            rec == null -> error("unknown coordinator $named: call register with your project first")
+            else -> error("forbidden: coordinator $named does not belong to $connectionId")
+        }
+    }
+
+    private suspend fun nameACoordinator(app: String): String {
+        val ids = coordinators.ofApp(app).joinToString(", ") { it.id }.ifEmpty { "none yet, call register with your project" }
+        return "coordinator is required: this connection is the app $app. Its coordinators: $ids"
+    }
+
+    private suspend fun coordinatorAt(app: String, addressId: String): CoordinatorRecord? =
+        addressId.trim().takeIf { it.isNotEmpty() }?.let { a -> coordinators.ofApp(app).firstOrNull { it.addressId == a } }
+
+    private suspend fun handleWhoami(connectionId: String, args: JsonObject): String {
+        val actor = resolveActor(connectionId, "whoami", args)
+        val isApp = coordinators.isApp(connectionId)
+        val rec = coordinators.get(actor)
+        return CoreJson.encodeToString(
+            buildJsonObject {
+                put("coordinator", if (isApp && actor == connectionId) "" else actor)
+                put("project", rec?.project.orEmpty())
+                put("runtime", if (isApp) connectionId else rec?.runtime.orEmpty())
+                if (isApp) {
+                    put("coordinators", buildJsonArray {
+                        for (c in coordinators.ofApp(connectionId)) {
+                            if (c.project.isNotBlank() && !canViewProject(c.id, c.project)) continue
+                            add(buildJsonObject { put("id", c.id); put("project", c.project) })
+                        }
+                    })
+                }
+            },
+        )
+    }
+
+    private suspend fun handleRegister(connectionId: String, args: JsonObject): String {
+        val asked = strArg(args, "project").trim()
+        if (asked.isNotEmpty() && SecurityValidators.safePathSegment(asked) == null) error("invalid project")
+        val known = if (asked.isEmpty()) null else backlog?.listProjects()?.firstOrNull {
+            it.id.equals(asked, ignoreCase = true) || it.name.equals(asked, ignoreCase = true)
+        }
+        val project = known?.id ?: asked
+        val address = args["address"] as? JsonObject
+        val addressId = address?.let { strArg(it, "id") }.orEmpty().trim()
+
+        val isApp = coordinators.isApp(connectionId)
+        val id = if (isApp) registeringId(connectionId, project, addressId, args) else {
+            resolveActor(connectionId, "register", args)
+        }
+        val existing = coordinators.get(id)
+        if (isApp && existing != null && project.isNotEmpty() && existing.project != project) {
+            error("coordinator $id belongs to project ${existing.project}")
+        }
+        if (existing == null && known?.shared == true) {
+            error("${known.id} is a shared project: register with your own project, then chat_join ${known.id}")
+        }
+        if (project.isNotEmpty()) requireProjectAccess(id, project)
+        val base = existing ?: CoordinatorRecord(id = id, project = project, runtime = "")
+        val rec = coordinators.register(
+            base.copy(
+                project = project.ifEmpty { base.project },
+                // An app never chooses its runtime: that is what decides who may act as this coordinator.
+                runtime = if (isApp) connectionId else base.runtime.ifBlank { strArg(args, "runtime").ifBlank { "mcp" } },
+                where = strArg(args, "where").ifBlank { base.where },
+                addressKind = base.addressKind.ifBlank { if (isApp) RobotNames.route(connectionId) else "" },
+                addressId = addressId.ifEmpty { base.addressId },
+            ),
+        )
+        coordinators.lastUse.coordinator(rec.id)
+        return CoreJson.encodeToString(rec)
+    }
+
+    /** The coordinator an app registers: the one it names, the one at its address, or a new `<project>-<app>`. */
+    private suspend fun registeringId(app: String, project: String, addressId: String, args: JsonObject): String {
+        val named = strArg(args, "coordinator").trim().takeIf { it != app }.orEmpty()
+        val rec = if (named.isEmpty()) null else coordinators.get(named)
+        if (rec != null) {
+            if (rec.runtime != app) error("forbidden: coordinator $named does not belong to $app")
+            return rec.id
+        }
+        if (project.isEmpty()) error("project is required")
+        val base = RobotNames.defaultId(project, app)
+        if (named.isNotEmpty()) {
+            if (!RobotNames.isValidId(named) || (named != base && !named.startsWith("$base-"))) {
+                error("invalid coordinator id $named: a new coordinator of $project on $app is called $base")
+            }
+            return named
+        }
+        val mine = coordinators.ofApp(app).filter { it.project == project }
+        coordinatorAt(app, addressId)?.let { return it.id }
+        if (mine.isNotEmpty()) {
+            if (addressId.isEmpty()) return (mine.firstOrNull { it.id == base } ?: mine.first()).id
+            if (app.startsWith("claude")) {
+                if (args["move"]?.jsonPrimitive?.booleanOrNull == true) return mine.first().id
+                error("$project already has a Claude coordinator, ${mine.first().id}, in another session; set move: true to make this session the coordinator instead")
+            }
+        }
+        if (!RobotNames.isValidId(base)) error("invalid project for a coordinator id: $project")
+        if (coordinators.get(base) == null) return base
+        var n = 2
+        while (coordinators.get("$base-$n") != null) n++
+        return "$base-$n"
     }
 
     // --- Access helpers ---
@@ -1608,9 +1746,7 @@ class McpHandler(
         val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg.take(500), at = at)
         if (wakeErrors.size >= 500) wakeErrors.removeAt(0)
         wakeErrors += record
-        if (wakeId.isNotBlank()) {
-            coordinators.ackWake(wakeId, targetCoord)
-        }
+        coordinators.reportWakeError(targetCoord, wakeId, errMsg)
         firestore?.let { fs ->
             val docId = wakeId.ifBlank { "err_${nowMillis()}" }
             runCatching {
@@ -1778,7 +1914,63 @@ class McpHandler(
         private val YEAR_RE = Regex("""^\d{4}$""")
         private val SAFE_IMAGE_NAME_RE = Regex("""^[A-Za-z0-9._-]{1,128}\.(png|jpe?g|webp|gif)$""", RegexOption.IGNORE_CASE)
 
-        fun toolInputSchema(name: String): JsonObject = when (name) {
+        /** What a connection shared by several coordinators cannot do without saying which one it is. */
+        private val TOOLS_NEEDING_A_COORDINATOR =
+            setOf("inbox_read", "chat_join", "chat_leave", "deregister", "wake_relay")
+        private val AGENT_STATUS_UPDATE_ARGS = listOf("status", "state", "task", "item", "note")
+
+        fun toolInputSchema(name: String): JsonObject {
+            val own = ownInputSchema(name)
+            if (name == "lawbook_read" || name == "tag_schema") return own
+            val props = buildJsonObject {
+                put("coordinator", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Your coordinator id. It must belong to the app you are signed in with.")
+                })
+                (own["properties"] as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+            }
+            return JsonObject(own + ("properties" to props))
+        }
+
+        private fun stringProps(vararg props: Pair<String, String>): JsonObject = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                for ((key, about) in props) {
+                    put(key, buildJsonObject { put("type", "string"); put("description", about) })
+                }
+            })
+        }
+
+        private fun ownInputSchema(name: String): JsonObject = when (name) {
+            "register" -> buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("project", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Project id or name. Leave coordinator empty to get this app's coordinator of it.")
+                    })
+                    put("where", buildJsonObject { put("type", "string"); put("description", "cloud or local") })
+                    put("address", buildJsonObject {
+                        put("type", "object")
+                        put("description", "Your claude.ai project, Codex thread or Antigravity conversation.")
+                        put("properties", buildJsonObject {
+                            for (k in listOf("kind", "id", "name", "trigger")) {
+                                put(k, buildJsonObject { put("type", "string") })
+                            }
+                        })
+                    })
+                    put("move", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "Claude only: take over the project's coordinator from another session.")
+                    })
+                })
+            }
+            "inbox_read" -> stringProps("wake_id" to "The wake to confirm.")
+            "deregister" -> stringProps("address_id" to "Finds your coordinator by its thread, conversation or project id.")
+            "chat_join", "chat_leave" -> stringProps(
+                "channel" to "Channel id.",
+                "project" to "The project whose channel is meant, instead of channel.",
+            )
             "task_create" -> buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {

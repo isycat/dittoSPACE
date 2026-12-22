@@ -50,6 +50,8 @@ interface DataSource {
     suspend fun edit(itemId: String, title: String, bodyMd: String)
     /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). */
     suspend fun patch(itemId: String, body: dynamic)
+    /** Permanently deletes an item from the backlog (remains in data repo git history). */
+    suspend fun delete(itemId: String)
 }
 
 /** Core item enum-tag definitions (AI-specific tags like "model" are supplied by :web-ai). */
@@ -164,6 +166,11 @@ object FirestoreData : DataSource {
     override suspend fun patch(itemId: String, body: dynamic) {
         api("PATCH", path(itemId), body)
         refresh(itemId)
+    }
+
+    override suspend fun delete(itemId: String) {
+        api("DELETE", path(itemId))
+        itemListeners[itemId].orEmpty().forEach { it(null) }
     }
 }
 
@@ -306,6 +313,12 @@ object RestData : DataSource {
     override suspend fun patch(itemId: String, body: dynamic) {
         api("PATCH", path(itemId), body)
         refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun delete(itemId: String) {
+        api("DELETE", path(itemId))
+        itemListeners[itemId].orEmpty().forEach { it(null) }
         refreshBoards(Config.project)
     }
 }

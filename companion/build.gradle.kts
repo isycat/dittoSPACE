@@ -100,6 +100,9 @@ kotlin {
                 val wincred by creating {
                     defFile(project.file("src/nativeInterop/cinterop/wincred.def"))
                 }
+                val winui by creating {
+                    defFile(project.file("src/nativeInterop/cinterop/winui.def"))
+                }
             }
         }
         binaries {

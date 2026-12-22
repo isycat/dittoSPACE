@@ -178,7 +178,7 @@ fun OverviewRobotsCell(projectId: String) {
 /**
  * Global Overview screen:
  * - Projects M3 expandable grid (Project · Priority · Status · In progress · Blocked · Open · plugin/custom columns)
- * - Needs you / Activity / Last 24 hours
+ * - Needs you / Last 24 hours
  * - Bottom left: "Coming up" (deadlines) · Bottom right: "Completed (last 14 days)"
  */
 @Composable
@@ -397,13 +397,12 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
                 LiveCompleted14d(o.completed14d, o.completed14dTotal)
             }
 
-            // Below: Needs you | Activity + Last 24 hours
+            // Below: Needs you | Last 24 hours
             E("div", "grid cols-2") {
                 E("div", "col", "gap:16px") {
                     LiveAttention(coords, o, onReload)
                 }
                 E("div", "col", "gap:16px") {
-                    LiveActivity(o.recent)
                     LiveToday(o)
                 }
             }
@@ -416,9 +415,10 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
 private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    val trouble = coords.filter { it.status in setOf("paused", "stale", "not_picked_up") || it.needsWakeTask }
+    // Only people pause robots (the server never does it by itself), so a paused one needs nothing here.
+    val trouble = coords.filter { it.enabled && it.status != "paused" && (it.status in setOf("stale", "not_picked_up") || it.needsWakeTask) }
     val dismissible = trouble.filter { it.status == "not_picked_up" || it.status == "stale" }
-    val failed = o.deliveries24h["failed"] ?: 0
+    val failed = o.deliveries24h?.get("failed") ?: 0
     E("section", "card") {
         E("div", "ch") {
             E("div", "row", "gap:8px") {
@@ -444,17 +444,11 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                         Avatar(c.id, "s")
                         E("div", "grow") {
                             E("div", "t who bot") { T(c.id) }
-                            E("div", "sub") { T(c.pauseReason ?: if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") }
+                            E("div", "sub") { T(if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") }
                         }
                     }
                     E("span", "pill $tone") { T(label) }
                     when {
-                        c.status == "paused" -> E("button", "btn sm", onClick = {
-                            scope.launch {
-                                try { api("POST", "/api/coordinators/${c.id}/resume", json()); Ui.toast("Resumed ${c.id}"); onReload() }
-                                catch (e: Throwable) { Ui.toast("Resume failed: ${e.message}") }
-                            }
-                        }) { Icon("play_arrow", "s", fill = true); T("Resume") }
                         c.needsWakeTask -> E("button", "btn sm tonal", onClick = {
                             WakeSetup.forCoordinator(c.id, Follows.projectName(c.project), c.wakeTrigger)
                         }) { Icon("alarm", "s"); T("Paste token") }
@@ -1080,72 +1074,30 @@ private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
 }
 
 @Composable
-private fun LiveActivity(events: List<OpsEvent>) {
-    E("section", "card") {
-        E("div", "ch") { E("h3") { T("Activity") } }
-        if (events.isEmpty()) { E("p", "mut", "margin:0") { T("Nothing yet.") }; return@E }
-        E("div", "rows", "margin:0 -12px -8px") {
-            events.forEach { ev ->
-                val bot = ev.actor.endsWith("-coord")
-                Act({ if (ev.actor.isEmpty()) E("span", "av sys s") { Icon("hub", "s") } else Avatar(ev.actor, "s") }, hhmm(ev.at), href = ev.item?.let { Route.Item(it).path } ?: ev.link?.let { Sanitize.safeUrl(it) }) {
-                    if (ev.actor.isNotEmpty()) { E("span", if (bot) "who bot" else "who") { T(ev.actor) }; T(" ") }
-                    T(ev.title.ifEmpty { ev.type.replace('_', ' ') })
-                    ev.item?.let { T(" "); ItemKey(it) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun LiveToday(o: Overview) {
-    val wakes = o.deliveries24h.values.sum()
+    val delivered = o.deliveries24h.orEmpty()
+    val wakes = delivered.values.sum()
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Last 24 hours") } }
         E("div", "col", "gap:16px") {
             if (wakes > 0) {
-                val acked = o.deliveries24h["acked"] ?: 0
-                val failed = o.deliveries24h["failed"] ?: 0
+                val acked = delivered["acked"] ?: 0
+                val failed = delivered["failed"] ?: 0
                 val pct = (acked * 100 / wakes).coerceIn(0, 100)
                 val tone = when {
                     failed > 0 && acked == 0 -> "err"
                     failed > 0 -> "warn"
                     else -> ""
                 }
-                Meter("Wakes", if (acked > 0) "$acked / $wakes picked up" else "$wakes", pct, tone)
+                Meter("Wakes", "$acked of $wakes picked up", pct, tone)
             } else {
-                E("div", "row sp small") { E("span") { T("Wakes") }; E("span", "mut num") { T("0") } }
+                E("div", "row sp small") { E("span") { T("Wakes") }; E("span", "mut num") { T(if (o.deliveries24h == null) "Not known" else "0") } }
             }
-            if (o.deliveries24h.isNotEmpty()) {
+            if (delivered.isNotEmpty()) {
                 E("div", "row wrap small mut", "gap:6px 16px") {
-                    o.deliveries24h.forEach { (st, n) -> E("span") { T("${st.replaceFirstChar { it.uppercase() }} $n") } }
+                    delivered.forEach { (st, n) -> E("span") { T("${st.replaceFirstChar { it.uppercase() }} $n") } }
                 }
-            }
-            val cur = o.currency ?: ""
-            val budget = o.budget?.let { "${it.toInt()} $cur".trim() }
-            if (budget != null) {
-                val spent = o.spent
-                val pct = if (spent == null) 0 else (spent * 100 / (o.budget ?: 1.0)).toInt().coerceIn(0, 100)
-                val tone = when {
-                    spent == null -> ""
-                    spent >= (o.budget ?: 1.0) -> "err"
-                    o.softStop != null && spent >= o.softStop -> "warn"
-                    else -> ""
-                }
-                Meter("Spend this month", if (spent == null) "not reported yet / $budget" else "${formatSpend(spent)} / $budget", pct, tone)
-                val guardLine = listOfNotNull(
-                    o.softStop?.let { "Traffic stops at ${it.toInt()} $cur, everything stops at $budget." },
-                    o.spentAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { "Updated $it." },
-                ).joinToString(" ")
-                if (guardLine.isNotEmpty()) E("div", "small mut") { T(guardLine) }
             }
         }
     }
-}
-
-fun formatSpend(v: Double): String {
-    val rounded = (v * 100.0).toInt()
-    val whole = rounded / 100
-    val frac = rounded % 100
-    return if (frac == 0) "$whole" else "$whole.${frac.toString().padStart(2, '0')}"
 }

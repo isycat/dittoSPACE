@@ -1,0 +1,213 @@
+package space.ditto.server.ai
+
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import space.ditto.server.core.CoreJson
+import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.InMemoryChatStore
+import space.ditto.server.core.configureCoreServer
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Connections sign in as an app (`claude-2`) and act as the coordinator they name, if it is that app's. */
+class RobotIdentityTest {
+    private val chat = ChatService(InMemoryChatStore())
+    private val backlog = BacklogService(InMemoryBacklogStore())
+    private val plugin = AiServerPlugin(
+        mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
+        chat = chat,
+        backlog = backlog,
+    )
+    private val robots get() = plugin.coordinators
+
+    private fun robotTest(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+        application { configureCoreServer(CoreServerConfig(version = "identity-test"), listOf(plugin)) }
+        startApplication()
+        backlog.createProject("alpha", "AL")
+        backlog.createProject("host", "HO", shared = true)
+        chat.createChannel("alpha", project = "alpha")
+        chat.createChannel("host", project = "host")
+        robots.register(CoordinatorRecord(id = "alpha-claude-2", project = "alpha", runtime = "claude-2", addressId = "chan_1"))
+        robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local", addressKind = "codex-app-server", addressId = "th_1"))
+        block()
+    }
+
+    private suspend fun ApplicationTestBuilder.call(app: String, tool: String, args: JsonObject): String {
+        val body = buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("id", 1)
+            put("method", "tools/call")
+            put("params", buildJsonObject { put("name", tool); put("arguments", args) })
+        }
+        val resp = client.post("/mcp") {
+            header(HttpHeaders.Authorization, "Bearer tok:$app")
+            contentType(ContentType.Application.Json)
+            setBody(body.toString())
+        }
+        return CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject["result"]!!
+            .jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+    }
+
+    private suspend fun ApplicationTestBuilder.call(app: String, tool: String, vararg args: Pair<String, String>) =
+        call(app, tool, JsonObject(args.associate { (k, v) -> k to JsonPrimitive(v) }))
+
+    private fun address(id: String) = buildJsonObject { put("kind", "thread"); put("id", id) }
+
+    private fun assertRefused(text: String, because: String) {
+        assertTrue(text.startsWith("error:") && because in text, text)
+    }
+
+    private suspend fun wake(id: String): String {
+        chat.postMessage("alpha", "erin", "@$id please look", actorRole = "owner")
+        return robots.pendingFor(id).last().id
+    }
+
+    @Test
+    fun registeringWithoutANameGivesTheProjectsCoordinatorOfThatApp() = robotTest {
+        val made = call("antigravity", "register", buildJsonObject { put("project", "Alpha"); put("address", address("conv_1")) })
+        assertTrue("\"alpha-antigravity\"" in made, made)
+        val rec = robots.get("alpha-antigravity")!!
+        assertEquals(listOf("alpha", "antigravity", "antigravity-sidecar", "conv_1"), listOf(rec.project, rec.runtime, rec.addressKind, rec.addressId))
+
+        // The same conversation gets its coordinator back, another one gets its own.
+        call("antigravity", "register", buildJsonObject { put("project", "alpha"); put("address", address("conv_1")) })
+        call("antigravity", "register", buildJsonObject { put("project", "alpha"); put("address", address("conv_2")) })
+        assertEquals(listOf("alpha-antigravity", "alpha-antigravity-2"), robots.ofApp("antigravity").map { it.id })
+        assertNull(robots.get("antigravity"))
+    }
+
+    @Test
+    fun registeringUnderARealNameKeepsWhatIsStored() = robotTest {
+        robots.register(robots.get("alpha-claude-2")!!.copy(subscriptions = listOf("host"), addressKind = "claude-wake-task"))
+        val before = robots.get("alpha-claude-2")
+        call("claude-2", "register", "coordinator" to "alpha-claude-2", "project" to "alpha")
+        assertEquals(before, robots.get("alpha-claude-2"))
+    }
+
+    @Test
+    fun registeringUnderAnotherAppsNameOrAMadeUpOneIsRefused() = robotTest {
+        val before = robots.list()
+        assertRefused(call("claude-2", "register", "coordinator" to "alpha-codex", "project" to "alpha"), "does not belong to claude-2")
+        assertRefused(call("claude-2", "register", "coordinator" to "alpha-antigravity", "project" to "alpha"), "invalid coordinator id")
+        assertRefused(call("claude-2", "register", "coordinator" to "erin", "project" to "alpha"), "invalid coordinator id")
+        assertRefused(call("claude-2", "register", "coordinator" to "antigravity", "project" to "alpha"), "invalid coordinator id")
+        assertRefused(call("claude-2", "register"), "project is required")
+        assertRefused(call("antigravity", "register", "project" to "host"), "shared project")
+        // The runtime argument cannot move a coordinator to another app.
+        call("codex-local", "register", "coordinator" to "alpha-codex", "runtime" to "claude-2")
+        assertEquals(before, robots.list())
+    }
+
+    @Test
+    fun aSecondClaudeSessionTakesOverOnlyWhenItSaysMove() = robotTest {
+        val args = buildJsonObject { put("project", "alpha"); put("address", address("chan_2")) }
+        assertRefused(call("claude-2", "register", args), "alpha-claude-2")
+        assertEquals("chan_1", robots.get("alpha-claude-2")!!.addressId)
+        call("claude-2", "register", JsonObject(args + ("move" to JsonPrimitive(true))))
+        assertEquals("chan_2", robots.get("alpha-claude-2")!!.addressId)
+    }
+
+    @Test
+    fun joiningAndLeavingNeedACoordinatorOfTheApp() = robotTest {
+        for (tool in listOf("chat_join", "chat_leave")) {
+            assertRefused(call("claude-2", tool, "channel" to "host"), "alpha-claude-2")
+            assertRefused(call("claude-2", tool, "channel" to "host", "coordinator" to "alpha-codex"), "does not belong to claude-2")
+            assertRefused(call("claude-2", tool, "channel" to "host", "coordinator" to "erin"), "unknown coordinator")
+        }
+        call("claude-2", "chat_join", "project" to "host", "coordinator" to "alpha-claude-2")
+        assertEquals(listOf("host"), robots.get("alpha-claude-2")!!.subscriptions)
+        call("claude-2", "chat_leave", "channel" to "host", "coordinator" to "alpha-claude-2")
+        assertEquals(emptyList(), robots.get("alpha-claude-2")!!.subscriptions)
+        assertEquals(listOf("alpha-claude-2", "alpha-codex"), robots.list().map { it.id })
+    }
+
+    @Test
+    fun aWakeIsReadAndConfirmedOnlyByItsCoordinator() = robotTest {
+        val wakeId = wake("alpha-claude-2")
+        assertRefused(call("claude-2", "inbox_read", "wake_id" to wakeId), "alpha-claude-2")
+        assertRefused(call("codex-local", "inbox_read", "wake_id" to wakeId, "coordinator" to "alpha-claude-2"), "does not belong to codex-local")
+        val other = call("codex-local", "inbox_read", "wake_id" to wakeId, "coordinator" to "alpha-codex")
+        assertTrue("inbox empty" in other, other)
+        assertEquals(1, robots.pendingFor("alpha-claude-2").size)
+
+        val seen = call("claude-2", "inbox_read", "coordinator" to "alpha-claude-2")
+        assertTrue(wakeId in seen && "please look" in seen, seen)
+        val acked = call("claude-2", "inbox_read", "wake_id" to wakeId, "coordinator" to "alpha-claude-2")
+        assertTrue("acked: $wakeId" in acked, acked)
+        assertEquals(0, robots.pendingFor("alpha-claude-2").size)
+    }
+
+    @Test
+    fun aPostCarriesTheNameOfTheAppsOwnCoordinatorOrOfTheApp() = robotTest {
+        call("claude-2", "chat_post", "channel" to "alpha", "text" to "one", "coordinator" to "alpha-claude-2")
+        call("claude-2", "chat_post", "channel" to "alpha", "text" to "two")
+        assertRefused(call("claude-2", "chat_post", "channel" to "alpha", "text" to "x", "coordinator" to "alpha-codex"), "does not belong")
+        assertRefused(call("claude-2", "chat_post", "channel" to "alpha", "text" to "x", "coordinator" to "erin"), "unknown coordinator")
+        val authors = chat.readMessages("alpha", "erin").messages.map { it.author }
+        assertEquals(listOf("alpha-claude-2", "claude-2"), authors)
+    }
+
+    @Test
+    fun statusOfOthersCanBeReadButNotSet() = robotTest {
+        assertTrue("\"alpha-codex\"" in call("claude-2", "agent_status", "coordinator" to "alpha-codex"))
+        assertRefused(call("claude-2", "agent_status", "coordinator" to "alpha-codex", "status" to "working"), "does not belong")
+        assertTrue("working" in call("claude-2", "agent_status", "coordinator" to "alpha-claude-2", "status" to "working"))
+    }
+
+    @Test
+    fun deregisterRemovesOnlyTheAppsOwnCoordinator() = robotTest {
+        assertRefused(call("claude-2", "deregister"), "coordinator is required")
+        assertRefused(call("claude-2", "deregister", "coordinator" to "alpha-codex"), "does not belong")
+        assertRefused(call("claude-2", "deregister", "address_id" to "th_1"), "coordinator is required")
+        call("codex-local", "deregister", "address_id" to "th_1")
+        assertEquals(listOf("alpha-claude-2"), robots.list().map { it.id })
+    }
+
+    @Test
+    fun whoamiListsTheCoordinatorsOfTheApp() = robotTest {
+        val me = CoreJson.parseToJsonElement(call("claude-2", "whoami")).jsonObject
+        assertEquals("", me["coordinator"]!!.jsonPrimitive.content)
+        assertEquals("claude-2", me["runtime"]!!.jsonPrimitive.content)
+        assertEquals(listOf("alpha-claude-2"), me["coordinators"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        assertRefused(call("claude-2", "whoami", "coordinator" to "alpha-codex"), "does not belong")
+    }
+
+    @Test
+    fun aConnectionApprovedForOneCoordinatorActsOnlyAsThatOne() = robotTest {
+        call("alpha-codex", "chat_join", "channel" to "host")
+        assertEquals(listOf("host"), robots.get("alpha-codex")!!.subscriptions)
+        assertRefused(call("alpha-codex", "chat_join", "channel" to "host", "coordinator" to "alpha-claude-2"), "cannot act as")
+        assertRefused(call("alpha-codex", "register", "project" to "alpha", "coordinator" to "erin"), "cannot act as")
+    }
+
+    @Test
+    fun anAppNameIsNeverStoredAsACoordinator() = runTest {
+        for (name in listOf("mcp", "antigravity", "codex", "codex-local", "claude", "claude-2")) {
+            assertFailsWith<IllegalArgumentException>(name) {
+                robots.register(CoordinatorRecord(id = name, project = "host", runtime = "mcp"))
+            }
+        }
+        assertTrue(robots.list().isEmpty())
+    }
+}

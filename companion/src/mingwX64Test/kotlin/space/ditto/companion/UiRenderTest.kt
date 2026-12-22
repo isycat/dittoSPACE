@@ -1,0 +1,154 @@
+package space.ditto.companion
+
+import kotlinx.cinterop.COpaque
+import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.UIntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.get
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.value
+import platform.windows.BITMAPINFO
+import platform.windows.BITMAPINFOHEADER
+import platform.windows.BI_RGB
+import platform.windows.CreateCompatibleDC
+import platform.windows.CreateDIBSection
+import platform.windows.DIB_RGB_COLORS
+import platform.windows.DeleteDC
+import platform.windows.DeleteObject
+import platform.windows.GdiFlush
+import platform.windows.SelectObject
+import space.ditto.server.core.ensureDir
+import space.ditto.server.core.getEnv
+import space.ditto.server.core.writeFileBytes
+import kotlin.math.roundToInt
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * Draws the popup and Preferences off-screen with the app's own drawing code, at 100 % and 150 % scale.
+ * Set `DS_PREVIEW_DIR` to also write each one as a .bmp to look at.
+ */
+@OptIn(ExperimentalForeignApi::class)
+class UiRenderTest {
+    private val config = CompanionConfig(
+        activeServerId = "team",
+        servers = listOf(
+            ServerProfile(id = "team", name = "Team space", url = "https://space.example.com"),
+            ServerProfile(id = "vault", name = "Local Vault", kind = ServerKind.LOCAL, vaultDir = "C:\\Users\\me\\.dittospace\\local-vault"),
+        ),
+        aiEnabled = true,
+        ai = AiIntegrationConfig(device = "pc-example", quiet = QuietConfig(manualOn = true)),
+    )
+
+    private val callbacks = object : PreferencesCallbacks {
+        override fun currentConfig() = config
+        override fun updateConfig(transform: (CompanionConfig) -> CompanionConfig) = Unit
+        override fun isLocalRunning() = false
+        override fun localError(): String? = null
+        override fun isPaired() = true
+        override fun openActiveServer() = Unit
+        override fun openServer(server: ServerProfile) = Unit
+        override fun openLogsDir() = Unit
+        override fun unpair() = Unit
+    }
+
+    private fun menu(cfg: CompanionConfig = config) = TrayMenuBuilder.build(
+        config = cfg,
+        localServerRunning = false,
+        localServerError = null,
+        paired = true,
+        nowEpochMs = 0L,
+        formatClock = { "15:04" },
+    )
+
+    @BeforeTest
+    fun init() = WindowsPlatform.initUiRuntime()
+
+    /** Runs [draw] on an off-screen bitmap and returns how many different colours it holds. */
+    private fun render(name: String, w: Int, h: Int, dpi: Int, draw: (GfxCanvas) -> Unit): Int = memScoped {
+        val dc = CreateCompatibleDC(null)!!
+        val info = alloc<BITMAPINFO>()
+        info.bmiHeader.biSize = sizeOf<BITMAPINFOHEADER>().toUInt()
+        info.bmiHeader.biWidth = w
+        info.bmiHeader.biHeight = -h
+        info.bmiHeader.biPlanes = 1u
+        info.bmiHeader.biBitCount = 32u
+        info.bmiHeader.biCompression = BI_RGB.toUInt()
+        val bits = alloc<CPointerVar<COpaque>>()
+        val bmp = CreateDIBSection(dc, info.ptr, DIB_RGB_COLORS.toUInt(), bits.ptr.reinterpret(), null, 0u)!!
+        val old = SelectObject(dc, bmp)
+        val canvas = GfxCanvas(dc, dpi)
+        draw(canvas)
+        canvas.close()
+        GdiFlush()
+        val px = bits.value!!.reinterpret<UIntVar>()
+        val pixels = IntArray(w * h) { px[it].toInt() and 0xFFFFFF }
+        SelectObject(dc, old)
+        DeleteObject(bmp)
+        DeleteDC(dc)
+        getEnv("DS_PREVIEW_DIR")?.takeIf { it.isNotBlank() }?.let { dir ->
+            ensureDir(dir)
+            writeFileBytes("$dir\\$name-${dpi * 100 / 96}.bmp", bmpFile(pixels, w, h))
+        }
+        pixels.toSet().size
+    }
+
+    private fun bmpFile(pixels: IntArray, w: Int, h: Int): ByteArray {
+        val out = ByteArray(54 + pixels.size * 4)
+        fun le(at: Int, v: Int, n: Int = 4) {
+            for (i in 0 until n) out[at + i] = (v ushr (8 * i)).toByte()
+        }
+        out[0] = 'B'.code.toByte()
+        out[1] = 'M'.code.toByte()
+        le(2, out.size)
+        le(10, 54)
+        le(14, 40)
+        le(18, w)
+        le(22, -h)
+        le(26, 1, 2)
+        le(28, 32, 2)
+        for (i in pixels.indices) le(54 + i * 4, pixels[i])
+        return out
+    }
+
+    private fun renderPanel(name: String, list: List<TrayEntry>, widthDp: Int, dpi: Int, hovered: Int = -1, open: Int = -1) {
+        val w = (widthDp * dpi / 96f).roundToInt()
+        val (h, bounds) = TrayPopupWindow.computeLayout(list, dpi)
+        val colours = render(name, w, h, dpi) { TrayPopupWindow.drawPanelContents(it, w, h, list, bounds, hovered, open) }
+        assertTrue(colours > 50, "$name drew only $colours colours")
+    }
+
+    @Test
+    fun popupAndFlyoutsDraw() {
+        val main = menu()
+        fun row(label: String) = main.indexOfFirst { it is TrayEntry.Row && it.label == label }
+        val quiet = row("Quiet mode")
+        val apps = row("Apps")
+        for (dpi in listOf(96, 144)) {
+            renderPanel("popup", main, TrayPopupWindow.MAIN_WIDTH_DP, dpi, open = quiet)
+            renderPanel("popup-paused", menu(config.copy(ai = config.ai.copy(paused = true))), TrayPopupWindow.MAIN_WIDTH_DP, dpi, hovered = 0)
+            renderPanel("popup-no-server", menu(config.copy(activeServerId = "", aiEnabled = false)), TrayPopupWindow.MAIN_WIDTH_DP, dpi)
+            renderPanel("flyout-quiet", (main[quiet] as TrayEntry.Row).submenu, TrayPopupWindow.FLY_WIDTH_DP, dpi, hovered = 2)
+            renderPanel("flyout-apps", (main[apps] as TrayEntry.Row).submenu, TrayPopupWindow.FLY_WIDTH_DP, dpi)
+        }
+    }
+
+    @Test
+    fun preferencesPagesDraw() {
+        for (dpi in listOf(96, 144)) {
+            // Client area of the default 860x620 window.
+            val w = (844 * dpi / 96f).roundToInt()
+            val h = (581 * dpi / 96f).roundToInt()
+            for (page in PrefsPage.entries) {
+                val colours = render("prefs-${page.id}", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, page, false) }
+                assertTrue(colours > 50, "${page.id} drew only $colours colours")
+            }
+            render("prefs-general-open", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, PrefsPage.GENERAL, true) }
+        }
+    }
+}
