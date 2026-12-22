@@ -82,6 +82,8 @@ fun interface BacklogEventListener {
         mentions: List<String>,
         preview: String,
         actorRole: String,
+        /** Who this change newly assigned the item to. */
+        assigned: List<String>,
     )
 }
 
@@ -459,7 +461,7 @@ class BacklogService(
             draft.copy(id = "$prefix-${store.nextSeqForPrefix(proj.id, prefix)}").also { store.saveItem(it) }
         }
         val mentions = extractMentions(item.bodyMd)
-        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole)
+        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole, item.assignees)
         return item
     }
 
@@ -660,7 +662,8 @@ class BacklogService(
         } else {
             emptyList()
         }
-        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole)
+        val assigned = next.assignees.filterNot { it in cur.assignees }
+        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole, assigned)
         return next
     }
 
@@ -777,10 +780,11 @@ class BacklogService(
         mentions: List<String> = emptyList(),
         preview: String = "${item.id}: ${item.title}",
         actorRole: String = "owner",
+        assigned: List<String> = emptyList(),
     ) {
         // The change is saved: a listener that fails must not make the author do it again.
         for (l in listeners) {
-            notifySafely("item listener") { l.onItemChanged(event, item, actorId, mentions, preview, actorRole) }
+            notifySafely("item listener") { l.onItemChanged(event, item, actorId, mentions, preview, actorRole, assigned) }
         }
     }
 

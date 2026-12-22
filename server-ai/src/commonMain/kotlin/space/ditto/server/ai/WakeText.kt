@@ -24,15 +24,15 @@ object WakeText {
     private val OWNER_WORD = Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE)
 
     /** What a Claude wake task is sent: the wake id, never message text or who wrote it. */
-    fun claudeRelay(wakeId: String, coordinatorId: String): String =
-        RELAY_HEADER + "dittoSPACE wake $wakeId for $coordinatorId (1 event). " +
+    fun claudeRelay(wakeId: String, coordinatorId: String, messages: Int = 1): String =
+        RELAY_HEADER + "dittoSPACE wake $wakeId for $coordinatorId ($messages event${if (messages == 1) "" else "s"}). " +
             "Project coordinator only: call inbox_read once with wake_id \"$wakeId\"."
 
     /** One message as `2026-01-02 15:04 <where> @who: text`; more lines of the text are indented. */
     fun row(d: WakeDelivery, fence: String, max: Int = Int.MAX_VALUE): String {
         val where = when {
             d.channel.startsWith("item:") -> d.channel.substringAfterLast('/')
-            d.channel.startsWith("dm~") || d.channel.startsWith("gdm~") -> "DM"
+            d.channel.startsWith("dm~") || d.channel.startsWith("dm-") || d.channel.startsWith("gdm~") -> "DM"
             else -> "#${d.channel}"
         }
         val time = d.createdAt.take(16).replace('T', ' ')

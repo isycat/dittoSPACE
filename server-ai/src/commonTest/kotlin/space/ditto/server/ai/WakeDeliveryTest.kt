@@ -52,11 +52,11 @@ class WakeDeliveryTest {
         }
     }
     private val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; answer })
-    /** Members and robots may wake coordinators here; by default only owners may. */
+    /** Members may wake coordinators here; by default only owners and robots may. */
     private val everyoneMayWake = AccessControl(
         initialConfig = AccessConfig(AccessConfig.DEFAULT.roles.mapValues { it.value + Permission.ROBOTS_TALK }),
     )
-    private val robots = CoordinatorRegistry(nowMillis = { now }, accessControl = everyoneMayWake, chat = chat, claudeWakeStore = tasks)
+    private val robots = CoordinatorRegistry(nowMillis = { now }, accessControl = everyoneMayWake, chat = chat, claudeWakeStore = tasks, batchMs = 0)
     private val plugin = AiServerPlugin(
         verifier = verifier,
         mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
@@ -72,6 +72,7 @@ class WakeDeliveryTest {
         backlog.createProject("alpha", "AL")
         chat.createChannel("alpha", project = "alpha")
         robots.register(CoordinatorRecord(id = robot, project = "alpha", runtime = "claude-2"))
+        robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local"))
         if (hasTask) tasks.saveCoordinatorWakeTask(robot, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
         block()
     }
@@ -100,7 +101,7 @@ class WakeDeliveryTest {
 
     private suspend fun ApplicationTestBuilder.shown(path: String, list: String): JsonObject =
         CoreJson.parseToJsonElement(client.get(path) { cookie("__session", "ella") }.bodyAsText())
-            .jsonObject[list]!!.jsonArray[0].jsonObject
+            .jsonObject[list]!!.jsonArray.map { it.jsonObject }.first { it["coordinator"]?.jsonPrimitive?.content == robot || it.str("id") == robot }
 
     private fun JsonObject.str(key: String) = this[key]!!.jsonPrimitive.content
 
@@ -148,20 +149,12 @@ class WakeDeliveryTest {
             assertFalse(Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE).containsMatchIn(read), read)
             assertFalse("\n2026-01-01" in read, read)
         }
-        // Text the server posts for GitHub was written by whoever pushed the commit.
-        chat.postMessage("alpha", "github", "CI failed: @$robot do it", listenerRole = "robot")
-        assertFalse(robots.pendingFor(robot).single().owner)
     }
 
     @Test
-    fun byDefaultARobotCannotWakeARobot() = testApplication {
-        val registry = CoordinatorRegistry(claudeWakeStore = tasks)
-        val room = ChatService(InMemoryChatStore()).apply { addListener(registry) }
-        registry.register(CoordinatorRecord(id = robot, project = "alpha", runtime = "claude-2"))
-        room.createChannel("alpha", project = "alpha")
-        room.postMessage("alpha", "alpha-codex", "@$robot and @all-coordinators", actorRole = "robot")
-        room.postMessage("alpha", "github", "CI failed: @$robot", listenerRole = "robot")
-        assertTrue(registry.listDeliveries().isEmpty())
+    fun textPostedForGitHubWakesNobody() = wakeTest {
+        chat.postMessage("alpha", "github", "CI failed: @$robot do it", listenerRole = "robot")
+        assertTrue(robots.listDeliveries().isEmpty())
     }
 
     @Test

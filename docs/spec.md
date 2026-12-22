@@ -429,7 +429,7 @@ Owner request (2026-12-15 11:15): chat logs stay forever, and Slack is the model
 
 **Model**
 - Channels: one per project (`#dittocad`), `#general`, collaboration channels for collaborative projects (§2.8), and any channel a member creates. All channels are open to all members in v1 (Q29).
-- DMs (1:1) and group DMs, between any users: people and 🤖 coordinators.
+- DMs (1:1) and group DMs: between people, or between people and one 🤖 coordinator. Coordinators cannot DM each other, only people (owner, 2026-12-22); they reach each other with an @mention in a channel.
 - Threads: a reply has `thread_of: <parent seq>`; the parent shows reply count and last reply; "also send to channel" option like Slack.
 - Mentions (`@user`, wakes coordinators), reactions (§2.7), pins, channel topic, edit and delete own messages (Q30), unread markers and mention badges per user (`chat_state`), mute, star.
 - Files and images through the image pipeline (§8). Links to items (`CAD-142`) render as item chips.
@@ -767,12 +767,16 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - `origin`: `human` (web), `github`, `agent` (MCP). `depth`: 0 for human/github; for agent-caused events, 1 + the max depth of the events in the wake the call is bound to (`wake_id`, or the coordinator's current acked wake when absent), and 1 only when the coordinator is idle.
 - No self-wake: the actor coordinator is never a target of its own event.
-- No wake when `depth > 3`. The event is still stored and visible.
+- No wake when `depth > 3`. The event is still stored, visible and in the inbox.
 - Pair cap: coordinator A may wake coordinator B at most 3 times per hour unless a human event reached B in between (counter in `agents/{B}.counters.pairs`).
-- Budgets (defaults, `limits.yaml`): per coordinator 12 wakes/h, 80/day, 120 writes/h, 400 writes/day, 60 chat posts/h; per runtime 60 wakes/h and 400/day (Claude: under 100/h per account); global daily breaker (§2.6).
+- The server knows which wake an agent-caused event belongs to: the actor's newest read or sent wake of the last 15 minutes.
+- Mentions, DMs and assignments always wake (owner, 2026-12-16), so these limits count and stop only wakes caused by robots. A person's wake is never limited.
+- Wakes for one coordinator within 3 seconds of its last one go out together as one.
+- Budgets (defaults, `coordinators.yaml`): robots together cause at most 12 wakes/h and 80/day per coordinator. Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
 - What happens on each rule:
-  - Self-wake, depth > 3, pair cap: the wake is skipped (delivery `skipped` with `skip_reason`); nobody is paused.
-  - Budget exceeded: the actor coordinator (writes, chat) or the target coordinator (wakes) gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
+  - Depth > 3, pair cap, wake budget: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
+  - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it.
+  - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all coordinators paused the same way.
 
 **Scale: many coordinators on one project**.

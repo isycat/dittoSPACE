@@ -59,12 +59,11 @@ class ChatExtensions(
 ) {
     private val announcements = mutableListOf<AnnouncementRecord>()
     private val annMutex = Mutex()
-    private val robotTargetResolvers = SharedList<suspend (String) -> Boolean>()
     private val groupResolvers = SharedList<suspend (String) -> List<String>>()
     private var annSeq = 0
 
     fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
-        robotTargetResolvers += resolver
+        service.addRobotTargetResolver(resolver)
     }
 
     fun addGroupResolver(resolver: suspend (String) -> List<String>) {
@@ -84,10 +83,7 @@ class ChatExtensions(
         return out.toList()
     }
 
-    suspend fun isRobotTarget(actorId: String): Boolean {
-        if (accessControl.hasRole(actorId, "robot")) return true
-        return robotTargetResolvers.any { it(actorId) }
-    }
+    suspend fun isRobotTarget(actorId: String): Boolean = service.isRobot(actorId)
 
     suspend fun openDm(actorId: String, users: List<String>, actorRole: String = "owner"): ChannelRecord {
         val rawParticipants = (users + actorId).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
@@ -96,6 +92,7 @@ class ChatExtensions(
             SecurityValidators.safePathSegment(u)
                 ?: throw ChatException("invalid", "invalid DM participant")
         }
+        service.requireNoRobotDm(participants, actorId, actorRole == ChatService.ROBOT_ROLE)
         for (target in participants) {
             if (target == actorId) continue
             val perm = if (isRobotTarget(target)) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN

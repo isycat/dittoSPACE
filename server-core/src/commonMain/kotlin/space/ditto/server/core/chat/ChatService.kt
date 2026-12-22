@@ -25,7 +25,9 @@ data class ChannelRecord(
     @SerialName("head_seq") val headSeq: Long = 0L,
     val pins: List<Long> = emptyList(),
     val public: Boolean = true,
-)
+) {
+    val isDm: Boolean get() = kind == "dm" || kind == "group_dm"
+}
 
 @Serializable
 data class ChannelView(
@@ -127,9 +129,10 @@ class ChatService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private val projectPrivateResolver: suspend (String) -> Boolean = { false },
-    private val robotTargetResolver: suspend (String) -> Boolean = { false },
+    robotTargetResolver: suspend (String) -> Boolean = { false },
 ) {
     private val listeners = SharedList(listeners)
+    private val robotTargetResolvers = SharedList(listOf(robotTargetResolver))
 
     /** Changes to one channel (messages, reactions, pins, settings) run one after the other. Reads never wait. */
     private val channelWrites = KeyedMutex<String>()
@@ -158,6 +161,22 @@ class ChatService(
 
     fun addListener(listener: ChatEventListener) {
         listeners += listener
+    }
+
+    fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
+        robotTargetResolvers += resolver
+    }
+
+    suspend fun isRobot(actorId: String): Boolean =
+        accessControl.hasRole(actorId, "robot") || robotTargetResolvers.any { it(actorId) }
+
+    /**
+     * Robots talk to each other in channels, where people can read along. A DM may hold one robot at most,
+     * whatever `config/access.yaml` allows. [actorIsRobot] covers a robot that is not registered yet.
+     */
+    internal suspend fun requireNoRobotDm(participants: List<String>, actorId: String, actorIsRobot: Boolean) {
+        val robots = participants.distinct().count { (it == actorId && actorIsRobot) || isRobot(it) }
+        if (robots > 1) throw ChatException("forbidden", ROBOT_DM_TEXT)
     }
 
     suspend fun canAccessChannel(ch: ChannelRecord, actorId: String, actorRole: String = "owner"): Boolean {
@@ -269,9 +288,9 @@ class ChatService(
                         throw ChatException("forbidden", "only admins can remove group DM participants")
                     }
                     val added = nextOwners.filter { it !in ch.owners && it != actorId }
+                    if (added.isNotEmpty()) requireNoRobotDm(nextOwners, actorId, actorRole == ROBOT_ROLE)
                     for (target in added) {
-                        val isRobot = accessControl.hasRole(target, "robot") || robotTargetResolver(target)
-                        val perm = if (isRobot) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
+                        val perm = if (isRobot(target)) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
                         accessControl.require(actorId, actorRole, perm)
                     }
                 }
@@ -319,6 +338,8 @@ class ChatService(
         if (before.public) {
             accessControl.require(author, actorRole, Permission.CHANNELS_POST_PUBLIC)
         }
+        // Older DMs between robots stay readable, but robots cannot add to them.
+        if (before.isDm && actorRole == ROBOT_ROLE) requireNoRobotDm(before.owners, author, actorIsRobot = true)
         val trimmed = text.trim()
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
@@ -573,5 +594,12 @@ class ChatService(
         }
         store.saveChannel(ch.copy(pins = pins))
         pins
+    }
+
+    companion object {
+        /** The role of every call a robot makes. */
+        const val ROBOT_ROLE = "robot"
+        private const val ROBOT_DM_TEXT =
+            "robots cannot DM each other, and a DM can hold only one robot: post in a channel and @mention the robot instead"
     }
 }

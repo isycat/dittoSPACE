@@ -285,7 +285,10 @@ class McpHandler(
                 if (pending.isEmpty() && acked == null) {
                     appendLine("inbox empty")
                 } else {
-                    if (acked != null) appendLine(WakeText.fenced(acked.id, listOf(WakeText.row(acked, acked.id))))
+                    if (acked != null) {
+                        val messages = (coordinators.sentWith(acked.id) + acked).sortedBy { it.createdAt }
+                        appendLine(WakeText.fenced(acked.id, messages.map { WakeText.row(it, acked.id) }))
+                    }
                     if (pending.isNotEmpty()) {
                         appendLine("Not confirmed yet. Call inbox_read with each wake id to confirm it and get its full text:")
                         appendLine(
@@ -349,8 +352,10 @@ class McpHandler(
             val svc = chat ?: return "chat unavailable"
             val channel = strArg(args, "channel")
             val text = strArg(args, "text")
-            val msg = svc.postMessage(channel, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
-            "posted #$channel seq ${msg.seq}"
+            val target = if (channel.startsWith("@")) openDm(coordinatorId, channel) else channel
+            val before = coordinators.newestWake()
+            val msg = svc.postMessage(target, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
+            "posted #$target seq ${msg.seq}" + wakeNote(coordinators.wakesCausedBy(coordinatorId, target, before))
         }
 
         "chat_join" -> {
@@ -640,6 +645,24 @@ class McpHandler(
         "wake_error" -> handleWakeError(coordinatorId, args)
 
         else -> "unknown tool: $name"
+    }
+
+    /** Opens the DM named as `@id`. Robots may only DM people. */
+    private suspend fun openDm(coordinatorId: String, channel: String): String {
+        val ext = chatExtensions ?: error("DMs are unavailable")
+        val users = channel.split(',').map { it.trim().removePrefix("@").trim() }.filter { it.isNotEmpty() }
+        val people = ext.resolveAnnouncementRecipients(emptyList(), listOf("all-people"))
+        for (u in users) {
+            if (people.isNotEmpty() && u !in people && !ext.isRobotTarget(u)) error("there is no one called $u")
+        }
+        return ext.openDm(coordinatorId, users, actorRole = "robot").id
+    }
+
+    /** Tells the author who their message woke and, in plain words, who it did not. */
+    private fun wakeNote(wakes: List<WakeDelivery>): String = buildString {
+        val (notSent, sent) = wakes.partition { it.state == "failed" || it.state == "paused" }
+        if (sent.isNotEmpty()) append("; woke ${sent.joinToString { it.coordinator }}")
+        for (d in notSent) append("\nNOT WOKEN: ${d.coordinator}. ${d.lastError}. The message is in its inbox.")
     }
 
     // --- Identity ---
@@ -1967,6 +1990,24 @@ class McpHandler(
                         put("description", "Claude only: take over the project's coordinator from another session.")
                     })
                 })
+            }
+            "chat_post" -> buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("channel", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            "Channel id, or @<person id> to DM a person. Robots cannot DM each other: @mention the robot in a channel.",
+                        )
+                    })
+                    put("text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Plain posts wake nobody. @mention a robot to wake it.")
+                    })
+                    put("thread_of", buildJsonObject { put("type", "integer") })
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("channel")); add(JsonPrimitive("text")) })
             }
             "inbox_read" -> stringProps("wake_id" to "The wake to confirm.")
             "deregister" -> stringProps("address_id" to "Finds your coordinator by its thread, conversation or project id.")
