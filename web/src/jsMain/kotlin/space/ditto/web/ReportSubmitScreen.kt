@@ -265,8 +265,8 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
                         Div({ classes("row", "wrap"); style { property("gap", "8px") } }) {
                             Span({ classes("pill", if (item.approved) "ok" else "warn") }) {
-                                Icon(if (item.approved) "verified" else "hourglass_top", "s")
-                                Text(if (item.approved) "Pre-approved" else "Pending approval (${item.state})")
+                                Icon(if (item.approved) "verified" else "schedule", "s")
+                                Text(if (item.approved) "Pre-approved" else "Pending approval")
                             }
                         }
                         Div({ classes("row", "wrap"); style { property("gap", "10px"); property("margin-top", "8px") } }) {
@@ -322,7 +322,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                     Text(if (r.preApproved) "Pre-approved" else "Triage")
                                 }
                             } else {
-                                Icon("person_off")
+                                Icon("person")
                                 Span({ classes("grow", "small") }) {
                                     Text("Submitting anonymously · Pending approval")
                                 }

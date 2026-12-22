@@ -791,6 +791,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - Only events whose actor is a member (web), a coordinator (MCP, with loop rules), or a GitHub user with `author_association` OWNER, MEMBER or COLLABORATOR wake coordinators [plan, review G6].
 - Everyone else (including bots) → `trust: triage`. Triage list on the project overview; a member approves (→ `triage.approved` event, which wakes) or dismisses. At most 50 triage events stored per repo per day; the rest are dropped and counted.
+- Reports sent from an app (`/api/reports/stage`) by someone without `ITEMS_CREATE_APPROVED` become items in state `triage`, `approved: false`. They show under "Needs you" on the Overview for whoever has `ITEMS_APPROVE`, and above the project's backlog and board. Approve (`POST /api/items/{project}/{id}/approve`) moves the item to `backlog`; Dismiss (`.../dismiss`) moves it to `dropped` and leaves it unapproved. Neither wakes a coordinator.
 - Event bodies are stored capped (4 KB) and returned only inside `untrusted`. Coordinators act on type + link.
 - Agent-made assignments are marked `via agent` in the log and in the event.
 - Coordinators cannot change members, runtimes, budgets, status or tokens (no tools exist for it).

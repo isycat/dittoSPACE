@@ -207,6 +207,12 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun review(project: String, itemId: String, approve: Boolean) {
+        val i = items[itemId] ?: return
+        items[itemId] = i.copy(state = if (approve) "backlog" else "dropped", updated = Date().toISOString())
+        changed(itemId)
+    }
+
     override suspend fun delete(itemId: String) {
         items.remove(itemId)
         changed(itemId)

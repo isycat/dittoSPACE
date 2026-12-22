@@ -30,6 +30,7 @@ data class BoardRow(
     val claimUntil: String? = null,
     val aliases: List<String> = emptyList(),
     val deadline: String = "",
+    val reporter: String = "",
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -110,6 +111,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             approvals = intOrNull(r.approvals) ?: 0, pr = intOrNull(r.pr), issue = intOrNull(r.issue), path = strOrNull(r.path), rank = strOrNull(r.rank), claimUntil = parseClaimUntil(r.claim),
             aliases = strList(r.aliases),
             deadline = str(r.deadline, str(r.due)),
+            reporter = str(r.reporter, str(r.created_by)),
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -155,7 +157,10 @@ val STATES: Map<String, StateInfo> = linkedMapOf(
     "done" to StateInfo("Done", "check_circle", "ok", true),
     "dropped" to StateInfo("Dropped", "cancel", "line", false),
 )
-fun stateInfo(s: String) = STATES[s] ?: StateInfo(s, "help", "line", false)
+/** A report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
+const val WAITING_STATE = "triage"
+private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn", true)
+fun stateInfo(s: String) = if (s == WAITING_STATE) WAITING_INFO else STATES[s] ?: StateInfo(s, "help", "line", false)
 
 /** Backlog list order (mockup p_items.py) and board lane order. */
 val LIST_ORDER = listOf("inbox", "ready", "in_progress", "review", "blocked", "backlog")

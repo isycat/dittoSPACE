@@ -208,7 +208,8 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
             }
         }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
-            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
+            if (item.state == WAITING_STATE) StatePill(item.state, big = true)
+            else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
             Span({ classes("mut") }) {
                 Text("opened by ")
                 Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
@@ -218,6 +219,11 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
                 Text("$createdPart$updatedPart · $n comment${if (n == 1) "" else "s"}")
             }
         }
+    }
+    if (item.state == WAITING_STATE) Div({ classes("banner", "warn"); style { property("flex-wrap", "wrap"); property("margin-bottom", "16px") } }) {
+        Icon("schedule", fill = true)
+        Span({ classes("grow") }) { Text(if (item.reporter.isBlank()) "Waiting for approval" else "Waiting for approval · sent by ${item.reporter}") }
+        if (canReview()) ReviewButtons(item.project.ifBlank { Config.project }, item.id)
     }
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {

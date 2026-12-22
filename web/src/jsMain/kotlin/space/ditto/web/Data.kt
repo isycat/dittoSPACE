@@ -52,6 +52,8 @@ interface DataSource {
     suspend fun patch(itemId: String, body: dynamic)
     /** Permanently deletes an item from the backlog (remains in data repo git history). */
     suspend fun delete(itemId: String)
+    /** Approves a waiting report (it moves to Backlog) or dismisses it (it moves to Dropped). */
+    suspend fun review(project: String, itemId: String, approve: Boolean)
 }
 
 /** Core item enum-tag definitions (AI-specific tags like "model" are supplied by :web-ai). */
@@ -166,6 +168,11 @@ object FirestoreData : DataSource {
     override suspend fun patch(itemId: String, body: dynamic) {
         api("PATCH", path(itemId), body)
         refresh(itemId)
+    }
+
+    override suspend fun review(project: String, itemId: String, approve: Boolean) {
+        api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json())
+        if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
     }
 
     override suspend fun delete(itemId: String) {
@@ -314,6 +321,12 @@ object RestData : DataSource {
         api("PATCH", path(itemId), body)
         refresh(itemId)
         refreshBoards(Config.project)
+    }
+
+    override suspend fun review(project: String, itemId: String, approve: Boolean) {
+        api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json())
+        if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
+        refreshBoards(project)
     }
 
     override suspend fun delete(itemId: String) {

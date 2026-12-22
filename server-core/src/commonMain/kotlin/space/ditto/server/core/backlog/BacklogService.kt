@@ -543,20 +543,49 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
-        return changing(project) { approveItemLocked(project, id) }
+        val (cur, next) = changing(project) {
+            val cur = getItem(project, id)
+            val waiting = cur.state == WAITING_STATE
+            if (cur.approved && !waiting) return@changing cur to cur
+            val next = reviewed(cur, approved = true, state = if (waiting) "backlog" else cur.state, actorId = actorId)
+            store.saveItem(next)
+            cur to next
+        }
+        if (next !== cur) notify("updated", next, actorId, actorRole = actorRole)
+        return next
     }
 
-    private suspend fun approveItemLocked(project: String, id: String): ItemRecord {
-        val cur = getItem(project, id)
-        if (cur.approved) return cur
+    /** Turns down an item that waits for approval: it moves to `dropped` and stays unapproved. */
+    suspend fun dismissItem(
+        project: String,
+        id: String,
+        actorId: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
+        val (cur, next) = changing(project) {
+            val cur = getItem(project, id)
+            if (cur.state == "dropped" && !cur.approved) return@changing cur to cur
+            if (cur.state != WAITING_STATE) throw BacklogException("invalid", "${cur.id} is not waiting for approval")
+            val next = reviewed(cur, approved = false, state = "dropped", actorId = actorId)
+            store.saveItem(next)
+            cur to next
+        }
+        if (next !== cur) notify("updated", next, actorId, actorRole = actorRole)
+        return next
+    }
+
+    private fun reviewed(cur: ItemRecord, approved: Boolean, state: String, actorId: String): ItemRecord {
         val now = formatEpochMillisIso(nowMillis())
-        val next = cur.copy(
-            approved = true,
+        val moved = state != cur.state
+        return cur.copy(
+            approved = approved,
+            state = state,
+            stateChangedAt = if (moved) now else cur.stateChangedAt,
+            phaseHistory = if (moved) (cur.phaseHistory + "$now|${cur.state}|$state|$actorId").takeLast(64) else cur.phaseHistory,
             sha = "v-$now-${cur.comments.size}",
             updatedAt = now,
         )
-        store.saveItem(next)
-        return next
     }
 
     suspend fun updateItem(
@@ -789,6 +818,9 @@ class BacklogService(
     }
 
     companion object {
+        /** State of a report from outside until someone with ITEMS_APPROVE approves or dismisses it. */
+        const val WAITING_STATE = "triage"
+
         private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
         private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}$")
         private val MIGRATION_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}(-[A-Z][A-Z0-9]{1,7})?$")

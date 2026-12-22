@@ -433,6 +433,22 @@ class BacklogRoutes(
             }
         }
 
+        routing.post("/api/items/{project}/{id}/dismiss") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    val item = service.dismissItem(
+                        project = project,
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
         routing.post("/api/items/{project}/{id}/migrate") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {

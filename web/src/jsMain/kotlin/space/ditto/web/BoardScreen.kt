@@ -136,6 +136,8 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         SortMenu()
     }
     if (board is BoardState.Ready) FilterChips(board.board, rows, filter)
+    val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
+    WaitingCard(Config.project, waiting)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
         is BoardState.Error -> Div({ classes("banner", "err"); attr("role", "alert") }) {
@@ -154,7 +156,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                 if (t > DoneItems.rows.size) P({ classes("small", "mut"); style { property("margin", "0 8px 8px") } }) { Text("Showing the ${DoneItems.rows.size} most recently changed of $t done items.") }
                 ListView(shown, filter, done = true)
             }
-            listView -> ListView(shown, filter)
+            listView -> if (waiting.isEmpty() || waiting.size < shown.size) ListView(shown - waiting.toSet(), filter)
             else -> LanesView(shown, DoneItems.total.takeIf { DoneItems.project == Config.project }, me)
         }
     }

@@ -73,6 +73,7 @@ data class OverviewItem(
     val assignees: List<String> = emptyList(),
     val updatedAt: String = "",
     val completedAt: String = "",
+    val createdBy: String = "",
 )
 
 data class Overview(
@@ -85,6 +86,8 @@ data class Overview(
     val completed14d: List<OverviewItem> = emptyList(),
     val completed14dTotal: Int = 0,
     val today: String = "",
+    val waitingApproval: List<OverviewItem> = emptyList(),
+    val waitingApprovalTotal: Int = 0,
 )
 
 data class PhaseStat(
@@ -193,6 +196,7 @@ private fun parseOverviewItem(x: dynamic) = OverviewItem(
     assignees = strs(x.assignees),
     updatedAt = s(x.updated_at),
     completedAt = s(x.completed_at),
+    createdBy = s(x.created_by),
 )
 
 private fun parseNestedCounts(v: dynamic): Map<String, Map<String, Int>> =
@@ -215,6 +219,8 @@ fun parseOverview(o: dynamic) = Overview(
     completed14d = (o.completed_14d as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
     completed14dTotal = n(o.completed_14d_total),
     today = s(o.today),
+    waitingApproval = (o.waiting_approval as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
+    waitingApprovalTotal = n(o.waiting_approval_total),
 )
 
 fun parsePhaseTime(o: dynamic): PhaseTimeData {

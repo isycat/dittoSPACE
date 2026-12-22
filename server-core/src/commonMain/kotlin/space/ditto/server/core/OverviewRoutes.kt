@@ -45,6 +45,8 @@ data class OverviewSnapshot(
     val completed14d: List<Pair<ItemRecord, String>>,
     val completed14dTotal: Int,
     val todayEpochDays: Long,
+    /** Reports from outside that this member can approve or dismiss, oldest first. */
+    val waitingApproval: List<ItemRecord> = emptyList(),
 )
 
 class OverviewRoutes(
@@ -110,6 +112,10 @@ class OverviewRoutes(
                     put("coming_up", comingUpArr)
                     put("completed_14d", completedArr)
                     put("completed_14d_total", snap.completed14dTotal)
+                    put("waiting_approval", buildJsonArray {
+                        snap.waitingApproval.take(WAITING_APPROVAL_LIMIT).forEach { add(encodeOverviewItem(it, snap.todayEpochDays)) }
+                    })
+                    put("waiting_approval_total", snap.waitingApproval.size)
                     put("today", formatEpochMillisDate(nowMillis()))
                     put("items", buildJsonObject {
                         put("open", snap.openTotal)
@@ -143,6 +149,7 @@ class OverviewRoutes(
         }
         if (item.rank.isNotBlank()) put("rank", item.rank)
         put("assignees", JsonArray(item.assignees.map(::JsonPrimitive)))
+        if (item.createdBy.isNotBlank()) put("created_by", item.createdBy)
         put("updated_at", item.updatedAt)
         val completedAt = completedAtOverride ?: item.completedAt
         if (completedAt.isNotBlank()) put("completed_at", completedAt)
@@ -252,6 +259,11 @@ class OverviewRoutes(
             doneItems = doneItems,
             nowMs = nowMs,
             todayDays = todayDays,
+        ).copy(
+            waitingApproval = openItems
+                .filter { it.state == BacklogService.WAITING_STATE }
+                .filter { accessControl.can(p.member.id, p.member.role, Permission.ITEMS_APPROVE, project = it.project) }
+                .sortedBy { it.createdAt },
         )
     }
 
@@ -259,6 +271,7 @@ class OverviewRoutes(
         private const val FOURTEEN_DAYS_MS = 14L * 86_400_000L
         const val PROJECT_PRIORITY_LIMIT = 5
         const val GLOBAL_PRIORITY_FEED_LIMIT = 10
+        const val WAITING_APPROVAL_LIMIT = 20
 
         fun isClosedState(state: String): Boolean {
             val s = state.trim().lowercase()
