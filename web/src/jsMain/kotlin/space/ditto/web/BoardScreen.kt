@@ -673,6 +673,12 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
         }
     }
 
+    // Paused during a card drag, when the browser scrolls the board at its edges; runs once the card is dropped.
+    DisposableEffect(boardEl, dragId != null) {
+        val stop = boardEl?.takeIf { dragId == null }?.let(::settleOnLanes)
+        onDispose { stop?.invoke() }
+    }
+
     DisposableEffect(boardEl, LANE_ORDER.size, ordered.size, doneCount) {
         val raf = window.requestAnimationFrame { updateArrows() }
         onDispose { window.cancelAnimationFrame(raf) }
@@ -680,26 +686,14 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
 
     val scrollBoard: (Int) -> Unit = { dir ->
         boardEl?.let { b ->
-            val lanes = b.querySelectorAll(".lane")
-            val max = (b.scrollWidth - b.clientWidth).toDouble().coerceAtLeast(0.0)
+            val targets = laneStops(b)
             val cur = b.scrollLeft
-            val targets = buildList {
-                for (i in 0 until lanes.length) {
-                    val el = lanes.item(i) as org.w3c.dom.HTMLElement
-                    val raw = el.offsetLeft.toDouble() - b.offsetLeft - b.clientLeft
-                    val x = if (i == 0) 0.0 else (raw - 32.0).coerceIn(0.0, max)
-                    add(x)
-                }
-            }.distinct()
             val next = if (dir > 0) {
-                targets.firstOrNull { it > cur + 8.0 } ?: max
+                targets.firstOrNull { it > cur + 8.0 } ?: targets.last()
             } else {
                 targets.lastOrNull { it < cur - 8.0 } ?: 0.0
             }
-            val o: dynamic = js("({})")
-            o.left = next
-            o.behavior = "smooth"
-            b.asDynamic().scrollTo(o)
+            glideTo(b, next)
         }
     }
 
@@ -875,6 +869,93 @@ private fun observeResize(el: org.w3c.dom.HTMLElement, onResize: () -> Unit): ()
     val obs: dynamic = make(ctor, onResize)
     obs.observe(el)
     return { obs.disconnect() }
+}
+
+/** Resting scroll positions of the board, ascending: each lane start less 32 px, so the lane before it stays in view. */
+private fun laneStops(b: org.w3c.dom.HTMLElement): List<Double> {
+    val lanes = b.querySelectorAll(".lane")
+    val max = (b.scrollWidth - b.clientWidth).toDouble().coerceAtLeast(0.0)
+    return buildList {
+        add(0.0)
+        for (i in 1 until lanes.length) {
+            val el = lanes.item(i) as org.w3c.dom.HTMLElement
+            add((el.offsetLeft.toDouble() - b.offsetLeft - b.clientLeft - 32.0).coerceIn(0.0, max))
+        }
+    }.distinct()
+}
+
+private fun glideTo(b: org.w3c.dom.HTMLElement, x: Double) {
+    val o: dynamic = js("({})")
+    o.left = x
+    o.behavior = if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) "auto" else "smooth"
+    b.asDynamic().scrollTo(o)
+}
+
+/**
+ * Once a sideways scroll has come to rest, glides on to one of [laneStops], the same positions the side buttons use.
+ * It goes on in the direction of the scroll, and back only when the scroll covered less than a quarter of a lane.
+ * CSS scroll-snap is not used: mandatory snap stops a fling at the next lane (owner 13:47-13:48).
+ * Returns the cleanup.
+ */
+private fun settleOnLanes(b: org.w3c.dom.HTMLElement): () -> Unit {
+    val hasScrollEnd = js("'onscrollend' in window") as Boolean
+    var timer = 0
+    var touching = false
+    var lastX = b.scrollLeft
+    var dir = 0
+    var width = b.clientWidth
+
+    fun settle() {
+        if (touching) return
+        val x = b.scrollLeft
+        val stops = laneStops(b)
+        if (x >= stops.last() || stops.any { kotlin.math.abs(it - x) < 2.0 }) return
+        val prev = stops.lastOrNull { it < x } ?: return
+        val next = stops.firstOrNull { it > x } ?: return
+        val part = (x - prev) / (next - prev)
+        val forward = when {
+            dir > 0 -> part >= 0.25
+            dir < 0 -> part > 0.75
+            else -> part >= 0.5
+        }
+        glideTo(b, if (forward) next else prev)
+    }
+    fun schedule() {
+        window.clearTimeout(timer)
+        timer = window.setTimeout({ settle() }, if (hasScrollEnd) 60 else 140)
+    }
+
+    val onScroll: (org.w3c.dom.events.Event) -> Unit = {
+        val x = b.scrollLeft
+        if (x != lastX) dir = if (x > lastX) 1 else -1
+        lastX = x
+        if (hasScrollEnd) window.clearTimeout(timer) else schedule()
+    }
+    val onScrollEnd: (org.w3c.dom.events.Event) -> Unit = { schedule() }
+    val onTouchStart: (org.w3c.dom.events.Event) -> Unit = { touching = true }
+    val onTouchEnd: (org.w3c.dom.events.Event) -> Unit = { e ->
+        touching = (e.asDynamic().touches.length as Int) > 0
+        if (!touching) schedule()
+    }
+    // A new width moves the lanes (phone rotated, sidebar toggled): go to the nearest one.
+    val stopResize = observeResize(b) {
+        if (b.clientWidth != width) { width = b.clientWidth; dir = 0; schedule() }
+    }
+    b.addEventListener("scroll", onScroll)
+    b.addEventListener("scrollend", onScrollEnd)
+    b.addEventListener("touchstart", onTouchStart, js("({passive: true})"))
+    b.addEventListener("touchend", onTouchEnd)
+    b.addEventListener("touchcancel", onTouchEnd)
+    schedule()
+    return {
+        window.clearTimeout(timer)
+        stopResize()
+        b.removeEventListener("scroll", onScroll)
+        b.removeEventListener("scrollend", onScrollEnd)
+        b.removeEventListener("touchstart", onTouchStart)
+        b.removeEventListener("touchend", onTouchEnd)
+        b.removeEventListener("touchcancel", onTouchEnd)
+    }
 }
 
 /** Priority filter as a compact dropdown (owner 14:20): "Priority: all" or "Priority: P0, P1"; multi-select rows with icon, colour and count. */

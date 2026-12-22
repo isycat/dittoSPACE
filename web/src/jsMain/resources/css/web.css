@@ -168,7 +168,7 @@ button:disabled { cursor: default; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
-/* Board: free horizontal scroll with zero post-scroll snap whiplash. */
+/* Board: no CSS snap; BoardScreen glides on to a lane once the scroll has come to rest (settleOnLanes). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
 .page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -20px 0 -4px; }
