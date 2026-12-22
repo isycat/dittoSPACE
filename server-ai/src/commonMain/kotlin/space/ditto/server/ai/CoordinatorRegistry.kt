@@ -100,6 +100,7 @@ class CoordinatorRegistry(
     private val registryMutex = Mutex()
     private val coordinators = linkedMapOf<String, CoordinatorRecord>()
     private val yamlCoordinatorIds = mutableSetOf<String>()
+    private val yamlRuntimeIds = mutableSetOf<String>()
     private val deliveries = mutableListOf<WakeDelivery>()
     private val companionDevices = linkedMapOf<String, CompanionDevice>()
     private val deviceRuntimes = linkedMapOf<String, Set<String>>()
@@ -119,6 +120,10 @@ class CoordinatorRegistry(
                     yamlCoordinatorIds += rec.id
                     coordinators.putIfAbsentCompat(rec.id, rec)
                 }
+            }
+            val runtimes = runCatching { gh.getFile(RUNTIMES_YAML_PATH) }.getOrNull()
+            if (runtimes != null) {
+                CompanionRoutes.parseRuntimesYaml(runtimes.content).mapTo(yamlRuntimeIds) { it.id }
             }
         }
 
@@ -180,12 +185,16 @@ class CoordinatorRegistry(
                 )
             }
         }
+
+        // Older builds saved a connection's app name as a coordinator. The stored doc is not touched.
+        coordinators.keys.removeAll { RobotNames.isKnownApp(it) || it in yamlRuntimeIds }
     }
 
     suspend fun register(record: CoordinatorRecord): CoordinatorRecord {
         ensureLoaded()
         val safeId = SecurityValidators.safePathSegment(record.id.trim())
             ?: throw IllegalArgumentException("invalid coordinator id")
+        require(!RobotNames.isKnownApp(safeId) && safeId !in yamlRuntimeIds) { "$safeId is an app's name, not a coordinator" }
         val normalized = record.copy(id = safeId)
         coordinators[safeId] = normalized
         persistCoordinator(normalized)
@@ -222,6 +231,22 @@ class CoordinatorRegistry(
     suspend fun get(id: String): CoordinatorRecord? {
         ensureLoaded()
         return coordinators[id]
+    }
+
+    /**
+     * True when a connection signed in as [id] is an app (runtime) that acts for its coordinators,
+     * false when the connection was approved for the single coordinator [id].
+     */
+    suspend fun isApp(id: String): Boolean {
+        ensureLoaded()
+        if (RobotNames.isKnownApp(id) || id in yamlRuntimeIds) return true
+        return id !in coordinators && coordinators.values.any { it.runtime == id }
+    }
+
+    /** The coordinators that belong to [app]. */
+    suspend fun ofApp(app: String): List<CoordinatorRecord> {
+        ensureLoaded()
+        return coordinators.values.filter { it.runtime == app }
     }
 
     suspend fun pause(id: String, reason: String): CoordinatorRecord? {
@@ -937,6 +962,7 @@ class CoordinatorRegistry(
 
     companion object {
         const val COORDINATORS_YAML_PATH = "config/coordinators.yaml"
+        private const val RUNTIMES_YAML_PATH = "config/runtimes.yaml"
         const val COLLECTION_COORDINATORS = "coordinators"
         private const val MAX_DELIVERIES = 2_000
         const val COLLECTION_DELIVERIES = "wake_deliveries"

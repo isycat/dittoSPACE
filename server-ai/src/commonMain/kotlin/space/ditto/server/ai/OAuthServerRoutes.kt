@@ -383,7 +383,7 @@ class OAuthServer(
                     )
                     return@post
                 }
-                val safeRuntime = SecurityValidators.safePathSegment(rawRuntime)
+                val safeRuntime = connectionName(rawRuntime, principal.member.id)
                 if (safeRuntime == null) {
                     call.respondConsentPage(
                         status = HttpStatusCode.BadRequest,
@@ -425,7 +425,7 @@ class OAuthServer(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid_request"}""")
                     return@requireMember
                 }
-                val safeCoord = SecurityValidators.safePathSegment(req.coordinator.trim())
+                val safeCoord = connectionName(req.coordinator, p.member.id)
                 val safeRedirect = SecurityValidators.safeOAuthRedirectUri(req.redirectUri)
                 val client = resolveClient(req.clientId.trim())
                 if (safeCoord == null || safeRedirect == null || client == null || client.redirectUris.none { redirectMatches(it, safeRedirect) }) {
@@ -1099,6 +1099,10 @@ class OAuthServer(
             runCatching { fs.deleteDocument("$COLLECTION_REFRESH_INDEX/$refreshHash") }
         }
     }
+
+    /** The app or coordinator name a connection gets. Never the approving member's own, or it would post as them. */
+    private fun connectionName(raw: String, memberId: String): String? =
+        SecurityValidators.safePathSegment(raw.trim())?.takeUnless { it.equals(memberId, ignoreCase = true) }
 
     private suspend fun issueToken(coordinatorId: String, clientId: String): IssuedToken {
         val access = nextSecret("ds_at")
