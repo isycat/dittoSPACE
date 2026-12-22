@@ -37,6 +37,7 @@ import platform.windows.NIM_ADD
 import platform.windows.NIM_DELETE
 import platform.windows.NIM_MODIFY
 import platform.windows.NOTIFYICONDATAW
+import platform.windows.PostMessageW
 import platform.windows.PostQuitMessage
 import platform.windows.RegisterClassExW
 import platform.windows.Shell_NotifyIconW
@@ -50,11 +51,16 @@ import platform.windows.WM_RBUTTONUP
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
 import platform.windows.WaitForSingleObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
 
 private const val WM_TRAY_ICON = WM_APP + 101
+private const val WM_RESTART = WM_APP + 102
 private const val TRAY_UID = 1u
 private const val RESTART_WAIT_MILLIS = 15_000u
 private const val WAIT_OBJECT_0 = 0u
@@ -69,6 +75,8 @@ object CompanionApp : PreferencesCallbacks {
     private val localServer = LocalServerManager(activityStore)
     private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
+    private var restarting = false
+    private val restartScope = CoroutineScope(Dispatchers.IO)
     private var ignoreNextButtonUp = false
     private var iconActive: HICON? = null
     private var iconNone: HICON? = null
@@ -102,7 +110,7 @@ object CompanionApp : PreferencesCallbacks {
         }
 
         try {
-            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION starting (zero background phone-home)")
+            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION build $COMPANION_BUILD starting (zero background phone-home)")
             config = CompanionConfigStore.load()
             // Sync Windows Run registry with config.launchOnStartup (default OFF).
             WindowsPlatform.setStartupEnabled(config.launchOnStartup)
@@ -194,6 +202,7 @@ object CompanionApp : PreferencesCallbacks {
     private fun currentTrayTooltip(): String {
         val active = config.activeServer()
         return when {
+            restarting -> "dittoSPACE — Restarting…"
             active == null -> "dittoSPACE — No active server"
             active.kind == ServerKind.LOCAL -> "dittoSPACE — ${active.name} (${active.browserUrl()})"
             else -> "dittoSPACE — ${active.name}"
@@ -270,6 +279,12 @@ object CompanionApp : PreferencesCallbacks {
                 }
             }
         }
+        if (msg.toInt() == WM_RESTART) {
+            localServer.stop()
+            WindowsPlatform.restartSelf()
+            trayHwnd?.let { DestroyWindow(it) }
+            return 0
+        }
         if (msg.toInt() == WM_DESTROY) {
             PostQuitMessage(0)
             return 0
@@ -311,15 +326,29 @@ object CompanionApp : PreferencesCallbacks {
                 }
             }
             TrayAction.OpenLogs -> openLogsDir()
-            TrayAction.Restart -> {
-                localServer.stop()
-                WindowsPlatform.restartSelf()
-                trayHwnd?.let { DestroyWindow(it) }
-            }
+            TrayAction.Restart -> restart()
             TrayAction.Unpair -> unpair()
             TrayAction.Quit -> {
                 trayHwnd?.let { DestroyWindow(it) }
             }
+        }
+    }
+
+    /** Installs a newer build if the server has one, then starts again. A failed check only skips the update. */
+    private fun restart() {
+        if (restarting) return
+        restarting = true
+        refreshTrayIcon()
+        val server = config.updateServer()
+        val hwnd = trayHwnd
+        restartScope.launch {
+            val result = try {
+                if (server == null) "skipped, no remote server" else SelfUpdate.installNewer(server)
+            } catch (e: Exception) {
+                "skipped, ${e.message}"
+            }
+            CompanionLogger.log("update: $result")
+            PostMessageW(hwnd, WM_RESTART.toUInt(), 0u, 0)
         }
     }
 

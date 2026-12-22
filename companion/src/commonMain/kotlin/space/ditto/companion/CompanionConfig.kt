@@ -110,6 +110,12 @@ data class CompanionConfig(
     @SerialName("activity_plugin_port") val activityPluginPort: Int = space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT,
     val ai: AiIntegrationConfig = AiIntegrationConfig(),
 ) {
+    /** The server that Restart asks for a newer build: the active one if it is remote, else the first remote one. */
+    fun updateServer(): String? {
+        val remotes = servers.filter { it.kind == ServerKind.REMOTE && it.browserUrl().startsWith("https://") }
+        return (remotes.firstOrNull { it.id == activeServerId } ?: remotes.firstOrNull())?.browserUrl()
+    }
+
     fun activeServer(): ServerProfile? =
         if (activeServerId.isBlank()) null
         else servers.firstOrNull { it.id == activeServerId }

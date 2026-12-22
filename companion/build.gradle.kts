@@ -93,6 +93,23 @@ val generateEmbeddedWeb by tasks.registering {
     }
 }
 
+val generatedBuildInfoDir = layout.buildDirectory.dir("generated/buildInfo/kotlin")
+
+/** The commit time is the build number, so a companion can tell a newer release from an older one. */
+val generateBuildInfo by tasks.registering {
+    val commitTime = providers.exec {
+        commandLine("git", "log", "-1", "--format=%ct")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.map { it.trim().toLongOrNull() ?: 0L }
+    inputs.property("commitTime", commitTime)
+    outputs.dir(generatedBuildInfoDir)
+    doLast {
+        val file = generatedBuildInfoDir.get().file("space/ditto/companion/BuildInfo.kt").asFile
+        file.parentFile.mkdirs()
+        file.writeText("package space.ditto.companion\n\nconst val COMPANION_BUILD = ${commitTime.get()}L\n")
+    }
+}
+
 kotlin {
     mingwX64 {
         compilations.getByName("main") {
@@ -127,6 +144,7 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             kotlin.srcDir(generatedWebDir)
+            kotlin.srcDir(generatedBuildInfoDir)
             dependencies {
                 implementation(project(":server-core"))
                 implementation(libs.kotlinx.coroutines.core)
@@ -152,6 +170,6 @@ kotlin {
 
 tasks.configureEach {
     if (name.startsWith("compileKotlin") || name.startsWith("compileTestKotlin")) {
-        dependsOn(generateEmbeddedWeb)
+        dependsOn(generateEmbeddedWeb, generateBuildInfo)
     }
 }

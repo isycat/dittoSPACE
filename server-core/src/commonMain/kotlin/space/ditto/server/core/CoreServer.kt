@@ -151,7 +151,7 @@ val LocalhostOnlyPlugin = createApplicationPlugin(name = "LocalhostOnly") {
  */
 private val REQUEST_LIMIT = 30.seconds
 private val LONG_REQUEST_LIMIT = 50.seconds
-private val LONG_REQUEST_PATHS = listOf("/api/github/resync", "/api/images", "/api/reports")
+private val LONG_REQUEST_PATHS = listOf("/api/github/resync", "/api/images", "/api/reports", "/companion/update/files/")
 private val CHAT_IMAGES_PATH = Regex("^/api/chat/channels/[^/?]+/images")
 
 internal fun requestLimit(uri: String): Duration =
