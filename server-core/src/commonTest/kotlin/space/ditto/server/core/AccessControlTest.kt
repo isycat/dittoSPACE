@@ -40,6 +40,7 @@ import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.backlog.ItemRecord
+import space.ditto.server.core.chat.ChatException
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatRoutes
 import space.ditto.server.core.chat.ChatService
@@ -184,11 +185,9 @@ class AccessControlTest {
         }
         assertEquals(Permission.CHANNELS_CREATE_PRIVATE, privErr.permission)
 
-        // DS-29: Robot cannot DM another robot (lacks CHAT_DM_ROBOT)
-        val dmErr = assertFailsWith<AccessDeniedException> {
-            chatExt.openDm("ds-ag", listOf("ds-claude"), actorRole = "robot")
-        }
-        assertEquals(Permission.CHAT_DM_ROBOT, dmErr.permission)
+        // DS-29: Robot cannot DM another robot, but can DM a person
+        assertFailsWith<ChatException> { chatExt.openDm("ds-ag", listOf("ds-claude"), actorRole = "robot") }
+        assertFalse(chatExt.openDm("ds-ag", listOf("remy"), actorRole = "robot").public)
 
         // Owner CAN DM a robot (has CHAT_DM_ROBOT via owner role)
         val ownerDm = chatExt.openDm("remy", listOf("ds-ag"), actorRole = "owner")

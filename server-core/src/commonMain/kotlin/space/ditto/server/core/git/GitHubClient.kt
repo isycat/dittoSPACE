@@ -45,6 +45,9 @@ private data class GitHubContentResponse(
     val encoding: String = "",
 )
 
+/** The file changed since the given sha, or exists although none was given. */
+class GitHubConflictException(message: String) : IllegalStateException(message)
+
 /**
  * Lightweight Kotlin/Native GitHub REST client for reading and committing
  * files in the dittoSPACE data repository (config/, items/, wiki/).
@@ -131,6 +134,9 @@ class GitHubClient(
             header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
             contentType(ContentType.Application.Json)
             setBody(body.toString())
+        }
+        if (resp.status == HttpStatusCode.Conflict || resp.status == HttpStatusCode.UnprocessableEntity) {
+            throw GitHubConflictException("GitHub putFile($clean) conflict: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
         if (resp.status != HttpStatusCode.OK && resp.status != HttpStatusCode.Created) {
             error("GitHub putFile($clean) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")

@@ -50,11 +50,12 @@ data class OverviewSnapshot(
 class OverviewRoutes(
     private val verifier: SessionVerifier,
     private val backlog: BacklogService,
-    private val contributors: MutableList<OverviewContributor> = mutableListOf(),
     private val accessControl: AccessControl = AccessControl(),
     private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
+    private val contributors = SharedList<OverviewContributor>()
+
     fun addContributor(c: OverviewContributor) {
         contributors += c
     }

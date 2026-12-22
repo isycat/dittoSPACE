@@ -12,6 +12,7 @@ import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.CoreServerConfig
 import space.ditto.server.core.OverviewRoutes
 import space.ditto.server.core.PhaseTimeRoutes
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
@@ -45,6 +46,7 @@ import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiStore
 import space.ditto.server.core.writeFileBytes
+import kotlin.concurrent.Volatile
 
 /**
  * Auto-authenticated owner verifier used ONLY by the companion app's localhost-only
@@ -75,10 +77,12 @@ class LocalVaultBacklogStore(
 ) : BacklogStore {
     private val vaultDir: String = rawVaultDir.trimEnd('/', '\\')
     private val mutex = Mutex()
-    private val projects = linkedMapOf<String, ProjectDto>()
-    private val projectIconPaths = mutableMapOf<String, String>()
-    private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
-    private val counters = mutableMapOf<String, Int>()
+    private val projects = SharedMap<String, ProjectDto>()
+    private val projectIconPaths = SharedMap<String, String>()
+    private val items = SharedMap<Pair<String, String>, ItemRecord>()
+    private val counters = SharedMap<String, Int>()
+
+    @Volatile
     private var loaded = false
 
     private fun projectsPath(): String = "$vaultDir/config/projects.yaml"
@@ -91,10 +95,11 @@ class LocalVaultBacklogStore(
         mutex.withLock {
             if (loaded && !forceReload) return
             ensureDir(vaultDir)
-            projects.clear()
-            projectIconPaths.clear()
-            items.clear()
-            counters.clear()
+            // Built aside, so reads during a reload still see the old content.
+            val projects = linkedMapOf<String, ProjectDto>()
+            val projectIconPaths = mutableMapOf<String, String>()
+            val items = linkedMapOf<Pair<String, String>, ItemRecord>()
+            val counters = mutableMapOf<String, Int>()
 
             val yamlBytes = readFileBytes(projectsPath())
             if (yamlBytes != null) {
@@ -129,13 +134,17 @@ class LocalVaultBacklogStore(
                     projects[proj] = ProjectDto(id = proj, key = key, name = proj)
                 }
             }
+            this.projects.replaceAll(projects)
+            this.projectIconPaths.replaceAll(projectIconPaths)
+            this.items.replaceAll(items)
+            this.counters.replaceAll(counters)
             loaded = true
         }
     }
 
     override suspend fun listProjects(): List<ProjectDto> {
         ensureLoaded()
-        return projects.values.toList()
+        return projects.values
     }
 
     override suspend fun getProject(id: String): ProjectDto? {
@@ -156,7 +165,7 @@ class LocalVaultBacklogStore(
     override suspend fun listItems(project: String?): List<ItemRecord> {
         ensureLoaded()
         return if (project.isNullOrBlank()) {
-            items.values.toList()
+            items.values
         } else {
             items.values.filter { it.project.equals(project, ignoreCase = true) }
         }
@@ -188,9 +197,7 @@ class LocalVaultBacklogStore(
             val saved = item.copy(sha = "local-${rendered.hashCode()}")
             items[saved.project to saved.id] = saved
             val num = saved.id.substringAfterLast('-', "").toIntOrNull()
-            if (num != null && num > (counters[saved.project] ?: 0)) {
-                counters[saved.project] = num
-            }
+            if (num != null) counters.update(saved.project) { maxOf(it ?: 0, num) }
             writeFileBytes(itemPath(saved.project, saved.id), rendered.encodeToByteArray())
         }
     }
@@ -231,11 +238,7 @@ class LocalVaultBacklogStore(
 
     override suspend fun nextSeq(projectId: String): Int {
         ensureLoaded()
-        return mutex.withLock {
-            val next = (counters[projectId] ?: 0) + 1
-            counters[projectId] = next
-            next
-        }
+        return counters.update(projectId) { (it ?: 0) + 1 } ?: 1
     }
 
     override suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? {
@@ -270,7 +273,9 @@ class LocalVaultBacklogStore(
 class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
     private val vaultDir: String = rawVaultDir.trimEnd('/', '\\')
     private val mutex = Mutex()
-    private val pages = linkedMapOf<Pair<String, String>, WikiPage>()
+    private val pages = SharedMap<Pair<String, String>, WikiPage>()
+
+    @Volatile
     private var loaded = false
 
     private fun pagePath(space: String, path: String): String = "$vaultDir/wiki/$space/$path.md"
@@ -309,7 +314,7 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
 
     override suspend fun listPages(space: String?): List<WikiPage> {
         ensureLoaded()
-        return if (space.isNullOrBlank()) pages.values.toList()
+        return if (space.isNullOrBlank()) pages.values
         else pages.values.filter { it.space == space }
     }
 
@@ -348,9 +353,11 @@ private data class LocalChatSnapshot(
 class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
     private val stateFile: String = "${rawVaultDir.trimEnd('/', '\\')}/.dittospace-local/chat.json"
     private val mutex = Mutex()
-    private val channels = linkedMapOf<String, ChannelRecord>()
-    private val messages = mutableMapOf<String, MutableList<ChatMessageDto>>()
-    private val cursors = mutableMapOf<Pair<String, String>, ReadCursorRecord>()
+    private val channels = SharedMap<String, ChannelRecord>()
+    private val messages = SharedMap<String, List<ChatMessageDto>>()
+    private val cursors = SharedMap<Pair<String, String>, ReadCursorRecord>()
+
+    @Volatile
     private var loaded = false
 
     private suspend fun ensureLoaded() {
@@ -362,14 +369,14 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
                 val snap = runCatching { CoreJson.decodeFromString<LocalChatSnapshot>(raw) }.getOrNull()
                 if (snap != null) {
                     snap.channels.forEach { channels[it.id] = it }
-                    snap.messages.forEach { (k, v) -> messages[k] = v.toMutableList() }
+                    snap.messages.forEach { (k, v) -> messages[k] = v }
                     snap.cursors.forEach { (k, v) ->
                         val sep = k.indexOf('|')
                         if (sep > 0) cursors[k.substring(0, sep) to k.substring(sep + 1)] = v
                     }
                 }
             }
-            if (channels.isEmpty()) {
+            if (channels.size == 0) {
                 channels["general"] = ChannelRecord(
                     id = "general",
                     name = "general",
@@ -384,8 +391,8 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
 
     private fun persistLocked() {
         val snap = LocalChatSnapshot(
-            channels = channels.values.toList(),
-            messages = messages.mapValues { it.value.toList() },
+            channels = channels.values,
+            messages = messages.toMap(),
             cursors = cursors.entries.associate { (k, v) -> "${k.first}|${k.second}" to v },
         )
         writeFileBytes(stateFile, CoreJson.encodeToString(snap).encodeToByteArray())
@@ -393,7 +400,7 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
 
     override suspend fun listChannels(): List<ChannelRecord> {
         ensureLoaded()
-        return channels.values.toList()
+        return channels.values
     }
 
     override suspend fun getChannel(id: String): ChannelRecord? {
@@ -413,7 +420,7 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
         ensureLoaded()
         return mutex.withLock {
             messages.remove(id)
-            cursors.keys.removeAll { it.first == id }
+            cursors.removeIf { key, _ -> key.first == id }
             val ok = channels.remove(id) != null
             if (ok) persistLocked()
             ok
@@ -422,15 +429,16 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
 
     override suspend fun listMessages(channelId: String): List<ChatMessageDto> {
         ensureLoaded()
-        return messages[channelId]?.toList() ?: emptyList()
+        return messages[channelId].orEmpty()
     }
 
     override suspend fun saveMessage(channelId: String, message: ChatMessageDto) {
         ensureLoaded()
         mutex.withLock {
-            val list = messages.getOrPut(channelId) { mutableListOf() }
-            val idx = list.indexOfFirst { it.seq == message.seq }
-            if (idx >= 0) list[idx] = message else list.add(message)
+            messages.update(channelId) { cur ->
+                val list = cur.orEmpty()
+                if (list.any { it.seq == message.seq }) list.map { if (it.seq == message.seq) message else it } else list + message
+            }
             persistLocked()
         }
     }
@@ -453,7 +461,9 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
 class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
     private val stateFile: String = "${rawVaultDir.trimEnd('/', '\\')}/.dittospace-local/profiles.json"
     private val mutex = Mutex()
-    private val profiles = mutableMapOf<String, MemberProfile>()
+    private val profiles = SharedMap<String, MemberProfile>()
+
+    @Volatile
     private var loaded = false
 
     private suspend fun ensureLoaded() {
@@ -464,7 +474,7 @@ class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
             if (!raw.isNullOrBlank()) {
                 runCatching { CoreJson.decodeFromString<Map<String, MemberProfile>>(raw) }
                     .getOrNull()
-                    ?.let { profiles.putAll(it) }
+                    ?.let { profiles.replaceAll(it) }
             }
             loaded = true
         }
@@ -479,7 +489,7 @@ class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
         ensureLoaded()
         mutex.withLock {
             profiles[memberId] = profile
-            writeFileBytes(stateFile, CoreJson.encodeToString(profiles).encodeToByteArray())
+            writeFileBytes(stateFile, CoreJson.encodeToString(profiles.toMap()).encodeToByteArray())
         }
     }
 }

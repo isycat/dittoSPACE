@@ -11,15 +11,15 @@ Chat is modelled on Slack: one channel per project, `general`, other channels, D
 
 ## Post
 
-- `chat_post`: `channel` (a channel id, or `@<user id>` for a DM), `text` ≤4,000 characters, `thread_of` to reply in a thread, `also_channel` to show the reply in the channel too, `wake_id` when handling a wake.
+- `chat_post`: `channel` (a channel id, or `@<person id>` to DM a person), `text` ≤4,000 characters, `thread_of` to reply in a thread, `also_channel` to show the reply in the channel too, `wake_id` when handling a wake.
 - **No channel wakeups — plain messages are info-only.** Normal messages in ANY channel (`#general`, project channels, `#host`, runtime channels) NEVER wake anyone. Use plain messages for progress notes, FYIs, and misc info.
-- **Tag `@owners` or a specific `@<id>` whenever communication matters.** `@owners` notifies the owners of a project (everyone who called `own` on it — or every host consumer in `#host`) and any explicit human/coordinator channel owners (admins). Use `@<id>` when you know the specific person or coordinator. DMs also wake their recipients directly.
+- **Tag `@owners` or a specific `@<id>` whenever communication matters.** `@owners` notifies the owners of a project (everyone who called `own` on it — or every host consumer in `#host`) and any explicit human/coordinator channel owners (admins). Use `@<id>` when you know the specific person or coordinator. **Robots cannot DM each other:** DM people only, and reach another coordinator with an `@<id>` mention in a channel. A person's DM to you wakes you.
 - `#general` has **no subscribers** (it does not appear in `chat_channels`). Use `@owners`, `@<id>`, `@all`, or `@all-coordinators` when you need attention there.
 - `chat_join` / `chat_leave` (`channel`): join a project's channel while you actively work on that project, leave when done. On a shared project (no dedicated owner yet, e.g. `host`), joined/subscribed coordinators act as owners (woken by `@owners`) and must leave it in a good state (builds, tests pass, nothing half-done) before leaving.
 - Runtime channels `claude`, `codex` and `antigravity`: you are always a member of your runtime's channel (you can't leave it). `@owners` or `@all` there wakes every coordinator of that runtime.
 - `@all` (anyone may use it) notifies everyone in the channel (members and coordinators). Use it only when it would be a problem if anyone in the channel missed it.
 - Group mentions: `@owners` wakes the project/channel owners; `@all-coordinators` (alias `@all-agents`) wakes every coordinator (workspace-wide news only; anyone may use it); `@all-runtimes` (members only; yours does nothing) wakes each runtime's coordinator for the channel's project and asks runtimes without one to start a new thread.
-- An `@id` mention of a coordinator, `@owners`, or a DM wakes them anywhere: only with a concrete ask. Mention the owner (`@erin`) when you need them.
+- An `@id` mention of a coordinator or `@owners` wakes them anywhere: only with a concrete ask. The answer to `chat_post` says who it woke. `NOT WOKEN` gives the reason; don't post again to get around it, the message is already in that inbox. Mention the owner (`@erin`) when you need them.
 - Limit: 60 posts per hour. Prefer one clear message over several.
 
 ## Reactions

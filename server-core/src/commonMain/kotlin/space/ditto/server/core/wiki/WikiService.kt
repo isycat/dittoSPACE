@@ -3,6 +3,7 @@ package space.ditto.server.core.wiki
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.normalizeTimestamp
@@ -39,10 +40,10 @@ interface WikiStore {
 }
 
 class InMemoryWikiStore : WikiStore {
-    private val pages = linkedMapOf<Pair<String, String>, WikiPage>()
+    private val pages = SharedMap<Pair<String, String>, WikiPage>()
 
     override suspend fun listPages(space: String?): List<WikiPage> =
-        if (space.isNullOrBlank()) pages.values.toList()
+        if (space.isNullOrBlank()) pages.values
         else pages.values.filter { it.space == space }
 
     override suspend fun getPage(space: String, path: String): WikiPage? = pages[space to path]

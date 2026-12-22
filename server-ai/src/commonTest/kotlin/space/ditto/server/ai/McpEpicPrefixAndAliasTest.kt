@@ -90,6 +90,16 @@ class McpEpicPrefixAndAliasTest {
         assertFalse("prefix" in taskCreateProps, "task_create MCP schema must not contain 'prefix'")
         assertTrue("roadmap" in taskCreateProps, "task_create MCP schema must contain 'roadmap'")
 
+        // Every tool says what it accepts, so robots do not have to guess.
+        val takesNothing = setOf("whoami", "lawbook_read", "tag_schema", "project_list", "people_list", "chat_channels", "wiki_spaces")
+        val undescribed = tools.map { it.jsonObject }.filter { tool ->
+            val names = tool["inputSchema"]!!.jsonObject["properties"]?.jsonObject?.keys.orEmpty()
+            (names - "coordinator").isEmpty()
+        }.map { it["name"]!!.jsonPrimitive.content }.toSet()
+        assertEquals(takesNothing, undescribed)
+        val comment = tools.first { it.jsonObject["name"]?.jsonPrimitive?.content == "task_comment" }.jsonObject["inputSchema"]!!.jsonObject
+        assertEquals(listOf("id", "text_md"), comment["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+
         // 2. roadmap_set / roadmap_get / roadmap_list expose sub_prefix
         val rmSet = CoreJson.parseToJsonElement(
             mcpCall(

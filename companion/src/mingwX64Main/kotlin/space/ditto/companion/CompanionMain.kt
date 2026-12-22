@@ -37,6 +37,7 @@ import platform.windows.NIM_ADD
 import platform.windows.NIM_DELETE
 import platform.windows.NIM_MODIFY
 import platform.windows.NOTIFYICONDATAW
+import platform.windows.PostMessageW
 import platform.windows.PostQuitMessage
 import platform.windows.RegisterClassExW
 import platform.windows.Shell_NotifyIconW
@@ -49,12 +50,32 @@ import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_RBUTTONUP
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
+import platform.windows.WaitForSingleObject
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.winhttp.WinHttp
+import io.ktor.client.plugins.HttpTimeout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import space.ditto.companion.wake.AntigravitySender
+import space.ditto.companion.wake.CodexLocator
+import space.ditto.companion.wake.CodexSender
+import space.ditto.companion.wake.DeliveryListener
+import space.ditto.companion.wake.WakeService
+import space.ditto.companion.wake.WindowsProcesses
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
 
 private const val WM_TRAY_ICON = WM_APP + 101
+private const val WM_RESTART = WM_APP + 102
 private const val TRAY_UID = 1u
+private const val RESTART_WAIT_MILLIS = 15_000u
+private const val WAIT_OBJECT_0 = 0u
+private const val WAIT_ABANDONED = 0x80u
 
 @OptIn(ExperimentalForeignApi::class)
 object CompanionApp : PreferencesCallbacks {
@@ -65,6 +86,36 @@ object CompanionApp : PreferencesCallbacks {
     private val localServer = LocalServerManager(activityStore)
     private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
+    private var restarting = false
+    private val restartScope = CoroutineScope(Dispatchers.IO)
+    private val wakes = WakeService(
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        http = createHttpClient(),
+        streamHttp = HttpClient(WinHttp) {
+            expectSuccess = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = 10_000
+                socketTimeoutMillis = DeliveryListener.SILENCE_MS
+            }
+        },
+        senders = mapOf(
+            "codex-app-server" to CodexSender(
+                WindowsProcesses,
+                CodexLocator(WindowsProcesses) { config.ai.codex.exe }::find,
+                COMPANION_VERSION,
+                CompanionLogger::log,
+            ),
+            "antigravity-sidecar" to AntigravitySender(
+                WindowsProcesses,
+                CompanionPaths.homeDir(),
+                { config.ai.antigravityAgentApi.takeIf { it.isNotBlank() } },
+            ),
+        ),
+        version = COMPANION_VERSION,
+        readRefreshToken = { WindowsPlatform.readSecret("refresh_token") },
+        saveRefreshToken = { WindowsPlatform.writeSecret("refresh_token", it) },
+        log = CompanionLogger::log,
+    )
     private var ignoreNextButtonUp = false
     private var iconActive: HICON? = null
     private var iconNone: HICON? = null
@@ -87,20 +138,26 @@ object CompanionApp : PreferencesCallbacks {
 
         val mutex = CreateMutexW(null, 1, "Local\\dittoSPACE-companion-single")
         if (GetLastError().toInt() == ERROR_ALREADY_EXISTS) {
-            // Already running: if launched with --open-preferences we still just exit cleanly.
-            if (mutex != null) CloseHandle(mutex)
-            return
+            // Started by Restart: the old process still owns the mutex, so wait until it has closed.
+            val tookOver = "--restarted" in args &&
+                WaitForSingleObject(mutex, RESTART_WAIT_MILLIS) in setOf(WAIT_OBJECT_0, WAIT_ABANDONED)
+            if (!tookOver) {
+                // Already running: if launched with --open-preferences we still just exit cleanly.
+                if (mutex != null) CloseHandle(mutex)
+                return
+            }
         }
 
         try {
-            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION starting (zero background phone-home)")
+            CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION build $COMPANION_BUILD starting")
             config = CompanionConfigStore.load()
             // Sync Windows Run registry with config.launchOnStartup (default OFF).
             WindowsPlatform.setStartupEnabled(config.launchOnStartup)
             // Start local ActivityWatch MCP plugin on 127.0.0.1 if enabled.
             activityPlugin.syncWith(config.activityPluginEnabled, config.activityPluginPort)
             // Automatically start local server on startup if active server is LOCAL.
-            localServer.syncWith(config.activeServer(), config.activityPluginEnabled, config.activityPluginPort)
+            localServer.syncWith(config.activeServer(), config.activityPluginEnabled)
+            wakes.syncWith(config, isPaired())
 
             iconApp = WindowsPlatform.createDittoIcon(64, null)
             iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
@@ -123,6 +180,7 @@ object CompanionApp : PreferencesCallbacks {
             }
         } finally {
             removeTrayIcon()
+            wakes.stop()
             localServer.stop()
             activityPlugin.stop()
             PreferencesWindow.close()
@@ -185,6 +243,7 @@ object CompanionApp : PreferencesCallbacks {
     private fun currentTrayTooltip(): String {
         val active = config.activeServer()
         return when {
+            restarting -> "dittoSPACE — Restarting…"
             active == null -> "dittoSPACE — No active server"
             active.kind == ServerKind.LOCAL -> "dittoSPACE — ${active.name} (${active.browserUrl()})"
             else -> "dittoSPACE — ${active.name}"
@@ -261,6 +320,12 @@ object CompanionApp : PreferencesCallbacks {
                 }
             }
         }
+        if (msg.toInt() == WM_RESTART) {
+            localServer.stop()
+            WindowsPlatform.restartSelf()
+            trayHwnd?.let { DestroyWindow(it) }
+            return 0
+        }
         if (msg.toInt() == WM_DESTROY) {
             PostQuitMessage(0)
             return 0
@@ -302,15 +367,29 @@ object CompanionApp : PreferencesCallbacks {
                 }
             }
             TrayAction.OpenLogs -> openLogsDir()
-            TrayAction.Restart -> {
-                localServer.stop()
-                WindowsPlatform.restartSelf()
-                trayHwnd?.let { DestroyWindow(it) }
-            }
+            TrayAction.Restart -> restart()
             TrayAction.Unpair -> unpair()
             TrayAction.Quit -> {
                 trayHwnd?.let { DestroyWindow(it) }
             }
+        }
+    }
+
+    /** Installs a newer build if the server has one, then starts again. A failed check only skips the update. */
+    private fun restart() {
+        if (restarting) return
+        restarting = true
+        refreshTrayIcon()
+        val server = config.updateServer()
+        val hwnd = trayHwnd
+        restartScope.launch {
+            val result = try {
+                if (server == null) "skipped, no remote server" else SelfUpdate.installNewer(server)
+            } catch (e: Exception) {
+                "skipped, ${e.message}"
+            }
+            CompanionLogger.log("update: $result")
+            PostMessageW(hwnd, WM_RESTART.toUInt(), 0u, 0)
         }
     }
 
@@ -327,7 +406,8 @@ object CompanionApp : PreferencesCallbacks {
             WindowsPlatform.setStartupEnabled(next.launchOnStartup)
         }
         activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
-        localServer.syncWith(next.activeServer(), next.activityPluginEnabled, next.activityPluginPort)
+        localServer.syncWith(next.activeServer(), next.activityPluginEnabled)
+        wakes.syncWith(next, isPaired())
         refreshTrayIcon()
         PreferencesWindow.refresh()
     }
@@ -349,7 +429,7 @@ object CompanionApp : PreferencesCallbacks {
 
     override fun openServer(server: ServerProfile) {
         if (server.kind == ServerKind.LOCAL) {
-            localServer.syncWith(server, config.activityPluginEnabled, config.activityPluginPort)
+            localServer.syncWith(server, config.activityPluginEnabled)
         }
         val url = server.browserUrl()
         if (url.isNotBlank()) {
@@ -370,6 +450,7 @@ object CompanionApp : PreferencesCallbacks {
         )
         if (confirm == IDYES) {
             WindowsPlatform.clearPairingCreds()
+            wakes.syncWith(config, isPaired())
             CompanionLogger.log("Cleared pairing credentials from Windows Credential Manager")
             PreferencesWindow.refresh()
         }

@@ -35,6 +35,7 @@ class CompanionConfigTest {
         assertEquals(migrated.servers[0].id, migrated.activeServerId)
         assertTrue(migrated.aiEnabled)
         assertFalse(migrated.launchOnStartup, "launch_on_startup must default to OFF")
+        assertFalse(migrated.activityPluginEnabled, "activity_plugin_enabled must default to OFF")
         assertEquals("pc-testbox", migrated.ai.device)
         assertEquals(15, migrated.ai.quiet.cooldownMinutes)
         assertEquals(45, migrated.ai.quiet.afkAfterMinutes)

@@ -152,7 +152,7 @@ class ClaudeWakeStore(
      * Sends wake [wakeId] through [coordinatorId]'s own wake task. There is no fallback to the runtime's
      * relay task: that run cannot reach a project coordinator.
      */
-    suspend fun fireCoordinator(coordinatorId: String, wakeId: String): Result<String> {
+    suspend fun fireCoordinator(coordinatorId: String, wakeId: String, messages: Int = 1): Result<String> {
         ensureLoaded()
         val cid = coordinatorId.trim()
         val (url, token) = mutex.withLock {
@@ -161,7 +161,7 @@ class ClaudeWakeStore(
         if (!isValidFireUrl(url) || token.isBlank()) {
             return Result.failure(IllegalStateException("no wake task: the coordinator has not set one up"))
         }
-        return fireRoutine(url, token, WakeText.claudeRelay(wakeId, cid))
+        return fireRoutine(url, token, WakeText.claudeRelay(wakeId, cid, messages))
     }
 
     private suspend fun fireRoutine(fireUrl: String, token: String, text: String): Result<String> {

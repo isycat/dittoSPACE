@@ -16,6 +16,8 @@ import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
+import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.updates.CompanionUpdateRoutes
 
 /**
  * Full dittoSPACE binary — mounts the isolated :server-ai plugin onto :server-core.
@@ -84,7 +86,14 @@ fun main() {
         gcpTokenProvider = gcpTok,
         accessControl = runtime.accessControl,
     )
-    val plugins: List<ServerPlugin> = listOf(aiPlugin)
+    val updates = getEnv("DS_UPDATE_GCS")?.trim()?.removePrefix("gs://")?.takeIf { '/' in it }?.let { location ->
+        gcpTok?.let { tokens ->
+            val prefix = location.substringAfter('/')
+            val bucket = GcsImageStore(runtime.http, location.substringBefore('/'), tokens)
+            CompanionUpdateRoutes({ name -> bucket.get(prefix + name)?.second })
+        }
+    }
+    val plugins: List<ServerPlugin> = listOfNotNull(aiPlugin, updates)
 
     println("dittoSPACE Kotlin/Native server listening on http://${cfg.host}:${cfg.port} (plugins=${plugins.map { it.name }})")
     embeddedServer(CIO, host = cfg.host, port = cfg.port) {

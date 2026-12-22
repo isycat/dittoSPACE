@@ -5,9 +5,11 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.put
-import kotlinx.serialization.SerialName
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,8 +18,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedMap
+import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.git.FIRST_LOAD_WAIT
 import space.ditto.server.core.git.GitHubClient
+import space.ditto.server.core.git.GitWorker
+import space.ditto.server.core.git.REFRESH_WAIT
+import space.ditto.server.core.git.SAVE_WAIT
 import space.ditto.server.core.receiveBoundedText
 
 private const val MAX_ACCESS_BODY_BYTES = 256 * 1024
@@ -91,7 +99,9 @@ data class AccessConfig(
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHAT_DM_HUMAN,
                     Permission.ROBOTS_READ,
+                    Permission.ROBOTS_TALK,
                     Permission.DELIVERIES_READ,
                     Permission.OVERVIEW_READ,
                     Permission.ITEMS_CREATE,
@@ -128,41 +138,58 @@ class AccessControl(
     initialConfig: AccessConfig = AccessConfig.DEFAULT,
     private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val git: GitWorker = GitWorker.shared,
 ) {
-    private val configMutex = Mutex()
-    private var cachedConfig: AccessConfig = initialConfig
-    private var cachedSha: String? = null
-    private var loadedFromGit: Boolean = false
-    private var cachedAtMillis: Long = 0L
-    private val privateOverrides = mutableMapOf<String, Boolean>()
+    private data class Loaded(
+        val config: AccessConfig,
+        val sha: String? = null,
+        val fromGit: Boolean = false,
+        val atMillis: Long = 0L,
+    )
 
-    suspend fun config(): AccessConfig {
-        val gh = github ?: return configMutex.withLock { cachedConfig }
-        val now = nowMillis()
-        configMutex.withLock {
-            if (loadedFromGit && (now - cachedAtMillis) < cacheTtlMillis) {
-                return cachedConfig
-            }
-        }
-        val file = runCatching { gh.getFile(ACCESS_YAML_PATH) }.getOrElse {
-            return configMutex.withLock { cachedConfig }
-        }
-        return configMutex.withLock {
-            loadedFromGit = true
-            cachedAtMillis = now
-            if (file != null) {
-                cachedSha = file.sha
-                val parsed = parseAccessYaml(file.content)
-                if (parsed.roles.isNotEmpty()) {
-                    cachedConfig = parsed
-                    privateOverrides.clear()
-                }
-            }
-            cachedConfig
-        }
+    private val lock = SynchronizedObject()
+    private var loaded = Loaded(initialConfig)
+    private val refresh = SingleFlight(git.scope)
+
+    /** One change to the config at a time. Reading it never waits for this. */
+    private val saveMutex = Mutex()
+    private val privateOverrides = SharedMap<String, Boolean>()
+
+    private fun current(): Loaded = synchronized(lock) { loaded }
+
+    private fun store(next: Loaded) {
+        synchronized(lock) { loaded = next }
     }
 
-    suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig {
+    suspend fun config(): AccessConfig {
+        val gh = github ?: return current().config
+        val cur = current()
+        if (if (cur.fromGit) refresh.coolingDown || (nowMillis() - cur.atMillis) < cacheTtlMillis else refresh.stalledRecently) return cur.config
+        refresh.run(if (cur.fromGit) REFRESH_WAIT else FIRST_LOAD_WAIT) { reload(gh) }
+        return current().config
+    }
+
+    private suspend fun reload(gh: GitHubClient) {
+        val before = current()
+        val now = nowMillis()
+        val file = gh.getFile(ACCESS_YAML_PATH)
+        val parsed = file?.let { parseAccessYaml(it.content) }?.takeIf { it.roles.isNotEmpty() }
+        val replaced = synchronized(lock) {
+            // A change saved while the file was being read is newer than the file.
+            if (loaded !== before) {
+                false
+            } else {
+                loaded = Loaded(parsed ?: before.config, file?.sha ?: before.sha, fromGit = true, atMillis = now)
+                parsed != null
+            }
+        }
+        if (replaced) privateOverrides.clear()
+    }
+
+    suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig =
+        saveMutex.withLock { saveConfigLocked(newConfig, authorId) }
+
+    private suspend fun saveConfigLocked(newConfig: AccessConfig, authorId: String): AccessConfig {
         val mergedRoles = if (newConfig.roles.isEmpty()) AccessConfig.DEFAULT.roles else newConfig.roles
         val normalized = AccessConfig(
             roles = mergedRoles,
@@ -189,26 +216,20 @@ class AccessControl(
         )
         val gh = github
         if (gh != null) {
-            val sha = configMutex.withLock { cachedSha } ?: runCatching { gh.getFile(ACCESS_YAML_PATH)?.sha }.getOrNull()
-            val rendered = renderAccessYaml(normalized)
-            val newSha = gh.putFile(
-                path = ACCESS_YAML_PATH,
-                content = rendered,
-                message = "access: update config/access.yaml by $authorId",
-                sha = sha,
-            )
-            configMutex.withLock {
-                if (newSha.isNotBlank()) cachedSha = newSha
-                cachedConfig = normalized
-                loadedFromGit = true
-                cachedAtMillis = nowMillis()
+            val saved = git.runQueued("save $ACCESS_YAML_PATH", SAVE_WAIT) {
+                val sha = current().sha ?: runCatching { gh.getFile(ACCESS_YAML_PATH)?.sha }.getOrNull()
+                val newSha = gh.putFile(
+                    path = ACCESS_YAML_PATH,
+                    content = renderAccessYaml(normalized),
+                    message = "access: update config/access.yaml by $authorId",
+                    sha = sha,
+                )
+                store(Loaded(normalized, newSha.ifBlank { sha }, fromGit = true, atMillis = nowMillis()))
             }
+            if (saved == null) error("GitHub is slow to answer; the access change is still being saved")
+            saved.getOrThrow()
         } else {
-            configMutex.withLock {
-                cachedConfig = normalized
-                loadedFromGit = true
-                cachedAtMillis = nowMillis()
-            }
+            store(current().copy(config = normalized, fromGit = true, atMillis = nowMillis()))
         }
         return normalized
     }
@@ -233,17 +254,19 @@ class AccessControl(
     suspend fun isProjectPrivate(projectId: String, dtoPrivate: Boolean = false): Boolean {
         val norm = projectId.trim().lowercase()
         if (norm.isEmpty()) return false
-        configMutex.withLock { privateOverrides[norm] }?.let { return it }
+        privateOverrides[norm]?.let { return it }
         if (dtoPrivate) return true
         return norm in config().privateProjects
     }
 
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
         val norm = projectId.trim().lowercase()
-        configMutex.withLock { privateOverrides[norm] = isPrivate }
-        val cur = config()
-        val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
-        return saveConfig(cur.copy(privateProjects = nextPrivate), authorId)
+        privateOverrides[norm] = isPrivate
+        return saveMutex.withLock {
+            val cur = config()
+            val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
+            saveConfigLocked(cur.copy(privateProjects = nextPrivate), authorId)
+        }
     }
 
     /** Returns actor IDs granted `PROJECTS_READ` or `ADMIN` on [projectId] via `config/access.yaml`. */

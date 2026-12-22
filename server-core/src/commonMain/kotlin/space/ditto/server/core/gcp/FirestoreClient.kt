@@ -61,6 +61,7 @@ class FirestoreClient(
         val token = tokenProvider.accessToken()
         val resp = http.get("$documentsRoot/$safePath") {
             header(HttpHeaders.Authorization, "Bearer $token")
+            parameter("prettyPrint", false) // about half the size
         }
         if (resp.status == HttpStatusCode.NotFound) return null
         if (resp.status != HttpStatusCode.OK) {
@@ -90,6 +91,38 @@ class FirestoreClient(
             error("Firestore patchDocument($safePath) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
         return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
+    }
+
+    /** One document change of a [commit]. With [updateMask] only those fields change. */
+    class Write(val path: String, val fields: JsonObject, val updateMask: List<String>? = null)
+
+    /** Applies all [writes] or none. The answer holds no document, unlike the one of [patchDocument]. */
+    suspend fun commit(writes: List<Write>) {
+        val root = documentsRoot
+        val body = buildJsonObject {
+            put("writes", buildJsonArray {
+                for (w in writes) {
+                    add(buildJsonObject {
+                        put("update", buildJsonObject {
+                            put("name", "${root.substringAfter("/v1/")}/${requireSafePath(w.path)}")
+                            put("fields", encodeFields(w.fields))
+                        })
+                        w.updateMask?.let { mask ->
+                            put("updateMask", buildJsonObject { put("fieldPaths", JsonArray(mask.map(::JsonPrimitive))) })
+                        }
+                    })
+                }
+            })
+        }
+        val token = tokenProvider.accessToken()
+        val resp = http.post("$root:commit") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(body.toString())
+        }
+        if (resp.status != HttpStatusCode.OK) {
+            error("Firestore commit failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+        }
     }
 
     suspend fun deleteDocument(path: String): Boolean {

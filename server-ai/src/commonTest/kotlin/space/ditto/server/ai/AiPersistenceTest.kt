@@ -17,7 +17,12 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -55,6 +60,9 @@ class AiPersistenceTest {
         var putCalls = 0
         private var shaSeq = 1
 
+        /** Completed when GitHub may answer. */
+        var gate: CompletableDeferred<Unit>? = null
+
         init {
             for ((k, v) in initial) {
                 files[k] = "sha-${shaSeq++}" to v
@@ -63,6 +71,7 @@ class AiPersistenceTest {
 
         fun client(): GitHubClient {
             val http = HttpClient(MockEngine { req ->
+                gate?.await()
                 val prefix = "/repos/org/data/contents/"
                 val path = req.url.encodedPath.removePrefix(prefix)
                 when (req.method) {
@@ -248,6 +257,55 @@ class AiPersistenceTest {
         assertNotNull(reg2.get("ds-codex"))
         assertEquals(1, reg2.listCompanionDevices().size)
         assertEquals("win-pc", reg2.listCompanionDevices()[0].id)
+    }
+
+    @Test
+    fun aConfigThatLoadsLateCompletesRobotsThatAreAlreadyLoaded() = runTest {
+        val gh = InMemoryGitHubMock(
+            mapOf(
+                "config/coordinators.yaml" to """
+                    coordinators:
+                      - id: demo-codex
+                        project: demo
+                        runtime: codex-local
+                        route: codex-app-server
+                        address: thread-1
+                        subscriptions: [host]
+                      - id: demo-off
+                        project: demo
+                        runtime: codex-local
+                        enabled: false
+                      - id: demo-moved
+                        project: demo
+                        runtime: codex-local
+                        address: old-thread
+                """.trimIndent(),
+            ),
+        )
+        val slow = CompletableDeferred<Unit>()
+        gh.gate = slow
+        val fs = InMemoryFirestoreMock()
+        fs.docs["coordinators/demo-codex"] = buildJsonObject { put("counters", buildJsonObject { put("mapValue", buildJsonObject {}) }) }
+        fs.docs["coordinators/demo-off"] = fs.docs.getValue("coordinators/demo-codex")
+        fs.docs["coordinators/demo-moved"] = buildJsonObject {
+            put("address_id", buildJsonObject { put("stringValue", "new-thread") })
+            put("paused", buildJsonObject { put("booleanValue", true) })
+        }
+        val registry = CoordinatorRegistry(github = gh.client(), firestore = fs.client())
+        assertEquals("", assertNotNull(registry.get("demo-codex")).runtime)
+
+        slow.complete(Unit)
+        withContext(Dispatchers.Default) {
+            withTimeout(10_000) { while (registry.get("demo-moved")?.runtime != "codex-local") delay(20) }
+        }
+        val codex = assertNotNull(registry.get("demo-codex"))
+        assertEquals(listOf("demo", "codex-local", "codex-app-server", "thread-1"), listOf(codex.project, codex.runtime, codex.addressKind, codex.addressId))
+        assertEquals(listOf("host"), codex.subscriptions)
+        assertTrue(codex.enabled)
+        assertTrue(!assertNotNull(registry.get("demo-off")).enabled)
+        val moved = assertNotNull(registry.get("demo-moved"))
+        assertEquals("new-thread", moved.addressId)
+        assertTrue(moved.paused)
     }
 
     @Test

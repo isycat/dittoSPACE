@@ -557,7 +557,7 @@ object PreferencesWindow {
             y,
             r,
             "ActivityWatch local plugin",
-            "Private local MCP at http://127.0.0.1:${cfg.activityPluginPort}/mcp · Saved in ~/.dittospace/activity",
+            "Push only, at http://127.0.0.1:${cfg.activityPluginPort}/mcp · Saved in ~/.dittospace/activity",
             controlW = c.s(64),
         )
         y += c.s(10)

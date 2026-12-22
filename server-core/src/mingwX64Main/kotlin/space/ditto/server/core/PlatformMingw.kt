@@ -44,6 +44,7 @@ import platform.windows.HCRYPTPROVVar
 import platform.windows.INVALID_HANDLE_VALUE
 import platform.windows.MOVEFILE_REPLACE_EXISTING
 import platform.windows.MoveFileExW
+import platform.windows.NI_NUMERICHOST
 import platform.windows.PROV_RSA_FULL
 import platform.windows.SOCK_STREAM
 import platform.windows.WIN32_FIND_DATAW
@@ -52,13 +53,13 @@ import platform.windows.addrinfo
 import platform.windows.freeaddrinfo
 import platform.windows.getaddrinfo
 import platform.windows.getnameinfo
-import platform.windows.NI_NUMERICHOST
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
 
 actual fun createHttpClient(): HttpClient = HttpClient(WinHttp) {
     expectSuccess = false
+    installOutgoingTiming()
     install(HttpTimeout) {
         connectTimeoutMillis = 10_000
         requestTimeoutMillis = 20_000

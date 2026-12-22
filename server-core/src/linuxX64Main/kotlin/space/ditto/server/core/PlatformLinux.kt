@@ -3,12 +3,12 @@ package space.ditto.server.core
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.curl.Curl
 import io.ktor.client.plugins.HttpTimeout
+import kotlinx.cinterop.get
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
-import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
@@ -24,6 +24,8 @@ import platform.posix.EEXIST
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix.SOCK_STREAM
+import platform.posix.S_IFDIR
+import platform.posix.S_IFMT
 import platform.posix.addrinfo
 import platform.posix.closedir
 import platform.posix.errno
@@ -44,14 +46,13 @@ import platform.posix.rename
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
 import platform.posix.stat
-import platform.posix.S_IFDIR
-import platform.posix.S_IFMT
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
 
 actual fun createHttpClient(): HttpClient = HttpClient(Curl) {
     expectSuccess = false
+    installOutgoingTiming()
     install(HttpTimeout) {
         connectTimeoutMillis = 10_000
         requestTimeoutMillis = 20_000

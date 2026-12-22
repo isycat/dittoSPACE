@@ -13,7 +13,6 @@ import space.ditto.ai.AiStatusDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.OverviewRoutes
 import space.ditto.server.core.ServerPlugin
-import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
@@ -24,6 +23,7 @@ import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.images.ImageStore
+import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.wiki.WikiService
 
 /**
@@ -64,7 +64,8 @@ class AiServerPlugin(
         accessControl = accessControl,
         chat = chat,
         projectPrivateResolver = { projId ->
-            runCatching { backlog?.listProjects()?.firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }.getOrDefault(false)
+            runCatching { backlog?.listProjects()?.firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }
+                .getOrDefault(true) // not known yet: treat it as private
         },
         claudeWakeStore = claudeWakeStore,
     ),
@@ -101,15 +102,15 @@ class AiServerPlugin(
                     else -> "idle"
                 }
             }.eachCount()
-            val byDelivState = delivs?.groupingBy { it.state }?.eachCount()
-            listOfNotNull(
+            val byDelivState = delivs.groupingBy { it.state }.eachCount()
+            mapOf(
                 "coordinators_total" to JsonPrimitive(coords.size),
                 "coordinators" to buildJsonObject {
                     put("total", coords.size)
                     put("by_status", buildJsonObject { byStatus.forEach { (k, v) -> put(k, v) } })
                 },
-                byDelivState?.let { m -> "deliveries_last_24h" to buildJsonObject { m.forEach { (k, v) -> put(k, v) } } },
-            ).toMap()
+                "deliveries_last_24h" to buildJsonObject { byDelivState.forEach { (k, v) -> put(k, v) } },
+            )
         }
 
         routing.get("/api/ai/status") {

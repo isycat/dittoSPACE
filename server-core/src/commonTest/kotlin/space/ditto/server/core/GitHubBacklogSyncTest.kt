@@ -296,17 +296,17 @@ class GitHubBacklogSyncTest {
         })
 
         // Seed Firestore with drifted board where DS-31 and DS-32 are still wrongly listed as open
-        val fsDocs = mutableMapOf<String, JsonObject>(
-            "boards/dittospace" to buildJsonObject {
-                put("rows", buildJsonArray {
-                    add(buildJsonObject { put("id", "DS-31"); put("title", "Old DS-31"); put("state", "in_progress") })
-                    add(buildJsonObject { put("id", "DS-32"); put("title", "Old DS-32"); put("state", "ready") })
-                    add(buildJsonObject { put("id", "DS-33"); put("title", "Old DS-33"); put("state", "backlog") })
-                })
-                put("counts", buildJsonObject { put("in_progress", 1); put("ready", 1); put("backlog", 1) })
-            },
-        )
-        val deletedFsDocs = mutableListOf<String>()
+        // Shared types: the store saves several documents at once.
+        val fsDocs = SharedMap<String, JsonObject>()
+        fsDocs["boards/dittospace"] = buildJsonObject {
+            put("rows", buildJsonArray {
+                add(buildJsonObject { put("id", "DS-31"); put("title", "Old DS-31"); put("state", "in_progress") })
+                add(buildJsonObject { put("id", "DS-32"); put("title", "Old DS-32"); put("state", "ready") })
+                add(buildJsonObject { put("id", "DS-33"); put("title", "Old DS-33"); put("state", "backlog") })
+            })
+            put("counts", buildJsonObject { put("in_progress", 1); put("ready", 1); put("backlog", 1) })
+        }
+        val deletedFsDocs = SharedList<String>()
 
         val fsMock = HttpClient(MockEngine { req ->
             val relPath = req.url.encodedPath.substringAfter("/documents/")
@@ -416,6 +416,10 @@ class GitHubBacklogSyncTest {
         assertEquals(0, dsBoardAfter["rows"]!!.jsonArray.size, "Both DS-33 (removed) and DS-34 (done) must be gone from open rows")
         assertTrue("items/dittospace~DS-33" in deletedFsDocs)
         assertEquals("done", fsDocs["items/dittospace~DS-34"]!!["front"]!!.jsonObject["state"]!!.jsonPrimitive.content)
+
+        // DS-35 was created just before a restart and its commit failed: only Firestore has it, and its number stays taken.
+        fsDocs["items/dittospace~DS-35"] = buildJsonObject { put("id", "DS-35") }
+        assertEquals(36, store.nextSeqForPrefix("dittospace", "DS"))
     }
 
     @Test

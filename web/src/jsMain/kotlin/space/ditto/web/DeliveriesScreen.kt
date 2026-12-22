@@ -17,6 +17,7 @@ private class Delivery(
     val id: String, val state: String, val to: String, val toKind: String, val what: String, val sub: String,
     val route: String, val time: String, val cat: String,
     val events: List<OpsEvent>? = null, val attempts: Int = 1, val pickupSecs: Int? = null,
+    val canRetry: Boolean = state in RETRYABLE,
 )
 
 private fun secs(a: String?, b: String?): Int? {
@@ -28,7 +29,9 @@ private fun secs(a: String?, b: String?): Int? {
 private fun dur(s: Int) = if (s < 90) "$s s" else "${s / 60} min"
 
 private fun Wake.toDelivery(): Delivery {
-    val pick = secs(sentAt ?: created, ackedAt)
+    val read = state == "acked"
+    val state = if (stopped) "stopped" else state
+    val pick = if (stopped) null else secs(sentAt ?: created, ackedAt)
     val what = when {
         events.isEmpty() -> "Wake"
         events.size == 1 -> events[0].title.ifEmpty { events[0].type.replace('_', ' ') }
@@ -38,12 +41,14 @@ private fun Wake.toDelivery(): Delivery {
         "acked" -> pick?.let { dur(it) } ?: "Picked up"
         "skipped" -> skipReason ?: "Skipped"
         "failed" -> lastError ?: "Failed"
+        "stopped" -> (lastError ?: "Stopped by the loop limit") + if (read) ". Read later from the inbox" else ""
         "unread" -> lastError ?: "Fired, never read"
+        "paused" -> lastError ?: "Robot is paused"
         "sent", "relayed" -> "Waiting for inbox read"
         else -> "Not sent yet"
     }
-    val cat = when (state) { "acked" -> "wake"; "failed", "unread" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
-    return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick)
+    val cat = when (state) { "acked" -> "wake"; "failed", "unread", "stopped" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
+    return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick, canRetry = !read && state in RETRYABLE)
 }
 
 private fun routeName(r: String) = when (r) {
@@ -64,13 +69,17 @@ private val SAMPLE = listOf(
     Delivery("w_8e71", "relayed", "dsp-coord", "coordinator", "Mention", "Waiting for inbox read", "Wake task", "09:40", "waiting"),
 )
 
+private val RETRYABLE = setOf("sent", "failed", "unread", "skipped", "stopped")
+
 private fun statePill(s: String): Triple<String, String, String> = when (s) { // tone, icon, label
     "sent" -> Triple("warn", "schedule", "Sent")
     "acked" -> Triple("ok", "check_circle", "Picked up")
     "skipped" -> Triple("", "block", "Skipped")
     "failed" -> Triple("err", "error", "Failed")
+    "stopped" -> Triple("err", "error", "Stopped")
     "unread" -> Triple("err", "error", "Never read")
     "relayed" -> Triple("pri", "send", "Relayed")
+    "paused" -> Triple("", "pause", "Robot paused")
     else -> Triple("line", "schedule", "Pending")
 }
 
@@ -125,7 +134,7 @@ fun DeliveriesScreen() {
                         E("span", "via") { T(r.id) }
                         E("span", "time") { T(r.time) }
                         E("div", "end") {
-                            if (r.state == "sent" || r.state == "failed" || r.state == "skipped") E("button", "btn sm tonal", onClick = { retryDelivery(r.id) }) { Icon("refresh"); T("Retry") }
+                            if (r.canRetry) E("button", "btn sm tonal", onClick = { retryDelivery(r.id) }) { Icon("refresh"); T("Retry") }
                         }
                     }
                 }
@@ -166,6 +175,8 @@ private fun DeliveryAside(d: Delivery) {
             when (d.state) {
                 "skipped" -> Step("mut", "block", "Skipped: ${d.sub.lowercase()}", "")
                 "failed" -> Step("err", "error", "Failed · ${d.sub}", "")
+                "stopped" -> Step("err", "error", "Not sent · ${d.sub}", "")
+                "paused" -> Step("mut", "pause", d.sub, "")
                 "unread" -> {
                     Step("ok", "check_circle", "Wake task fired · 200", d.time)
                     Step("err", "error", "Never read · ${d.sub}", "")
@@ -200,8 +211,8 @@ private fun DeliveryAside(d: Delivery) {
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
-        if (d.state == "sent" || d.state == "failed" || d.state == "skipped") E("div", "row wrap", "gap:8px 12px") {
-            E("span", "small mut") { T("Tries ${d.attempts}. Retry sends it now and counts against the hourly wake budget.") }
+        if (d.canRetry) E("div", "row wrap", "gap:8px 12px") {
+            E("span", "small mut") { T("Tries ${d.attempts}. Retry sends it now. The robot limits don't apply to it.") }
             E("button", "btn sm end", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
         }
     }
@@ -219,7 +230,7 @@ private fun Step(tone: String, icon: String, label: String, time: String) {
 
 private object DeliveryRetry { var reload by mutableStateOf(0) }
 
-/** POST /api/deliveries/{id}/retry (backend bdccba8): sends the wake again now; errors say why in plain words. */
+/** POST /api/deliveries/{id}/retry: sends the wake again now; errors say why in plain words. */
 private fun retryDelivery(id: String) {
     if (Config.demo && !Config.demoApi) { notYet("Retry $id"); return }
     kotlinx.coroutines.MainScope().launch {

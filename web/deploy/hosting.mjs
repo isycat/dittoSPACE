@@ -63,7 +63,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' https: data: blob:",
-  "connect-src 'self' http://127.0.0.1:18475 https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
+  "connect-src 'self' https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
   `frame-src ${authFrameHost} https://accounts.google.com`,
   "object-src 'none'",
   "base-uri 'none'",

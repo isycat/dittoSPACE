@@ -4,12 +4,16 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedList
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.notifySafely
 import space.ditto.server.core.parseIsoDateDays
 
 @Serializable
@@ -78,6 +82,8 @@ fun interface BacklogEventListener {
         mentions: List<String>,
         preview: String,
         actorRole: String,
+        /** Who this change newly assigned the item to. */
+        assigned: List<String>,
     )
 }
 
@@ -124,18 +130,18 @@ interface BacklogStore {
 }
 
 class InMemoryBacklogStore : BacklogStore {
-    private val projects = linkedMapOf<String, ProjectDto>()
-    private val items = linkedMapOf<Pair<String, String>, ItemRecord>()
-    private val counters = mutableMapOf<String, Int>()
+    private val projects = SharedMap<String, ProjectDto>()
+    private val items = SharedMap<Pair<String, String>, ItemRecord>()
+    private val counters = SharedMap<String, Int>()
 
-    override suspend fun listProjects(): List<ProjectDto> = projects.values.toList()
+    override suspend fun listProjects(): List<ProjectDto> = projects.values
     override suspend fun getProject(id: String): ProjectDto? = projects[id]
     override suspend fun saveProject(project: ProjectDto) {
         projects[project.id] = project
     }
 
     override suspend fun listItems(project: String?): List<ItemRecord> =
-        if (project.isNullOrBlank()) items.values.toList()
+        if (project.isNullOrBlank()) items.values
         else items.values.filter { it.project == project }
 
     override suspend fun getItem(project: String, id: String): ItemRecord? {
@@ -165,11 +171,7 @@ class InMemoryBacklogStore : BacklogStore {
         return items.remove(key) != null
     }
 
-    override suspend fun nextSeq(projectId: String): Int {
-        val next = (counters[projectId] ?: 0) + 1
-        counters[projectId] = next
-        return next
-    }
+    override suspend fun nextSeq(projectId: String): Int = counters.update(projectId) { (it ?: 0) + 1 } ?: 1
 
     override suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
         val upperPrefix = prefix.trim().uppercase()
@@ -187,9 +189,7 @@ class InMemoryBacklogStore : BacklogStore {
             }
         }
         val counterKey = "${project.lowercase()}:$upperPrefix"
-        val next = maxOf(maxSeq, counters[counterKey] ?: 0) + 1
-        counters[counterKey] = next
-        return next
+        return counters.update(counterKey) { maxOf(maxSeq, it ?: 0) + 1 } ?: (maxSeq + 1)
     }
 
     override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
@@ -209,11 +209,22 @@ class InMemoryBacklogStore : BacklogStore {
 
 class BacklogService(
     private val store: BacklogStore,
-    private val listeners: MutableList<BacklogEventListener> = mutableListOf(),
+    listeners: List<BacklogEventListener> = emptyList(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private var roadmapSubPrefixResolver: (suspend (project: String, slug: String) -> String?)? = null,
 ) {
+    private val listeners = SharedList(listeners)
+
+    /**
+     * Changes in one project run one after the other, so none is lost and no id is given out twice.
+     * Reads never wait. Listeners run after the change, outside the lock.
+     */
+    private val projectWrites = KeyedMutex<String>()
+
+    private suspend fun <T> changing(project: String, action: suspend () -> T): T =
+        projectWrites.withLock(project.trim().lowercase(), action)
+
     private val allowedStates = setOf("inbox", "triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
 
@@ -272,8 +283,11 @@ class BacklogService(
             status = cleanStatus,
             customFields = cleanCustom,
         )
-        store.saveProject(dto)
-        return dto
+        return changing(id) {
+            if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
+            store.saveProject(dto)
+            dto
+        }
     }
 
     suspend fun updateProject(
@@ -283,7 +297,7 @@ class BacklogService(
         private: Boolean? = null,
         status: String? = null,
         customFields: Map<String, String>? = null,
-    ): ProjectDto {
+    ): ProjectDto = changing(id) {
         val existing = store.getProject(id)
             ?: throw BacklogException("not_found", "project $id not found")
         val nextName = name?.trim()?.also {
@@ -304,7 +318,7 @@ class BacklogService(
             customFields = nextCustom,
         )
         store.saveProject(updated)
-        return updated
+        updated
     }
 
     /** Returns true when [ref] (with or without leading `#`) matches a project's reserved `#<projectid>` handle. */
@@ -420,12 +434,10 @@ class BacklogService(
             ""
         }
         val prefix = if (subPrefix.isNotEmpty()) "${proj.key}-$subPrefix" else proj.key
-        val seq = store.nextSeqForPrefix(proj.id, prefix)
-        val id = "$prefix-$seq"
         val now = formatEpochMillisIso(nowMillis())
         val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = proj.id)
-        val item = ItemRecord(
-            id = id,
+        val draft = ItemRecord(
+            id = prefix,
             project = proj.id,
             title = cleanTitle,
             kind = kind,
@@ -445,9 +457,11 @@ class BacklogService(
             createdAt = now,
             updatedAt = now,
         )
-        store.saveItem(item)
+        val item = changing(proj.id) {
+            draft.copy(id = "$prefix-${store.nextSeqForPrefix(proj.id, prefix)}").also { store.saveItem(it) }
+        }
         val mentions = extractMentions(item.bodyMd)
-        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole)
+        notify("created", item, actorId, mentions, "${item.id}: ${item.title}", actorRole, item.assignees)
         return item
     }
 
@@ -484,10 +498,23 @@ class BacklogService(
             else -> throw BacklogException("invalid", "roadmap or prefix is required")
         }
 
+        val (oldId, migrated, changed) = changing(proj.id) { migrateItemIdLocked(proj, id, targetPrefix, cleanRoadmap) }
+        if (changed) {
+            notify("updated", migrated, actorId, emptyList(), "$oldId -> ${migrated.id}: ${migrated.title}", actorRole)
+        }
+        return oldId to migrated
+    }
+
+    private suspend fun migrateItemIdLocked(
+        proj: ProjectDto,
+        id: String,
+        targetPrefix: String,
+        cleanRoadmap: String?,
+    ): Triple<String, ItemRecord, Boolean> {
         val cur = getItem(proj.id, id)
         val alreadyMatches = Regex("^${Regex.escape(targetPrefix)}-\\d+$", RegexOption.IGNORE_CASE).matches(cur.id)
         if (alreadyMatches) {
-            return cur.id to cur
+            return Triple(cur.id, cur, false)
         }
 
         val newSeq = store.nextSeqForPrefix(proj.id, targetPrefix)
@@ -506,8 +533,7 @@ class BacklogService(
             updatedAt = now,
         )
         val migrated = store.migrateItem(proj.id, cur.id, updated)
-        notify("updated", migrated, actorId, emptyList(), "${cur.id} -> ${migrated.id}: ${migrated.title}", actorRole)
-        return cur.id to migrated
+        return Triple(cur.id, migrated, true)
     }
 
     suspend fun approveItem(
@@ -517,6 +543,10 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
+        return changing(project) { approveItemLocked(project, id) }
+    }
+
+    private suspend fun approveItemLocked(project: String, id: String): ItemRecord {
         val cur = getItem(project, id)
         if (cur.approved) return cur
         val now = formatEpochMillisIso(nowMillis())
@@ -551,85 +581,89 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
-        val cur = getItem(project, id)
-        if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
-            throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
-        }
-        val cleanState = state?.trim()?.lowercase()
-        if (cleanState != null && cleanState !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
-        if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
-        val nextDeadline = if (deadline != null) validateDeadline(deadline) else cur.deadline
+        val (cur, next) = changing(project) {
+            val cur = getItem(project, id)
+            if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
+                throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
+            }
+            val cleanState = state?.trim()?.lowercase()
+            if (cleanState != null && cleanState !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+            if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
+            val nextDeadline = if (deadline != null) validateDeadline(deadline) else cur.deadline
 
-        val nextAssignees = run {
-            val base = (assignees ?: cur.assignees).toMutableList()
-            if (!assignRemove.isNullOrEmpty()) base.removeAll(assignRemove.toSet())
-            if (!assignAdd.isNullOrEmpty()) {
-                for (a in assignAdd) if (a.isNotBlank() && a !in base) base += a
-            }
-            base.distinct()
-        }
-        val nextTags = run {
-            val base = (tags ?: cur.tags).toMutableList()
-            if (!tagsRemove.isNullOrEmpty()) base.removeAll(tagsRemove.toSet())
-            if (!tagsAdd.isNullOrEmpty()) {
-                for (t in tagsAdd) if (t.isNotBlank() && t !in base) base += t
-            }
-            base.distinct()
-        }
-        val nextEnumTags = if (enumTags != null) {
-            cur.enumTags.toMutableMap().apply {
-                for ((k, v) in enumTags) {
-                    if (v.isBlank()) remove(k) else put(k, v)
+            val nextAssignees = run {
+                val base = (assignees ?: cur.assignees).toMutableList()
+                if (!assignRemove.isNullOrEmpty()) base.removeAll(assignRemove.toSet())
+                if (!assignAdd.isNullOrEmpty()) {
+                    for (a in assignAdd) if (a.isNotBlank() && a !in base) base += a
                 }
+                base.distinct()
             }
-        } else {
-            cur.enumTags
-        }
+            val nextTags = run {
+                val base = (tags ?: cur.tags).toMutableList()
+                if (!tagsRemove.isNullOrEmpty()) base.removeAll(tagsRemove.toSet())
+                if (!tagsAdd.isNullOrEmpty()) {
+                    for (t in tagsAdd) if (t.isNotBlank() && t !in base) base += t
+                }
+                base.distinct()
+            }
+            val nextEnumTags = if (enumTags != null) {
+                cur.enumTags.toMutableMap().apply {
+                    for ((k, v) in enumTags) {
+                        if (v.isBlank()) remove(k) else put(k, v)
+                    }
+                }
+            } else {
+                cur.enumTags
+            }
 
-        val now = formatEpochMillisIso(nowMillis())
-        val nextTitle = title
-            ?.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ")
-            ?.trim()
-            ?.ifEmpty { cur.title }
-            ?: cur.title
-        val nextState = cleanState ?: cur.state
-        val stateChanged = nextState != cur.state
-        val nextCompletedAt = when {
-            stateChanged && nextState == "done" -> now
-            stateChanged && cur.state == "done" && nextState != "done" -> ""
-            else -> cur.completedAt
+            val now = formatEpochMillisIso(nowMillis())
+            val nextTitle = title
+                ?.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ")
+                ?.trim()
+                ?.ifEmpty { cur.title }
+                ?: cur.title
+            val nextState = cleanState ?: cur.state
+            val stateChanged = nextState != cur.state
+            val nextCompletedAt = when {
+                stateChanged && nextState == "done" -> now
+                stateChanged && cur.state == "done" && nextState != "done" -> ""
+                else -> cur.completedAt
+            }
+            val nextStateChangedAt = if (stateChanged) now else cur.stateChangedAt
+            val nextPhaseHistory = if (stateChanged) {
+                (cur.phaseHistory + "$now|${cur.state}|$nextState|$actorId").takeLast(64)
+            } else {
+                cur.phaseHistory
+            }
+            val next = cur.copy(
+                title = nextTitle,
+                state = nextState,
+                kind = kind ?: cur.kind,
+                priority = priority?.lowercase() ?: cur.priority,
+                assignees = nextAssignees,
+                tags = nextTags,
+                enumTags = nextEnumTags,
+                roadmap = roadmap?.trim() ?: cur.roadmap,
+                deadline = nextDeadline,
+                completedAt = nextCompletedAt,
+                stateChangedAt = nextStateChangedAt,
+                phaseHistory = nextPhaseHistory,
+                bodyMd = bodyMd ?: cur.bodyMd,
+                sha = "v-${now}-${cur.comments.size}",
+                updatedAt = now,
+            )
+            store.saveItem(next)
+            cur to next
         }
-        val nextStateChangedAt = if (stateChanged) now else cur.stateChangedAt
-        val nextPhaseHistory = if (stateChanged) {
-            (cur.phaseHistory + "$now|${cur.state}|$nextState|$actorId").takeLast(64)
-        } else {
-            cur.phaseHistory
-        }
-        val next = cur.copy(
-            title = nextTitle,
-            state = nextState,
-            kind = kind ?: cur.kind,
-            priority = priority?.lowercase() ?: cur.priority,
-            assignees = nextAssignees,
-            tags = nextTags,
-            enumTags = nextEnumTags,
-            roadmap = roadmap?.trim() ?: cur.roadmap,
-            deadline = nextDeadline,
-            completedAt = nextCompletedAt,
-            stateChangedAt = nextStateChangedAt,
-            phaseHistory = nextPhaseHistory,
-            bodyMd = bodyMd ?: cur.bodyMd,
-            sha = "v-${now}-${cur.comments.size}",
-            updatedAt = now,
-        )
-        store.saveItem(next)
         val newMentions = if (bodyMd != null && bodyMd != cur.bodyMd) {
             val prev = extractMentions(cur.bodyMd).toSet()
             extractMentions(next.bodyMd).filterNot { it in prev }
         } else {
             emptyList()
         }
-        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole)
+        val assigned = next.assignees.filterNot { it in cur.assignees }
+        notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole, assigned)
         return next
     }
 
@@ -640,9 +674,11 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
-        val cur = getItem(project, id)
-        val deleted = store.deleteItem(cur.project, cur.id)
-        if (!deleted) throw BacklogException("not_found", "item ${cur.id} not found")
+        val cur = changing(project) {
+            getItem(project, id).also {
+                if (!store.deleteItem(it.project, it.id)) throw BacklogException("not_found", "item ${it.id} not found")
+            }
+        }
         notify("deleted", cur, actorId, emptyList(), "deleted ${cur.id}: ${cur.title}", actorRole)
         return cur
     }
@@ -655,23 +691,24 @@ class BacklogService(
         actorRole: String = "owner",
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
-        val cur = getItem(project, id)
         val clean = textMd.trim()
         if (clean.isEmpty()) throw BacklogException("invalid", "comment text is required")
         val now = formatEpochMillisIso(nowMillis())
-        val c = ItemComment(id = "c-${cur.comments.size + 1}", author = actorId, textMd = clean, at = now)
-        val next = cur.copy(
-            comments = cur.comments + c,
-            sha = "v-${now}-${cur.comments.size + 1}",
-            updatedAt = now,
-        )
-        store.saveItem(next)
+        val next = changing(project) {
+            val cur = getItem(project, id)
+            val c = ItemComment(id = "c-${cur.comments.size + 1}", author = actorId, textMd = clean, at = now)
+            cur.copy(
+                comments = cur.comments + c,
+                sha = "v-${now}-${cur.comments.size + 1}",
+                updatedAt = now,
+            ).also { store.saveItem(it) }
+        }
         val mentions = extractMentions(clean)
         notify("commented", next, actorId, mentions, "${next.id}: $clean", actorRole)
         return next
     }
 
-    suspend fun toggleReaction(project: String, id: String, actorId: String, part: String, emoji: String, on: Boolean): ItemRecord {
+    suspend fun toggleReaction(project: String, id: String, actorId: String, part: String, emoji: String, on: Boolean): ItemRecord = changing(project) {
         val cur = getItem(project, id)
         val partKey = part.ifBlank { "body" }
         val emojiKey = emoji.trim()
@@ -687,10 +724,12 @@ class BacklogService(
         }
         val next = cur.copy(reactions = outer)
         store.saveItem(next)
-        return next
+        next
     }
 
-    suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord {
+    suspend fun addLink(project: String, id: String, link: ItemLink): ItemRecord = changing(project) { addLinkLocked(project, id, link) }
+
+    private suspend fun addLinkLocked(project: String, id: String, link: ItemLink): ItemRecord {
         val cur = getItem(project, id)
         if (link.url.isBlank() && link.id.isBlank()) throw BacklogException("invalid", "link url or id required")
         val validatedLink = if (link.url.isNotBlank()) {
@@ -724,11 +763,11 @@ class BacklogService(
         return next
     }
 
-    suspend fun removeLink(project: String, id: String, url: String): ItemRecord {
+    suspend fun removeLink(project: String, id: String, url: String): ItemRecord = changing(project) {
         val cur = getItem(project, id)
         val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = formatEpochMillisIso(nowMillis()))
         store.saveItem(next)
-        return next
+        next
     }
 
     suspend fun findItemById(id: String): ItemRecord? =
@@ -741,8 +780,12 @@ class BacklogService(
         mentions: List<String> = emptyList(),
         preview: String = "${item.id}: ${item.title}",
         actorRole: String = "owner",
+        assigned: List<String> = emptyList(),
     ) {
-        for (l in listeners) l.onItemChanged(event, item, actorId, mentions, preview, actorRole)
+        // The change is saved: a listener that fails must not make the author do it again.
+        for (l in listeners) {
+            notifySafely("item listener") { l.onItemChanged(event, item, actorId, mentions, preview, actorRole, assigned) }
+        }
     }
 
     companion object {

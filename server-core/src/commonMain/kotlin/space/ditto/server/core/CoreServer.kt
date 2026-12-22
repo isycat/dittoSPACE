@@ -10,14 +10,20 @@ import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.install
 import io.ktor.server.application.pluginOrNull
 import io.ktor.server.plugins.mutableOriginConnectionPoint
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
 import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import space.ditto.core.HealthDto
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** Exact SHA-256 hash of the single-line static boot script in `web/src/jsMain/resources/index.html`. */
 const val BOOT_SCRIPT_CSP_HASH = "'sha256-EQhCTbVWnUtcXDeFqY/Q1DlyzeCzhlMTyunSFJDcWQE='"
@@ -28,7 +34,7 @@ const val HTML_CONTENT_SECURITY_POLICY =
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
         "font-src 'self' data: https://fonts.gstatic.com; " +
         "img-src 'self' https: data: blob:; " +
-        "connect-src 'self' http://127.0.0.1:18475 https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
         "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com; " +
         "object-src 'none'; " +
         "base-uri 'none'; " +
@@ -139,6 +145,35 @@ val LocalhostOnlyPlugin = createApplicationPlugin(name = "LocalhostOnly") {
     }
 }
 
+/**
+ * Ends a request before Cloud Run's own 61 s limit does, with an answer instead of a dropped connection.
+ * It stops anything that waits; it cannot stop code that never waits.
+ */
+private val REQUEST_LIMIT = 30.seconds
+private val LONG_REQUEST_LIMIT = 50.seconds
+private val LONG_REQUEST_PATHS = listOf("/api/github/resync", "/api/images", "/api/reports", "/companion/update/files/")
+private val CHAT_IMAGES_PATH = Regex("^/api/chat/channels/[^/?]+/images")
+
+internal fun requestLimit(uri: String): Duration =
+    if (LONG_REQUEST_PATHS.any(uri::startsWith) || CHAT_IMAGES_PATH.containsMatchIn(uri)) LONG_REQUEST_LIMIT else REQUEST_LIMIT
+
+private fun Application.installRequestLimit(limit: (String) -> Duration) {
+    intercept(ApplicationCallPipeline.Plugins) {
+        val started = TimeSource.Monotonic.markNow()
+        val finished = withTimeoutOrNull(limit(call.request.uri)) { proceed() }
+        if (finished == null) {
+            println(formatTiming("request", "${call.request.httpMethod.value} ${call.request.path()}", started.elapsedNow(), "timed out"))
+            if (!call.response.isCommitted) {
+                call.respondText(
+                    """{"error":"timeout","message":"the server took too long; try again"}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.ServiceUnavailable,
+                )
+            }
+        }
+    }
+}
+
 data class CoreServerConfig(
     val host: String = "0.0.0.0",
     val port: Int = 8080,
@@ -147,6 +182,7 @@ data class CoreServerConfig(
     val clientConfig: ClientConfig = ClientConfig(),
     val localhostOnly: Boolean = false,
     val embeddedWebReader: ((String) -> ByteArray?)? = null,
+    val requestLimit: (String) -> Duration = ::requestLimit,
 )
 
 val CoreJson = Json {
@@ -168,6 +204,7 @@ fun Application.configureCoreServer(
     if (pluginOrNull(SecurityHeadersPlugin) == null) {
         install(SecurityHeadersPlugin)
     }
+    installRequestLimit(config.requestLimit)
     val pluginNames = plugins.map { it.name }
     routing {
         // Matches Go backend GET /health ("ok\n") for Cloud Run health probes.

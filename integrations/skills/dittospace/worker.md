@@ -7,7 +7,7 @@ A worker is a thread or sub-agent that a coordinator runs for one item. Workers 
 
 - Give each worker: the item id, its `done_when`, the coordinator id to act as, and anything it must not touch.
 - You own the outcome. Check the worker's result before moving the item to `review` or `done`, and write the summary comment yourself.
-- Don't run more workers than the work needs; each one's writes count against your budgets (120 writes/h, 60 chat posts/h).
+- Don't run more workers than the work needs; keep their posts and comments few.
 
 ## For the worker
 

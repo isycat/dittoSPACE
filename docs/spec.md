@@ -247,7 +247,7 @@ agents:
     route: claude-wake-task
     pr_events: native      # native | dittospace  (review E4)
     subscriptions: [examplecad, host]
-    budget: {wakes_per_hour: 12, wakes_per_day: 80, writes_per_hour: 120, writes_per_day: 400}
+    budget: {wakes_per_hour: 60, writes_per_hour: 120, writes_per_day: 400}
     enabled: true          # member decision only. Loop pauses live in Firestore
   - id: cad-codex
     project: examplecad
@@ -429,7 +429,7 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 
 **Model**
 - Channels: one per project (`#examplecad`), `#general`, collaboration channels for collaborative projects (§2.8), and any channel a member creates. All channels are open to all members in v1 (Q29).
-- DMs (1:1) and group DMs, between any users: people and 🤖 coordinators.
+- DMs (1:1) and group DMs: between people, or between people and one 🤖 coordinator. Coordinators cannot DM each other, only people; they reach each other with an @mention in a channel.
 - Threads: a reply has `thread_of: <parent seq>`; the parent shows reply count and last reply; "also send to channel" option like Slack.
 - Mentions (`@user`, wakes coordinators), reactions (§2.7), pins, channel topic, edit and delete own messages (Q30), unread markers and mention badges per user (`chat_state`), mute, star.
 - Files and images through the image pipeline (§8). Links to items (`CAD-142`) render as item chips.
@@ -709,9 +709,9 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 - Claude threads keep their native PR wakes; `pr_events: native` by default (plan, review E4).
 
 **Codex local (`codex-app-server`), PC on.**
-- Companion keeps one `codex app-server` child on stdio [V review E6]. `initialize` first.
-- One thread per project coordinator: `thread/start` once, id saved to `agents/{id}.session` via the ack; then `thread/resume` + `turn/start` with the wake sentence. If a turn is running: `turn/steer` with `expectedTurnId`.
-- Targeting the thread open in the desktop app is unverified; fallback (the plan's default) is the bridge-owned thread, viewable at `codex://threads/<id>`.
+- For each wake the companion starts `codex app-server` on stdio, delivers, and closes it [V review E6]. `initialize` first.
+- The wake goes to the thread the coordinator registered. It first tries `codex app-server proxy`, which reaches a running shared app-server: `turn/steer` joins a running turn, else `turn/start`. When that is not reachable, `thread/queue/add` puts the wake on the thread's queue with the wake id, so a repeat is not doubled. The Codex app runs the queue when that thread is open.
+- The companion never loads a thread itself: that would lock the owner's Codex app out of it. A coordinator with no registered thread gets a failed wake with that reason.
 - Personal local use only; app-server auth is not for hosted services [V review E6].
 - The static token goes only into the `codex app-server` child's environment, read from the credential store at launch. No user env var (that is stored in plaintext in the registry) (Q9, R34).
 
@@ -743,6 +743,7 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 **Later, not v1:** ChatGPT / Codex cloud via MCP Events (plan, review E5).
 
 Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
+The Kotlin companion listens with one Firestore stream over the HTTP channel the Firebase web SDK uses, only while AI features are on and the PC is paired. It reports a wake older than 24 hours as failed instead of sending it.
 
 ### 5.5 Ack, idle and re-send
 
@@ -766,12 +767,14 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - `origin`: `human` (web), `github`, `agent` (MCP). `depth`: 0 for human/github; for agent-caused events, 1 + the max depth of the events in the wake the call is bound to (`wake_id`, or the coordinator's current acked wake when absent), and 1 only when the coordinator is idle.
 - No self-wake: the actor coordinator is never a target of its own event.
-- No wake when `depth > 3`. The event is still stored and visible.
-- Pair cap: coordinator A may wake coordinator B at most 3 times per hour unless a human event reached B in between (counter in `agents/{B}.counters.pairs`).
-- Budgets (defaults, `limits.yaml`): per coordinator 12 wakes/h, 80/day, 120 writes/h, 400 writes/day, 60 chat posts/h; per runtime 60 wakes/h and 400/day (Claude: under 100/h per account); global daily breaker (§2.6).
+- One runaway stop (2026-12-22, after the owner found the earlier chain, pair and daily limits too restrictive): robots together cause at most 60 wakes per coordinator in any rolling hour (`budget.wakes_per_hour` in `coordinators.yaml`). Wakes that never arrived don't count.
+- Mentions, DMs and assignments always wake, so these limits count and stop only wakes caused by robots. A person's wake is never limited.
+- Wakes for one coordinator within 3 seconds of its last one go out together as one.
+- Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
 - What happens on each rule:
-  - Self-wake, depth > 3, pair cap: the wake is skipped (delivery `skipped` with `skip_reason`); nobody is paused.
-  - Budget exceeded: the actor coordinator (writes, chat) or the target coordinator (wakes) gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
+  - Wake limit: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
+  - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it.
+  - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all coordinators paused the same way.
 
 **Scale: many coordinators on one project**.
@@ -809,7 +812,7 @@ Coordinators that are no longer needed are archived (Coordinators → Archive): 
 
 ## 6. Companion app
 
-Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray.
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. Outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray. No ports exposed, with one exception: the optional ActivityWatch plugin, off by default, opens an unauthenticated HTTP endpoint on `127.0.0.1:18475` whose only call takes ActivityWatch data and stores it in a local markdown file ([activity-data.md](activity-data.md)).
 
 ### 6.0 Platforms: Windows first, cross-platform ready
 
@@ -842,7 +845,7 @@ Owner (2026-12-15): nothing that does not have to be Windows-only may be forced 
 | Process | Started by | Does |
 |---|---|---|
 | `dittospace-companion.exe` (tray) | autostart | tray UI, Firestore listener (own device deliveries), supervisor, quiet mode, presence, `codex app-server` parent |
-| `codex app-server` | tray, on first Codex wake or at start | stdio JSON-RPC |
+| `codex app-server` | tray, for each Codex wake | stdio JSON-RPC |
 | second instance with `dittospace://...` | Windows (URI scheme) | hands the URI to the tray over a named pipe, exits |
 
 Single instance: named mutex `Local\dittoSPACE-companion`; pipe `\\.\pipe\dittospace-companion-<user SID>` with a current-user-only ACL.
@@ -923,7 +926,14 @@ Two apps (plan, review G11), both owned by the owner's account.
   - Data repo: `sys/git.head_sha`. On a push whose `before` differs, or on cold start if branch head differs, one compare call catches up. Own pushes (head already indexed) are skipped.
   - Outside pushes to `items/` update the index and create no events. Outside pushes to `config/` are not applied until the owner confirms them in Settings. No coordinator runtime's GitHub access includes the data repo.
   - Project repos: a missed issue/PR event is lost; "Resync" on the project settings page lists open issues/PRs and fills gaps (manual, rare).
-- Git writer: in-process queue, max 1 instance (plan). Single field change = one Contents PUT with blob sha. Two or more queued = one Git Data commit (blobs → tree → commit → non-force ref update). On 409/422: re-read, re-apply field ops, retry up to 3 times. Queue cap 200 → `unavailable`.
+- **Git pushes and pulls have their own thread** (owner rule, 2026-12-22). Requests never do git work themselves:
+  - Pushes run one after the other in the order they were asked for. An item, wiki or project change is answered as soon as it is saved in the server; the commit follows. Changes to config files and the lawbook wait up to 15 s for their commit, roadmap changes up to 10 s.
+  - Pulls (webhook, resync, config refresh) run on the same thread next to the queue. A webhook is answered after 8 s at most and a resync after 45 s; the work goes on. While a newer copy of a config file is being fetched, requests use the one they have.
+  - Each change is one Contents PUT with the last known blob sha. On 409/422: read the sha again and retry once. A failed push is logged and tried again after 5 s, 15 s, 30 s, 1 min, 2 min and 5 min, unless a newer change to the same file has been made since. A pull never replaces an item whose own push is still waiting.
+- **Everything else runs side by side.** Shared data in memory is only kept in the types in `SharedState.kt` or behind a mutex. Changes to one channel or one project run one after the other; reads never wait for them. A chat message and its channel's new last number are stored in one Firestore commit, and the next number always follows the highest stored message.
+- **Every request ends:** tool calls after 25 s with a clear error, other requests after 30 s, uploads and resyncs after 50 s. Access tokens and key lists are fetched once for everyone who needs them, with a limit of 10 s.
+- **Ktor stays at 3.6.3 or newer.** The Linux client of 3.3.3 never finished many HTTP/2 uploads of 60 KB or more (measured 2026-12-22; Firestore uses HTTP/2, and a busy chat channel is saved as one document of several 100 KB).
+- **Timing logs:** one line per tool call and git job, and one per outgoing call that fails or takes over 1 s. They hold names, durations and error types, never message text or arguments.
 - Directory reads only via the Trees API (Contents lists cap at 1,000) [V review E10].
 - Rate limits: 5,000 requests/h per installation, 80 content-creating requests/min and 500/h [V review E10]. At ~210 commits/day we are far below.
 - Links out: item → issue/PR/commit/code permalink. v1 is one-way (no issue mirroring).

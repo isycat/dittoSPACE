@@ -38,6 +38,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** What the Robots page shows must come from real use; what isn't known is left out, never sent as 0 or "never". */
 class RobotStatusTest {
@@ -130,6 +131,6 @@ class RobotStatusTest {
         use.saveIfDue()
         assertEquals(0, writes)
         assertNull(use.ofApp("claude-1"))
-        assertNull(CoordinatorRegistry(firestore = fs, nowMillis = { now }).wakesWithin(1_000))
+        assertTrue(runCatching { CoordinatorRegistry(firestore = fs, nowMillis = { now }).wakesWithin(1_000) }.isFailure)
     } }
 }
