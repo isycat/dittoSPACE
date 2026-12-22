@@ -57,6 +57,8 @@ data class OpsEvent(val id: String, val type: String, val project: String, val i
 data class Wake(
     val id: String, val coord: String, val runtime: String, val route: String, val state: String, val attempts: Int,
     val lastError: String?, val skipReason: String?, val events: List<OpsEvent>, val created: String?, val sentAt: String?, val ackedAt: String?,
+    /** The robot limit stopped it, so it was never sent. */
+    val stopped: Boolean,
 )
 
 data class OverviewItem(
@@ -176,6 +178,7 @@ fun parseEvent(e: dynamic) = OpsEvent(s(e.id), s(e.type), s(e.project), so(e.ite
 fun parseWake(w: dynamic) = Wake(
     s(w.wake_id), s(w.coordinator), s(w.runtime), s(w.route), s(w.state), n(w.attempts), so(w.last_error), so(w.skip_reason),
     (w.events as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(), so(w.created), so(w.sent_at), so(w.acked_at),
+    w.stopped == true,
 )
 
 private fun parseOverviewItem(x: dynamic) = OverviewItem(

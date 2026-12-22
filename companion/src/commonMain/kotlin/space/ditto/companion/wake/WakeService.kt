@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -88,18 +89,22 @@ class WakeService(
         var wait = FIRST_WAIT_MS
         while (true) {
             try {
-                listener.listen(
-                    onConnected = {
-                        wait = FIRST_WAIT_MS
-                        log("wakes: connected")
-                        scope.launch { report(target, session, "/companion/presence", presence()) }
-                    },
-                    onDelivery = { d ->
-                        if (d.device == target.device && d.state == "pending" && d.route in senders && seen.add("${d.wakeId} ${d.created}")) {
-                            scope.launch { report(target, session, "/companion/ack", result(d, deliver(d))) }
-                        }
-                    },
-                )
+                // A stream whose token has expired stays open but brings no more wakes, so a new one takes over first.
+                session.idToken()
+                withTimeoutOrNull(session.validMillis()) {
+                    listener.listen(
+                        onConnected = {
+                            wait = FIRST_WAIT_MS
+                            log("wakes: connected")
+                            scope.launch { report(target, session, "/companion/presence", presence()) }
+                        },
+                        onDelivery = { d ->
+                            if (d.device == target.device && d.state == "pending" && d.route in senders && seen.add("${d.wakeId} ${d.created}")) {
+                                scope.launch { report(target, session, "/companion/ack", result(d, deliver(d))) }
+                            }
+                        },
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: PairingRevoked) {

@@ -72,6 +72,9 @@ class FirebaseSession(
         token
     }
 
+    /** How long a stream opened with the current token may run. The next [idToken] after that is a new one. */
+    suspend fun validMillis(): Long = lock.withLock { (expiresAt - EARLY_MS / 2 - nowMillis()).coerceAtLeast(0L) }
+
     suspend fun forget() = lock.withLock { token = "" }
 
     private companion object {

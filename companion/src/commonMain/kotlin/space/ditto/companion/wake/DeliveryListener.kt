@@ -105,17 +105,19 @@ class DeliveryListener(
 
     /** True when the server confirmed the query. Throws when it refused or dropped it. */
     private fun accepted(part: JsonElement): Boolean {
+        (part as? JsonObject)?.obj("error")?.let { throw refused(it) }
         val change = (part as? JsonObject)?.obj("targetChange") ?: return false
         val type = change["targetChangeType"]?.jsonPrimitive?.contentOrNull
         if (type == "REMOVE") {
-            val cause = change.obj("cause")
-            throw ListenFailed(
-                cause?.get("code")?.jsonPrimitive?.intOrNull ?: 0,
-                "listen: ${cause?.get("message")?.jsonPrimitive?.contentOrNull ?: "the server dropped the query"}",
-            )
+            throw refused(change.obj("cause"))
         }
         return type == "CURRENT"
     }
+
+    private fun refused(cause: JsonObject?) = ListenFailed(
+        cause?.get("code")?.jsonPrimitive?.intOrNull ?: 0,
+        "listen: ${cause?.get("message")?.jsonPrimitive?.contentOrNull ?: "the server dropped the query"}",
+    )
 
     private fun HttpRequestBuilder.channel(bearer: String) {
         header(HttpHeaders.Authorization, "Bearer $bearer")

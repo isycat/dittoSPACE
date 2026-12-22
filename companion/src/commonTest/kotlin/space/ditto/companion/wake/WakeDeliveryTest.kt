@@ -85,6 +85,14 @@ class WakeDeliveryTest {
     }
 
     @Test
+    fun anErrorTheServerReportsIsNotDropped() {
+        val block = """[[1,{"__sm__":{"status":[[{"error":{"code":401,"message":"expired"}}]]}}],[2,["close"]]]"""
+        val messages = ChannelDecoder().feed("${block.length}\n$block".encodeToByteArray())
+        assertEquals(listOf(1, 2), messages.map { it.id })
+        assertEquals("401", ((messages[0].payload[0] as JsonObject)["error"] as JsonObject)["code"].toString())
+    }
+
+    @Test
     fun aDeliveryIsReadFromAListenResponse() {
         val response = CoreJson.parseToJsonElement(
             """{"documentChange":{"document":{"name":"projects/p/databases/d/documents/deliveries/w_9","fields":{

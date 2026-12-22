@@ -2,11 +2,12 @@ package space.ditto.companion.wake
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import space.ditto.server.core.CoreJson
 
-/** One numbered message of the listen stream. */
+/** One numbered message of the listen stream. An error the server reports is a payload with an `error` object. */
 class ChannelMessage(val id: Int, val payload: JsonArray)
 
 /**
@@ -53,7 +54,12 @@ class ChannelDecoder {
 
     private fun messages(block: JsonElement): List<ChannelMessage> = (block as JsonArray).mapNotNull { entry ->
         val pair = entry as? JsonArray ?: return@mapNotNull null
-        val payload = pair.getOrNull(1) as? JsonArray ?: return@mapNotNull null
+        val payload = when (val body = pair.getOrNull(1)) {
+            is JsonArray -> body
+            // {"__sm__":{"status":[[{"error":{…}}]]}}
+            is JsonObject -> (body.obj("__sm__")?.get("status") as? JsonArray)?.firstOrNull() as? JsonArray
+            else -> null
+        } ?: return@mapNotNull null
         ChannelMessage(pair[0].jsonPrimitive.int, payload)
     }
 

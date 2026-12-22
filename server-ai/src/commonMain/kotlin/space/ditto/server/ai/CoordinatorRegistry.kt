@@ -92,8 +92,6 @@ data class WakeDelivery(
     val owner: Boolean = false,
     /** A robot caused this wake. Only these count towards [WakeLimits]. */
     @SerialName("by_robot") val byRobot: Boolean = false,
-    /** How many robots in a row led to this wake: 0 when a person caused it. */
-    val depth: Int = 0,
     /** Set when this message went out with another wake: that wake's id. */
     @SerialName("sent_with") val sentWith: String = "",
     /** A limit stopped this wake, so it was never sent. The message is in the inbox. */
@@ -798,16 +796,14 @@ class CoordinatorRegistry(
         val created = mutableListOf<String>()
         val toSend = mutableListOf<Pair<String, CoordinatorRecord>>()
         registryMutex.withLock {
-            val depth = if (byRobot) WakeLimits.depthOfNext(deliveries, author, nowMs) else 0
             for (coordId in targets) {
                 val coord = coordinators[coordId] ?: continue
                 val open = waiting[coordId]
                 val refusal = when {
                     !coord.enabled -> "$coordId is turned off"
-                    coord.paused || !byRobot -> null
-                    // It joins a wake that goes out anyway.
-                    open != null -> WakeLimits.depthRefusal(depth)
-                    else -> WakeLimits.refusal(deliveries, author, coordId, depth, budgetOf(coordId), nowMs)
+                    // With one open, it joins a wake that goes out anyway.
+                    coord.paused || !byRobot || open != null -> null
+                    else -> WakeLimits.refusal(deliveries, coordId, budgetOf(coordId), nowMs)
                 }
                 val joins = open.takeIf { refusal == null && !coord.paused }
                 wakeSeq++
@@ -824,7 +820,6 @@ class CoordinatorRegistry(
                     owner = ownerWrote && authorRole.equals("owner", ignoreCase = true),
                     lastError = refusal ?: if (coord.paused) "$coordId is paused: it gets this when it is resumed" else "",
                     byRobot = byRobot,
-                    depth = depth,
                     sentWith = joins.orEmpty(),
                     stopped = refusal != null,
                 )
@@ -1009,7 +1004,6 @@ class CoordinatorRegistry(
             put("text", d.text)
             put("owner", d.owner)
             put("by_robot", d.byRobot)
-            put("depth", d.depth)
             put("sent_with", d.sentWith)
             put("stopped", d.stopped)
         }
@@ -1083,7 +1077,6 @@ class CoordinatorRegistry(
                             put("wakes_last_day", day.size)
                             val budget = budgetOf(c.id)
                             put("robot_wakes_per_hour", budget.perHour)
-                            put("robot_wakes_per_day", budget.perDay)
                         })
                     }
                 }
@@ -1280,6 +1273,7 @@ class CoordinatorRegistry(
                             put("acked_at", d.ackedAt)
                             put("sent_at", d.sentAt)
                             put("last_error", d.lastError)
+                            put("stopped", d.stopped)
                             put("events", kotlinx.serialization.json.buildJsonArray {
                                 add(buildJsonObject {
                                     put("id", "${d.id}-0")
@@ -1385,7 +1379,6 @@ class CoordinatorRegistry(
                 text = f["text"]?.jsonPrimitive?.content.orEmpty(),
                 owner = f["owner"]?.jsonPrimitive?.booleanOrNull ?: false,
                 byRobot = f["by_robot"]?.jsonPrimitive?.booleanOrNull ?: false,
-                depth = f["depth"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
                 sentWith = f["sent_with"]?.jsonPrimitive?.content.orEmpty(),
                 stopped = f["stopped"]?.jsonPrimitive?.booleanOrNull ?: false,
             )

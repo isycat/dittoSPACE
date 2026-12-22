@@ -247,7 +247,7 @@ agents:
     route: claude-wake-task
     pr_events: native      # native | dittospace  (review E4)
     subscriptions: [dittocad, host]
-    budget: {wakes_per_hour: 12, wakes_per_day: 80, writes_per_hour: 120, writes_per_day: 400}
+    budget: {wakes_per_hour: 60, writes_per_hour: 120, writes_per_day: 400}
     enabled: true          # member decision only. Loop pauses live in Firestore
   - id: cad-codex
     project: dittocad
@@ -768,14 +768,12 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - `origin`: `human` (web), `github`, `agent` (MCP). `depth`: 0 for human/github; for agent-caused events, 1 + the max depth of the events in the wake the call is bound to (`wake_id`, or the coordinator's current acked wake when absent), and 1 only when the coordinator is idle.
 - No self-wake: the actor coordinator is never a target of its own event.
-- No wake when `depth > 3`. The event is still stored, visible and in the inbox.
-- Pair cap: coordinator A may wake coordinator B at most 3 times per hour unless a human event reached B in between (counter in `agents/{B}.counters.pairs`).
-- The server knows which wake an agent-caused event belongs to: the actor's newest read or sent wake of the last 15 minutes.
+- One runaway stop (2026-12-22, after the owner found the earlier chain, pair and daily limits too restrictive): robots together cause at most 60 wakes per coordinator in any rolling hour (`budget.wakes_per_hour` in `coordinators.yaml`). Wakes that never arrived don't count.
 - Mentions, DMs and assignments always wake (owner, 2026-12-16), so these limits count and stop only wakes caused by robots. A person's wake is never limited.
 - Wakes for one coordinator within 3 seconds of its last one go out together as one.
-- Budgets (defaults, `coordinators.yaml`): robots together cause at most 12 wakes/h and 80/day per coordinator. Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
+- Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
 - What happens on each rule:
-  - Depth > 3, pair cap, wake budget: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
+  - Wake limit: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
   - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it.
   - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all coordinators paused the same way.

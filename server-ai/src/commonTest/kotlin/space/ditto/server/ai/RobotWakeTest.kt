@@ -1,6 +1,7 @@
 package space.ditto.server.ai
 
 import io.ktor.client.request.cookie
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -116,28 +117,46 @@ class RobotWakeTest {
     }
 
     @Test
-    fun aChainOfRobotWakesStopsAndIsShownAsAProblem() = robotTest { robots ->
-        chat.postMessage("alpha", "ella", "@$a start", actorRole = "owner")
+    fun robotsKeepAnsweringEachOtherUntilTheHourlyLimitAndTheStopIsShown() = robotTest { robots ->
         fun other(who: String) = if (who == a) b else a
         var who = a
-        repeat(WakeLimits.MAX_DEPTH) {
-            call(who, "inbox_read", "wake_id" to robots.pendingFor(who).single().id)
-            now += 60_000
-            assertTrue("woke ${other(who)}" in say(who, "@${other(who)} over to you"))
+        repeat(2 * WakeBudget().perHour) {
+            assertTrue("; woke ${other(who)}" in say(who, "@${other(who)} over to you"))
             who = other(who)
+            call(who, "inbox_read", "wake_id" to robots.pendingFor(who).single().id)
+            now += 10_000
         }
-        call(who, "inbox_read", "wake_id" to robots.pendingFor(who).single().id)
         val sentBefore = fired.size
-        val answer = say(who, "@${other(who)} and again")
-        assertTrue("NOT WOKEN: ${other(who)}. stopped by the loop limit" in answer, answer)
+        val answer = say(a, "@$b and again")
+        assertTrue("NOT WOKEN: $b. stopped by the loop limit: robots already woke $b 60 times" in answer, answer)
         assertEquals(sentBefore, fired.size)
-        val stopped = robots.pendingFor(other(who)).single()
+        val stopped = robots.pendingFor(b).single()
         assertEquals("failed", stopped.state)
-        assertTrue("and again" in call(other(who), "inbox_read"))
 
-        // The owner can always wake it, and can send the stopped one from the website.
-        chat.postMessage("alpha", "ella", "@${other(who)} go on", actorRole = "owner")
+        // The website still says why after the robot has read the message.
+        assertTrue("and again" in call(b, "inbox_read"))
+        call(b, "inbox_read", "wake_id" to stopped.id)
+        val listed = client.get("/api/deliveries?coordinator=$b") { cookie("__session", "ella") }.bodyAsText()
+        val row = CoreJson.parseToJsonElement(listed).jsonObject["deliveries"]!!.jsonArray
+            .map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == stopped.id }
+        assertEquals("true", row["stopped"]!!.jsonPrimitive.content)
+        assertTrue("loop limit" in row["last_error"]!!.jsonPrimitive.content)
+
+        // A person is never limited, and the limit frees up as the hour passes.
+        chat.postMessage("alpha", "ella", "@$b go on", actorRole = "owner")
         assertEquals(sentBefore + 1, fired.size)
+        now += 3_600_000
+        assertTrue("; woke $b" in say(a, "@$b later"))
+    }
+
+    @Test
+    fun aStoppedWakeCanBeSentFromTheWebsite() = robotTest { robots ->
+        repeat(WakeBudget().perHour) {
+            say(a, "@$b $it")
+            now += 1_000
+        }
+        say(a, "@$b one more")
+        val stopped = robots.listDeliveries().single { it.stopped }
         val retried = client.post("/api/deliveries/${stopped.id}/retry") {
             cookie("__session", "ella")
             contentType(ContentType.Application.Json)
@@ -147,30 +166,18 @@ class RobotWakeTest {
     }
 
     @Test
-    fun oneRobotWakesAnotherThreeTimesAnHourUntilAPersonWritesToIt() = robotTest { robots ->
-        repeat(WakeLimits.PAIR_PER_HOUR) {
-            assertTrue("woke $b" in say(a, "@$b $it"))
-            now += 60_000
-        }
-        assertTrue("already woke $b 3 times" in say(a, "@$b more"))
-        assertTrue("woke $b" in say(c, "@$b from someone else"))
-        chat.postMessage("alpha", "ella", "@$b hello", actorRole = "owner")
-        assertTrue("woke $b" in say(a, "@$b again"))
-        now += 3_600_000
-        assertTrue("woke $b" in say(a, "@$b later"))
-        assertEquals(1, robots.listDeliveries().count { it.stopped })
-    }
-
-    @Test
-    fun robotsTogetherStayWithinTheBudgetAndPeopleAreNotLimited() {
-        val wakes = List(12) {
-            WakeDelivery("w_$it", b, "alpha", 1, author = "robot-$it", preview = "", state = "sent", createdAt = "2026-12-22T10:00:00Z", byRobot = true)
+    fun onlyRobotWakesThatArrivedCount() {
+        val sent = List(5) {
+            WakeDelivery("w_$it", b, "alpha", 1, author = "robot-$it", preview = "", state = "sent", createdAt = "2026-12-22T10:00:00Z", sentAt = "2026-12-22T10:00:01Z", byRobot = true)
         }
         val at = 1_797_934_000_000L // some minutes later
-        assertTrue("12 times in the last hour" in WakeLimits.refusal(wakes, a, b, 1, WakeBudget(), at).orEmpty())
-        assertEquals(null, WakeLimits.refusal(wakes, a, b, 1, WakeBudget(perHour = 20), at))
-        assertTrue("last 24 hours" in WakeLimits.refusal(wakes, a, b, 1, WakeBudget(20, 12), at).orEmpty())
-        assertEquals(null, WakeLimits.refusal(wakes.map { it.copy(byRobot = false) }, a, b, 1, WakeBudget(), at))
+        val five = WakeBudget(5)
+        assertTrue("5 times in the last hour" in WakeLimits.refusal(sent, b, five, at).orEmpty())
+        assertEquals(null, WakeLimits.refusal(sent, b, WakeBudget(6), at))
+        assertEquals(null, WakeLimits.refusal(sent, a, five, at))
+        assertEquals(null, WakeLimits.refusal(sent, b, five, at + 3_600_000))
+        assertEquals(null, WakeLimits.refusal(sent.map { it.copy(byRobot = false) }, b, five, at))
+        assertEquals(null, WakeLimits.refusal(sent.map { it.copy(state = "failed", sentAt = "") }, b, five, at))
     }
 
     @Test
@@ -179,14 +186,14 @@ class RobotWakeTest {
             """
             coordinators:
               - id: one
-                budget: {wakes_per_hour: 5, wakes_per_day: 50, writes_per_hour: 120}
+                budget: {wakes_per_hour: 5, writes_per_hour: 120}
               - id: two
                 budget:
                   wakes_per_hour: 7
               - id: three
             """.trimIndent(),
         )
-        assertEquals(mapOf("one" to WakeBudget(5, 50), "two" to WakeBudget(7, 80), "three" to WakeBudget()), budgets)
+        assertEquals(mapOf("one" to WakeBudget(5), "two" to WakeBudget(7), "three" to WakeBudget()), budgets)
     }
 
     @Test
