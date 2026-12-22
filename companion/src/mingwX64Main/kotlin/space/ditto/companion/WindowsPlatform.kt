@@ -17,6 +17,8 @@ import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
+import platform.posix.localtime
+import platform.posix.time_tVar
 import platform.wincred.CREDENTIALW
 import platform.wincred.CRED_PERSIST_LOCAL_MACHINE
 import platform.wincred.CRED_TYPE_GENERIC
@@ -106,6 +108,14 @@ object WindowsPlatform {
 
     fun hasFontFamily(face: String): Boolean = memScoped {
         ds_has_font_family(face.wcstr.ptr) != 0
+    }
+
+    /** Local wall-clock time as `HH:mm`. */
+    fun formatLocalClock(epochMs: Long): String = memScoped {
+        val t = alloc<time_tVar>()
+        t.value = epochMs / 1000
+        val tm = localtime(t.ptr)?.pointed ?: return ""
+        "${tm.tm_hour.toString().padStart(2, '0')}:${tm.tm_min.toString().padStart(2, '0')}"
     }
 
     fun currentExecutablePath(): String = memScoped {

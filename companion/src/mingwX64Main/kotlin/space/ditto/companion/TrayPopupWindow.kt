@@ -12,12 +12,6 @@ import platform.windows.BitBlt
 import platform.windows.CreateCompatibleBitmap
 import platform.windows.CreateCompatibleDC
 import platform.windows.CreateWindowExW
-import platform.windows.DT_END_ELLIPSIS
-import platform.windows.DT_LEFT
-import platform.windows.DT_NOPREFIX
-import platform.windows.DT_RIGHT
-import platform.windows.DT_SINGLELINE
-import platform.windows.DT_VCENTER
 import platform.windows.DefWindowProcW
 import platform.windows.DeleteDC
 import platform.windows.DeleteObject
@@ -25,6 +19,7 @@ import platform.windows.EndPaint
 import platform.windows.GetClientRect
 import platform.windows.GetCursorPos
 import platform.windows.GetModuleHandleW
+import platform.windows.GetTickCount64
 import platform.windows.GetWindowRect
 import platform.windows.HDC
 import platform.windows.HWND
@@ -78,9 +73,10 @@ import kotlin.math.roundToInt
 object TrayPopupWindow {
     private const val MAIN_CLASS = "DittoSpaceTrayPopup"
     private const val FLY_CLASS = "DittoSpaceTrayFlyout"
-    private const val MAIN_WIDTH_DP = 308
-    private const val FLY_WIDTH_DP = 264
-    private const val PAD_DP = 6
+    // Sizes from the companion mockup: `.wmenu`, `.wmi`, `.wsep`.
+    internal const val MAIN_WIDTH_DP = 308
+    internal const val FLY_WIDTH_DP = 280
+    private const val PAD_DP = 5 // 1 border + 4 padding
     private const val FLY_GAP_DP = 6
 
     private var classesRegistered = false
@@ -93,6 +89,7 @@ object TrayPopupWindow {
     private var entries: List<TrayEntry> = emptyList()
     private var rowBounds: List<Pair<Int, Int>> = emptyList()
     private var hoveredIndex: Int = -1
+    private var hiddenAt: ULong = 0u
     private var trackingMain = false
 
     private var flyEntries: List<TrayEntry> = emptyList()
@@ -106,12 +103,12 @@ object TrayPopupWindow {
     private fun s(dp: Int, dpi: Int = currentDpi): Int = (dp * dpi / 96f).roundToInt()
 
     private fun entryHeightPx(e: TrayEntry, dpi: Int): Int = when (e) {
-        is TrayEntry.Header -> s(58, dpi)
-        is TrayEntry.Separator -> s(11, dpi)
+        is TrayEntry.Header -> s(56, dpi)
+        is TrayEntry.Separator -> s(9, dpi)
         is TrayEntry.Row -> s(34, dpi)
     }
 
-    private fun computeLayout(list: List<TrayEntry>, dpi: Int): Pair<Int, List<Pair<Int, Int>>> {
+    internal fun computeLayout(list: List<TrayEntry>, dpi: Int): Pair<Int, List<Pair<Int, Int>>> {
         val pad = s(PAD_DP, dpi)
         var y = pad
         val bounds = mutableListOf<Pair<Int, Int>>()
@@ -128,7 +125,11 @@ object TrayPopupWindow {
         return IsWindowVisible(h) != 0
     }
 
+    /** True right after the popup closed, including when the press on the tray icon closed it. */
+    fun wasJustDismissed(): Boolean = GetTickCount64() - hiddenAt < 250u
+
     fun hide() {
+        if (isVisible()) hiddenAt = GetTickCount64()
         hideFlyout()
         mainHwnd?.let { ShowWindow(it, SW_HIDE) }
         hoveredIndex = -1
@@ -480,7 +481,7 @@ object TrayPopupWindow {
         }
     }
 
-    private fun drawPanelContents(
+    internal fun drawPanelContents(
         c: GfxCanvas,
         w: Int,
         h: Int,
@@ -493,124 +494,72 @@ object TrayPopupWindow {
         // Fill crisp dark mockup panel (Windows 11 DWM clips outer corners & draws native shadow + border)
         c.fillBox(0, 0, w, h, GdiTheme.bgPopup)
 
-        val rowInset = c.s(5)
-        val rowRadius = c.sf(5f)
-        val iconSize = c.sf(17f)
-        val leftGutterX = c.s(15)
-        val labelX = c.s(44)
-        val rightPad = c.s(14)
+        val rowL = c.s(PAD_DP)
+        val rowR = w - rowL
+        val rowRadius = c.sf(4f)
+        val gutterL = rowL + c.s(12)
+        val gutterW = c.s(18)
+        val labelL = gutterL + gutterW + c.s(12)
+        val textR = rowR - c.s(12)
+        val iconSize = c.sf(16f)
 
         for (i in list.indices) {
             val (top, bot) = bounds.getOrNull(i) ?: continue
-            val isHover = i == hovered || (activeSubParent >= 0 && i == activeSubParent)
+            val highlighted = i == hovered || (activeSubParent >= 0 && i == activeSubParent)
             val cy = (top + bot) / 2f
 
             when (val e = list[i]) {
                 is TrayEntry.Header -> {
-                    if (isHover) {
-                        c.drawRoundRect(rowInset, top, w - rowInset, bot, rowRadius, GdiTheme.popupHover)
+                    if (highlighted) {
+                        c.drawRoundRect(rowL, top, rowR, bot, rowRadius, GdiTheme.popupHover)
                     }
-                    // Sleek 24dp `[ ]` badge matching the original companion header
-                    val badgeSize = c.s(24)
-                    c.drawDittoBadge(c.s(14), (cy - badgeSize / 2f).roundToInt(), badgeSize)
-
-                    val textL = c.s(50)
-                    c.drawText(
-                        e.title,
-                        textL,
-                        top + c.s(8),
-                        w - rightPad,
-                        top + c.s(30),
-                        GdiTheme.popupText,
-                        GdiTheme.fontSection(dpi),
-                    )
-                    val subL = if (e.dot != TrayDotTone.NONE) {
-                        c.fillCircle(textL + c.sf(4.5f), top + c.sf(39.5f), c.sf(4f), GdiTheme.dotColor(e.dot))
-                        textL + c.s(14)
-                    } else {
-                        textL
+                    c.drawDittoBadge(gutterL, (cy - gutterW / 2f).roundToInt(), gutterW, e.badge)
+                    val titleT = top + c.s(10)
+                    val titleB = titleT + c.s(20)
+                    c.drawText(e.title, labelL, titleT, textR, titleB, GdiTheme.popupText, GdiTheme.fontSection(dpi))
+                    var subL = labelL
+                    if (e.dot != TrayDotTone.NONE) {
+                        c.fillCircle(labelL + c.sf(4.6f), titleB + c.sf(8.3f), c.sf(4.4f), GdiTheme.dotColor(e.dot))
+                        subL += c.s(13)
                     }
-                    c.drawText(
-                        e.subtitle,
-                        subL,
-                        top + c.s(30),
-                        w - rightPad,
-                        top + c.s(50),
-                        GdiTheme.popupMuted,
-                        GdiTheme.fontSmall(dpi),
-                    )
+                    c.drawText(e.subtitle, subL, titleB, textR, titleB + c.s(16), GdiTheme.popupMuted, GdiTheme.fontSmall(dpi))
                 }
 
                 is TrayEntry.Separator -> {
-                    val mid = (top + bot) / 2
-                    val lineH = maxOf(1, c.s(1))
-                    c.fillBox(c.s(10), mid, w - c.s(10), mid + lineH, GdiTheme.popupSep)
+                    val lineT = top + c.s(4)
+                    c.fillBox(rowL, lineT, rowR, lineT + maxOf(1, c.s(1)), GdiTheme.popupSep)
                 }
 
                 is TrayEntry.Row -> {
-                    if (isHover) {
-                        c.drawRoundRect(rowInset, top + c.s(1), w - rowInset, bot - c.s(1), rowRadius, GdiTheme.popupHover)
+                    if (highlighted) {
+                        c.drawRoundRect(rowL, top, rowR, bot, rowRadius, GdiTheme.popupHover)
                     }
-
-                    // Left 18dp gutter: Material icon, crisp vector checkmark, or status dot
+                    val gutterCx = gutterL + gutterW / 2f
+                    val iconPath = when (e.icon) {
+                        TrayIcon.QUIET -> MaterialIcons.BEDTIME_FILLED
+                        TrayIcon.PAUSE -> MaterialIcons.PAUSE
+                        TrayIcon.PLAY -> MaterialIcons.PLAY
+                        TrayIcon.APPS -> MaterialIcons.COMPUTER
+                        TrayIcon.OPEN_IN_NEW -> MaterialIcons.OPEN_IN_NEW
+                        TrayIcon.NONE -> null
+                    }
                     when {
-                        e.icon != TrayIcon.NONE -> {
-                            val path = when (e.icon) {
-                                TrayIcon.QUIET -> MaterialIcons.BEDTIME_FILLED
-                                TrayIcon.PAUSE -> MaterialIcons.PAUSE
-                                TrayIcon.PLAY -> MaterialIcons.PLAY
-                                TrayIcon.APPS -> MaterialIcons.COMPUTER
-                                TrayIcon.OPEN_IN_NEW -> MaterialIcons.OPEN_IN_NEW
-                                TrayIcon.NONE -> ""
-                            }
-                            if (path.isNotEmpty()) {
-                                val iconCol = if (e.checked) GdiTheme.popupCheck else GdiTheme.popupIcon
-                                c.drawIcon(path, leftGutterX.toFloat(), cy - iconSize / 2f, iconSize, iconCol)
-                            }
-                        }
-                        e.checked -> {
-                            c.drawCheckmark(leftGutterX + iconSize / 2f, cy, c.sf(14f), GdiTheme.popupCheck)
-                        }
-                        e.dot != TrayDotTone.NONE -> {
-                            c.fillCircle(leftGutterX + iconSize / 2f, cy, c.sf(3.5f), GdiTheme.dotColor(e.dot))
-                        }
+                        iconPath != null -> c.drawIcon(iconPath, gutterCx - iconSize / 2f, cy - iconSize / 2f, iconSize, GdiTheme.popupIcon)
+                        e.checked -> c.drawCheckmark(gutterCx, cy, c.sf(11f), GdiTheme.popupCheck)
+                        e.dot != TrayDotTone.NONE -> c.fillCircle(gutterCx, cy, c.sf(4.4f), GdiTheme.dotColor(e.dot))
                     }
 
-                    // Right-side chevron + right label
-                    var textRight = w - rightPad
-                    if (e.hasSubmenu) {
-                        c.drawChevronRight(textRight - c.sf(3.5f), cy, c.sf(10f), GdiTheme.popupMuted)
-                        textRight -= c.s(14)
+                    // Right text first, so the label is cut before it.
+                    val right = if (e.hasSubmenu) "${e.right} ›".trim() else e.right
+                    var labelR = textR
+                    if (right.isNotEmpty()) {
+                        val font = GdiTheme.fontSmall(dpi)
+                        val rightL = textR - c.measureText(right, font)
+                        c.drawText(right, rightL, top, textR + c.s(2), bot, GdiTheme.popupMuted, font)
+                        labelR = rightL - c.s(12)
                     }
-                    if (e.right.isNotEmpty()) {
-                        val rightW = c.s(76)
-                        c.drawText(
-                            e.right,
-                            textRight - rightW,
-                            top,
-                            textRight,
-                            bot,
-                            GdiTheme.popupMuted,
-                            GdiTheme.fontSmall(dpi),
-                            DT_RIGHT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX,
-                        )
-                        textRight -= rightW + c.s(6)
-                    }
-
-                    val labelColor = when {
-                        e.danger && isHover -> GdiTheme.red
-                        else -> GdiTheme.popupText
-                    }
-                    c.drawText(
-                        e.label,
-                        labelX,
-                        top,
-                        textRight,
-                        bot,
-                        labelColor,
-                        GdiTheme.fontBody(dpi),
-                        DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX,
-                    )
+                    val labelColor = if (e.danger && highlighted) GdiTheme.red else GdiTheme.popupText
+                    c.drawText(e.label, labelL, top, labelR, bot, labelColor, GdiTheme.fontBody(dpi))
                 }
             }
         }

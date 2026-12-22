@@ -26,6 +26,15 @@ enum class TrayDotTone {
     GREY,
 }
 
+/** State badge on the corner of the header's `[ ]` mark. */
+enum class TrayBadge {
+    NONE,
+    QUIET,
+    PAUSED,
+    PROBLEM,
+    OFFLINE,
+}
+
 enum class TrayIcon {
     NONE,
     QUIET,
@@ -40,6 +49,7 @@ sealed interface TrayEntry {
         val title: String,
         val subtitle: String,
         val dot: TrayDotTone,
+        val badge: TrayBadge,
         val clickable: Boolean,
         val action: TrayAction,
     ) : TrayEntry
@@ -71,6 +81,8 @@ object TrayMenuBuilder {
         localServerRunning: Boolean,
         localServerError: String?,
         paired: Boolean,
+        nowEpochMs: Long,
+        formatClock: (Long) -> String,
     ): List<TrayEntry> {
         val entries = mutableListOf<TrayEntry>()
         val active = config.activeServer()
@@ -87,10 +99,22 @@ object TrayMenuBuilder {
             else -> active.subtitle() to TrayDotTone.GREEN
         }
 
+        val quiet = config.ai.quiet
+        val timed = quiet.manualOn && quiet.manualUntilEpochMs > nowEpochMs
+        val quietOn = quiet.manualOn && (timed || quiet.manualUntilEpochMs == 0L)
+        val badge = when {
+            headerDot == TrayDotTone.RED -> TrayBadge.PROBLEM
+            active == null -> TrayBadge.OFFLINE
+            config.aiEnabled && config.ai.paused -> TrayBadge.PAUSED
+            config.aiEnabled && quietOn -> TrayBadge.QUIET
+            else -> TrayBadge.NONE
+        }
+
         entries += TrayEntry.Header(
             title = headerTitle,
             subtitle = headerSub,
             dot = headerDot,
+            badge = badge,
             clickable = active != null,
             action = if (active != null) TrayAction.OpenActiveServer else TrayAction.OpenPreferences,
         )
@@ -114,27 +138,25 @@ object TrayMenuBuilder {
         // AI-gated section: ONLY shown when AI integration is enabled in companion settings.
         if (config.aiEnabled) {
             entries += TrayEntry.Separator
-            val quiet = config.ai.quiet
-            val timed = quiet.manualOn && quiet.manualUntilEpochMs > 0L
             val quietRight = when {
-                quiet.manualOn -> "On"
+                timed -> "On until ${formatClock(quiet.manualUntilEpochMs)}"
+                quietOn -> "On"
                 quiet.autoSteam -> "Auto"
                 else -> "Off"
             }
             val quietSubmenu = listOf(
                 TrayEntry.Row(
                     label = "Off",
-                    checked = !quiet.manualOn,
+                    checked = !quietOn,
                     action = TrayAction.SetQuietOff,
                 ),
                 TrayEntry.Row(
                     label = "On until I turn it off",
-                    checked = quiet.manualOn && !timed,
+                    checked = quietOn && !timed,
                     action = TrayAction.SetQuietOn,
                 ),
                 TrayEntry.Row(
                     label = "On for 1 hour",
-                    checked = timed,
                     action = TrayAction.QuietForHours(1),
                 ),
                 TrayEntry.Row(

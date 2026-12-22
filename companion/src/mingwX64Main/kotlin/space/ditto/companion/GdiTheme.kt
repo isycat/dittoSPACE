@@ -25,10 +25,12 @@ import platform.windows.FW_BOLD
 import platform.windows.FW_MEDIUM
 import platform.windows.FW_NORMAL
 import platform.windows.FW_SEMIBOLD
+import platform.windows.GetTextExtentPoint32W
 import platform.windows.HDC
 import platform.windows.HFONT
 import platform.windows.OUT_DEFAULT_PRECIS
 import platform.windows.RECT
+import platform.windows.SIZE
 import platform.windows.SelectObject
 import platform.windows.SetBkMode
 import platform.windows.SetTextColor
@@ -100,6 +102,15 @@ object GdiTheme {
     val popupCheck: COLORREF = rgb(188, 177, 241)   // #BCB1F1
     val ticoBg: COLORREF = rgb(29, 28, 40)          // #1D1C28
     val ticoBorder: COLORREF = rgb(54, 53, 69)      // #363545
+
+    val ticoOff: COLORREF = rgb(118, 116, 141)      // #76748D
+    val badgeRing: COLORREF = rgb(28, 27, 38)       // #1C1B26
+    val badgeQuietBg: COLORREF = rgb(30, 70, 82)    // #1E4652
+    val badgeQuietFg: COLORREF = rgb(199, 236, 249) // #C7ECF9
+    val badgePausedBg: COLORREF = rgb(74, 59, 18)   // #4A3B12
+    val badgePausedFg: COLORREF = rgb(242, 193, 78) // #F2C14E
+    val badgeOfflineBg: COLORREF = rgb(58, 57, 72)  // #3A3948
+    val badgeOfflineFg: COLORREF = rgb(221, 221, 221)
 
     private val uiFontFace: String by lazy {
         if (WindowsPlatform.hasFontFamily("Segoe UI Variable Text")) {
@@ -357,24 +368,55 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         )
     }
 
+    /** Width of [text] in device pixels. */
+    fun measureText(text: String, font: HFONT?): Int = memScoped {
+        if (text.isEmpty()) return 0
+        val size = alloc<SIZE>()
+        val oldFont = if (font != null) SelectObject(hdc, font) else null
+        GetTextExtentPoint32W(hdc, text, text.length, size.ptr)
+        if (oldFont != null) SelectObject(hdc, oldFont)
+        size.cx
+    }
+
     /**
-     * Sleek anti-aliased dittoSPACE `[ ]` icon badge matching the original companion `.tico`.
+     * The mockup's `.tico`: a rounded square with the `[ ]` mark and an optional state badge on its
+     * corner. Drawn on an 18 px grid scaled to [size].
      */
-    fun drawDittoBadge(x: Int, y: Int, size: Int) {
-        val rad = size * 0.24f
-        drawRoundRect(x, y, x + size, y + size, rad, GdiTheme.ticoBg, GdiTheme.ticoBorder, maxOf(1f, sf(1f)))
-        val g = ensureGfx() ?: return
-        val sw = maxOf(1.6f, size * 0.085f)
-        val top = y + size * 0.27f
-        val bot = y + size * 0.73f
-        val lx = x + size * 0.27f
-        val rx = x + size * 0.73f
-        val arm = size * 0.14f
-        val col = GdiTheme.toArgb(GdiTheme.popupCheck)
-        val leftPts = floatArrayOf(lx + arm, top, lx, top, lx, bot, lx + arm, bot)
-        val rightPts = floatArrayOf(rx - arm, top, rx, top, rx, bot, rx - arm, bot)
-        leftPts.usePinned { p -> ds_gfx_draw_polyline(g, p.addressOf(0), 4, col, sw) }
-        rightPts.usePinned { p -> ds_gfx_draw_polyline(g, p.addressOf(0), 4, col, sw) }
+    fun drawDittoBadge(x: Int, y: Int, size: Int, badge: TrayBadge = TrayBadge.NONE) {
+        val k = size / 18f
+        drawRoundRect(x, y, x + size, y + size, 5f * k, GdiTheme.ticoBg, GdiTheme.ticoBorder, k)
+        val mark = if (badge == TrayBadge.OFFLINE) GdiTheme.ticoOff else GdiTheme.popupCheck
+        fun px(v: Float) = x + k * (2.5f + v * 13f / 24f)
+        fun py(v: Float) = y + k * (2.5f + v * 13f / 24f)
+        drawPolyline(floatArrayOf(px(5.8f), py(4.5f), px(2.3f), py(4.5f), px(2.3f), py(19.5f), px(5.8f), py(19.5f)), mark, 1.5f * k)
+        drawPolyline(floatArrayOf(px(18.2f), py(4.5f), px(21.7f), py(4.5f), px(21.7f), py(19.5f), px(18.2f), py(19.5f)), mark, 1.5f * k)
+        if (badge == TrayBadge.NONE) return
+
+        val cx = x + 17.5f * k
+        val cy = y + 17.5f * k
+        val (bg, fg) = when (badge) {
+            TrayBadge.QUIET -> GdiTheme.badgeQuietBg to GdiTheme.badgeQuietFg
+            TrayBadge.PAUSED -> GdiTheme.badgePausedBg to GdiTheme.badgePausedFg
+            TrayBadge.PROBLEM -> GdiTheme.red to GdiTheme.red
+            else -> GdiTheme.badgeOfflineBg to GdiTheme.badgeOfflineFg
+        }
+        fillCircle(cx, cy, 5.5f * k, GdiTheme.badgeRing)
+        fillCircle(cx, cy, 4f * k, bg)
+        when (badge) {
+            TrayBadge.QUIET -> {
+                fillCircle(cx - 0.2f * k, cy + 0.1f * k, 2.4f * k, fg)
+                fillCircle(cx + 1f * k, cy - 0.8f * k, 2f * k, bg)
+            }
+            TrayBadge.PAUSED -> {
+                drawLine(cx - 1.1f * k, cy - 1.4f * k, cx - 1.1f * k, cy + 1.4f * k, fg, 1.1f * k)
+                drawLine(cx + 1.1f * k, cy - 1.4f * k, cx + 1.1f * k, cy + 1.4f * k, fg, 1.1f * k)
+            }
+            TrayBadge.OFFLINE -> {
+                drawLine(cx - 1.5f * k, cy - 1.5f * k, cx + 1.5f * k, cy + 1.5f * k, fg, k)
+                drawLine(cx + 1.5f * k, cy - 1.5f * k, cx - 1.5f * k, cy + 1.5f * k, fg, k)
+            }
+            else -> Unit
+        }
     }
 }
 

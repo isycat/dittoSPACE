@@ -65,6 +65,7 @@ object CompanionApp : PreferencesCallbacks {
     private val localServer = LocalServerManager(activityStore)
     private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
+    private var ignoreNextButtonUp = false
     private var iconActive: HICON? = null
     private var iconNone: HICON? = null
     private var iconError: HICON? = null
@@ -230,11 +231,19 @@ object CompanionApp : PreferencesCallbacks {
             when (lParam.toInt()) {
                 WM_LBUTTONDBLCLK -> {
                     // Double-clicking the tray icon opens the default browser for the active server.
+                    // The button-up that ends the double-click must not open the popup again.
+                    ignoreNextButtonUp = true
                     TrayPopupWindow.hide()
                     openActiveServer()
                     return 0
                 }
                 WM_LBUTTONUP, WM_RBUTTONUP -> {
+                    if (ignoreNextButtonUp && lParam.toInt() == WM_LBUTTONUP) {
+                        ignoreNextButtonUp = false
+                        return 0
+                    }
+                    // Pressing the tray icon takes focus from an open popup, which closes it: leave it closed.
+                    if (TrayPopupWindow.wasJustDismissed()) return 0
                     if (TrayPopupWindow.isVisible()) {
                         TrayPopupWindow.hide()
                     } else {
@@ -243,6 +252,8 @@ object CompanionApp : PreferencesCallbacks {
                             localServerRunning = localServer.isRunning(),
                             localServerError = localServer.lastError,
                             paired = WindowsPlatform.hasPairingCreds(),
+                            nowEpochMs = space.ditto.server.core.currentEpochMillis(),
+                            formatClock = WindowsPlatform::formatLocalClock,
                         )
                         TrayPopupWindow.show(menu, ::dispatchAction)
                     }

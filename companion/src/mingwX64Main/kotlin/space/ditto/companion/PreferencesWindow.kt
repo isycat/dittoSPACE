@@ -53,6 +53,7 @@ import platform.windows.LoadCursorW
 import platform.windows.MB_ICONWARNING
 import platform.windows.MB_OK
 import platform.windows.MB_YESNO
+import platform.windows.MINMAXINFO
 import platform.windows.MessageBoxW
 import platform.windows.MoveWindow
 import platform.windows.PAINTSTRUCT
@@ -84,6 +85,7 @@ import platform.windows.WM_CLOSE
 import platform.windows.WM_CTLCOLOREDIT
 import platform.windows.WM_DPICHANGED
 import platform.windows.WM_ERASEBKGND
+import platform.windows.WM_GETMINMAXINFO
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
@@ -224,6 +226,16 @@ object PreferencesWindow {
                 activeDropdownOpen = false
                 return 0
             }
+            WM_GETMINMAXINFO -> {
+                // The rows are single-line: below this size their text would be cut off.
+                val info = interpretCPointer<MINMAXINFO>(nativeNullPtr + lParam.toLong())
+                if (info != null) {
+                    val dpi = WindowsPlatform.getWindowDpi(h)
+                    info.pointed.ptMinTrackSize.x = (WIN_W_DP * dpi / 96f).roundToInt()
+                    info.pointed.ptMinTrackSize.y = (WIN_H_DP * dpi / 96f).roundToInt()
+                }
+                return 0
+            }
             WM_DPICHANGED -> {
                 val suggested = interpretCPointer<RECT>(nativeNullPtr + lParam.toLong())
                 if (suggested != null) {
@@ -335,6 +347,21 @@ object PreferencesWindow {
         PrefsPage.GENERAL -> MaterialIcons.TUNE
         PrefsPage.SERVERS -> MaterialIcons.DNS
         PrefsPage.AI -> MaterialIcons.SPARKLE
+    }
+
+    /** Draws [page] into [c] without a window, for the preview renders. */
+    internal fun drawPreview(c: GfxCanvas, w: Int, h: Int, cb: PreferencesCallbacks, page: PrefsPage, dropdownOpen: Boolean) {
+        val before = Triple(callbacks, currentPage, activeDropdownOpen)
+        callbacks = cb
+        currentPage = page
+        activeDropdownOpen = dropdownOpen
+        try {
+            drawLayout(c, w, h, mutableListOf())
+        } finally {
+            callbacks = before.first
+            currentPage = before.second
+            activeDropdownOpen = before.third
+        }
     }
 
     private fun drawLayout(c: GfxCanvas, w: Int, h: Int, outHits: MutableList<RectHit>) {
@@ -491,7 +518,7 @@ object PreferencesWindow {
             y,
             r,
             "Active server",
-            "Opened by tray click or double-click. Pick None to stay offline.",
+            "Double-click the tray icon to open it. Pick None to stay offline.",
             controlW = ddW,
         )
         y += c.s(4)
@@ -942,7 +969,7 @@ object PreferencesWindow {
                 GdiTheme.fontSmall(dpi),
             )
             c.drawText(
-                "Zero background phone-home: companion never pings remote servers when idle so Cloud Run scales to zero.",
+                "No background phone-home: the companion never contacts remote servers when idle.",
                 l + c.s(18),
                 y + c.s(87),
                 r - c.s(18),
