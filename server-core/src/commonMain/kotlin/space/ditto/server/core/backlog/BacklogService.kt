@@ -667,7 +667,7 @@ class BacklogService(
         )
         store.saveItem(next)
         val mentions = extractMentions(clean)
-        notify("commented", next, actorId, mentions, "${next.id}: ${clean.take(200)}", actorRole)
+        notify("commented", next, actorId, mentions, "${next.id}: $clean", actorRole)
         return next
     }
 

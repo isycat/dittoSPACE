@@ -102,17 +102,6 @@ class ClaudeWakeStore(
         }
     }
 
-    suspend fun hasRuntimeWakeTask(runtimeId: String): Boolean {
-        ensureLoaded()
-        val id = runtimeId.trim()
-        if (id.isEmpty()) return false
-        return mutex.withLock {
-            val url = runtimeFireUrls[id].orEmpty()
-            val tok = secretTokens["runtime:$id"].orEmpty()
-            isValidFireUrl(url) && tok.isNotBlank()
-        }
-    }
-
     suspend fun saveCoordinatorWakeTask(coordinatorId: String, fireUrl: String, token: String): String {
         ensureLoaded()
         val safeId = SecurityValidators.safePathSegment(coordinatorId.trim())
@@ -160,27 +149,19 @@ class ClaudeWakeStore(
     }
 
     /**
-     * Fires the Claude routine for [coordinatorId], falling back to the runtime's relay routine
-     * if no per-coordinator routine is configured.
+     * Sends wake [wakeId] through [coordinatorId]'s own wake task. There is no fallback to the runtime's
+     * relay task: that run cannot reach a project coordinator.
      */
-    suspend fun fireCoordinator(coordinatorId: String, runtimeId: String): Result<String> {
+    suspend fun fireCoordinator(coordinatorId: String, wakeId: String): Result<String> {
         ensureLoaded()
         val cid = coordinatorId.trim()
-        val rid = runtimeId.trim()
-        val pair = mutex.withLock {
-            val cUrl = coordinatorFireUrls[cid].orEmpty()
-            val cTok = secretTokens["coordinator:$cid"].orEmpty()
-            if (isValidFireUrl(cUrl) && cTok.isNotBlank()) {
-                cUrl to cTok
-            } else {
-                val rUrl = runtimeFireUrls[rid].orEmpty()
-                val rTok = secretTokens["runtime:$rid"].orEmpty()
-                if (isValidFireUrl(rUrl) && rTok.isNotBlank()) rUrl to rTok else null
-            }
-        } ?: return Result.failure(IllegalStateException("no wake routine configured for $cid"))
-
-        val text = "dittoSPACE wake for coordinator: $cid"
-        return fireRoutine(pair.first, pair.second, text)
+        val (url, token) = mutex.withLock {
+            coordinatorFireUrls[cid].orEmpty() to secretTokens["coordinator:$cid"].orEmpty()
+        }
+        if (!isValidFireUrl(url) || token.isBlank()) {
+            return Result.failure(IllegalStateException("no wake task: the coordinator has not set one up"))
+        }
+        return fireRoutine(url, token, WakeText.claudeRelay(wakeId, cid))
     }
 
     private suspend fun fireRoutine(fireUrl: String, token: String, text: String): Result<String> {

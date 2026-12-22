@@ -62,6 +62,7 @@ private const val MCP_CHAT_DEFAULT_LIMIT = 10
 private const val MCP_CHAT_MAX_LIMIT = 20
 private const val MCP_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 private const val MCP_MAX_ICON_BYTES = 32 * 1024
+private const val INBOX_LIMIT = 10
 private const val MCP_DEFAULT_CLAIM_MINUTES = 60
 private const val MCP_MAX_CLAIM_MINUTES = 120
 
@@ -251,16 +252,37 @@ class McpHandler(
             val acked = if (wakeId.isNotBlank()) coordinators.ackWake(wakeId, coordinatorId) else null
             val pending = coordinators.pendingFor(coordinatorId)
             val laws = lawbook.current().bodyMd
+            val self = coordinators.get(coordinatorId)
             buildString {
-                if (acked != null) appendLine("acked: ${acked.id} (#${acked.channel} seq ${acked.seq})")
+                if (acked != null) {
+                    appendLine("acked: ${acked.id} (#${acked.channel} seq ${acked.seq})")
+                } else if (wakeId.isNotBlank()) {
+                    appendLine("nothing confirmed: that wake id is not one of $coordinatorId's wakes")
+                }
                 if (laws.isNotBlank()) {
                     appendLine("LAWBOOK:\n$laws")
                 }
                 if (pending.isEmpty() && acked == null) {
                     appendLine("inbox empty")
                 } else {
-                    for (d in pending) {
-                        appendLine("- [${d.id}] #${d.channel} seq ${d.seq} @${d.author}: ${d.preview}")
+                    if (acked != null) appendLine(WakeText.fenced(acked.id, listOf(WakeText.row(acked, acked.id))))
+                    if (pending.isNotEmpty()) {
+                        appendLine("Not confirmed yet. Call inbox_read with each wake id to confirm it and get its full text:")
+                        appendLine(
+                            WakeText.fenced(
+                                "inbox",
+                                pending.take(INBOX_LIMIT).map { "[${it.id}] " + WakeText.row(it, "inbox", WakeText.SHORT_TEXT) },
+                            ),
+                        )
+                        if (pending.size > INBOX_LIMIT) appendLine("+${pending.size - INBOX_LIMIT} more: they are listed once these are confirmed")
+                    }
+                    if (self?.runtime?.contains("claude", ignoreCase = true) == true) {
+                        appendLine(
+                            "CLAUDE CHECK: only the real project coordinator acts on this, never a wake-relay routine run " +
+                                "(a bare session with no project repo or threads). If you are a wake-relay routine run, call no other tool, " +
+                                "make your final reply to the project coordinator \"dittoSPACE wake ${acked?.id ?: pending.last().id} for $coordinatorId " +
+                                "(the relay routine's prompt is outdated)\" and stop.",
+                        )
                     }
                 }
             }.trimEnd()
@@ -1706,9 +1728,7 @@ class McpHandler(
         val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg.take(500), at = at)
         if (wakeErrors.size >= 500) wakeErrors.removeAt(0)
         wakeErrors += record
-        if (wakeId.isNotBlank()) {
-            coordinators.ackWake(wakeId, targetCoord)
-        }
+        coordinators.reportWakeError(targetCoord, wakeId, errMsg)
         firestore?.let { fs ->
             val docId = wakeId.ifBlank { "err_${nowMillis()}" }
             runCatching {

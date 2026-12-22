@@ -290,6 +290,8 @@ class ChatService(
         text: String,
         threadOf: Long? = null,
         actorRole: String = "owner",
+        /** The role listeners see. Differs from [actorRole] when the server posts text that no member wrote. */
+        listenerRole: String = actorRole,
     ): ChatMessageDto {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, author, actorRole)
@@ -320,7 +322,7 @@ class ChatService(
             store.saveCursor(channelId, author, cur.copy(lastReadSeq = nextSeq))
         }
         for (listener in listeners) {
-            listener.onMessagePosted(updatedCh, msg, mentions, actorRole)
+            listener.onMessagePosted(updatedCh, msg, mentions, listenerRole)
         }
         return msg
     }

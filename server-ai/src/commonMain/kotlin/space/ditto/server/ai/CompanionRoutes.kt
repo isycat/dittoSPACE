@@ -128,7 +128,8 @@ class CompanionRoutes(
         return effective.map { rt ->
             val rtCoords = coords.filter { it.runtime.equals(rt.id, ignoreCase = true) }.map { it.id }
             val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
-            val wakeReady = if (isClaude) claudeWakeStore?.hasRuntimeWakeTask(rt.id) == true else null
+            // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
+            val wakeReady = if (isClaude) false else null
             rt.copy(
                 device = if (isClaude) null else onlineDev,
                 connected = isClaude || onlineDev != null,

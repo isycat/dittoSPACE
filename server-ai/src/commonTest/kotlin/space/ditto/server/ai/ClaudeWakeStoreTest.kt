@@ -131,12 +131,12 @@ class ClaudeWakeStoreTest {
         assertEquals("trig_01WYfydPrKryvDPYyQ1X6rea", afterCad["wake_trigger"]!!.jsonPrimitive.content)
 
         // Firing the coordinator sends the exact wake text and token
-        val fireRes = wakeStore.fireCoordinator("dittocad-claude-2", "claude-2")
+        val fireRes = wakeStore.fireCoordinator("dittocad-claude-2", "w_7")
         assertTrue(fireRes.isSuccess)
         assertEquals(1, fired.size)
-        assertEquals("dittoSPACE wake for coordinator: dittocad-claude-2", fired[0].third)
+        assertEquals(WakeText.claudeRelay("w_7", "dittocad-claude-2"), fired[0].third)
 
-        // Runtime fallback endpoint sets wake_ready = true on /api/runtimes
+        // An account's relay task cannot reach a project coordinator, so it does not make the runtime wakeable
         val rtRes = client.put("/api/runtimes/claude-2/wake-task") {
             cookie("__session", "ok")
             contentType(ContentType.Application.Json)
@@ -147,6 +147,6 @@ class ClaudeWakeStoreTest {
         assertEquals(HttpStatusCode.OK, rtRes.status)
         val rts = json.parseToJsonElement(client.get("/api/runtimes") { cookie("__session", "ok") }.bodyAsText()).jsonObject
         val claude2 = rts["runtimes"]!!.jsonArray.single().jsonObject
-        assertTrue(claude2["wake_ready"]!!.jsonPrimitive.boolean)
+        assertFalse(claude2["wake_ready"]!!.jsonPrimitive.boolean)
     }
 }
