@@ -105,8 +105,8 @@ data class CompanionConfig(
     @SerialName("ai_enabled") val aiEnabled: Boolean = false,
     /** Launches dittoSPACE companion (and active server if local) on Windows sign-in. Default OFF. */
     @SerialName("launch_on_startup") val launchOnStartup: Boolean = false,
-    /** Enables the private local ActivityWatch MCP/REST plugin on 127.0.0.1 (data stored in ~/.dittospace/activity). */
-    @SerialName("activity_plugin_enabled") val activityPluginEnabled: Boolean = true,
+    /** Optional ActivityWatch push endpoint on 127.0.0.1 (data stored in ~/.dittospace/activity/activity.md). Default OFF. */
+    @SerialName("activity_plugin_enabled") val activityPluginEnabled: Boolean = false,
     @SerialName("activity_plugin_port") val activityPluginPort: Int = space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT,
     val ai: AiIntegrationConfig = AiIntegrationConfig(),
 ) {

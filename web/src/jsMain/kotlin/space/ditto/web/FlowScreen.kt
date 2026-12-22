@@ -43,8 +43,6 @@ import kotlin.math.roundToInt
 
 private external fun encodeURIComponent(s: String): String
 
-private const val LOCAL_ACTIVITY_PLUGIN_ORIGIN = "http://127.0.0.1:18475"
-
 private enum class FlowSeries(val id: String, val label: String, val colorVar: String) {
     CREATED("created", "Created", "var(--ok)"),
     CLOSED("closed", "Closed", "var(--err)"),
@@ -206,9 +204,10 @@ private fun parseLocalActivity(d: dynamic): LocalActData? {
 }
 
 private suspend fun fetchLocalActivity(fromIso: String, toIso: String, project: String): LocalActData? {
-    val base = if (Config.local) "" else LOCAL_ACTIVITY_PLUGIN_ORIGIN
+    // Only the local vault server has this route. The hosted site must not call the user's PC.
+    if (!Config.local) return null
     val url = buildString {
-        append("$base/api/local/activity?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}")
+        append("/api/local/activity?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}")
         if (project.isNotBlank()) append("&project=${encodeURIComponent(project)}")
     }
     return try {
@@ -426,7 +425,7 @@ fun FlowScreen() {
     var toDate by remember { mutableStateOf(defaultTo) }
     var dateAnchor by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
-    // Local ActivityWatch plugin state (null when companion plugin is disabled or unreachable)
+    // Local ActivityWatch plugin state (null on the hosted site, or when the companion plugin is disabled)
     var localActivity by remember { mutableStateOf<LocalActData?>(null) }
     var knownCustomProjects by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -1071,7 +1070,7 @@ private fun TimeExpenditureCard(
                 E("span", "mut") {
                     T(
                         if (projectFilter.isNotBlank()) "No local ActivityWatch time recorded for $scopeName in this period."
-                        else "No local ActivityWatch data recorded in this period yet. Push entries via MCP at http://127.0.0.1:18475/mcp.",
+                        else "No local ActivityWatch data recorded in this period yet.",
                     )
                 }
             }

@@ -34,7 +34,7 @@ const val HTML_CONTENT_SECURITY_POLICY =
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
         "font-src 'self' data: https://fonts.gstatic.com; " +
         "img-src 'self' https: data: blob:; " +
-        "connect-src 'self' http://127.0.0.1:18475 https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://firestore.googleapis.com; " +
         "frame-src https://*.firebaseapp.com https://*.web.app https://accounts.google.com; " +
         "object-src 'none'; " +
         "base-uri 'none'; " +

@@ -9,8 +9,8 @@ import space.ditto.server.core.LocalhostOnlyPlugin
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.getEnv
-import space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT
-import space.ditto.server.core.local.LocalActivityRoutes
+import space.ditto.server.core.local.LocalActivityPushRoutes
+import space.ditto.server.core.local.LocalActivityReadRoutes
 import space.ditto.server.core.local.LocalActivityStore
 import space.ditto.server.core.local.createLocalVaultRuntime
 
@@ -32,7 +32,7 @@ class LocalServerManager(
 
     fun activeUrl(): String? = runningProfile?.browserUrl()
 
-    fun syncWith(activeServer: ServerProfile?, activityPluginEnabled: Boolean = true, activityPort: Int = DEFAULT_ACTIVITY_PLUGIN_PORT) {
+    fun syncWith(activeServer: ServerProfile?, activityPluginEnabled: Boolean) {
         if (activeServer == null || activeServer.kind != ServerKind.LOCAL) {
             stop()
             lastError = null
@@ -49,10 +49,10 @@ class LocalServerManager(
             return
         }
         stop()
-        start(activeServer, activityPluginEnabled, activityPort)
+        start(activeServer, activityPluginEnabled)
     }
 
-    private fun start(profile: ServerProfile, activityPluginEnabled: Boolean, activityPort: Int) {
+    private fun start(profile: ServerProfile, activityPluginEnabled: Boolean) {
         val vaultDir = profile.vaultDir.trim().ifBlank { CompanionPaths.defaultVaultDir() }
         val port = profile.port.coerceIn(1024, 65535)
         val webDirOverride = getEnv("DS_WEB_DIR")?.takeIf { it.isNotBlank() }
@@ -67,7 +67,7 @@ class LocalServerManager(
                 serverName = profile.name.ifBlank { "dittoSPACE Local" },
             )
             val plugins = if (activityPluginEnabled) {
-                val routes = LocalActivityRoutes(activityStore, port = activityPort)
+                val routes = LocalActivityReadRoutes(activityStore)
                 listOf(object : ServerPlugin {
                     override val name: String = "activitywatch"
                     override fun install(routing: io.ktor.server.routing.Routing) = routes.install(routing)
@@ -106,8 +106,7 @@ class LocalServerManager(
 
 /**
  * Dedicated localhost-only (`127.0.0.1:18475`) local ActivityWatch plugin server.
- * Exposes MCP (`POST /mcp`) for external ActivityWatch processors and read API (`GET /api/local/activity`)
- * for the dittoSPACE web UI (both remote and local). Data lives privately in `~/.dittospace/activity/`.
+ * Its only call is `POST /mcp` with the `activity_push` tool. The data stays in `~/.dittospace/activity/activity.md`.
  */
 class ActivityPluginManager(
     val store: LocalActivityStore = LocalActivityStore(CompanionPaths.activityDir()),
@@ -129,7 +128,7 @@ class ActivityPluginManager(
         if (engine != null && runningPort == cleanPort) return
         stop()
         runCatching {
-            val routes = LocalActivityRoutes(store, port = cleanPort)
+            val routes = LocalActivityPushRoutes(store)
             val server = embeddedServer(CIO, host = "127.0.0.1", port = cleanPort) {
                 install(LocalhostOnlyPlugin)
                 routing { routes.install(this) }
@@ -138,7 +137,7 @@ class ActivityPluginManager(
             engine = server
             runningPort = cleanPort
             lastError = null
-            CompanionLogger.log("ActivityWatch local plugin listening on http://127.0.0.1:$cleanPort/mcp (storage=${store.entriesFile})")
+            CompanionLogger.log("ActivityWatch local plugin listening on http://127.0.0.1:$cleanPort/mcp (storage=${store.activityFile})")
         }.onFailure { err ->
             lastError = err.message ?: "Failed to bind ActivityWatch plugin on 127.0.0.1:$cleanPort"
             CompanionLogger.log("ERROR starting ActivityWatch plugin: $lastError")

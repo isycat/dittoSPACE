@@ -810,7 +810,7 @@ Coordinators that are no longer needed are archived (Coordinators → Archive): 
 
 ## 6. Companion app
 
-Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. No ports exposed: outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray.
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. Outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray. No ports exposed, with one exception (owner, 2026-12-22): the optional ActivityWatch plugin, off by default, opens an unauthenticated HTTP endpoint on `127.0.0.1:18475` whose only call takes ActivityWatch data and stores it in a local markdown file ([activity-data.md](activity-data.md)).
 
 ### 6.0 Platforms: Windows first, cross-platform ready
 

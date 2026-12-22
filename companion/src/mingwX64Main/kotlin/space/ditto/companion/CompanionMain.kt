@@ -100,7 +100,7 @@ object CompanionApp : PreferencesCallbacks {
             // Start local ActivityWatch MCP plugin on 127.0.0.1 if enabled.
             activityPlugin.syncWith(config.activityPluginEnabled, config.activityPluginPort)
             // Automatically start local server on startup if active server is LOCAL.
-            localServer.syncWith(config.activeServer(), config.activityPluginEnabled, config.activityPluginPort)
+            localServer.syncWith(config.activeServer(), config.activityPluginEnabled)
 
             iconApp = WindowsPlatform.createDittoIcon(64, null)
             iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
@@ -327,7 +327,7 @@ object CompanionApp : PreferencesCallbacks {
             WindowsPlatform.setStartupEnabled(next.launchOnStartup)
         }
         activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
-        localServer.syncWith(next.activeServer(), next.activityPluginEnabled, next.activityPluginPort)
+        localServer.syncWith(next.activeServer(), next.activityPluginEnabled)
         refreshTrayIcon()
         PreferencesWindow.refresh()
     }
@@ -349,7 +349,7 @@ object CompanionApp : PreferencesCallbacks {
 
     override fun openServer(server: ServerProfile) {
         if (server.kind == ServerKind.LOCAL) {
-            localServer.syncWith(server, config.activityPluginEnabled, config.activityPluginPort)
+            localServer.syncWith(server, config.activityPluginEnabled)
         }
         val url = server.browserUrl()
         if (url.isNotBlank()) {
