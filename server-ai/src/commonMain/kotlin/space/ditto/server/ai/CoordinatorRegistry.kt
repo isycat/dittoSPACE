@@ -139,6 +139,9 @@ class CoordinatorRegistry(
     private val yamlRuntimeIds = SharedSet<String>()
     private val deregisteredIds = SharedSet<String>()
 
+    /** Per coordinator, the fields its saved record had. The rest come from the config file, which may load later. */
+    private val savedFields = SharedMap<String, Set<String>>()
+
     /** Used only while [registryMutex] is held, like [wakeSeq]. */
     private val deliveries = mutableListOf<WakeDelivery>()
     private val companionDevices = SharedMap<String, CompanionDevice>()
@@ -190,7 +193,13 @@ class CoordinatorRegistry(
                 for ((id, budget) in WakeLimits.parseBudgets(file.content)) yamlBudgets[id] = budget
                 for (rec in parseCoordinatorsYaml(file.content)) {
                     yamlCoordinatorIds += rec.id
-                    if (rec.id !in deregisteredIds) coordinators.putIfAbsent(rec.id, rec)
+                    coordinators.update(rec.id) { cur ->
+                        when {
+                            rec.id in deregisteredIds -> cur
+                            cur == null -> rec
+                            else -> cur.completedFrom(rec, savedFields[rec.id] ?: ALL_FIELDS)
+                        }
+                    }
                 }
             }
             removeAppNames()
@@ -217,9 +226,8 @@ class CoordinatorRegistry(
                     coordinators.remove(doc.id)
                     continue
                 }
-                val base = coordinators[doc.id]
-                val rec = decodeCoordinator(doc.id, f, base)
-                coordinators[rec.id] = rec
+                savedFields[doc.id] = f.keys
+                coordinators.update(doc.id) { base -> decodeCoordinator(doc.id, f, base) }
             }
 
             val loadedDeliveries = delivDocs.mapNotNull { doc -> decodeDelivery(doc.id, doc.fields) }
@@ -272,6 +280,7 @@ class CoordinatorRegistry(
         require(!RobotNames.isKnownApp(safeId) && safeId !in yamlRuntimeIds) { "$safeId is an app's name, not a coordinator" }
         val normalized = record.copy(id = safeId)
         deregisteredIds.remove(safeId)
+        savedFields.remove(safeId)
         coordinators[safeId] = normalized
         persistCoordinator(safeId)
         return normalized
@@ -1312,6 +1321,7 @@ class CoordinatorRegistry(
 
     companion object {
         const val COORDINATORS_YAML_PATH = "config/coordinators.yaml"
+        private val ALL_FIELDS = setOf("where", "subscriptions", "enabled", "paused")
         private const val RUNTIMES_YAML_PATH = "config/runtimes.yaml"
         const val COLLECTION_COORDINATORS = "coordinators"
         private val NOT_SENT = setOf("skipped", "paused")
@@ -1330,14 +1340,27 @@ class CoordinatorRegistry(
         private fun wakeNumericId(id: String): Long? =
             id.removePrefix("w_").toLongOrNull()
 
+        /** Fills in what the saved record left out, from the config file. */
+        private fun CoordinatorRecord.completedFrom(config: CoordinatorRecord, saved: Set<String>) = copy(
+            project = project.ifBlank { config.project },
+            runtime = runtime.ifBlank { config.runtime },
+            where = if ("where" in saved) where else config.where,
+            addressKind = addressKind.ifBlank { config.addressKind },
+            addressId = addressId.ifBlank { config.addressId },
+            subscriptions = if ("subscriptions" in saved) subscriptions else config.subscriptions,
+            enabled = if ("enabled" in saved) enabled else config.enabled,
+            paused = paused || ("paused" !in saved && config.paused),
+            pauseReason = pauseReason.ifBlank { if ("paused" in saved) "" else config.pauseReason },
+        )
+
         private fun decodeCoordinator(id: String, f: JsonObject, base: CoordinatorRecord?): CoordinatorRecord =
             CoordinatorRecord(
                 id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
-                project = f["project"]?.jsonPrimitive?.content ?: base?.project.orEmpty(),
-                runtime = f["runtime"]?.jsonPrimitive?.content ?: base?.runtime.orEmpty(),
+                project = f["project"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.project.orEmpty(),
+                runtime = f["runtime"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.runtime.orEmpty(),
                 where = f["where"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.where ?: "local",
-                addressKind = f["address_kind"]?.jsonPrimitive?.content ?: base?.addressKind.orEmpty(),
-                addressId = f["address_id"]?.jsonPrimitive?.content ?: base?.addressId.orEmpty(),
+                addressKind = f["address_kind"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.addressKind.orEmpty(),
+                addressId = f["address_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: base?.addressId.orEmpty(),
                 subscriptions = f["subscriptions"]?.jsonArray?.map { it.jsonPrimitive.content } ?: base?.subscriptions.orEmpty(),
                 enabled = f["enabled"]?.jsonPrimitive?.booleanOrNull ?: base?.enabled ?: true,
                 paused = f["paused"]?.jsonPrimitive?.booleanOrNull ?: base?.paused ?: false,
