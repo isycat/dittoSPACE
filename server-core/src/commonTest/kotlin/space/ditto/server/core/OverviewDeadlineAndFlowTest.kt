@@ -1,6 +1,7 @@
 package space.ditto.server.core
 
 import io.ktor.client.request.cookie
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.setBody
@@ -241,6 +242,33 @@ class OverviewDeadlineAndFlowTest {
         val completed14d = ov["completed_14d"]!!.jsonArray
         assertEquals(1, completed14d.size)
         assertEquals("DS-3", completed14d[0].jsonObject["id"]!!.jsonPrimitive.content)
+
+        // PATCH state to inbox and dropped must succeed, and DELETE must remove the item
+        val inboxRes = client.patch("/api/items/dittospace/DS-2") {
+            cookie("__session", "ok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"state":"inbox"}""")
+        }
+        assertEquals(HttpStatusCode.OK, inboxRes.status)
+        assertEquals("inbox", json.parseToJsonElement(inboxRes.bodyAsText()).jsonObject["state"]!!.jsonPrimitive.content)
+
+        val droppedRes = client.patch("/api/items/dittospace/DS-2") {
+            cookie("__session", "ok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"state":"dropped"}""")
+        }
+        assertEquals(HttpStatusCode.OK, droppedRes.status)
+        assertEquals("dropped", json.parseToJsonElement(droppedRes.bodyAsText()).jsonObject["state"]!!.jsonPrimitive.content)
+
+        val delRes = client.delete("/api/items/dittospace/DS-2") {
+            cookie("__session", "ok")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.OK, delRes.status)
+        val afterDel = client.get("/api/items/dittospace/DS-2") {
+            cookie("__session", "ok")
+        }
+        assertEquals(HttpStatusCode.NotFound, afterDel.status)
     }
 
     @Test

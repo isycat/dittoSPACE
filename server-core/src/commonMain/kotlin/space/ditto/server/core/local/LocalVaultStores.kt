@@ -195,6 +195,18 @@ class LocalVaultBacklogStore(
         }
     }
 
+    override suspend fun deleteItem(project: String, id: String): Boolean {
+        ensureLoaded()
+        return mutex.withLock {
+            val key = items.keys.firstOrNull { (p, itemId) ->
+                p.equals(project, ignoreCase = true) && itemId.equals(id, ignoreCase = true)
+            } ?: return@withLock false
+            items.remove(key)
+            deleteFile(itemPath(key.first, key.second))
+            true
+        }
+    }
+
     override suspend fun migrateItem(project: String, oldId: String, updated: ItemRecord): ItemRecord {
         ensureLoaded()
         return mutex.withLock {

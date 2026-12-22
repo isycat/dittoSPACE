@@ -392,6 +392,31 @@ class BacklogRoutes(
             }
         }
 
+        routing.delete("/api/items/{project}/{id}") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    val id = call.parameters["id"].orEmpty()
+                    if (SecurityValidators.safePathSegment(id.trim()) == null) {
+                        throw BacklogException("invalid", "invalid item id")
+                    }
+                    requireProjectAccess(p, project)
+                    val deleted = service.deleteItem(
+                        project = project.trim(),
+                        id = id.trim(),
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                    )
+                    val resp = buildJsonObject {
+                        put("ok", true)
+                        put("id", deleted.id)
+                        put("project", deleted.project)
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resp))
+                }
+            }
+        }
+
         routing.post("/api/items/{project}/{id}/approve") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {

@@ -790,6 +790,38 @@ class GitHubBacklogStore(
         }
     }
 
+    override suspend fun deleteItem(project: String, id: String): Boolean {
+        ensureItemsHydrated(project)
+        val key = items.keys.firstOrNull { (p, itemId) ->
+            p.equals(project, ignoreCase = true) && itemId.equals(id, ignoreCase = true)
+        } ?: (project to id)
+        val existing = items.remove(key)
+        stubItems.remove(key)
+        val repoPath = knownItemPaths.remove(key) ?: itemPath(key.first, key.second)
+        if (existing == null) return false
+
+        val shaHint = existing.sha.takeIf(::isGitBlobSha).orEmpty()
+        firestore?.let { fs ->
+            runCatching { removeBoardRowFromFirestore(fs, key.first, key.second) }.getOrNull()
+        }
+        pusher.enqueue {
+            firestore?.let { fs ->
+                runCatching { fs.deleteDocument("items/${key.first}~${key.second}") }.getOrNull()
+            }
+            val shaToDelete = shaHint.ifBlank { runCatching { gh.getFile(repoPath)?.sha }.getOrNull().orEmpty() }
+            if (shaToDelete.isNotBlank()) {
+                runCatching {
+                    gh.deleteFile(
+                        path = repoPath,
+                        message = "backlog(${key.first}): delete ${key.second}",
+                        sha = shaToDelete,
+                    )
+                }.getOrNull()
+            }
+        }
+        return true
+    }
+
     private fun isOpenState(state: String): Boolean {
         val s = state.trim().lowercase()
         return s != "done" && s != "wontfix" && s != "dropped"

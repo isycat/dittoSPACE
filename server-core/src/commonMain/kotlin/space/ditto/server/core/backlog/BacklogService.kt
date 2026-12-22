@@ -93,6 +93,7 @@ interface BacklogStore {
                 item.aliases.any { a -> a.equals(id, ignoreCase = true) }
         }
     suspend fun saveItem(item: ItemRecord)
+    suspend fun deleteItem(project: String, id: String): Boolean = false
     suspend fun nextSeq(projectId: String): Int
     suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
         val upperPrefix = prefix.trim().uppercase()
@@ -157,6 +158,13 @@ class InMemoryBacklogStore : BacklogStore {
         items[item.project to item.id] = item
     }
 
+    override suspend fun deleteItem(project: String, id: String): Boolean {
+        val key = items.keys.firstOrNull { (p, itemId) ->
+            p.equals(project, ignoreCase = true) && itemId.equals(id, ignoreCase = true)
+        } ?: return false
+        return items.remove(key) != null
+    }
+
     override suspend fun nextSeq(projectId: String): Int {
         val next = (counters[projectId] ?: 0) + 1
         counters[projectId] = next
@@ -206,7 +214,7 @@ class BacklogService(
     private val accessControl: AccessControl = AccessControl(),
     private var roadmapSubPrefixResolver: (suspend (project: String, slug: String) -> String?)? = null,
 ) {
-    private val allowedStates = setOf("triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "wontfix")
+    private val allowedStates = setOf("inbox", "triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "epic", "chore", "spike", "decision")
 
     fun setRoadmapSubPrefixResolver(resolver: suspend (project: String, slug: String) -> String?) {
@@ -547,7 +555,8 @@ class BacklogService(
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
             throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
         }
-        if (state != null && state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+        val cleanState = state?.trim()?.lowercase()
+        if (cleanState != null && cleanState !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
         if (kind != null && kind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
         val nextDeadline = if (deadline != null) validateDeadline(deadline) else cur.deadline
 
@@ -583,7 +592,7 @@ class BacklogService(
             ?.trim()
             ?.ifEmpty { cur.title }
             ?: cur.title
-        val nextState = state ?: cur.state
+        val nextState = cleanState ?: cur.state
         val stateChanged = nextState != cur.state
         val nextCompletedAt = when {
             stateChanged && nextState == "done" -> now
@@ -622,6 +631,20 @@ class BacklogService(
         }
         notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole)
         return next
+    }
+
+    suspend fun deleteItem(
+        project: String,
+        id: String,
+        actorId: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
+        val cur = getItem(project, id)
+        val deleted = store.deleteItem(cur.project, cur.id)
+        if (!deleted) throw BacklogException("not_found", "item ${cur.id} not found")
+        notify("deleted", cur, actorId, emptyList(), "deleted ${cur.id}: ${cur.title}", actorRole)
+        return cur
     }
 
     suspend fun addComment(
