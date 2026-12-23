@@ -67,13 +67,15 @@ fun Workspace(s: SessionState.Member) {
     }
     // People directory: one read on start, no listener.
     LaunchedEffect(data) {
-        try { people = data.people() } catch (_: Throwable) { /* avatars fall back to ids */ }
+        // An installation that had the AI module on still has its robots in the directory.
+        fun shown(all: Map<String, Person>) = if (Features.ai) all else all.filterValues { !it.agent && it.role != "robot" }
+        try { people = shown(data.people()) } catch (_: Throwable) { /* avatars fall back to ids */ }
         if (!Config.demo || Config.demoApi) try {
-            val members = loadMembers()
+            val members = shown(loadMembers())
             // Only members the server knows are listed; stale sys/people entries (e.g. old sample rows) are dropped.
             if (members.isNotEmpty()) people = people.filterValues { it.agent } + members
         } catch (_: Throwable) { /* keep directory names */ }
-        if (!Config.demo || Config.demoApi) try {
+        if (Features.ai && (!Config.demo || Config.demoApi)) try {
             val cs = CoordDir.load()
             val ids = cs.map { it.id }.toSet()
             // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped).
@@ -192,7 +194,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                     "settings" -> SettingsScreen()
                     else -> {
                         val owner = plugins.findOwner(route.name)
-                        if (owner != null) owner.RenderRoute(route.name) else LaterScreen(route)
+                        if (owner != null) owner.RenderRoute(route.name) else NoSuchPage()
                     }
                 }
             }
@@ -305,20 +307,13 @@ private fun TopLeft(route: Route) {
     }
 }
 
-/** Screens of the approved design that wait for their backend. Calm placeholder, no dead controls. */
+/** The page of a module that this server does not run. */
 @Composable
-private fun LaterScreen(r: Route.Later) {
-    val (icon, title) = when (r.name) {
-        "overview" -> "home" to "Overview"
-        "chat" -> "forum" to "Chat"
-        "coordinators" -> "smart_toy" to "Coordinators"
-        "deliveries" -> "send" to "Deliveries"
-        else -> "tune" to "Settings"
-    }
-    Div({ classes("pagehead") }) { H1 { Text(title) } }
+private fun NoSuchPage() {
+    Div({ classes("pagehead") }) { H1 { Text("Page not found") } }
     Div({ classes("card", "empty", "later") }) {
-        Span({ classes("kind", "spec", "big-kind") }) { Icon(icon, "l") }
-        P({ classes("mut") }) { Text("Coming soon") }
+        Span({ classes("kind", "spec", "big-kind") }) { Icon("search", "l") }
+        P({ classes("mut") }) { Text("This server has no such page.") }
         A(Route.Backlog.path, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
     }
 }
@@ -343,7 +338,7 @@ private fun UserMenu(s: SessionState.Member) {
                 }
                 MenuItem("account_circle", "Edit profile") { Ui.menu = false; Profile.open = true }
                 MenuItem(if (Ui.theme == "dark") "light_mode" else "dark_mode", "Light or dark") { Ui.toggleTheme() }
-                MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
+                if (Features.ai && !Config.local) MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
                 MenuItem("keyboard", "Keyboard shortcuts", "?") { Ui.menu = false; Ui.keys = true }
                 MenuItem("logout", "Sign out") { Ui.menu = false; Session.signOutNow() }
             }

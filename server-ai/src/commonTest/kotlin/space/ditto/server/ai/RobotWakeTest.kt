@@ -137,7 +137,6 @@ class RobotWakeTest {
 
         // The website still says why after the robot has read the message.
         assertTrue("and again" in call(b, "inbox_read"))
-        call(b, "inbox_read", "wake_id" to stopped.id)
         val listed = client.get("/api/deliveries?coordinator=$b") { cookie("__session", "erin") }.bodyAsText()
         val row = CoreJson.parseToJsonElement(listed).jsonObject["deliveries"]!!.jsonArray
             .map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == stopped.id }
@@ -205,7 +204,7 @@ class RobotWakeTest {
             coroutineScope { listOf("two", "three").map { async { say(a, "@$b $it") } }.forEach { it.await() } }
         }
         assertEquals(2, fired.size, fired.toString())
-        assertTrue(" with 2 messages, the last from " in fired.last(), fired.last())
+        assertTrue(fired.last().endsWith(" and 1 more"), fired.last())
         val lead = robots.pendingFor(b).drop(1).single { it.sentWith.isEmpty() }
         val read = call(b, "inbox_read", "wake_id" to lead.id)
         assertTrue("two" in read && "three" in read, read)
@@ -225,7 +224,7 @@ class RobotWakeTest {
             }
         }
         assertEquals(2, fired.size, fired.toString())
-        assertTrue("\"three\"" in fired.last() && " messages" !in fired.last(), fired.last())
+        assertTrue("\"three\"" in fired.last() && " more" !in fired.last(), fired.last())
         assertEquals(listOf("@$b one", "@$b three"), robots.pendingFor(b).map { it.text })
         assertTrue(robots.pendingFor(b).all { it.state == "sent" })
     }
@@ -239,7 +238,7 @@ class RobotWakeTest {
         assertEquals(2, robots.pendingFor(b).size)
         robots.resume(b)
         assertEquals(1, fired.size)
-        assertTrue(" with 2 messages, the last from @erin (owner) in #alpha: \"two\"" in fired.single(), fired.single())
+        assertTrue(fired.single().endsWith("): erin in #alpha: \"two\" and 1 more"), fired.single())
     }
 
     @Test

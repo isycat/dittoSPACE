@@ -87,7 +87,7 @@ fun FollowsEditor(coordId: String, mainProject: String, subs: List<String>, onCh
 /** Compact M3 chip + popover for a project's coordinators and followers (replaces the full-width chip row). */
 @Composable
 fun ProjectFollowers(project: String) {
-    if (Config.demo && !Config.demoApi) return
+    if (!Features.ai || (Config.demo && !Config.demoApi)) return
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (!Follows.loaded) try { Follows.refresh() } catch (_: Throwable) { } }

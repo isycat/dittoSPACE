@@ -220,19 +220,29 @@ class SharedStateConcurrencyTest {
     }
 
     @Test
-    fun aQuickErrorIsRetriedAtOnceButAStallIsNotWaitedForAgain() = runBlocking {
-        val flight = SingleFlight(limit = 300.milliseconds)
-        flight.run { error("server error") }
+    fun aQuickErrorIsRetriedAtOnceButAStallIsNotWaitedForAgain() = runBlocking<Unit> {
+        // Each run ends by itself. A shorter wait could end first on a busy machine and count as a stall.
+        val wait = 60.seconds
+        val flight = SingleFlight(limit = 300.milliseconds, retryAfter = 600.seconds)
+        assertTrue(assertNotNull(flight.run(wait) { error("server error") }).isFailure)
         assertTrue(flight.coolingDown)
         assertTrue(!flight.stalledRecently)
 
-        flight.run { awaitCancellation() }
+        assertTrue(assertNotNull(flight.run(wait) { awaitCancellation() }).isFailure)
         assertTrue(flight.coolingDown)
         assertTrue(flight.stalledRecently)
 
-        assertTrue(flight.run { }!!.isSuccess)
+        assertTrue(assertNotNull(flight.run(wait) { }).isSuccess)
         assertTrue(!flight.coolingDown)
         assertTrue(!flight.stalledRecently)
+
+        // A caller that stops waiting before the refresh ends also counts as a stall.
+        val answer = CompletableDeferred<Unit>()
+        val slow = SingleFlight(limit = 600.seconds, retryAfter = 600.seconds)
+        assertEquals(null, slow.run(50.milliseconds) { answer.await() })
+        assertTrue(slow.coolingDown)
+        assertTrue(slow.stalledRecently)
+        answer.complete(Unit)
     }
 
     @Test

@@ -81,7 +81,7 @@ fun AssignLayer() {
         E("div", "aphead") {
             Icon("search", "s")
             Input(InputType.Search) {
-                classes("apsearch"); placeholder("Assign people or coordinators"); value(q)
+                classes("apsearch"); placeholder("Assign ${space.ditto.web.Features.people("or coordinators")}"); value(q)
                 onInput { q = it.value }
                 ref { el -> (el as HTMLElement).focus(); onDispose { } }
                 onKeyDown { e ->

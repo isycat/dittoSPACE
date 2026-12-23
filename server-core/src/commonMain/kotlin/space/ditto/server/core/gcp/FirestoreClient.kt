@@ -39,6 +39,24 @@ data class FirestoreDocument(
     val id: String get() = name.substringAfterLast('/')
 }
 
+/** Documents by path (`collection/id`). Firestore on a hosted server, files in the vault on a local one. */
+interface DocumentStore {
+    suspend fun getDocument(path: String): FirestoreDocument?
+
+    /** Replaces the document, or with [updateMask] only those fields. Creates it if there is none. */
+    suspend fun patchDocument(
+        path: String,
+        fields: JsonObject,
+        updateMask: List<String>? = null,
+        timestampFields: Set<String> = emptySet(),
+    ): FirestoreDocument
+
+    /** False when there was no such document. */
+    suspend fun deleteDocument(path: String): Boolean
+
+    suspend fun listDocuments(collectionPath: String, pageSize: Int = 100): List<FirestoreDocument>
+}
+
 /**
  * Lightweight Kotlin/Native Firestore v1 REST client (zero JVM / gRPC dependency).
  */
@@ -48,7 +66,7 @@ class FirestoreClient(
     val projectId: String,
     val databaseId: String = "(default)",
     private val baseUrl: String = "https://firestore.googleapis.com",
-) {
+) : DocumentStore {
     private val documentsRoot: String
         get() = "${baseUrl.trimEnd('/')}/v1/projects/$projectId/databases/$databaseId/documents"
 
@@ -56,7 +74,7 @@ class FirestoreClient(
         SecurityValidators.safeRelativePath(path)
             ?: throw IllegalArgumentException("unsafe firestore path")
 
-    suspend fun getDocument(path: String): FirestoreDocument? {
+    override suspend fun getDocument(path: String): FirestoreDocument? {
         val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
         val resp = http.get("$documentsRoot/$safePath") {
@@ -70,11 +88,11 @@ class FirestoreClient(
         return decodeDocument(CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject)
     }
 
-    suspend fun patchDocument(
+    override suspend fun patchDocument(
         path: String,
         fields: JsonObject,
-        updateMask: List<String>? = null,
-        timestampFields: Set<String> = emptySet(),
+        updateMask: List<String>?,
+        timestampFields: Set<String>,
     ): FirestoreDocument {
         val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
@@ -125,7 +143,7 @@ class FirestoreClient(
         }
     }
 
-    suspend fun deleteDocument(path: String): Boolean {
+    override suspend fun deleteDocument(path: String): Boolean {
         val safePath = requireSafePath(path)
         val token = tokenProvider.accessToken()
         val resp = http.delete("$documentsRoot/$safePath") {
@@ -138,7 +156,7 @@ class FirestoreClient(
         return true
     }
 
-    suspend fun listDocuments(collectionPath: String, pageSize: Int = 100): List<FirestoreDocument> {
+    override suspend fun listDocuments(collectionPath: String, pageSize: Int): List<FirestoreDocument> {
         val safeCollection = requireSafePath(collectionPath)
         val token = tokenProvider.accessToken()
         val out = mutableListOf<FirestoreDocument>()

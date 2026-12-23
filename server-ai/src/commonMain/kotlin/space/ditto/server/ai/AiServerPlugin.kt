@@ -19,7 +19,7 @@ import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.images.ImageStore
@@ -43,7 +43,7 @@ class AiServerPlugin(
     private val overview: OverviewRoutes? = null,
     private val publicOrigin: String = "https://dittospace.example.com",
     private val github: GitHubClient? = null,
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     private val http: HttpClient? = null,
     private val signingKeyPem: String = "",
     private val legacyStateLoader: (suspend () -> String?)? = null,
@@ -57,6 +57,7 @@ class AiServerPlugin(
         tokenProvider = gcpTokenProvider,
         firestore = firestore,
         legacyStateLoader = legacyStateLoader,
+        publicOrigin = publicOrigin,
     ),
     val coordinators: CoordinatorRegistry = CoordinatorRegistry(
         github = github,

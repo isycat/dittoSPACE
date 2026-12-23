@@ -74,6 +74,7 @@ import platform.windows.SetFocus
 import platform.windows.SetForegroundWindow
 import platform.windows.SetTextColor
 import platform.windows.SetWindowPos
+import platform.windows.SWP_NOMOVE
 import platform.windows.SetWindowTextW
 import platform.windows.ShowWindow
 import platform.windows.TME_LEAVE
@@ -124,8 +125,8 @@ interface PreferencesCallbacks {
 }
 
 /**
- * Per-Monitor V2 DPI-aware, GDI+ anti-aliased native Win32 Material 3 Preferences window
- * modeled after `example3D`: 860x620 logical dp dark window, 178dp left navigation rail with
+ * Per-Monitor V2 DPI-aware, GDI+ anti-aliased native Win32 Material 3 Preferences window:
+ * 860x620 logical dp dark window, 178dp left navigation rail with
  * Material Symbols icons, crisp vertical separator, right settings pane with smooth M3 pill
  * switches, dropdowns, segmented buttons, and clean bottom footer.
  */
@@ -379,7 +380,7 @@ object PreferencesWindow {
         c.drawDittoBadge(c.s(14), c.s(14), c.s(26))
         c.drawText("dittoSPACE", c.s(48), c.s(14), railW - c.s(10), c.s(40), GdiTheme.text, GdiTheme.fontSection(dpi))
 
-        // Rail navigation rows (example3D 34dp rows, 7dp rounded accent pill, Material icons)
+        // Rail navigation rows (34dp rows, 7dp rounded accent pill, Material icons)
         var ry = c.s(56)
         val rowH = c.s(34)
         val iconSz = c.sf(16f)
@@ -428,7 +429,7 @@ object PreferencesWindow {
             }
         }
 
-        // Bottom footer matching example3D verbatim
+        // Bottom footer
         c.fillBox(railW + divW, contentBottom, w, contentBottom + divW, GdiTheme.border)
         c.drawText(
             "Saved for you on this computer, not in any project.",
@@ -544,23 +545,7 @@ object PreferencesWindow {
         )
         y += c.s(4)
 
-        // Row 3: ActivityWatch local plugin switch
-        val awY = y + c.s(6)
-        val awId = "general:activity_plugin"
-        c.drawSwitch(swX, awY, cfg.activityPluginEnabled, hoveredId == awId)
-        outHits += RectHit(swX, awY, swX + swW, awY + swH, awId) {
-            cb.updateConfig { it.copy(activityPluginEnabled = !it.activityPluginEnabled) }
-        }
-        y = drawSettingRow(
-            c,
-            l,
-            y,
-            r,
-            "ActivityWatch local plugin",
-            "Push only, at http://127.0.0.1:${cfg.activityPluginPort}/mcp · Saved in ~/.dittospace/activity",
-            controlW = c.s(64),
-        )
-        y += c.s(10)
+        y += c.s(6)
 
         // Active server status card
         val cardH = c.s(110)
@@ -787,7 +772,8 @@ object PreferencesWindow {
             )
 
             val sub = if (isLocal) {
-                "127.0.0.1:${srv.port}  ·  ${srv.vaultDir}"
+                val on = listOfNotNull("AI".takeIf { srv.aiEnabled }, "ActivityWatch".takeIf { srv.activityWatchEnabled })
+                (listOf("127.0.0.1:${srv.port}") + on + srv.vaultDir).joinToString("  ·  ")
             } else {
                 srv.url
             }
@@ -870,10 +856,11 @@ object PreferencesWindow {
             l,
             y,
             r,
-            "Enable AI integration",
-            "Show Quiet mode, Pause wakes, Apps, and Unpair in the tray. Disabling keeps all settings.",
+            "Wake robot apps on this PC",
+            "For Codex and Antigravity, from a remote server. Turning it off keeps the settings.",
             controlW = c.s(64),
         )
+        if (!cfg.aiEnabled) return
         y += c.s(4)
 
         // Quiet mode: Auto Steam switch
@@ -942,7 +929,7 @@ object PreferencesWindow {
             c.drawRoundRect(l, y, r, y + cardH, c.sf(12f), GdiTheme.bgCard, GdiTheme.border, maxOf(1f, c.sf(1f)))
             val paired = cb.isPaired()
             c.drawText(
-                "Saved AI configuration (preserved when disabled)",
+                "This PC",
                 l + c.s(18),
                 y + c.s(14),
                 r - c.s(18),
@@ -1071,6 +1058,9 @@ object ServerEditorDialog {
     private const val DLG_W_DP = 520
     private const val DLG_H_DP = 356
 
+    /** The two module switches of a local vault. */
+    private const val MODULES_H_DP = 126
+
     private var classRegistered = false
     private var dialogHwnd: HWND? = null
     private var ownerHwnd: HWND? = null
@@ -1083,11 +1073,22 @@ object ServerEditorDialog {
     private var editingId: String = ""
     private var isNewMode: Boolean = true
     private var kind: ServerKind = ServerKind.LOCAL
+    private var aiEnabled = false
+    private var activityWatchEnabled = false
     private var onSaveCallback: ((ServerProfile) -> Unit)? = null
     private var hits: List<RectHit> = emptyList()
     private var hoveredId: String? = null
 
     private fun s(dp: Int, dpi: Int = currentDpi): Int = (dp * dpi / 96f).roundToInt()
+
+    private fun heightDp(): Int = DLG_H_DP + if (kind == ServerKind.LOCAL) MODULES_H_DP else 0
+
+    private fun setFields(initial: ServerProfile) {
+        editingId = initial.id
+        kind = initial.kind
+        aiEnabled = initial.aiEnabled
+        activityWatchEnabled = initial.activityWatchEnabled
+    }
 
     fun open(owner: HWND?, initial: ServerProfile, isNew: Boolean, onSave: (ServerProfile) -> Unit) {
         memScoped {
@@ -1096,9 +1097,8 @@ object ServerEditorDialog {
                 return
             }
             ownerHwnd = owner
-            editingId = initial.id
+            setFields(initial)
             isNewMode = isNew
-            kind = initial.kind
             onSaveCallback = onSave
             hoveredId = null
 
@@ -1123,7 +1123,7 @@ object ServerEditorDialog {
             currentDpi = dpi
             val wa = WindowsPlatform.getMonitorWorkArea(pt.x, pt.y)
             val w = s(DLG_W_DP, dpi)
-            val h = s(DLG_H_DP, dpi)
+            val h = s(heightDp(), dpi)
             val hwnd = CreateWindowExW(
                 0u,
                 CLASS_NAME,
@@ -1185,6 +1185,7 @@ object ServerEditorDialog {
     private fun syncFieldVisibility() {
         val loc = editLocation
         val port = editPort
+        SetWindowPos(dialogHwnd, null, 0, 0, s(DLG_W_DP), s(heightDp()), (SWP_NOMOVE or SWP_NOZORDER or SWP_NOACTIVATE).toUInt())
         if (loc != null) {
             MoveWindow(loc, s(22), s(164), s(if (kind == ServerKind.LOCAL) 356 else 460), s(28), 1)
         }
@@ -1230,6 +1231,8 @@ object ServerEditorDialog {
                 kind = ServerKind.LOCAL,
                 vaultDir = loc,
                 port = port,
+                aiEnabled = aiEnabled,
+                activityWatchEnabled = activityWatchEnabled,
             )
             val cb = onSaveCallback
             closeDialog()
@@ -1293,6 +1296,125 @@ object ServerEditorDialog {
         return DefWindowProcW(h, msg, wParam, lParam)
     }
 
+    /** Draws the dialog without a window. */
+    internal fun drawPreview(c: GfxCanvas, w: Int, height: Int, profile: ServerProfile) {
+        setFields(profile)
+        draw(c, w, height)
+    }
+
+    private fun drawModule(
+        c: GfxCanvas,
+        w: Int,
+        topDp: Int,
+        id: String,
+        label: String,
+        description: String,
+        on: Boolean,
+        outHits: MutableList<RectHit>,
+        toggle: () -> Unit,
+    ) {
+        val textR = w - c.s(82)
+        val swL = w - c.s(66)
+        val swT = c.s(topDp + 7)
+        c.drawText(label, c.s(22), c.s(topDp), textR, c.s(topDp + 21), GdiTheme.text, GdiTheme.fontMedium(c.dpi))
+        c.drawText(description, c.s(22), c.s(topDp + 21), textR, c.s(topDp + 40), GdiTheme.textMuted, GdiTheme.fontSmall(c.dpi))
+        c.drawSwitch(swL, swT, on, hoveredId == id)
+        outHits += RectHit(swL, swT, swL + c.s(44), swT + c.s(26), id) {
+            toggle()
+            InvalidateRect(dialogHwnd, null, 0)
+        }
+    }
+
+    private fun draw(c: GfxCanvas, w: Int, height: Int): List<RectHit> {
+        val dpi = c.dpi
+        c.fillBox(0, 0, w, height, GdiTheme.bgPanel)
+        val newHits = mutableListOf<RectHit>()
+
+        // Mode segmented control: Local vault | Remote server
+        c.drawText("Server type", c.s(22), c.s(14), c.s(180), c.s(34), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
+        val segL = c.s(22)
+        val segT = c.s(36)
+        val segR = c.s(274)
+        val segB = c.s(68)
+        val segH = segB - segT
+        c.drawRoundRect(segL, segT, segR, segB, segH / 2f, GdiTheme.bgField, GdiTheme.borderStrong, maxOf(1f, c.sf(1f)))
+        val mid = (segL + segR) / 2
+        val inset = c.s(3)
+        val localSel = kind == ServerKind.LOCAL
+        c.drawRoundRect(
+            if (localSel) segL + inset else mid + inset,
+            segT + inset,
+            if (localSel) mid - inset else segR - inset,
+            segB - inset,
+            (segH - inset * 2) / 2f,
+            GdiTheme.bgSelection,
+        )
+        c.drawText("Local vault", segL, segT, mid, segB, if (localSel) GdiTheme.accent else GdiTheme.text, GdiTheme.fontSmallBold(dpi), DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX)
+        c.drawText("Remote server", mid, segT, segR, segB, if (!localSel) GdiTheme.accent else GdiTheme.text, GdiTheme.fontSmallBold(dpi), DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX)
+        newHits += RectHit(segL, segT, mid, segB, "ed:local") {
+            if (kind != ServerKind.LOCAL) {
+                kind = ServerKind.LOCAL
+                editLocation?.let { SetWindowTextW(it, CompanionPaths.defaultVaultDir()) }
+                syncFieldVisibility()
+                InvalidateRect(dialogHwnd, null, 0)
+            }
+        }
+        newHits += RectHit(mid, segT, segR, segB, "ed:remote") {
+            if (kind != ServerKind.REMOTE) {
+                kind = ServerKind.REMOTE
+                editLocation?.let { SetWindowTextW(it, "https://") }
+                syncFieldVisibility()
+                InvalidateRect(dialogHwnd, null, 0)
+            }
+        }
+
+        // Field labels
+        c.drawText("Display name", c.s(22), c.s(76), w - c.s(22), c.s(96), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
+        c.drawText(
+            if (kind == ServerKind.LOCAL) "Local vault directory" else "Server URL",
+            c.s(22),
+            c.s(142),
+            w - c.s(22),
+            c.s(162),
+            GdiTheme.textSecondary,
+            GdiTheme.fontSmallBold(dpi),
+        )
+
+        if (kind == ServerKind.LOCAL) {
+            val browseId = "ed:browse"
+            c.drawPillButton(c.s(388), c.s(162), c.s(482), c.s(194), "Browse…", hoveredId == browseId)
+            newHits += RectHit(c.s(388), c.s(162), c.s(482), c.s(194), browseId) {
+                val cur = readEdit(editLocation).ifBlank { CompanionPaths.homeDir() }
+                val picked = WindowsPlatform.pickDirectory(cur)
+                if (!picked.isNullOrBlank()) {
+                    editLocation?.let { SetWindowTextW(it, picked) }
+                }
+            }
+            c.drawText("Localhost port (127.0.0.1 only)", c.s(22), c.s(208), c.s(280), c.s(228), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
+            c.drawText("No auth · never exposed outside localhost", c.s(148), c.s(230), w - c.s(22), c.s(258), GdiTheme.green, GdiTheme.fontSmall(dpi))
+
+            c.fillBox(c.s(22), c.s(274), w - c.s(22), c.s(274) + maxOf(1, c.s(1)), GdiTheme.border)
+            drawModule(c, w, 286, "ed:ai", "AI", "Robots, with their tab, settings and MCP.", aiEnabled, newHits) { aiEnabled = !aiEnabled }
+            val pushUrl = "http://127.0.0.1:${CompanionApp.currentConfig().activityPluginPort}/mcp"
+            drawModule(c, w, 336, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
+                activityWatchEnabled = !activityWatchEnabled
+            }
+        } else {
+            c.drawText("Zero background phone-home — connects only when you open it.", c.s(22), c.s(208), w - c.s(22), c.s(230), GdiTheme.textMuted, GdiTheme.fontSmall(dpi))
+        }
+
+        // Bottom buttons
+        val divH = maxOf(1, c.s(1))
+        c.fillBox(0, height - c.s(56), w, height - c.s(56) + divH, GdiTheme.border)
+        val cancelId = "ed:cancel"
+        val saveId = "ed:save"
+        c.drawPillButton(w - c.s(212), height - c.s(44), w - c.s(120), height - c.s(12), "Cancel", hoveredId == cancelId)
+        c.drawPillButton(w - c.s(110), height - c.s(44), w - c.s(22), height - c.s(12), "Save", hoveredId == saveId, primary = true)
+        newHits += RectHit(w - c.s(212), height - c.s(44), w - c.s(120), height - c.s(12), cancelId) { closeDialog() }
+        newHits += RectHit(w - c.s(110), height - c.s(44), w - c.s(22), height - c.s(12), saveId) { submit() }
+        return newHits
+    }
+
     private fun paint(h: HWND) {
         memScoped {
             val ps = alloc<PAINTSTRUCT>()
@@ -1307,86 +1429,7 @@ object ServerEditorDialog {
 
                 val c = GfxCanvas(hdc, dpi)
                 try {
-                    c.fillBox(0, 0, w, height, GdiTheme.bgPanel)
-                    val newHits = mutableListOf<RectHit>()
-
-                    // Mode segmented control: Local vault | Remote server
-                    c.drawText("Server type", c.s(22), c.s(14), c.s(180), c.s(34), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
-                    val segL = c.s(22)
-                    val segT = c.s(36)
-                    val segR = c.s(274)
-                    val segB = c.s(68)
-                    val segH = segB - segT
-                    c.drawRoundRect(segL, segT, segR, segB, segH / 2f, GdiTheme.bgField, GdiTheme.borderStrong, maxOf(1f, c.sf(1f)))
-                    val mid = (segL + segR) / 2
-                    val inset = c.s(3)
-                    val localSel = kind == ServerKind.LOCAL
-                    c.drawRoundRect(
-                        if (localSel) segL + inset else mid + inset,
-                        segT + inset,
-                        if (localSel) mid - inset else segR - inset,
-                        segB - inset,
-                        (segH - inset * 2) / 2f,
-                        GdiTheme.bgSelection,
-                    )
-                    c.drawText("Local vault", segL, segT, mid, segB, if (localSel) GdiTheme.accent else GdiTheme.text, GdiTheme.fontSmallBold(dpi), DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX)
-                    c.drawText("Remote server", mid, segT, segR, segB, if (!localSel) GdiTheme.accent else GdiTheme.text, GdiTheme.fontSmallBold(dpi), DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX)
-                    newHits += RectHit(segL, segT, mid, segB, "ed:local") {
-                        if (kind != ServerKind.LOCAL) {
-                            kind = ServerKind.LOCAL
-                            editLocation?.let { SetWindowTextW(it, CompanionPaths.defaultVaultDir()) }
-                            syncFieldVisibility()
-                            InvalidateRect(h, null, 0)
-                        }
-                    }
-                    newHits += RectHit(mid, segT, segR, segB, "ed:remote") {
-                        if (kind != ServerKind.REMOTE) {
-                            kind = ServerKind.REMOTE
-                            editLocation?.let { SetWindowTextW(it, "https://") }
-                            syncFieldVisibility()
-                            InvalidateRect(h, null, 0)
-                        }
-                    }
-
-                    // Field labels
-                    c.drawText("Display name", c.s(22), c.s(76), w - c.s(22), c.s(96), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
-                    c.drawText(
-                        if (kind == ServerKind.LOCAL) "Local vault directory" else "Server URL",
-                        c.s(22),
-                        c.s(142),
-                        w - c.s(22),
-                        c.s(162),
-                        GdiTheme.textSecondary,
-                        GdiTheme.fontSmallBold(dpi),
-                    )
-
-                    if (kind == ServerKind.LOCAL) {
-                        val browseId = "ed:browse"
-                        c.drawPillButton(c.s(388), c.s(162), c.s(482), c.s(194), "Browse…", hoveredId == browseId)
-                        newHits += RectHit(c.s(388), c.s(162), c.s(482), c.s(194), browseId) {
-                            val cur = readEdit(editLocation).ifBlank { CompanionPaths.homeDir() }
-                            val picked = WindowsPlatform.pickDirectory(cur)
-                            if (!picked.isNullOrBlank()) {
-                                editLocation?.let { SetWindowTextW(it, picked) }
-                            }
-                        }
-                        c.drawText("Localhost port (127.0.0.1 only)", c.s(22), c.s(208), c.s(280), c.s(228), GdiTheme.textSecondary, GdiTheme.fontSmallBold(dpi))
-                        c.drawText("No auth · never exposed outside localhost", c.s(148), c.s(230), w - c.s(22), c.s(258), GdiTheme.green, GdiTheme.fontSmall(dpi))
-                    } else {
-                        c.drawText("Zero background phone-home — connects only when you open it.", c.s(22), c.s(208), w - c.s(22), c.s(230), GdiTheme.textMuted, GdiTheme.fontSmall(dpi))
-                    }
-
-                    // Bottom buttons
-                    val divH = maxOf(1, c.s(1))
-                    c.fillBox(0, height - c.s(56), w, height - c.s(56) + divH, GdiTheme.border)
-                    val cancelId = "ed:cancel"
-                    val saveId = "ed:save"
-                    c.drawPillButton(w - c.s(212), height - c.s(44), w - c.s(120), height - c.s(12), "Cancel", hoveredId == cancelId)
-                    c.drawPillButton(w - c.s(110), height - c.s(44), w - c.s(22), height - c.s(12), "Save", hoveredId == saveId, primary = true)
-                    newHits += RectHit(w - c.s(212), height - c.s(44), w - c.s(120), height - c.s(12), cancelId) { closeDialog() }
-                    newHits += RectHit(w - c.s(110), height - c.s(44), w - c.s(22), height - c.s(12), saveId) { submit() }
-
-                    hits = newHits
+                    hits = draw(c, w, height)
                 } finally {
                     c.close()
                 }

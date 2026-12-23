@@ -4,6 +4,7 @@ import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -113,7 +114,7 @@ class WakeDeliveryTest {
     @Test
     fun theWakeTaskIsSentOneShortLineAndNoInstructions() = wakeTest {
         val wake = post("erin", "owner", "ship the \"plan\"\n\n- then tell me ![shot](/api/chat/images/1.png)")
-        assertEquals(listOf("dittoSPACE wake ${wake.id} from @erin (owner) in #alpha: \"ship the 'plan' - then tell me [image]\" (inbox_read ${wake.id})"), fired)
+        assertEquals(listOf("[dittoSPACE wake](https://dittospace.example.com/chat/alpha/${wake.seq}?wake_id=${wake.id}): erin in #alpha: \"ship the 'plan' - then tell me [image]\""), fired)
         assertEquals("sent", wake.state)
         assertEquals(fired.single(), call("wake_relay", "wake_id" to wake.id))
     }
@@ -123,15 +124,16 @@ class WakeDeliveryTest {
         val long = (1..1_500).joinToString("\n") { "line $it" }
         val wake = post("alpha-codex", "robot", long)
         val line = fired.single()
-        assertTrue(line.length < 220 && "\n" !in line && "…\" (inbox_read ${wake.id})" in line, line)
+        assertTrue(line.length < 260 && "\n" !in line && line.endsWith("…\""), line)
         assertTrue(long.replace("\n", "\n  ") in call("inbox_read", "wake_id" to wake.id))
     }
 
     @Test
     fun manyMessagesMakeOneLine() {
         val batch = (1..300).map { WakeDelivery("w_$it", robot, "alpha", it.toLong(), "sam", "", text = "n$it " + "z".repeat(5_000)) }
-        val line = WakeText.claudeLine("w_300", batch)
-        assertTrue(line.startsWith("dittoSPACE wake w_300 with 300 messages, the last from @sam in #alpha: \"n300 zzz") && line.length < 220, line)
+        val line = WakeText.claudeLine("w_300", batch, "https://hub.test/")
+        assertTrue(line.startsWith("[dittoSPACE wake](https://hub.test/chat/alpha/300?wake_id=w_300): sam in #alpha: \"n300 zzz"), line)
+        assertTrue(line.endsWith("z…\" and 299 more") && line.length < 260, line)
     }
 
     @Test
@@ -145,7 +147,17 @@ class WakeDeliveryTest {
     @Test
     fun aMentionInATasksDescriptionBringsTheDescription() = wakeTest {
         backlog.createItem("alpha", "Fix the door", "erin", bodyMd = "@$robot it squeaks", actorRole = "owner")
-        assertTrue("from @erin (owner) in AL-1: \"AL-1: Fix the door @$robot it squeaks\"" in fired.last(), fired.last())
+        assertTrue(fired.last().endsWith("/p/alpha/items/AL-1?wake_id=${robots.pendingFor(robot).last().id}): erin in \"Fix the door\": \"it squeaks\""), fired.last())
+        assertTrue("AL-1: Fix the door" in call("inbox_read"))
+    }
+
+    @Test
+    fun aWakeAboutATaskNamesItsTitle() = wakeTest {
+        val item = backlog.createItem("alpha", "Fix the \"door\"", "erin", actorRole = "owner")
+        backlog.addComment("alpha", item.id, "erin", "@$robot please look", actorRole = "owner")
+        assertTrue(fired.last().endsWith("): erin in \"Fix the 'door'\": \"please look\""), fired.last())
+        backlog.updateItem("alpha", item.id, "erin", assignAdd = listOf(robot), actorRole = "owner")
+        assertTrue(fired.last().endsWith("): erin assigned you \"Fix the 'door'\""), fired.last())
     }
 
     @Test
@@ -215,7 +227,66 @@ class WakeDeliveryTest {
         assertEquals("failed", shown.str("state"))
         assertEquals("HTTP 429", shown.str("last_error"))
         assertEquals("not_picked_up", shown("/api/coordinators", "coordinators").str("status"))
-        assertTrue("[${wake.id}]" in call("inbox_read") && "please look" in call("inbox_read"))
+        val read = call("inbox_read")
+        assertTrue("confirmed: ${wake.id}" in read && "please look" in read, read)
+    }
+
+    @Test
+    fun inboxReadWithoutAWakeIdReturnsAndConfirmsWholeMessagesOldestFirst() = wakeTest {
+        val long = "word ".repeat(3_000) + "end"
+        val wakes = (1..4).map { post("erin", "owner", "n$it $long") }
+        val first = call("inbox_read")
+        assertTrue("n1 $long" in first && "n2 $long" in first && "n3 " !in first && "+2 more" in first, first.takeLast(300))
+        assertEquals(wakes.drop(2).map { it.id }, robots.pendingFor(robot).map { it.id })
+        val second = call("inbox_read")
+        assertTrue("n3 $long" in second && "n4 $long" in second && " more" !in second, second.takeLast(300))
+        assertTrue("inbox empty" in call("inbox_read"))
+    }
+
+    @Test
+    fun aTaskSetUpForWakesWithoutTextIsNotFired() = wakeTest {
+        robots.register(robots.get(robot)!!.copy(wakeDirect = true))
+        val wake = post("erin", "owner", "please look")
+        assertTrue(fired.isEmpty(), "$fired")
+        assertTrue(wake.state == "failed" && "wake_setup" in wake.lastError, wake.lastError)
+        assertTrue("please look" in call("inbox_read"))
+    }
+
+    @Test
+    fun anOldMessageStaysInTheInboxAndIsNotSentAgain() = wakeTest {
+        answer = Result.failure(IllegalStateException("HTTP 429"))
+        val wake = post("erin", "owner", "please look")
+        answer = Result.success("session_1")
+        assertEquals("not_picked_up", shown("/api/coordinators", "coordinators").str("status"))
+        now += 25 * 3_600_000L
+        assertEquals("idle", shown("/api/coordinators", "coordinators").str("status"))
+        assertTrue("too old" in robots.resend(wake.id)!!)
+        assertEquals(1, fired.size)
+        assertTrue("please look" in call("inbox_read"))
+    }
+
+    @Test
+    fun aResumedRobotIsNotWokenWithOldMessages() = wakeTest {
+        robots.pause(robot, "testing")
+        val old = post("erin", "owner", "old")
+        now += 25 * 3_600_000L
+        robots.resume(robot)
+        assertTrue(fired.isEmpty(), "$fired")
+        robots.pause(robot, "testing")
+        post("erin", "owner", "new")
+        robots.resume(robot)
+        assertTrue("\"new\"" in fired.single() && "more" !in fired.single(), fired.single())
+        assertEquals("failed", robots.findDelivery(old.id)!!.state)
+        val read = call("inbox_read")
+        assertTrue("old" in read && "new" in read, read)
+    }
+
+    @Test
+    fun aWrongWakeIdConfirmsNothing() = wakeTest {
+        val wake = post("erin", "owner", "please look")
+        val read = call("inbox_read", "wake_id" to "w_999")
+        assertTrue("nothing confirmed" in read && "[${wake.id}]" in read, read)
+        assertEquals(1, robots.pendingFor(robot).size)
     }
 
     @Test
@@ -225,6 +296,117 @@ class WakeDeliveryTest {
         assertEquals("failed", wake.state)
         assertEquals("no wake task: the coordinator has not set one up", wake.lastError)
         assertTrue(fired.isEmpty())
+    }
+
+    private suspend fun ApplicationTestBuilder.saveToken(): JsonObject = CoreJson.parseToJsonElement(
+        client.put("/api/coordinators/$robot/wake-task") {
+            cookie("__session", "erin")
+            contentType(ContentType.Application.Json)
+            setBody("""{"fire_url":"https://api.anthropic.com/v1/claude_code/routines/trig_test/fire","token":"test-token"}""")
+        }.bodyAsText(),
+    ).jsonObject
+
+    @Test
+    fun savingATokenWithNothingWaitingSendsAWakeToConfirm() = wakeTest(hasTask = false) {
+        assertFalse("wake_error" in saveToken())
+        val wake = robots.pendingFor(robot).single()
+        assertEquals(
+            "[dittoSPACE wake](https://dittospace.example.com/coordinators?wake_id=${wake.id}): " +
+                "erin in wake setup: \"The wake token is saved. This is the first wake sent with it.\"",
+            fired.single(),
+        )
+        assertTrue("wake setup @erin: The wake token is saved" in call("inbox_read", "wake_id" to wake.id))
+        assertTrue(robots.pendingFor(robot).isEmpty())
+    }
+
+    @Test
+    fun savingATokenSendsTheWaitingWakeAndNoOther() = wakeTest(hasTask = false) {
+        val wake = post("erin", "owner", "hello")
+        saveToken()
+        assertTrue("wake_id=${wake.id}" in fired.single())
+        assertEquals(listOf(wake.id), robots.pendingFor(robot).map { it.id })
+    }
+
+    @Test
+    fun savingATokenLeavesOldMessagesInTheInbox() = wakeTest(hasTask = false) {
+        val old = post("erin", "owner", "from last week")
+        now += 25 * 3_600_000L
+        saveToken()
+        assertTrue("The wake token is saved" in fired.single() && "last week" !in fired.single(), fired.single())
+        assertTrue(old.id in robots.pendingFor(robot).map { it.id })
+    }
+
+    @Test
+    fun savingATokenForAPausedRobotSaysThatNoWakeWasSent() = wakeTest(hasTask = false) {
+        robots.pause(robot, "testing")
+        assertTrue("is paused" in saveToken().str("wake_error"))
+        assertTrue(fired.isEmpty())
+    }
+
+    @Test
+    fun aTokenThatClaudeRefusesIsReportedAndAskedForAgain() = wakeTest(hasTask = false) {
+        answer = Result.failure(IllegalStateException("Anthropic routine fire failed: HTTP 401: no"))
+        assertTrue("HTTP 401" in saveToken().str("wake_error"))
+        assertTrue(robots.wakeTaskOf(robots.get(robot)!!).refused)
+        val told = call("register", "project" to "alpha")
+        assertTrue("Claude refused the last wake" in told && "/coordinators?c=$robot&wake=trig_test" in told, told)
+
+        answer = Result.success("session_2")
+        assertFalse("wake_error" in saveToken())
+        assertFalse(robots.wakeTaskOf(robots.get(robot)!!).refused)
+        assertTrue("Check the prompt" in call("register", "project" to "alpha"))
+    }
+
+    @Test
+    fun aNewPromptGoesToOneRobotFirstAndToTheOthersOnceOneHasIt() = wakeTest {
+        suspend fun shownPrompt() = shown("/api/coordinators", "coordinators").str("wake_prompt")
+        robots.register(CoordinatorRecord(id = "beta-claude-2", project = "beta", runtime = "claude-2"))
+        robots.register(CoordinatorRecord(id = "gamma-claude-2", project = "gamma", runtime = "claude-2", paused = true))
+        for (id in listOf("beta-claude-2", "gamma-claude-2")) {
+            tasks.saveCoordinatorWakeTask(id, "https://api.anthropic.com/v1/claude_code/routines/trig_$id/fire".replace("-", ""), "test-token")
+        }
+        assertEquals("unknown", shownPrompt())
+        robots.askForCurrentPrompts()
+        assertTrue("does not know which prompt" in fired.single(), fired.single())
+
+        robots.register(robots.get(robot)!!.copy(wakePrompt = ClaudeWakeSetup.VERSION))
+        robots.askForCurrentPrompts()
+        robots.askForCurrentPrompts()
+        assertEquals("current", shownPrompt())
+        assertEquals(ClaudeWakeSetup.VERSION, robots.get("beta-claude-2")!!.wakePromptAsked)
+        assertEquals("", robots.get("gamma-claude-2")!!.wakePromptAsked, "a paused robot is not woken")
+        assertTrue(fired.size <= 2, fired.toString())
+    }
+
+    @Test
+    fun aRobotThatWasAskedIsRemindedUntilItReportsTheCurrentPrompt() = wakeTest {
+        robots.register(robots.get(robot)!!.copy(wakePrompt = "older", wakePromptAsked = ClaudeWakeSetup.VERSION))
+        post("erin", "owner", "one")
+        assertTrue("WAKE SETUP" in call("inbox_read"))
+        robots.register(robots.get(robot)!!.copy(wakePrompt = ClaudeWakeSetup.VERSION))
+        post("erin", "owner", "two")
+        assertFalse("WAKE SETUP" in call("inbox_read"))
+        // Its prompt can have been changed since, so register checks it every time.
+        assertTrue("Check the prompt" in call("register", "project" to "alpha"))
+    }
+
+    @Test
+    fun theWakeStateComesFromTheNewestWakeThatWasTried() = wakeTest(hasTask = false) {
+        suspend fun state() = shown("/api/coordinators", "coordinators").str("wake_state")
+        assertEquals("no_token", state())
+        saveToken()
+        assertEquals("waiting", state())
+        call("inbox_read")
+        assertEquals("works", state())
+
+        answer = Result.failure(IllegalStateException("Anthropic routine fire failed: HTTP 500: no"))
+        post("erin", "owner", "one")
+        assertEquals("failed", state())
+        now += 48 * 3_600_000L
+        assertEquals("failed", state())
+        // Reading the message by hand does not show that wakes work: the newest one that was tried is the one before.
+        call("inbox_read")
+        assertEquals("works", state())
     }
 
     @Test
@@ -263,7 +445,6 @@ class WakeDeliveryTest {
         assertEquals("", wake.ackedAt)
         assertTrue(wake.sentAt.isNotBlank())
         now += 3 * 3_600_000L // Codex runs its queue only when the turn ends
-        assertTrue("[${wake.id}]" in call("inbox_read", "coordinator" to "alpha-codex"))
         assertEquals("sent", robots.findDelivery(wake.id)!!.state)
         assertTrue("acked: ${wake.id}" in call("inbox_read", "coordinator" to "alpha-codex", "wake_id" to wake.id))
         assertTrue("inbox empty" in call("inbox_read", "coordinator" to "alpha-codex"))

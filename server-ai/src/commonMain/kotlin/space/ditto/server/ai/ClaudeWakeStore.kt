@@ -22,7 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import space.ditto.server.core.gcp.TokenProvider
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -43,12 +43,15 @@ class ClaudeWakeStore(
     private val http: HttpClient? = null,
     private val secretResource: String = "",
     private val tokenProvider: TokenProvider? = null,
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     private val legacyStateLoader: (suspend () -> String?)? = null,
+    /** Where the link in a wake points. */
+    private val publicOrigin: String = "https://dittospace.example.com",
     private val secretManagerBase: String = "https://secretmanager.googleapis.com",
     private val fireOverride: (suspend (fireUrl: String, token: String, text: String) -> Result<String>)? = null,
 ) {
     private val mutex = Mutex()
+    private val saveMutex = Mutex()
     private var loaded = false
 
     /** Coordinator ID -> Anthropic routine fire URL. */
@@ -64,22 +67,29 @@ class ClaudeWakeStore(
         mutex.withLock {
             if (loaded) return
         }
+        load().onFailure { println("wake tasks: could not read them: ${it.message}") }
+    }
+
+    /** Reads everything again. A failed read leaves what is in memory and is tried again at the next call. */
+    private suspend fun load(): Result<Unit> = runCatching {
         val fetchedTokens = fetchSecretTokens()
         val (fsCoords, fsRuntimes) = fetchFirestoreFireUrls()
         val (legacyCoords, legacyRuntimes) = fetchLegacyStateFireUrls()
 
         mutex.withLock {
-            if (loaded) return
-            secretTokens.clear()
             secretTokens.putAll(fetchedTokens)
-            coordinatorFireUrls.clear()
-            coordinatorFireUrls.putAll(legacyCoords)
+            for ((k, v) in legacyCoords) if (k !in coordinatorFireUrls) coordinatorFireUrls[k] = v
             coordinatorFireUrls.putAll(fsCoords)
-            runtimeFireUrls.clear()
-            runtimeFireUrls.putAll(legacyRuntimes)
+            for ((k, v) in legacyRuntimes) if (k !in runtimeFireUrls) runtimeFireUrls[k] = v
             runtimeFireUrls.putAll(fsRuntimes)
             loaded = true
         }
+    }
+
+    /** False while the stored tokens cannot be read: then nothing is known about any wake task. */
+    suspend fun isReadable(): Boolean {
+        ensureLoaded()
+        return mutex.withLock { loaded }
     }
 
     suspend fun hasCoordinatorWakeTask(coordinatorId: String): Boolean {
@@ -102,14 +112,14 @@ class ClaudeWakeStore(
         }
     }
 
-    suspend fun saveCoordinatorWakeTask(coordinatorId: String, fireUrl: String, token: String): String {
-        ensureLoaded()
+    suspend fun saveCoordinatorWakeTask(coordinatorId: String, fireUrl: String, token: String): String = saveMutex.withLock {
         val safeId = SecurityValidators.safePathSegment(coordinatorId.trim())
             ?: throw IllegalArgumentException("invalid coordinator id")
         val cleanUrl = fireUrl.trim()
         val cleanToken = token.trim()
         require(isValidFireUrl(cleanUrl)) { "fire_url must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire" }
-        require(cleanToken.isNotBlank()) { "token is required" }
+        requireToken(cleanToken)
+        reloadBeforeSaving()
 
         val nextTokens = mutex.withLock {
             LinkedHashMap(secretTokens).apply { put("coordinator:$safeId", cleanToken) }
@@ -122,17 +132,17 @@ class ClaudeWakeStore(
             LinkedHashMap(coordinatorFireUrls) to LinkedHashMap(runtimeFireUrls)
         }
         persistFirestoreFireUrls(nextCoordUrls.first, nextCoordUrls.second)
-        return extractTriggerId(cleanUrl).orEmpty()
+        extractTriggerId(cleanUrl).orEmpty()
     }
 
-    suspend fun saveRuntimeWakeTask(runtimeId: String, fireUrl: String, token: String): String {
-        ensureLoaded()
+    suspend fun saveRuntimeWakeTask(runtimeId: String, fireUrl: String, token: String): String = saveMutex.withLock {
         val safeId = SecurityValidators.safePathSegment(runtimeId.trim())
             ?: throw IllegalArgumentException("invalid runtime id")
         val cleanUrl = fireUrl.trim()
         val cleanToken = token.trim()
         require(isValidFireUrl(cleanUrl)) { "fire_url must be https://api.anthropic.com/v1/claude_code/routines/trig_.../fire" }
-        require(cleanToken.isNotBlank()) { "token is required" }
+        requireToken(cleanToken)
+        reloadBeforeSaving()
 
         val nextTokens = mutex.withLock {
             LinkedHashMap(secretTokens).apply { put("runtime:$safeId", cleanToken) }
@@ -145,7 +155,18 @@ class ClaudeWakeStore(
             LinkedHashMap(coordinatorFireUrls) to LinkedHashMap(runtimeFireUrls)
         }
         persistFirestoreFireUrls(nextUrls.first, nextUrls.second)
-        return extractTriggerId(cleanUrl).orEmpty()
+        extractTriggerId(cleanUrl).orEmpty()
+    }
+
+    private fun requireToken(token: String) {
+        require(token.isNotBlank()) { "token is required" }
+        // Never repeat what was pasted: this message is shown and logged.
+        require(TOKEN_RE.matches(token)) { "that is not a token: copy the token itself from Claude, without spaces or a URL" }
+    }
+
+    /** All tokens are stored together, so a save that starts from an incomplete set would delete the others. */
+    private suspend fun reloadBeforeSaving() {
+        load().onFailure { throw IllegalStateException("the stored wake tokens could not be read, so nothing was saved. Try again in a minute") }
     }
 
     /**
@@ -161,7 +182,7 @@ class ClaudeWakeStore(
         if (!isValidFireUrl(url) || token.isBlank()) {
             return Result.failure(IllegalStateException("no wake task: the coordinator has not set one up"))
         }
-        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch))
+        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch, publicOrigin))
     }
 
     private suspend fun fireRoutine(fireUrl: String, token: String, text: String): Result<String> {
@@ -180,10 +201,13 @@ class ClaudeWakeStore(
             }
             val body = resp.bodyAsText().take(4096)
             if (resp.status.value !in 200..299) {
-                error("Anthropic routine fire failed: HTTP ${resp.status.value}: ${body.take(200)}")
+                error("$FIRE_FAILED${resp.status.value}: ${body.take(200)}")
             }
             val obj = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
             obj?.get("claude_code_session_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }.recoverCatching { e ->
+            // The reason is stored and shown on the website.
+            throw IllegalStateException(e.message.orEmpty().replace(token, "[token]"))
         }
     }
 
@@ -191,24 +215,25 @@ class ClaudeWakeStore(
         val client = http ?: return emptyMap()
         val tp = tokenProvider ?: return emptyMap()
         if (cleanSecretResource.isBlank()) return emptyMap()
+        val tok = tp.accessToken()
+        val resp = client.get("${secretManagerBase.trimEnd('/')}/v1/$cleanSecretResource/versions/latest:access") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+        }
+        // Nothing was saved yet.
+        if (resp.status == HttpStatusCode.NotFound) return emptyMap()
+        if (resp.status != HttpStatusCode.OK) error("Secret Manager access failed: HTTP ${resp.status.value}")
+        // A parser's own message could quote the tokens.
         return runCatching {
-            val tok = tp.accessToken()
-            val resp = client.get("${secretManagerBase.trimEnd('/')}/v1/$cleanSecretResource/versions/latest:access") {
-                header(HttpHeaders.Authorization, "Bearer $tok")
-            }
-            if (resp.status != HttpStatusCode.OK) return@runCatching emptyMap()
             val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
             val b64 = root["payload"]?.jsonObject?.get("data")?.jsonPrimitive?.content.orEmpty()
-            if (b64.isBlank()) return@runCatching emptyMap()
-            val decoded = Base64.decode(b64).decodeToString()
-            val mapObj = CoreJson.parseToJsonElement(decoded).jsonObject
+            val mapObj = CoreJson.parseToJsonElement(Base64.decode(b64).decodeToString()).jsonObject
             buildMap {
                 for ((k, v) in mapObj) {
                     val s = (v as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (k.isNotBlank() && s.isNotBlank()) put(k, s)
                 }
             }
-        }.getOrDefault(emptyMap())
+        }.getOrElse { error("Secret Manager answered with something unreadable") }
     }
 
     private suspend fun persistSecretTokens(tokens: Map<String, String>) {
@@ -229,13 +254,13 @@ class ClaudeWakeStore(
             setBody(body.toString())
         }
         if (resp.status.value !in 200..299) {
-            error("Secret Manager addVersion failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(200)}")
+            error("Secret Manager addVersion failed: HTTP ${resp.status.value}")
         }
     }
 
     private suspend fun fetchFirestoreFireUrls(): Pair<Map<String, String>, Map<String, String>> {
         val fs = firestore ?: return emptyMap<String, String>() to emptyMap()
-        val doc = runCatching { fs.getDocument(DOC_WAKE_TASKS) }.getOrNull() ?: return emptyMap<String, String>() to emptyMap()
+        val doc = fs.getDocument(DOC_WAKE_TASKS) ?: return emptyMap<String, String>() to emptyMap()
         fun readMap(field: String): Map<String, String> {
             val obj = doc.fields[field] as? JsonObject ?: return emptyMap()
             return buildMap {
@@ -261,7 +286,7 @@ class ClaudeWakeStore(
                 for ((k, v) in runtimeUrls) put(k, v)
             })
         }
-        runCatching { fs.patchDocument(DOC_WAKE_TASKS, fields) }
+        fs.patchDocument(DOC_WAKE_TASKS, fields)
     }
 
     private suspend fun fetchLegacyStateFireUrls(): Pair<Map<String, String>, Map<String, String>> {
@@ -275,6 +300,13 @@ class ClaudeWakeStore(
         private const val DOC_WAKE_TASKS = "sys/wake_tasks"
         const val ANTHROPIC_VERSION = "2023-06-01"
         private val FIRE_URL_RE = Regex("""^https://api\.anthropic\.com/v1/claude_code/routines/(trig_[A-Za-z0-9_-]+)/fire$""")
+
+        private val TOKEN_RE = Regex("""^[A-Za-z0-9._~+/=-]+$""")
+
+        private const val FIRE_FAILED = "Anthropic routine fire failed: HTTP "
+
+        /** Whether a fire failed with [problem] because the task or its token is no good, so that trying again is no use. */
+        fun isRefusal(problem: String): Boolean = listOf("401", "403", "404").any { problem.startsWith(FIRE_FAILED + it) }
 
         fun isValidFireUrl(url: String): Boolean = FIRE_URL_RE.matches(url.trim())
 

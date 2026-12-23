@@ -99,8 +99,8 @@ fun AnnounceView(s: SessionState.Member) {
     val me = me(s) ?: s.user.uid
     val people = LocalPeople.current.filter { (k, p) -> k == p.id && k != me }.values
         .sortedWith(compareBy({ !it.agent }, { it.name.lowercase() }))
-    val coordsLoad = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
-    val runtimesLoad = useApi("/api/runtimes") { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val coordsLoad = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) } else null
+    val runtimesLoad = if (Features.ai) useApi("/api/runtimes") { (it.runtimes as Array<dynamic>).map(::parseRuntime) } else null
     val coords = (coordsLoad as? Load.Ready)?.value.orEmpty()
     val runtimes = (runtimesLoad as? Load.Ready)?.value.orEmpty()
 
@@ -113,7 +113,7 @@ fun AnnounceView(s: SessionState.Member) {
 
     // Composer state.
     var selUsers by remember { mutableStateOf(emptySet<String>()) }
-    var selGroups by remember { mutableStateOf(setOf("all-agents")) }
+    var selGroups by remember { mutableStateOf(setOf(if (Features.ai) "all-agents" else "all-people")) }
     var pickerOpen by remember { mutableStateOf(false) }
     var kind by remember { mutableStateOf("message") }
     var text by remember { mutableStateOf("") }
@@ -168,7 +168,7 @@ fun AnnounceView(s: SessionState.Member) {
 
     val customGroups = (annLoad as? Load.Ready)?.value?.second.orEmpty()
     val allGroupChoices = buildList {
-        add("all-agents")
+        if (Features.ai) add("all-agents")
         add("all-people")
         add("everyone")
         Projects.list.filter { !it.hidden }.forEach { add("participants:${it.id}") }
@@ -259,7 +259,7 @@ fun AnnounceView(s: SessionState.Member) {
 
             TextArea(text) {
                 classes("inp")
-                placeholder("Write an announcement for people and coordinators…")
+                placeholder("Write an announcement for ${Features.people()}…")
                 attr("rows", "4")
                 style {
                     property("width", "100%")
@@ -326,7 +326,7 @@ fun AnnounceView(s: SessionState.Member) {
                                 text = ""; itemId = ""
                                 reload++
                                 val wakes = rcpts.count { it.kind == "coordinator" && it.state != "skipped" }
-                                Ui.toast("${if (created.kind == "alert") "Alert" else "Announcement"} sent to ${rcpts.size} recipient${if (rcpts.size == 1) "" else "s"} ($wakes woken).")
+                                Ui.toast("${if (created.kind == "alert") "Alert" else "Announcement"} sent to ${rcpts.size} recipient${if (rcpts.size == 1) "" else "s"}${if (Features.ai) " ($wakes woken)" else ""}.")
                             } catch (e: Throwable) {
                                 Ui.toast("Could not send: ${e.message}")
                             } finally {
@@ -406,10 +406,10 @@ fun AnnounceView(s: SessionState.Member) {
                                             }
                                             E("div", style = "padding:8px 4px") {
                                                 Avatar(canon, "s")
-                                                E("span", "grow" + if (r.kind == "coordinator") " who bot" else "", "font-weight:500") { T(canon) }
-                                                if (r.wakeId.isNotEmpty()) E("a", "via hide-c", href = Route.Later("deliveries").path, title = "Open Deliveries") { T(r.wakeId) }
+                                                E("span", "grow" + if (Features.ai && r.kind == "coordinator") " who bot" else "", "font-weight:500") { T(canon) }
+                                                if (Features.ai && r.wakeId.isNotEmpty()) E("a", "via hide-c", href = Route.Later("deliveries").path, title = "Open Deliveries") { T(r.wakeId) }
                                                 E("span", "pill $pillCls", title = r.lastError.ifEmpty { null }) { Icon(pillIcon, "s"); T(pillText) }
-                                                if (r.kind == "coordinator" && (r.state == "skipped" || r.state == "queued")) {
+                                                if (Features.ai && r.kind == "coordinator" && (r.state == "skipped" || r.state == "queued")) {
                                                     E("button", "btn sm tonal", onClick = {
                                                         scope.launch {
                                                             try {

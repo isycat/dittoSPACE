@@ -129,6 +129,57 @@ class RobotIdentityTest {
     }
 
     @Test
+    fun wakesWithoutTextCannotBeTurnedOnOnlyOff() = robotTest {
+        fun args(delivery: String) = buildJsonObject {
+            put("project", "alpha")
+            put("address", buildJsonObject { put("id", "chan_1"); put("delivery", delivery) })
+        }
+        call("claude-2", "register", buildJsonObject { put("project", "alpha"); put("address", address("chan_1")) })
+        assertRefused(call("claude-2", "register", args("direct")), "address.delivery")
+        robots.register(robots.get("alpha-claude-2")!!.copy(wakeDirect = true, wakeTrigger = "trig_01Old"))
+        val told = call("claude-2", "register", buildJsonObject { put("project", "alpha"); put("address", address("chan_1")) })
+        assertTrue("Your wakes are stopped" in told && "trig_01Old" in told && "Do not call inbox_read" in told, told)
+        assertTrue("Your wakes are stopped" !in call("claude-2", "register", args("text")))
+        assertEquals(false, robots.get("alpha-claude-2")!!.wakeDirect)
+    }
+
+    @Test
+    fun registerTellsAClaudeCoordinatorWhatItsWakeSetupLacks() = robotTest {
+        fun args(vararg address: Pair<String, String>) = buildJsonObject {
+            put("project", "alpha")
+            put("address", JsonObject((address.toList() + ("id" to "chan_1")).associate { (k, v) -> k to JsonPrimitive(v) }))
+        }
+        suspend fun setup(vararg address: Pair<String, String>) = CoreJson.parseToJsonElement(call("claude-2", "register", args(*address)))
+            .jsonObject["wake_setup"]!!.jsonPrimitive.content
+
+        val first = setup()
+        assertTrue("do not make another" in first && "direct" !in first && "Do not call inbox_read" in first, first)
+        assertTrue("have it call create_trigger" in first && "Never use send_later" in first, first)
+        assertRefused(call("claude-2", "register", args("trigger" to "https://evil.example")), "address.trigger")
+
+        assertTrue("Check the prompt of your wake task trig_01New" in setup("trigger" to "trig_01New"))
+        val old = setup("prompt" to "This task belongs to coordinator alpha-claude-2. An older text.")
+        assertTrue("is not the current one" in old && ClaudeWakeSetup.prompt("alpha-claude-2") in old, old)
+        val needsToken = setup("prompt" to ClaudeWakeSetup.prompt("alpha-claude-2").replace(". ", ".\n"))
+        assertEquals(ClaudeWakeSetup.VERSION, robots.get("alpha-claude-2")!!.wakePrompt)
+        assertTrue("(https://claude.ai/code/routines/trig_01New)" in needsToken, needsToken)
+        assertTrue("/coordinators?c=alpha-claude-2&wake=trig_01New)" in needsToken, needsToken)
+        assertEquals("trig_01New", robots.wakeTaskOf(robots.get("alpha-claude-2")!!).trigger)
+
+        setup("trigger" to "trig_02Other")
+        assertEquals("", robots.get("alpha-claude-2")!!.wakePrompt, "another task has another prompt")
+
+        assertTrue("wake_setup" !in call("codex-local", "register", "coordinator" to "alpha-codex", "project" to "alpha"))
+    }
+
+    /** The owner chose this text. The version was computed from the task that had it on 2026-12-23. */
+    @Test
+    fun theWakePromptIsTheOneTheOwnerChose() {
+        assertEquals("f5ef4e348965", ClaudeWakeSetup.VERSION)
+        assertEquals(ClaudeWakeSetup.VERSION, ClaudeWakeSetup.versionOf(ClaudeWakeSetup.prompt("alpha-claude-2"), "alpha-claude-2"))
+    }
+
+    @Test
     fun joiningAndLeavingNeedACoordinatorOfTheApp() = robotTest {
         for (tool in listOf("chat_join", "chat_leave")) {
             assertRefused(call("claude-2", tool, "channel" to "host"), "alpha-claude-2")
@@ -151,10 +202,8 @@ class RobotIdentityTest {
         assertTrue("inbox empty" in other, other)
         assertEquals(1, robots.pendingFor("alpha-claude-2").size)
 
-        val seen = call("claude-2", "inbox_read", "coordinator" to "alpha-claude-2")
-        assertTrue(wakeId in seen && "please look" in seen, seen)
         val acked = call("claude-2", "inbox_read", "wake_id" to wakeId, "coordinator" to "alpha-claude-2")
-        assertTrue("acked: $wakeId" in acked, acked)
+        assertTrue("acked: $wakeId" in acked && "please look" in acked, acked)
         assertEquals(0, robots.pendingFor("alpha-claude-2").size)
     }
 

@@ -1,5 +1,9 @@
 package space.ditto.server.ai
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.put
@@ -10,6 +14,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
@@ -19,8 +24,11 @@ import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.gcp.TokenProvider
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -129,13 +137,28 @@ class ClaudeWakeStoreTest {
         val afterCad = after["coordinators"]!!.jsonArray.single().jsonObject
         assertTrue(afterCad["wake_task_set"]!!.jsonPrimitive.boolean)
         assertEquals("trig_01Example123", afterCad["wake_trigger"]!!.jsonPrimitive.content)
+        fired.clear() // the wake that says the token is saved
 
         // Firing the coordinator sends the exact wake text and token
         val batch = listOf(WakeDelivery(id = "w_7", coordinator = "examplecad-claude-2", channel = "examplecad", seq = 1, author = "erin", preview = "hi"))
         val fireRes = wakeStore.fireCoordinator("examplecad-claude-2", "w_7", batch)
         assertTrue(fireRes.isSuccess)
         assertEquals(1, fired.size)
-        assertEquals("dittoSPACE wake w_7 from @erin in #examplecad: \"hi\" (inbox_read w_7)", fired[0].third)
+        assertEquals("[dittoSPACE wake](https://dittospace.example.com/chat/examplecad/1?wake_id=w_7): erin in #examplecad: \"hi\"", fired[0].third)
+
+        // A new task the coordinator registered has no token yet; saving one sends the waiting wake
+        registry.register(registry.get("examplecad-claude-2")!!.copy(wakeTrigger = "trig_01New"))
+        assertEquals(WakeTaskStatus("trig_01New", false), registry.wakeTaskOf(registry.get("examplecad-claude-2")!!))
+        assertEquals(
+            HttpStatusCode.OK,
+            client.put("/api/coordinators/examplecad-claude-2/wake-task") {
+                cookie("__session", "ok")
+                contentType(ContentType.Application.Json)
+                setBody("""{"fire_url":"https://api.anthropic.com/v1/claude_code/routines/trig_01New/fire","token":"sk-ant-oat01-new"}""")
+            }.status,
+        )
+        val now = registry.get("examplecad-claude-2")!!
+        assertEquals(WakeTaskStatus("trig_01New", true), registry.wakeTaskOf(now))
 
         // An account's relay task cannot reach a project coordinator, so it does not make the runtime wakeable
         val rtRes = client.put("/api/runtimes/claude-2/wake-task") {
@@ -149,5 +172,47 @@ class ClaudeWakeStoreTest {
         val rts = json.parseToJsonElement(client.get("/api/runtimes") { cookie("__session", "ok") }.bodyAsText()).jsonObject
         val claude2 = rts["runtimes"]!!.jsonArray.single().jsonObject
         assertFalse(claude2["wake_ready"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun aSaveKeepsTheOtherTokensAndIsRefusedWhileTheyCannotBeRead() = runTest {
+        var stored = """{"coordinator:other":"old-token"}"""
+        var up = false
+        val http = HttpClient(
+            MockEngine { req ->
+                when {
+                    !up -> respond("", HttpStatusCode.ServiceUnavailable)
+                    req.url.encodedPath.endsWith(":addVersion") -> {
+                        val sent = json.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject
+                        stored = Base64.decode(sent["payload"]!!.jsonObject["data"]!!.jsonPrimitive.content).decodeToString()
+                        respond("{}")
+                    }
+                    else -> respond("""{"payload":{"data":"${Base64.encode(stored.encodeToByteArray())}"}}""")
+                }
+            },
+        )
+        val store = ClaudeWakeStore(http = http, secretResource = "projects/p/secrets/s", tokenProvider = object : TokenProvider {
+            override suspend fun accessToken() = "gcp"
+        })
+        val url = "https://api.anthropic.com/v1/claude_code/routines/trig_01New/fire"
+        assertFalse(store.isReadable())
+        assertFailsWith<IllegalStateException> { store.saveCoordinatorWakeTask("alpha-claude-2", url, "new-token") }
+        assertEquals("""{"coordinator:other":"old-token"}""", stored)
+
+        up = true
+        store.saveCoordinatorWakeTask("alpha-claude-2", url, "new-token")
+        assertEquals("""{"coordinator:other":"old-token","coordinator:alpha-claude-2":"new-token"}""", stored)
+        assertTrue(store.isReadable())
+    }
+
+    @Test
+    fun aTokenIsNeverRepeatedInAnError() = runTest {
+        val url = "https://api.anthropic.com/v1/claude_code/routines/trig_01New/fire"
+        val store = ClaudeWakeStore(http = HttpClient(MockEngine { error("cannot send Bearer secret-token") }))
+        val pasted = assertFailsWith<IllegalArgumentException> { store.saveCoordinatorWakeTask("alpha-claude-2", url, "secret\ntoken") }
+        assertFalse("secret" in pasted.message.orEmpty())
+        store.saveCoordinatorWakeTask("alpha-claude-2", url, "secret-token")
+        val problem = store.fireCoordinator("alpha-claude-2", "w_1", listOf(WakeDelivery(id = "w_1", coordinator = "alpha-claude-2", channel = "alpha", seq = 1, author = "erin", preview = "hi"))).exceptionOrNull()!!.message.orEmpty()
+        assertTrue("[token]" in problem && "secret-token" !in problem, problem)
     }
 }

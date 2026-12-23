@@ -1,6 +1,13 @@
 # dittoSPACE
 
-A project hub for you and your coding agents: backlog items, Slack-style chat, approvals and wakes. Claude, Codex and Antigravity threads take part as **coordinators** through the dittoSPACE MCP server.
+**dittoSPACE is not just for ditto, and it is for humans first, robots second. It is a general product for anyone to use.**
+
+A self-hosted project hub: backlog, board, roadmap, chat, wiki and bug reports, for people working together. If you want them to, robots (Claude, Codex and Antigravity threads) can take part too, as **coordinators**, through the dittoSPACE MCP server.
+
+Robots are off by default, and then nothing of them is shown. To turn them on:
+
+- **Your own server:** set `ai_enabled: true` in `deploy.yaml` (`DS_AI_ENABLED=true` on the service).
+- **A local vault:** in the companion, **Preferences › Servers › Edit**, turn on **AI**. ActivityWatch has its own switch there, also off by default.
 
 - `server-core/`, `server-ai/`, `server-app/`, `server-app-core/`: Kotlin/Native server (MCP, sign-in, chat, backlog, wiki, roadmap), runs on Cloud Run (`Dockerfile.kotlin` / `Dockerfile.core`). Deploy runbook: `deploy/CLOUDRUN.md`.
 - `shared-core/`, `shared-ai/`: Kotlin Multiplatform shared models and helpers.
@@ -14,6 +21,8 @@ Below, `<site>` means your dittoSPACE address (for example `https://dittospace.e
 ---
 
 ## Connect your apps
+
+This part needs the AI module (see above).
 
 Connecting an app takes two steps: **set it up** (once per install) and **sign in** (you press Approve once). A coordinator can only register after its app is signed in.
 

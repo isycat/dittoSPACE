@@ -4,7 +4,10 @@ import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.routing.Routing
 import io.ktor.server.routing.routing
+import space.ditto.server.ai.createLocalAiPlugin
+import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.LocalhostOnlyPlugin
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
@@ -13,6 +16,24 @@ import space.ditto.server.core.local.LocalActivityPushRoutes
 import space.ditto.server.core.local.LocalActivityReadRoutes
 import space.ditto.server.core.local.LocalActivityStore
 import space.ditto.server.core.local.createLocalVaultRuntime
+
+/** What [profile] turns on. Both are off by default, and nothing of a module that is off is mounted. */
+internal fun localServerPlugins(
+    profile: ServerProfile,
+    runtime: CoreRuntime,
+    activityStore: LocalActivityStore,
+): List<ServerPlugin> = buildList {
+    if (profile.aiEnabled) add(createLocalAiPlugin(runtime, profile.vaultDir, profile.browserUrl()))
+    if (profile.activityWatchEnabled) {
+        val routes = LocalActivityReadRoutes(activityStore)
+        add(
+            object : ServerPlugin {
+                override val name: String = "activitywatch"
+                override fun install(routing: Routing) = routes.install(routing)
+            },
+        )
+    }
+}
 
 /**
  * Manages the embedded localhost-only (`127.0.0.1`) Ktor CIO server lifecycle.
@@ -24,7 +45,6 @@ class LocalServerManager(
 ) {
     private var engine: EmbeddedServer<*, *>? = null
     private var runningProfile: ServerProfile? = null
-    private var runningActivityEnabled: Boolean = false
     var lastError: String? = null
         private set
 
@@ -32,59 +52,42 @@ class LocalServerManager(
 
     fun activeUrl(): String? = runningProfile?.browserUrl()
 
-    fun syncWith(activeServer: ServerProfile?, activityPluginEnabled: Boolean) {
+    fun syncWith(activeServer: ServerProfile?) {
         if (activeServer == null || activeServer.kind != ServerKind.LOCAL) {
             stop()
             lastError = null
             return
         }
-        val prev = runningProfile
-        if (engine != null &&
-            prev != null &&
-            prev.id == activeServer.id &&
-            prev.vaultDir == activeServer.vaultDir &&
-            prev.port == activeServer.port &&
-            runningActivityEnabled == activityPluginEnabled
-        ) {
-            return
-        }
+        val profile = activeServer.copy(
+            vaultDir = activeServer.vaultDir.trim().ifBlank { CompanionPaths.defaultVaultDir() },
+            port = activeServer.port.coerceIn(1024, 65535),
+        )
+        if (engine != null && runningProfile == profile) return
         stop()
-        start(activeServer, activityPluginEnabled)
+        start(profile)
     }
 
-    private fun start(profile: ServerProfile, activityPluginEnabled: Boolean) {
-        val vaultDir = profile.vaultDir.trim().ifBlank { CompanionPaths.defaultVaultDir() }
-        val port = profile.port.coerceIn(1024, 65535)
-        val webDirOverride = getEnv("DS_WEB_DIR")?.takeIf { it.isNotBlank() }
-
+    private fun start(profile: ServerProfile) {
+        val port = profile.port
         runCatching {
             val runtime = createLocalVaultRuntime(
-                vaultDir = vaultDir,
+                vaultDir = profile.vaultDir,
                 port = port,
                 version = COMPANION_VERSION,
-                webDir = webDirOverride,
+                webDir = getEnv("DS_WEB_DIR")?.takeIf { it.isNotBlank() },
                 embeddedWebReader = EmbeddedWebAssets::read,
                 serverName = profile.name.ifBlank { "dittoSPACE Local" },
             )
-            val plugins = if (activityPluginEnabled) {
-                val routes = LocalActivityReadRoutes(activityStore)
-                listOf(object : ServerPlugin {
-                    override val name: String = "activitywatch"
-                    override fun install(routing: io.ktor.server.routing.Routing) = routes.install(routing)
-                })
-            } else {
-                emptyList()
-            }
+            val plugins = localServerPlugins(profile, runtime, activityStore)
             // STRICTLY 127.0.0.1 — never 0.0.0.0!
             val server = embeddedServer(CIO, host = "127.0.0.1", port = port) {
                 configureCoreServer(config = runtime.config, plugins = plugins, runtime = runtime)
             }
             server.start(wait = false)
             engine = server
-            runningProfile = profile.copy(vaultDir = vaultDir, port = port)
-            runningActivityEnabled = activityPluginEnabled
+            runningProfile = profile
             lastError = null
-            CompanionLogger.log("Local server started at http://127.0.0.1:$port (vault=$vaultDir, activityPlugin=$activityPluginEnabled)")
+            CompanionLogger.log("Local server started at http://127.0.0.1:$port (vault=${profile.vaultDir}, plugins=${plugins.map { it.name }})")
         }.onFailure { err ->
             lastError = err.message ?: "Failed to start local server on 127.0.0.1:$port"
             CompanionLogger.log("ERROR starting local server: $lastError")

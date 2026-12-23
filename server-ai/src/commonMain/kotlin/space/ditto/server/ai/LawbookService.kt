@@ -21,6 +21,8 @@ import space.ditto.server.core.git.GitWorker
 import space.ditto.server.core.git.REFRESH_WAIT
 import space.ditto.server.core.git.SAVE_WAIT
 import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.writeFileBytes
+import space.ditto.server.core.readFileBytes
 import kotlin.concurrent.Volatile
 
 @Serializable
@@ -44,6 +46,8 @@ class LawbookService(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private val git: GitWorker = GitWorker.shared,
+    /** The lawbook file of a local vault. Used when there is no [github]. */
+    private val localFile: String? = null,
 ) {
     companion object {
         /** AI-specific data lives under ai/ in the data repo, isolated from core data. */
@@ -94,11 +98,17 @@ class LawbookService(
     private var loaded = Loaded()
 
     suspend fun current(): LawbookDocument {
-        val gh = github ?: return loaded.doc
+        val gh = github ?: return localFile?.let(::readLocal) ?: loaded.doc
         val cur = loaded
         if (if (cur.fromGit) refresh.coolingDown || (nowMillis() - cur.atMillis) < cacheTtlMillis else refresh.stalledRecently) return cur.doc
         refresh.run(if (cur.fromGit) REFRESH_WAIT else FIRST_LOAD_WAIT) { reload(gh) }
         return loaded.doc
+    }
+
+    private fun readLocal(path: String): LawbookDocument? {
+        val raw = readFileBytes(path)?.decodeToString() ?: return null
+        val (body, updatedBy, updatedAt) = parseFrontmatter(raw)
+        return LawbookDocument(bodyMd = body, sha = "law-${raw.hashCode()}", updatedBy = updatedBy, updatedAt = updatedAt)
     }
 
     private suspend fun reload(gh: GitHubClient) {
@@ -160,6 +170,10 @@ class LawbookService(
             updatedBy = authorId,
             updatedAt = now.toString(),
         )
+        if (localFile != null) {
+            val file = "---\nupdated_by: ${doc.updatedBy}\nupdated_at: ${doc.updatedAt}\n---\n\n$trimmed\n"
+            if (!writeFileBytes(localFile, file.encodeToByteArray())) error("the lawbook file cannot be written")
+        }
         loaded = Loaded(doc)
         return doc
     }

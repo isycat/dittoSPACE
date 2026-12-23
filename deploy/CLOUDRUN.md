@@ -111,7 +111,7 @@ gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB,DS_WAKE_SECRET=projects/$P/secrets/dittospace-wake-tokens
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB,DS_WAKE_SECRET=projects/$P/secrets/dittospace-wake-tokens,DS_AI_ENABLED=$AI
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Redeploying an existing service: use --update-env-vars, never --set-env-vars. The list above is
@@ -140,6 +140,14 @@ gcloud storage rm -r gs://$B
 gcloud iam service-accounts delete $SA
 gcloud artifacts repositories delete cloud-run-source-deploy --location $R   # only if it held nothing else
 ```
+
+## Turn the AI module on or off
+
+Robots, MCP, wakes and their pages are off unless the service has `DS_AI_ENABLED=true`. `ai_enabled` in
+`deploy.yaml` sets it, at the first deploy above and at every `local-build.ps1 -Deploy`. To change a running service:
+`gcloud run services update dittospace --region $R --update-env-vars DS_AI_ENABLED=true`
+Any value but `true` or `false` stops the server at start. Turning it off deletes nothing: the stored robots,
+wakes and lawbook are there again when it is turned back on.
 
 ## Companion self-update
 

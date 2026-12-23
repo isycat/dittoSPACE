@@ -388,23 +388,19 @@ private fun stackedBandPath(
     return sb.toString()
 }
 
-// Harmonious Material 3 stacked-area series palette (distinct hues across dark & light themes)
-private val ACTIVITY_SERIES_PALETTE = listOf(
-    "#b69df8", // M3 primary lavender
-    "#4fd1c5", // soft teal
-    "#f6ad55", // warm amber
-    "#f687b3", // rose pink
-    "#63b3ed", // sky blue
-    "#68d391", // mint green
-    "#fc8181", // soft coral
-    "#9f7aea", // deep violet
-    "#f6e05e", // warm gold
-    "#76e4f7", // cyan
-)
+/** A series is drawn as an outline in its strong colour around a fill in the matching container colour. */
+private class SeriesColor(line: String, fill: String) {
+    /** Read by the `.act-band`, `.act-leg-row` and `.act-tip` styles. */
+    val css = "--c:$line;--cc:$fill"
+}
 
-private fun seriesColor(key: String, idx: Int): String =
-    if (key.equals("unknown", ignoreCase = true)) "var(--outline)"
-    else ACTIVITY_SERIES_PALETTE[idx % ACTIVITY_SERIES_PALETTE.size]
+private const val SERIES_COLORS = 10
+
+private fun seriesColor(key: String, idx: Int): SeriesColor {
+    if (key.equals("unknown", ignoreCase = true)) return SeriesColor("var(--outline)", "var(--sc-hh)")
+    val token = "--md-sys-color-series-${idx % SERIES_COLORS + 1}"
+    return SeriesColor("var($token)", "var($token-container)")
+}
 
 /**
  * Global Activity screen (`/activity`, aliased from `/flow`).
@@ -425,7 +421,7 @@ fun FlowScreen() {
     var toDate by remember { mutableStateOf(defaultTo) }
     var dateAnchor by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
-    // Local ActivityWatch plugin state (null on the hosted site, or when the companion plugin is disabled)
+    // Local ActivityWatch plugin state (null when this server does not have it on)
     var localActivity by remember { mutableStateOf<LocalActData?>(null) }
     var knownCustomProjects by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -439,7 +435,7 @@ fun FlowScreen() {
     val visibleProjects = Projects.list.filter { !it.hidden }
 
     LaunchedEffect(fromDate, toDate, projectFilter) {
-        val fetched = fetchLocalActivity(fromDate, toDate, projectFilter)
+        val fetched = if (Features.activityWatch) fetchLocalActivity(fromDate, toDate, projectFilter) else null
         localActivity = fetched
         if (fetched != null && projectFilter.isBlank()) {
             val knownIds = Projects.list.map { it.id.lowercase() }.toSet()
@@ -959,6 +955,9 @@ private fun TimeExpenditureCard(
     val series = data.series
 
     var hoveredKey by remember(data.from, data.to, data.project) { mutableStateOf<String?>(null) }
+    // A finger has no hover: the first tap on a band shows its times, the second one opens it.
+    var tappedKey by remember(data.from, data.to, data.project) { mutableStateOf<String?>(null) }
+    var pointerIsTouch by remember { mutableStateOf(false) }
     var hoveredBucketIdx by remember(data.from, data.to, data.project) { mutableStateOf<Int?>(null) }
     var selectedSubRange by remember(data.from, data.to, data.project) { mutableStateOf<IntRange?>(null) }
 
@@ -1056,10 +1055,6 @@ private fun TimeExpenditureCard(
                             Text("Reset")
                         }
                     }
-                } else if (hoveredBucketIdx != null && hoveredBucketIdx in buckets.indices) {
-                    val hb = buckets[hoveredBucketIdx!!]
-                    val hbTotal = hb.hoursBySeries.values.sum()
-                    E("span", "small mut") { T("${hb.fullLabel}  ·  ${formatExpenditureHours(hbTotal)}") }
                 }
             }
             E("span", "pill line") { Icon("computer", "s"); T("Local only") }
@@ -1147,6 +1142,7 @@ private fun TimeExpenditureCard(
         ptrBridge.onDown = { svg, pe ->
             val pType = (pe.pointerType ?: "mouse").toString()
             val btn = (pe.button as? Number)?.toInt() ?: 0
+            pointerIsTouch = pType == "touch"
             if (pType != "mouse" || btn == 0) {
                 val pid = (pe.pointerId as? Number)?.toInt() ?: 0
                 val cx = (pe.clientX as? Number)?.toDouble() ?: 0.0
@@ -1157,7 +1153,6 @@ private fun TimeExpenditureCard(
                 pointerDownClientX = cx
                 isDragging = false
                 hoveredBucketIdx = idx
-                runCatching { svg.asDynamic().setPointerCapture(pid) }
             }
         }
         ptrBridge.onMove = { svg, pe ->
@@ -1168,6 +1163,9 @@ private fun TimeExpenditureCard(
             if (activePointerId == pid && pointerDownIdx != null) {
                 if (!isDragging && abs(cx - pointerDownClientX) >= 6.0) {
                     isDragging = true
+                    hoveredKey = null
+                    // Capturing earlier would send the click to the graph instead of the band under it.
+                    runCatching { svg.asDynamic().setPointerCapture(pid) }
                 }
                 if (isDragging) {
                     dragCurrentIdx = idx
@@ -1227,6 +1225,7 @@ private fun TimeExpenditureCard(
                             if (!isDragging) {
                                 hoveredBucketIdx = null
                                 hoveredKey = null
+                                tappedKey = null
                             }
                         }
                     },
@@ -1257,39 +1256,44 @@ private fun TimeExpenditureCard(
                     // Stacked area bands (with linked hover + click to filter project / open task)
                     stackOrder.forEachIndexed { idx, s ->
                         val bandD = stackedBandPath(cumTops[idx], cumBottoms[idx], padT, baseY)
-                        val color = seriesColorMap[s.key] ?: "var(--pri)"
-                        val isHov = hoveredKey == s.key
-                        val dimmed = hoveredKey != null && !isHov
-                        val fillOpacity = when {
-                            isHov -> "0.94"
-                            dimmed -> "0.22"
-                            else -> "0.78"
-                        }
                         val clickable = (data.mode == "projects" && !s.key.equals("unknown", ignoreCase = true)) ||
                             (data.mode == "subtasks" && s.isTaskId)
                         SvgEl(
                             "path",
                             attrs = {
+                                classes("act-band")
+                                if (hoveredKey == s.key) classes("on") else if (hoveredKey != null) classes("dim")
+                                if (clickable) classes("clickable")
                                 attr("d", bandD)
-                                attr("fill", color)
-                                attr("fill-opacity", fillOpacity)
-                                attr("stroke", if (isHov) "var(--ink)" else color)
-                                attr("stroke-width", if (isHov) "1.5" else "0.9")
-                                attr("stroke-opacity", if (dimmed) "0.3" else "0.9")
-                                attr(
-                                    "style",
-                                    "transition:fill-opacity .15s,stroke-opacity .15s;cursor:${if (isDragging) "col-resize" else if (clickable) "pointer" else "crosshair"}",
-                                )
+                                attr("style", seriesColorMap.getValue(s.key).css)
                                 onMouseEnter { if (!isDragging) hoveredKey = s.key }
                                 onMouseLeave { if (!isDragging && hoveredKey == s.key) hoveredKey = null }
                                 onClick {
-                                    if (!isDragging && Date.now() >= suppressClickUntil && clickable) handleSeriesClick(s)
+                                    if (isDragging || Date.now() < suppressClickUntil) return@onClick
+                                    if (pointerIsTouch && tappedKey != s.key) {
+                                        tappedKey = s.key
+                                        hoveredKey = s.key
+                                    } else if (clickable) {
+                                        handleSeriesClick(s)
+                                    }
                                 }
                             },
-                        ) {
-                            SvgEl("title") {
-                                Text("${displaySeriesName(s)} · ${formatExpenditureHours(visibleTotals[s.key] ?: 0.0)}")
-                            }
+                        )
+                    }
+
+                    // The highlighted outline goes on top, because the next band covers half of it.
+                    stackOrder.indexOfFirst { it.key == hoveredKey }.takeIf { it >= 0 }?.let { idx ->
+                        SvgEl("path", attrs = {
+                            classes("act-band-line")
+                            attr("d", stackedBandPath(cumTops[idx], cumBottoms[idx], padT, baseY))
+                            attr("style", seriesColorMap.getValue(stackOrder[idx].key).css)
+                        })
+                        hoveredBucketIdx?.takeIf { it in 0 until n }?.let { b ->
+                            SvgEl("circle", attrs = {
+                                classes("act-band-dot")
+                                attr("cx", r1(cumTops[idx][b].first)); attr("cy", r1(cumTops[idx][b].second)); attr("r", "4.5")
+                                attr("style", seriesColorMap.getValue(stackOrder[idx].key).css)
+                            })
                         }
                     }
 
@@ -1362,6 +1366,11 @@ private fun TimeExpenditureCard(
                         }
                     }
                 }
+                if (!isDragging) {
+                    hoveredBucketIdx?.takeIf { it in 0 until n }?.let { b ->
+                        ActivityTooltip(buckets[b], stackOrder, seriesColorMap, hoveredKey, xOf(b) / svgW, ::displaySeriesName)
+                    }
+                }
             }
 
             // Right: Color-matched interactive legend
@@ -1370,7 +1379,6 @@ private fun TimeExpenditureCard(
                     legendOrdered.forEach { s ->
                         val hrs = visibleTotals[s.key] ?: 0.0
                         if (activeRange != null && hrs <= 0.0001) return@forEach
-                        val color = seriesColorMap[s.key] ?: "var(--pri)"
                         val isHov = hoveredKey == s.key
                         val dimmed = hoveredKey != null && !isHov
                         val clickable = (data.mode == "projects" && !s.key.equals("unknown", ignoreCase = true)) ||
@@ -1381,6 +1389,7 @@ private fun TimeExpenditureCard(
                             if (dimmed) classes("dim")
                             if (clickable) classes("clickable")
                             attr("type", "button")
+                            attr("style", seriesColorMap.getValue(s.key).css)
                             attr(
                                 "title",
                                 when {
@@ -1391,13 +1400,15 @@ private fun TimeExpenditureCard(
                             )
                             onMouseEnter { hoveredKey = s.key }
                             onMouseLeave { if (hoveredKey == s.key) hoveredKey = null }
+                            onFocus { hoveredKey = s.key }
+                            onBlur { if (hoveredKey == s.key) hoveredKey = null }
                             onClick { if (clickable) handleSeriesClick(s) }
                         }) {
-                            E("span", "act-leg-dot", "background:$color")
+                            E("span", "act-leg-dot")
                             E(
                                 "span",
                                 "act-leg-name ell",
-                                style = if (s.key.equals("unknown", ignoreCase = true)) "color:var(--mut);font-style:italic" else "color:$color",
+                                style = if (s.key.equals("unknown", ignoreCase = true)) "color:var(--mut);font-style:italic" else "",
                             ) { T(displaySeriesName(s)) }
                             E("span", "act-leg-hrs num") { T(formatExpenditureHours(hrs)) }
                         }
@@ -1416,6 +1427,42 @@ private fun TimeExpenditureCard(
         }
     }
 }
+
+/** The times at the pointer, largest first. The highlighted series is always in the list. */
+@Composable
+private fun ActivityTooltip(
+    bucket: LocalActBucket,
+    series: List<LocalActSeries>,
+    colors: Map<String, SeriesColor>,
+    highlighted: String?,
+    /** Where the pointer is, from 0 (left edge of the graph) to 1. */
+    at: Double,
+    name: (LocalActSeries) -> String,
+) {
+    val rows = series.map { it to (bucket.hoursBySeries[it.key] ?: 0.0) }
+        .filter { it.second > 0.0 || it.first.key == highlighted }
+        .sortedByDescending { it.second }
+    val shown = rows.take(TOOLTIP_ROWS).let { top ->
+        val extra = rows.firstOrNull { it.first.key == highlighted }
+        if (extra == null || extra in top) top else top.dropLast(1) + extra
+    }
+    E("div", if (at > 0.5) "act-tip left" else "act-tip", "--at:${r1(at * 100)}%") {
+        E("div", "act-tip-head row sp") {
+            E("span") { T(bucket.fullLabel) }
+            E("span", "num") { T(formatExpenditureHours(rows.sumOf { it.second })) }
+        }
+        shown.forEach { (s, hours) ->
+            E("div", if (s.key == highlighted) "act-tip-row on" else "act-tip-row", colors.getValue(s.key).css) {
+                E("span", "act-leg-dot")
+                E("span", "act-leg-name ell") { T(name(s)) }
+                E("span", "num") { T(formatExpenditureHours(hours)) }
+            }
+        }
+        if (rows.size > shown.size) E("div", "small mut") { T("${rows.size - shown.size} more") }
+    }
+}
+
+private const val TOOLTIP_ROWS = 6
 
 // ---------------------------------------------------------------- Task Flow 3-Line Graph & Right Panel
 

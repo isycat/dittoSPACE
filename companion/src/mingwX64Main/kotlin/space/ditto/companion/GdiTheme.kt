@@ -48,7 +48,7 @@ import kotlin.math.roundToInt
 
 /**
  * Material 3 dark palette, DPI-scaled ClearType font cache, and GDI+ anti-aliased
- * drawing canvas matching both the original dittoSPACE tray popup and `example3D` Preferences.
+ * drawing canvas matching both the tray popup and the Preferences window.
  */
 @OptIn(ExperimentalForeignApi::class)
 object GdiTheme {
@@ -66,7 +66,7 @@ object GdiTheme {
         return argb(r, g, b, alpha)
     }
 
-    // Preferences / example3D dark Material 3 palette
+    // Preferences: dark Material 3 palette
     val bgRail: COLORREF = rgb(24, 24, 29)          // #18181D
     val bgPanel: COLORREF = rgb(31, 31, 38)         // #1F1F26
     val bgCard: COLORREF = rgb(36, 36, 45)          // #24242D
@@ -301,7 +301,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
     }
 
     /**
-     * Smooth anti-aliased Material 3 pill toggle switch (44x26 dp) matching `example3D`.
+     * Smooth anti-aliased Material 3 pill toggle switch (44x26 dp).
      */
     fun drawSwitch(x: Int, y: Int, checked: Boolean, hovered: Boolean) {
         val w = s(44)

@@ -99,7 +99,7 @@ fun ChatScreen(s: SessionState.Member) {
         E("h1", "hide-c") { T("Chat") }
         src.note?.let { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } }
     }
-    val coordIds = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } }
+    val coordIds = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } } else null
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
         Rooms(src, chans, if (view == null) ch.id else "")
@@ -330,7 +330,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
     // A renamed coordinator's old messages and @mentions show under its current id, name and avatar).
     val m = if (CoordDir.renamed.isEmpty()) raw else raw.copy(author = CoordDir.canon(raw.author), text = CoordDir.canonText(raw.text))
     val people = LocalPeople.current
-    val isAgent = { id: String -> people[id]?.agent ?: id.endsWith("-coord") }
+    val isAgent = { id: String -> people[id]?.agent ?: CoordDir.looksLikeCoordinator(id) }
     if (m.deleted) {
         E("div", "msg del") { E("span", "av sys") { Icon("block", "s") }; E("div") { E("div", "tx mut") { E("i") { T("This message was deleted.") } } } }
         return
@@ -556,7 +556,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                 if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
             }
         }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else "People and coordinators")) {
+        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else Features.people().replaceFirstChar { it.uppercase() })) {
             matches.forEachIndexed { i, c ->
                 E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
                     if (c.sigil == "#") Icon("tag") else Avatar(c.id, "s")
@@ -605,7 +605,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
             if (ch.kind == "channel") {
                 E("div", "lab", "margin-bottom:6px") { T("Alerts") }
-                E("p", "small mut", "margin-bottom:16px") { T("Plain messages are info-only and never wake anyone. Tag @owners, @name, or @all to notify.") }
+                E("p", "small mut", "margin-bottom:16px") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
                 val projOwn = if (ch.project.isNotEmpty()) {
@@ -629,7 +629,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                             }) { Icon("close", "s") }
                         }
                     }
-                    E("button", "chip add", title = "Add a human or coordinator owner", onClick = { pickingOwner = !pickingOwner }) {
+                    E("button", "chip add", title = if (Features.ai) "Add a human or coordinator owner" else "Add an owner", onClick = { pickingOwner = !pickingOwner }) {
                         Icon("add", "s"); T("Add owner")
                     }
                 }
@@ -696,11 +696,11 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
     }.sortedWith(compareBy({ it.id !in members && it.id !in agents }, { it.bot }, { it.label.lowercase() }))
     val hashes = chans.filter { it.kind == "channel" }.map { MentionCand("#", it.id, it.name) }
     // Group mentions (backend groups.go), channels only.
-    val groups = if (ch.kind != "channel") emptyList() else listOf(
+    val groups = if (ch.kind != "channel") emptyList() else listOfNotNull(
         MentionCand("@", "owners", if (ch.project.isNotEmpty()) "Project & channel owners" else "Channel owners (admins)", bot = false),
-        MentionCand("@", "all", if (ch.id == "general") "Everyone (all members and coordinators)" else "Everyone in this channel", bot = false),
-        MentionCand("@", "all-coordinators", "All coordinators", bot = true),
-        MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true),
+        MentionCand("@", "all", if (ch.id == "general") (if (Features.ai) "Everyone (all members and coordinators)" else "Everyone (all members)") else "Everyone in this channel", bot = false),
+        MentionCand("@", "all-coordinators", "All coordinators", bot = true).takeIf { Features.ai },
+        MentionCand("@", "all-runtimes", "All runtimes (starts a thread where a runtime has none)", bot = true).takeIf { Features.ai },
     )
     return ppl + groups + hashes
 }

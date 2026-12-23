@@ -147,6 +147,7 @@ kotlin {
             kotlin.srcDir(generatedBuildInfoDir)
             dependencies {
                 implementation(project(":server-core"))
+                implementation(project(":server-ai"))
                 implementation(libs.kotlinx.coroutines.core)
                 implementation(libs.kotlinx.serialization.json)
                 implementation(libs.ktor.server.core)

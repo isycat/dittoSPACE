@@ -727,7 +727,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
             E("div", "col anchor", "min-width:0") {
                 TextArea(body) {
                     classes("inp", "mono", "wsrc"); attr("aria-label", "Page text (markdown)"); attr("spellcheck", "true")
-                    attr("placeholder", "Write in markdown. Type [[ to link a page, CAD-142 an item, @id a person or coordinator, or paste/drop an image.")
+                    attr("placeholder", "Write in markdown. Type [[ to link a page, CAD-142 an item, @id a person${if (Features.ai) " or coordinator" else ""}, or paste/drop an image.")
                     ref { el -> taEl = el; onDispose { taEl = null } }
                     onInput {
                         body = it.value

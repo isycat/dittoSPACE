@@ -123,7 +123,7 @@ fun MentionTextArea(
                 if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && onSubmit != null) { e.preventDefault(); onSubmit() }
             }
         }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to "People and coordinators")) {
+        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to Features.people().replaceFirstChar { it.uppercase() })) {
             matches.forEachIndexed { i, c ->
                 E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
                     Avatar(c.id, "s")

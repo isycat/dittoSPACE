@@ -40,7 +40,7 @@ fun App() {
         is SessionState.NotMember -> NotMember(s)
         is SessionState.Member -> {
             val plugins = WebPluginRegistry(
-                listOf(
+                if (!Features.ai) emptyList() else listOf(
                     AiWebPlugin(
                         renderCoordinators = { tab -> CoordinatorsScreen(initialTab = tab) },
                         renderDeliveries = { DeliveriesScreen() },
@@ -85,7 +85,7 @@ private fun SignIn(error: String?) {
     Card {
         Brand()
         H1({ style { property("margin-bottom", "8px") } }) { Text("Sign in") }
-        P({ classes("mut"); style { property("margin-bottom", "24px") } }) { Text("For members of the ditto projects.") }
+        P({ classes("mut"); style { property("margin-bottom", "24px") } }) { Text("Use an account that has been added as a member.") }
         Div({ classes("col"); style { property("gap", "10px") } }) {
             if ("google" in Config.providers) ProviderButton("google", "Continue with Google", G_SVG)
             if ("github" in Config.providers) ProviderButton("github", "Continue with GitHub", GH_SVG)

@@ -120,7 +120,10 @@ object Session {
     private fun startLocal() {
         val u: dynamic = js("({})")
         u.uid = "local"; u.displayName = "Local"; u.email = null; u.providerData = arrayOf<dynamic>()
-        state = SessionState.Member(u.unsafeCast<User>(), "owner", "local")
+        scope.launch {
+            Features.load()
+            state = SessionState.Member(u.unsafeCast<User>(), "owner", "local")
+        }
     }
 
     private fun startFirebase() {
@@ -188,6 +191,7 @@ object Session {
     private suspend fun check(user: User) {
         state = SessionState.Checking(user)
         try {
+            val features = scope.launch { Features.load() }
             val claims = user.getIdTokenResult().await().claims
             // Always post: this also renews the session cookie that the web API needs.
             val token = user.getIdToken().await()
@@ -205,6 +209,7 @@ object Session {
                         (serverRole != null && claims.role != serverRole) ||
                         (serverMid != null && claims.mid != serverMid)
                     val fresh = if (!claimsStale) claims else user.getIdTokenResult(true).await().claims
+                    features.join()
                     state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }

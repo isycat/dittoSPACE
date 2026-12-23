@@ -10,7 +10,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import space.ditto.server.core.parseIsoTimestampMillis
 
 /**
@@ -21,7 +21,7 @@ import space.ditto.server.core.parseIsoTimestampMillis
  * Network calls run outside the lock: a slow Firestore never blocks other requests.
  */
 class LastUse(
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     private val mutex = Mutex()

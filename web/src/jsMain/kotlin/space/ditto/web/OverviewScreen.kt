@@ -398,14 +398,14 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
             }
 
             // Below: Needs you | Last 24 hours
-            E("div", "grid cols-2") {
+            if (hasAiPlugin) E("div", "grid cols-2") {
                 E("div", "col", "gap:16px") {
                     LiveAttention(coords, o, onReload)
                 }
                 E("div", "col", "gap:16px") {
                     LiveToday(o)
                 }
-            }
+            } else LiveAttention(coords, o, onReload)
         }
         if (hasAiPlugin) WakeSetupDialog { onReload() }
     }

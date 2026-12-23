@@ -50,6 +50,11 @@ if ($LASTEXITCODE -ne 0) {
     throw "Docker daemon is not running. Start Docker Desktop first, then re-run this script."
 }
 
+$aiEnabled = $settings["ai_enabled"]
+if ($Deploy -and -not $aiEnabled) {
+    Write-Warning "ai_enabled is not set in ${DeployFile}: the service keeps its DS_AI_ENABLED, and without one the AI module is off."
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $registry = "$region-docker.pkg.dev"
 $imageRef = "$registry/$project/cloud-run-source-deploy/${ImageName}:${Tag}"
@@ -95,6 +100,8 @@ try {
     if ($Deploy) {
         $deployImage = if ($digestRef) { $digestRef } else { $imageRef }
         Write-Host "Deploying zero-traffic revision to Cloud Run ($ServiceName, max-instances=1, memory=$Memory)..."
+        $envArgs = @()
+        if ($aiEnabled) { $envArgs += "--update-env-vars=DS_AI_ENABLED=$aiEnabled" }
         & gcloud run deploy $ServiceName `
             --project=$project `
             --region=$region `
@@ -102,7 +109,8 @@ try {
             --no-traffic `
             --tag=$RevisionTag `
             --memory=$Memory `
-            --max-instances=1
+            --max-instances=1 `
+            @envArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }

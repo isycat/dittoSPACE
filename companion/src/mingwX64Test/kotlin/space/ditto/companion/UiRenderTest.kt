@@ -148,6 +148,21 @@ class UiRenderTest {
                 val colours = render("prefs-${page.id}", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, page, false) }
                 assertTrue(colours > 50, "${page.id} drew only $colours colours")
             }
+            val off = object : PreferencesCallbacks by callbacks {
+                override fun currentConfig() = config.copy(aiEnabled = false)
+            }
+            render("prefs-ai-off", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, off, PrefsPage.AI, false) }
+            val vault = config.servers.last()
+            for ((name, profile) in mapOf(
+                "server-local-off" to vault,
+                "server-local-on" to vault.copy(aiEnabled = true, activityWatchEnabled = true),
+                "server-remote" to config.servers.first(),
+            )) {
+                val dw = (504 * dpi / 96f).roundToInt()
+                val dh = ((if (profile.kind == ServerKind.LOCAL) 443 else 317) * dpi / 96f).roundToInt()
+                val colours = render(name, dw, dh, dpi) { ServerEditorDialog.drawPreview(it, dw, dh, profile) }
+                assertTrue(colours > 50, "$name drew only $colours colours")
+            }
             render("prefs-general-open", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, PrefsPage.GENERAL, true) }
         }
     }

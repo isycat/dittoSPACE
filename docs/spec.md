@@ -1,6 +1,8 @@
 # dittoSPACE Specification
 
-Architecture and protocol specification for dittoSPACE — a self-hosted project hub (backlog, board, chat, wiki, and MCP server).
+**dittoSPACE is not just for ditto, and it is for humans first, robots second. It is a general product for anyone to use.**
+
+Architecture and protocol specification for dittoSPACE: a self-hosted project hub for people (backlog, board, roadmap, chat, wiki), with an optional module for robots.
 
 ## Contents
 
@@ -23,19 +25,20 @@ Architecture and protocol specification for dittoSPACE — a self-hosted project
 
 ## 0. Principle: nothing owner-specific is hard-coded
 
-Code, images and the companion exe hold no owner data: no repo names, GCP or Firebase ids, regions, emails, GitHub ids, Claude routines, conversation ids, paths or prices. Every such value is configuration, in one of three places. Names in this spec (`my-gcp-project`, `exampleCAD`, `erin`) are this deployment's values, used as examples. Code review and CI reject owner literals: a test greps the source tree for this deployment's known values.
+Code, images and the companion exe hold no owner data: no repo names, GCP or Firebase ids, regions, emails, GitHub ids, Claude routines, conversation ids, paths or prices. Every such value is configuration, in one of three places. Names in this spec are made-up examples; dated observations keep the date they were made. Code review and CI reject owner literals: a test greps the source tree for this deployment's known values.
 
 **Deploy-time settings** (Cloud Run env vars, Secret Manager for secrets; set by the deploy script from one `deploy.yaml` kept outside the code repo):
 
-| Setting | This deployment | Where |
+| Setting | Example | Where |
 |---|---|---|
 | `DS_PUBLIC_URL` | the Cloud Run `run.app` URL | env |
 | `DS_WEB_URL` | `https://my-site.web.app` | env |
 | `DS_GCP_PROJECT`, `DS_REGION` | `my-gcp-project`, `europe-north1` | env |
 | `DS_FIRESTORE_DB` | `dittospace` | env |
-| `DS_DATA_REPO` | `example-org/SPACE-data` (branch `main`) | env |
+| `DS_DATA_REPO` | `your-org/dittospace-data` (branch `main`) | env |
 | `DS_IMAGE_BUCKET` | per deployment | env |
 | `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
+| `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` | env, `ai_enabled` in `deploy.yaml` |
 | `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
@@ -53,11 +56,11 @@ A new user deploys their own copy by filling `deploy.yaml`, running the deploy, 
 
 | Term | Meaning |
 |---|---|
-| Project | A ditto product: exampleCAD, exampleCODE, library, example3D, host/editor-module, ... Has a short key (`CAD`, `CODE`, `CMP`, `D3D`, `HOST`) used in item ids. |
+| Project | Anything a person or team works on. Has a short key, such as `CAD`, used in item ids. |
 | Item | One tracked thing: `task`, `bug`, `feature` or `spec`. One markdown file in the data repo. |
 | Member | A person on the allow-list. Signs in with Google or GitHub. |
 | Hierarchy | project → coordinators (only one for Claude) → workers. A worker is a thread a coordinator runs under itself. |
-| Runtime project | A project inside one runtime install (Antigravity › examplemesh, Codex › exampleCAD, Claude 2 › exampleCAD). It is the container: linked to one dittoSPACE project, holding any number of coordinators. |
+| Runtime project | A project inside one runtime install (Antigravity › example-mesh, Codex › Example CAD, Claude 2 › Example CAD). It is the container: linked to one dittoSPACE project, holding any number of coordinators. |
 | Coordinator | What the plan called an agent; later renamed. A coordinator is a **primary thread** (a Claude session, a Codex thread or an Antigravity conversation) in a runtime project, with its own id, inbox, wakes, claims and budgets. It can run many **workers** under it; those are its business, are not coordinators, and act through its identity. **Codex and Antigravity:** a runtime project can have many coordinators, each a primary thread with its own workers. **Claude:** a runtime project has exactly one coordinator. Wakes go to the coordinator's primary thread, which hands work to its own threads. Shows up as a user everywhere, with a 🤖 icon. Wire names in config, Firestore and MCP (`agents.yaml`, `agents/{id}`, the `agent` parameter) keep the old word until Q36 is done. |
 | User | Anyone who appears in the people directory: a member (person) or a coordinator (🤖). |
 | Runtime | Where a coordinator lives: `claude-1`, `claude-2` (Claude accounts), `codex-local`, `antigravity`. MCP credentials identify the runtime. |
@@ -134,30 +137,30 @@ thread: Remove face move and fillet delete refusals   # optional: the agent thre
 goal: G3 Robust modelling
 roadmap: "0.9"
 done_when: Fillet succeeds on all 12 parts in tests/fillet/regress
-assignees: [erin, cad-coord]   # users: members and/or agents, in any mix (§2.8)
-reporter: erin
+assignees: [alex, cad-coord]   # users: members and/or agents, in any mix (§2.8)
+reporter: alex
 links:
-  - {type: issue,  url: "https://github.com/example-org/CAD/issues/311"}
-  - {type: pr,     url: "https://github.com/example-org/CAD/pull/318"}
+  - {type: issue,  url: "https://github.com/your-org/example-cad/issues/311"}
+  - {type: pr,     url: "https://github.com/your-org/example-cad/pull/318"}
   - {type: depends_on, id: CAD-139}   # item link; the reverse `blocks` is derived (§2.12)
-  - {type: code,   url: "https://github.com/example-org/CAD/blob/4e1c9a0d2b7f3e5a6c8d9e0f1a2b3c4d5e6f7a8b/kernel/fillet/edge.go#L88-L131", label: "edge.go 88-131"}
+  - {type: code,   url: "https://github.com/your-org/example-cad/blob/4e1c9a0d2b7f3e5a6c8d9e0f1a2b3c4d5e6f7a8b/kernel/fillet/edge.go#L88-L131", label: "edge.go 88-131"}
 created: 2026-11-30T09:12:00Z
 updated: 2026-12-15T09:58:00Z
 legacy: {}                # importer-only: fields it could not map, kept verbatim
 reactions:                # §2.7. Key = target: body or a log entry id
-  body: {"+1": [erin], eyes: [cad-coord]}
-  c2: {"+1": [erin]}
+  body: {"+1": [alex], eyes: [cad-coord]}
+  c2: {"+1": [alex]}
 ---
 Filleting an edge whose two faces are coplanar after a boolean throws
 `ErrDegenerateRollingBall`. Repro: `tests/fillet/regress/bracket-07.step`.
 
 ## Log
-- c4 · 2026-12-15T10:02:11Z · erin · approved (👍) comment c2
+- c4 · 2026-12-15T10:02:11Z · alex · approved (👍) comment c2
 - c3 · 2026-12-15T09:58:04Z · cad-coord (agent via claude-1, wake w_8f2c) · state ready → in_progress
 - c2 · 2026-12-15T09:50:37Z · cad-coord (agent via claude-1, wake w_8f2c) · comment
   > Plan: detect coplanar pairs before the rolling-ball pass and merge them. OK to go?
-- c1 · 2026-12-15T09:41:10Z · erin · assigned 🤖 cad-coord
-- c0 · 2026-11-30T09:12:00Z · erin · created
+- c1 · 2026-12-15T09:41:10Z · alex · assigned 🤖 cad-coord
+- c0 · 2026-11-30T09:12:00Z · alex · created
 ```
 
 Rules:
@@ -172,12 +175,12 @@ Rules:
 `config/members.yaml`
 ```yaml
 members:
-  - id: erin
-    name: Erin
+  - id: alex
+    name: Alex
     role: owner            # owner | member
     google: "<owner's Google email>"
     github_id: 1000001    # numeric id, from Firebase providerData
-    github: my-gcp-project
+    github: alex
 ```
 
 `config/projects.yaml`
@@ -185,13 +188,13 @@ members:
 projects:
   - key: CAD
     id: examplecad
-    name: exampleCAD
-    repos: [example-org/CAD]
+    name: Example CAD
+    repos: [your-org/example-cad]
     followable: false
     lead: cad-coord        # optional: the coordinator woken for unassigned items (§5.6)
     runtime_projects:      # the project of the same work inside each runtime (§2.4 agents); optional, default for new agents
-      claude-2: exampleCAD
-      codex-local: exampleCAD
+      claude-2: Example CAD
+      codex-local: Example CAD
     participants: []       # other agents working in this project (§2.8)
     id_prefixes:           # §2.12: id prefixes in use; the first is the default for new items
       - {prefix: CAD}
@@ -204,7 +207,7 @@ projects:
   - key: HOST
     id: host
     name: host/editor-module
-    repos: [example-org/-host]
+    repos: [your-org/example-host]
     followable: true       # other agents may subscribe themselves (Q3)
 ```
 
@@ -242,7 +245,7 @@ agents:
   - id: cad-coord
     project: examplecad
     runtime: claude-2
-    bind: {runtime_project: exampleCAD, session: "<set by register>"}   # claude.ai project on the Claude 2 account
+    bind: {runtime_project: Example CAD, session: "<set by register>"}   # claude.ai project on the Claude 2 account
     where: cloud           # cloud | local (has PC access); set by register
     route: claude-wake-task
     pr_events: native      # native | dittospace  (review E4)
@@ -252,14 +255,14 @@ agents:
   - id: cad-codex
     project: examplecad
     runtime: codex-local
-    bind: {runtime_project: exampleCAD, thread: "<set by register>"}    # Codex project and thread
+    bind: {runtime_project: Example CAD, thread: "<set by register>"}    # Codex project and thread
     where: local
     route: codex-app-server
     enabled: true
   - id: mesh-coord
     project: example3d
     runtime: antigravity
-    bind: {runtime_project: examplemesh, conversation: "<set by register>"}  # Antigravity project and conversation
+    bind: {runtime_project: example-mesh, conversation: "<set by register>"}  # Antigravity project and conversation
     where: local
     route: antigravity-sidecar
     enabled: true
@@ -353,7 +356,7 @@ Owner request (2026-12-15): comments, item descriptions and chat messages get em
 - One reaction per emoji per person or coordinator per target; reacting again removes it.
 
 **Approval rule**
-- A 👍 from a **member** on an item body or log entry is an approval. It appends a log line (`erin approved (👍) comment c2`) and emits `item.approved` with the target.
+- A 👍 from a **member** on an item body or log entry is an approval. It appends a log line (`alex approved (👍) comment c2`) and emits `item.approved` with the target.
 - A 👎 from a member is a decline: log line and `item.declined`.
 - Removing that 👍 or 👎 emits `item.approval_withdrawn`.
 - A member's 👍 or 👎 on a chat message from a coordinator emits `chat.approved` or `chat.declined` for that coordinator (no item log line; the reaction is kept with the message).
@@ -368,8 +371,8 @@ Owner request (2026-12-15): coordinators show up like other users, are assignabl
 
 - **One people directory.** Members (`members.yaml`) and coordinators (`agents.yaml`) share one id namespace; config load rejects a clash. The backend derives `people` (one Firestore doc, `sys/people`: id, kind, name, icon, project, status) that every picker reads (1 read per app load).
 - **Icon.** Coordinators always show 🤖 as their avatar, with the name beside it (`🤖 cad-coord`); members show their photo or initial. The 🤖 is never used for a person, so a robot is always recognisable. Same in chat, logs, reactions, assignee chips, mentions, filters and the item board.
-- **Assignable like people.** Items have `assignees[]` (any mix of members and coordinators, like GitHub). This replaces the separate `owner` and `agent` fields. Assigning a coordinator from any project wakes it (`item.assigned`), so a member can pull the exampleCAD and exampleCODE coordinators onto one item.
-- **Mentionable like people.** `@cad-coord` in chat or a comment works like `@erin`; mentioning a coordinator wakes it (§5.2).
+- **Assignable like people.** Items have `assignees[]` (any mix of members and coordinators, like GitHub). This replaces the separate `owner` and `agent` fields. Assigning a coordinator from any project wakes it (`item.assigned`), so a member can pull the Example CAD and Example Code coordinators onto one item.
+- **Mentionable like people.** `@cad-coord` in chat or a comment works like `@alex`; mentioning a coordinator wakes it (§5.2).
 - **Collaborative projects.** A project in `projects.yaml` can list `participants: [cad-coord, code-coord, host-coord]`. Participants receive that project's events like subscribers (§5.2) and appear in its people list. A member creates such a project in Settings → Projects (git commit). The project still has one coordinator (plan: one coordinator per project); participants are other projects' coordinators working with it.
 - **Profile page** for every user: who they are, for coordinators also runtime, route, status, quiet, budgets, current assignments across projects.
 - **Still not principals.** Looking like users does not give coordinators member rights: a coordinator's 👍 is not an approval, coordinators cannot change members, coordinators, subscriptions, participants, budgets or tokens (§5.7), and every coordinator action stays marked "via coordinator".
@@ -380,7 +383,7 @@ Owner request (2026-12-15): send an alert or a message to a selected set of user
 
 **Composing (web, members only)**
 - "Announcement" button in the top bar (and on mobile in the overflow menu) opens a composer:
-  - Recipients: any mix of people and 🤖 coordinators from the people directory, plus groups that expand at send time: *All coordinators*, *All people*, *Everyone*, *Participants of <project>*, *Coordinators on <runtime>*, and saved groups (`config/groups.yaml`, e.g. `cad-team: [erin, cad-coord, code-coord]`).
+  - Recipients: any mix of people and 🤖 coordinators from the people directory, plus groups that expand at send time: *All coordinators*, *All people*, *Everyone*, *Participants of <project>*, *Coordinators on <runtime>*, and saved groups (`config/groups.yaml`, e.g. `cad-team: [alex, cad-coord, code-coord]`).
   - Kind: **message** (normal) or **alert** (urgent, red).
   - Text: markdown, ≤ 4,000 chars; optional item link (`CAD-142`); optional "Ask for acknowledgement".
   - Before sending, a confirm line shows the expanded count and the cost: "Send alert to 2 people and 6 coordinators? This wakes 6 coordinators (1 is paused and will get it on resume)."
@@ -461,12 +464,12 @@ items fully support what coordinators already track in their backlogs (priority,
 
 ```yaml
 enums:
-  priority:   {values: [P0, P1, P2, P3, P4], default: P2}          # P0 highest; exampleCAD uses P0-P3
+  priority:   {values: [P0, P1, P2, P3, P4], default: P2}          # P0 highest; Example CAD uses P0-P3
   model:      {values: [haiku, sonnet, opus, gpt, codex, gemini]} # which model should do it
   difficulty: {values: [D1, D2, D3, D4, D5]}                       # imported 1-5 becomes D1-D5
-  delivery:   {values: [pushed, landed, built, installed]}           # exampleCODE: done only once in the exe installed on the local machine and checked there
+  delivery:   {values: [pushed, landed, built, installed]}           # Example Code: done only once in the exe installed on the local machine and checked there
   cheap:      {values: ["yes", "no"]}
-  risk:       {multi: true, values: [kernel, format, model, ui, pc, owner, none, app, host]}   # exampleCAD's tags; exampleCODE and examplemesh write risk as prose (body section)
+  risk:       {multi: true, values: [kernel, format, model, ui, pc, owner, none, app, host]}   # per project
   waiting:    {values: [owner, thread, external]}
 projects:
   examplecad: {}          # per-project additions or replacements of values go here
@@ -478,7 +481,7 @@ projects:
 - **Order within a priority:** the row order of an imported file decides after priority. Items get `rank` (a sortable string, set by drag or `task_set_fields rank_before`/`rank_after`); the importer keeps file order.
 - **Dependencies:** `deps` become item links `{type: depends_on, id: IDE-148}`; the reverse `blocks` is derived. An item whose `depends_on` is not done shows "waiting on IDE-148". Free-text `needs` / `blocked` reasons go to the field `needs`.
 - **Other fields map to existing ones:** `owner` (thread) → `thread`; `accept` / **Done when** → `done_when`; `files` / **Where** → `code` links; `commit` / `landed` → `commit` links plus a log entry; `spec`, `progress`, `notes`, prose `risk`, `reopened`, `deferred` → body sections of those names.
-- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because coordinators name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Imported word-style ids (`GATE-KLIBS`, `IDE-NATIVE-START-a1`, `HOST-WEBVIEW`) are kept exactly as they are and never renumbered; an id is any `[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)+`, unique per project, and only new items get counter numbers. About 327 such ids exist across examplemesh and exampleCODE (e.g. `GATE-KLIBS`, `NO-HOME-TAB`); they need no `id_prefixes` entry, which only lists prefixes that new numbered items may use. Across projects an id is written `examplecad/KB-27`; a bare id works where it is unambiguous.
+- **Ids:** a project can have several id prefixes (`id_prefixes` in `projects.yaml`), because coordinators name tasks by area prefix (`KB-27`, `PERF-44`). Counters are per project and prefix. Imported word-style ids (`GATE-KLIBS`, `IDE-NATIVE-START-a1`, `HOST-WEBVIEW`) are kept exactly as they are and never renumbered; an id is any `[A-Z][A-Z0-9]*(-[A-Za-z0-9]+)+`, unique per project, and only new items get counter numbers. They need no `id_prefixes` entry, which only lists prefixes that new numbered items may use. Across projects an id is written `examplecad/KB-27`; a bare id works where it is unambiguous.
 - **Backlog view replaces the generated pages.** A priority strip with counts that doubles as a filter, filters for area, state, thread, model, priority and any enum, "unassigned and open", search across ids, titles, files and spec text, sort by priority then rank or by last changed, filters kept per user, and expandable rows. A read-only export (`GET /api/export/<project>/backlog.yaml`, same session or MCP auth) gives scripts the old one-block YAML shape during the change-over.
 - **UI:** enum tags show as compact chips (`P1` with its arrow icon and colour, `opus`, `D4`), general tags as plain chips. Filters and the palette accept `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy`. Board and backlog can group or sort by any enum key. Hotkeys: `p` priority, `m` model, `t` the tag picker (§11).
 - **Cost:** tags live in the item front matter and the board row, so setting one is an ordinary field change (§2.6, no extra reads or writes).
@@ -531,7 +534,7 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 ### 3.4 Companion pairing (no ports)
 
 1. Companion makes `code_verifier`, opens the browser at `https://<host>/pair?device=<random id>&challenge=<S256>&name=<PC name>`.
-2. The owner signs in, sees "Pair **DESKTOP-ERIN** for runtimes [x] codex-local [x] antigravity" and approves. Claude runtimes are never paired: Claude wakes always go through the wake task.
+2. The owner signs in, sees "Pair **DESKTOP-ALEX** for runtimes [x] codex-local [x] antigravity" and approves. Claude runtimes are never paired: Claude wakes always go through the wake task.
 3. Browser redirects to `dittospace://paired?code=<one-time code>`. The companion registered this URI scheme under HKCU at install. Windows starts a second companion instance, which hands the URI to the running one over a per-user named pipe and exits. A named pipe is local IPC, not a network port.
 4. Companion POSTs `code + verifier` to `/pair/token` and receives:
    - a Firebase custom token with claims `{companion: true, device: "pc-main", runtimes: [...]}`;
@@ -690,9 +693,10 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 
 **Claude** gets one short line, whatever the wake holds. The wake task's run copies what it gets into the project chat, which the owner reads, so the line holds no instructions and no long text:
 
-> `dittoSPACE wake w_185 from @dittospace-claude-2 in #dittospace: "The server bug that deleted task comments is fixed and…" (inbox_read w_185)`
+> `[dittoSPACE wake](https://<site>/chat/dittospace/212?wake_id=w_185): host-claude-1 in #dittospace: "Host 0.34.0 is released from b44b6ea…"`
 
-- It shows who wrote, where, and the first 120 characters without the mentions in front. A wake with several messages says how many and shows the last one.
+- It shows who wrote, where, and the first 120 characters without the mentions in front. A task shows by its title. A wake with several messages shows the last one and "and 2 more".
+- The wake id is only in the link, because it means nothing to the owner. It cannot be left out: a saved wake prompt reports a wake without an id as an error.
 - `inbox_read` returns every message of the wake whole, however long.
 
 **Codex and Antigravity** get the messages in the wake itself, up to 666 characters of each, between `BEGIN <wake id>` and `END <wake id>`. A longer message ends in `…[cut]`.
@@ -703,9 +707,11 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 ### 5.4 Routes per runtime
 
 **Claude (`claude-wake-task`), cloud, PC may be off.**
-- Each Claude coordinator (one per Claude project) has its own wake task (a routine in its Claude project) with an API trigger. The coordinator creates the task itself; the member adds the API trigger in the claude.ai web UI (only place tokens are made), and pastes the full fire URL and the token on Coordinators → cad-coord → Wake token (the web UI shows both). Stored encrypted in `sys/auth`.
+- Each Claude coordinator (one per Claude project) has its own wake task (a routine in its Claude project) with an API trigger. The coordinator has a thread create the task with `create_trigger`, bound to its main chat (one made with `send_later` is stored as a reminder, which claude.ai leaves out of the list of scheduled tasks); `register` answers with `wake_setup`, the next step it still has to take. The member adds the API trigger in the claude.ai web UI (only place tokens are made), and pastes the token on the page that `wake_setup` links to, where the fire URL is already filled in from the registered task id. Stored in Secret Manager. The coordinator passes both links on in one message: the task on claude.ai, and that page. Saving the token sends the newest waiting wake at once, or, when none waits, one that says the token is saved, so the coordinator can confirm that wakes work. If Claude refuses that wake, the page says so. After Claude has refused a wake (401, 403 or 404), `wake_setup` has the coordinator check that the task still exists, and then asks for a new token or a new task. A message more than a day old never goes out as a new wake, not by saving a token, resuming or Resend; it stays in the inbox.
 - Fire: `POST https://api.anthropic.com/v1/claude_code/routines/{trig_id}/fire` with `Authorization: Bearer <token>` and `anthropic-version` header [V review E3], and only the wake's line (§5.3) in `text`. `text` holds at most 65,536 characters and reaches the run as `<routine-fire-payload>`, marked as untrusted [V: https://platform.claude.com/docs/en/api/claude-code/routines-fire, https://code.claude.com/docs/en/routines].
-- The wake task's saved prompt is in [onboarding-prompt.md](onboarding-prompt.md). The run only copies the wake into the project chat: it does not act on it, confirm it or call a tool. Saved prompts can only be changed by hand.
+- **Wakes without text are switched off.** With an empty body, a manual fire put the saved prompt into the coordinator's own session, but the first real one through the API started a separate run on 2026-12-23, which read the inbox and answered in the coordinator's name. `register` refuses `address.delivery: "direct"`. A coordinator still set to it is not fired: its messages wait in the inbox until it has followed `wake_setup` and registered with `"text"`.
+- **One prompt for all.** Every wake task has the same saved prompt; only the coordinator's id differs. The owner chose the text. Its version is a hash of the text with the id taken out, computed by the server. `register` always has the coordinator check its task: it sends back the prompt it reads there (`address.prompt`), and the server stores that prompt's version and the time. When the prompt in the server changes, the server sends each coordinator with another version one wake that asks for the update: first one coordinator, then the others once one has reported the new version. This starts with the first tool call of a robot after a server start, so a deployed server without traffic sends nothing. That a coordinator was asked is saved before its wake goes out, so it gets at most one for each version, also after a restart. One that never sent its prompt is only asked to report it. Paused ones are asked when they are resumed. Until a coordinator that was asked has reported the current version, every `inbox_read` reminds it. The server cannot read or change a task itself, so it relies on what the coordinator sends. Other apps have no saved prompt: the server writes the whole text of each of their wakes.
+- The run only copies the wake into the project chat: it does not act on it, confirm it or call a tool. A thread of the project can change a saved prompt with `update_trigger`, which the member has to allow; the task keeps its token.
 - The coordinator receives the sentence in its own session with full context  and runs the inbox loop.
 - `target_session_id` is what the coordinator last sent to `register`. A Claude session reads its own session id from its environment [I; checked in proof 1: the coordinator registers its own id without human help].
 - A send_message turn arrives marked as from a peer session, and a fired prompt cannot act as approval [V review-2 routines page]. So each coordinator's standing instructions, written by the owner in its own session, say: a message that starts with `dittoSPACE wake` means run the inbox loop and carry on with your normal work.
@@ -729,17 +735,17 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 - The tray's own listener picks up deliveries with `route: antigravity-sidecar`. If Antigravity is closed, the supervisor starts it first (§6.3).
 - The tray then runs Antigravity's own `language_server.exe agentapi send-message <conversation_id> "<line>"` with `ANTIGRAVITY_LS_ADDRESS=127.0.0.1:<httpPort>` and `ANTIGRAVITY_CSRF_TOKEN` taken from `~/.gemini/antigravity/daemon/hub_*.json` (the file whose `pid` matches the running app; the number in the file name is the port) [O: proof 5, 2026-12-15: woke an existing conversation idle → running in about 2 s, it replied on its own, no other conversation changed, exit 0]. No sidecar is needed. The line:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"`.
-- Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` acks the oldest pending wake (§4).
+- Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` returns the waiting messages whole, oldest first, up to about 40,000 characters, and confirms them.
 - The line reaches the coordinator as sender `system`, marked important. So it stays fixed text (plus at most an item id); all content is fetched over MCP, never put in the line (event text is untrusted).
 - Cost: waking a long-idle conversation re-read about 447k uncached input tokens. So wakes are coalesced (§5.5), sent only for real work (assigned, mentioned, review needed; not every field change), and the per-agent budget for Antigravity defaults lower (6 wakes/h, 30/day).
 - Routing is by conversation id only: titles are not unique. `agentapi` has no list command; the tray lists conversations through the app's local `ConversationService/ListConversations` when the member picks one.
 - Still untested: a wake while the conversation is busy.
-- **Coordinators are primary threads**. A runtime project such as examplemesh holds several coordinators; each is a primary conversation that registers itself the first time it calls `register` (bound to its `ANTIGRAVITY_CONVERSATION_ID`). It may run workers; they are not registered and call MCP as their coordinator. A wake goes only to the primary conversation of the coordinator the event concerns (assignee, mention, subscriber), one coalesced line per batch (§5.5), and that coordinator hands the work to its own threads.
-- **Projects, not one conversation**. A dittoSPACE project links to an Antigravity project (`runtime_projects.antigravity` in `projects.yaml`, e.g. `examplemesh`), and each Antigravity coordinator links to one conversation inside it (`bind.conversation` in `agents.yaml`, set by `register`; editable on Coordinators → coordinator → Antigravity). Many coordinators can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation. Wakes, assignment, inbox and loop budgets are always per coordinator, never per project.
+- **Coordinators are primary threads**. A runtime project such as example-mesh holds several coordinators; each is a primary conversation that registers itself the first time it calls `register` (bound to its `ANTIGRAVITY_CONVERSATION_ID`). It may run workers; they are not registered and call MCP as their coordinator. A wake goes only to the primary conversation of the coordinator the event concerns (assignee, mention, subscriber), one coalesced line per batch (§5.5), and that coordinator hands the work to its own threads.
+- **Projects, not one conversation**. A dittoSPACE project links to an Antigravity project (`runtime_projects.antigravity` in `projects.yaml`, e.g. `example-mesh`), and each Antigravity coordinator links to one conversation inside it (`bind.conversation` in `agents.yaml`, set by `register`; editable on Coordinators → coordinator → Antigravity). Many coordinators can be tied to one dittoSPACE project and to one Antigravity project, each with its own conversation. Wakes, assignment, inbox and loop budgets are always per coordinator, never per project.
 - A wake goes to that conversation with `agentapi send-message <conversation_id> ...`. If the coordinator has no conversation yet, or it no longer exists, the tray starts a new one in the linked project (`agentapi new-conversation`, with the coordinator's standing instructions plus the wake line) and stores the new id on the coordinator [O: `agentapi new-conversation` takes only `--model`, `--title`, `--profile` and the prompt, with no project flag; `ANTIGRAVITY_PROJECT_ID` appears in the binary but is untested, I. Until that works, a new thread is started in the app's current project, or the member starts it by hand (§5.8 way 3)].
 - The coordinator registers its own conversation id at first connect, read from `ANTIGRAVITY_CONVERSATION_ID` in its environment, so the owner never types ids [per companion thread; I until proof 5].
 
-**No separate cloud Antigravity.** A wake always goes into the coordinator's own registered conversation in the owner's Antigravity desktop app (e.g. the example3D conversation), never into a separate Gemini API run. The wake starts in the cloud (backend) and reaches the app through the companion; if the PC is off, it waits as `pending` and is sent when the companion comes back (§5.5).
+**No separate cloud Antigravity.** A wake always goes into the coordinator's own registered conversation in the owner's Antigravity desktop app (e.g. the Example 3D conversation), never into a separate Gemini API run. The wake starts in the cloud (backend) and reaches the app through the companion; if the PC is off, it waits as `pending` and is sent when the companion comes back (§5.5).
 
 **Control (`control`).** Not a wake: web → companion commands (`quiet_on`, `quiet_off`, `pause`, `resume`, `rotate`) as deliveries to the device, acked like wakes.
 
@@ -785,11 +791,11 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
   - Global breaker: all coordinators paused the same way.
 
 **Scale: many coordinators on one project**.
-- **Identity and routing:** every coordinator is its own record with its own wake target: a Claude coordinator (one per Claude project) has its own wake task and registered session, an Antigravity coordinator its own conversation, a Codex coordinator its own thread. Ten coordinators on exampleCAD are ten records, ten targets, ten inboxes.
+- **Identity and routing:** every coordinator is its own record with its own wake target: a Claude coordinator (one per Claude project) has its own wake task and registered session, an Antigravity coordinator its own conversation, a Codex coordinator its own thread. Ten coordinators on Example CAD are ten records, ten targets, ten inboxes.
 - **No double work:** a coordinator must hold the item's claim (`claim_acquire`, lease up to 120 min, renewed while working) before moving it to `in_progress`; a second coordinator gets `claim_conflict {held_by, until}`. Assigning several coordinators to one item is allowed, but only the claim holder moves its state. Leases expire, so a stalled coordinator frees the item.
 - **Fan-out:** an event on a project wakes only the coordinators it concerns (assignees, mentioned coordinators, subscribers whose filter matches), not all ten. Unassigned new items wake the dittoSPACE project's lead coordinator if one is set (`lead` in `projects.yaml`, typically its Claude coordinator). Otherwise nobody is woken: the item waits in the project's inbox, and a member can hand it to an existing coordinator or to "new coordinator in <runtime project>" (§5.8). Nothing is ever sent to "the project" or broadcast to all its conversations.
 - **Mixed runtimes in one project**. Coordinators of any runtime can share a project; each keeps its own route (Claude wake task, Codex app-server thread, Antigravity conversation). Claims, assignment, the board and the log are the same records for all of them, so a Codex coordinator's claim blocks a Claude coordinator and the other way round.
-- **Worked example (onboarding):** exampleCAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). The owner creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. The owner's 👍 on the review comment is the approval (§2.7).
+- **Worked example (onboarding):** Example CAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). The owner creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. The owner's 👍 on the review comment is the approval (§2.7).
 - **Limits stay per coordinator** (budgets above). The per-runtime cap is shared: ten Claudes on one account share the account's 100 fires/hour [V review E3], so `runtimes.yaml` sets the per-runtime cap (default 60/h) and a wake over it waits as `pending` with `not_before`, rather than pausing anyone. Spread coordinators over `claude-1` and `claude-2` for more headroom.
 - **Bill guard at 10×:** at the default per-agent budget (80 wakes/day), ten coordinators are at most 800 wakes/day. At roughly 10 Firestore writes and 15 reads per wake (§2.6), that is about 8k writes and 12k reads a day, inside the free tier (20k / 50k) and under the global breaker (15k writes / 40k reads), with only the budget warnings (§10) behind it. The Claude usage itself is billed to the owner's Claude plans, not GCP.
 
@@ -811,7 +817,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 Owner question (2026-12-15): "how do I start a new thread?". Workers are started by a coordinator itself, inside its runtime; dittoSPACE is not involved. A new **coordinator** (a new primary thread) is started in three ways, all ending with it registering itself in the same runtime project (never a new project):
 
-1. **New coordinator button** (Coordinators → New coordinator, or the palette): pick a runtime project (Antigravity › examplemesh, Codex › exampleCAD, Claude 2 › exampleCAD), optionally a name and a starting item. dittoSPACE creates the target:
+1. **New coordinator button** (Coordinators → New coordinator, or the palette): pick a runtime project (Antigravity › example-mesh, Codex › Example CAD, Claude 2 › Example CAD), optionally a name and a starting item. dittoSPACE creates the target:
    - **Antigravity:** a `control` delivery to the PC; the tray runs `agentapi new-conversation --title <agent name>` with the standing instructions and the wake line. It has no project flag [O: proof 5]; choosing the project via `ANTIGRAVITY_PROJECT_ID` is untested, so until that is proven the member opens the new conversation in examplemesh by hand (way 3).
    - **Codex:** the tray runs `thread/start` in the Codex project over app-server [V review E6].
    - **Claude:** offered only for a Claude project that has no coordinator yet (one per Claude project). The backend fires that project's wake task with a "start as a new coordinator" text; a fire with text starts a new run in the project [O: owner test 2026-12-15], which registers itself [I: proof 1].

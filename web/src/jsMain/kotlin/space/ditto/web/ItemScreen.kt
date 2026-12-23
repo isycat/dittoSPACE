@@ -391,7 +391,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
             Div({ classes("row", "sbhead") }) {
                 H4({ classes("grow") }) { Text("Assignees") }
                 org.jetbrains.compose.web.dom.Button({
-                    classes("ib", "s"); attr("title", "Assign"); attr("aria-label", "Assign people or coordinators"); attr("aria-haspopup", "dialog")
+                    classes("ib", "s"); attr("title", "Assign"); attr("aria-label", "Assign ${Features.people("or coordinators")}"); attr("aria-haspopup", "dialog")
                     onClick { e -> space.ditto.web.ui.AssignPick.open(e.nativeEvent, item.id, item.assignees) }
                 }) { Icon("person_add") }
             }
@@ -400,7 +400,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 item.assignees.forEach { a ->
                     Div({ classes("row") }) {
                         Avatar(a, "s")
-                        Span({ classes("grow", "who"); if (people[a]?.agent ?: a.endsWith("-coord")) classes("bot") }) { Text(people[a]?.name ?: a) }
+                        Span({ classes("grow", "who"); if (people[a]?.agent ?: CoordDir.looksLikeCoordinator(a)) classes("bot") }) { Text(people[a]?.name ?: a) }
                         if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
                     }
                 }

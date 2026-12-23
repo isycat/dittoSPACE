@@ -45,9 +45,11 @@ fun Palette(board: BoardState) {
         add(Cmd("Go to", "flag", "Roadmap", keys = listOf("G", "R")) { Ui.go(Route.Roadmap) })
         add(Cmd("Go to", "forum", "Chat") { Ui.go(Route.Later("chat")) })
         add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
-        add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })
-        add(Cmd("Go to", "gavel", "Lawbook") { Ui.go(Route.Later("lawbook")) })
-        add(Cmd("Go to", "send", "Deliveries") { Ui.go(Route.Later("deliveries")) })
+        if (Features.ai) {
+            add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })
+            add(Cmd("Go to", "gavel", "Lawbook") { Ui.go(Route.Later("lawbook")) })
+            add(Cmd("Go to", "send", "Deliveries") { Ui.go(Route.Later("deliveries")) })
+        }
         add(Cmd("Go to", "tune", "Settings") { Ui.go(Route.Later("settings")) })
     }
     val rows = (board as? BoardState.Ready)?.board?.rows.orEmpty()

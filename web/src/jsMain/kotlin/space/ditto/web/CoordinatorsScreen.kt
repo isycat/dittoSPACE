@@ -26,7 +26,21 @@ private class AgentRow(
     /** A Claude coordinator with no wake task: it can't be woken. */
     val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
     val wakeTrigger: String? = null,
-)
+    val wakeState: String? = null, val wakeConfirmed: String? = null, val wakePrompt: String? = null,
+    val wakePromptVersion: String? = null, val wakePromptAt: String? = null,
+) {
+    val promptTrouble: Boolean get() = wakePrompt == "old" || wakePrompt == "unknown"
+    /** "Prompt f5ef4e3 · reported 10:47". */
+    val promptNote: String? get() = when (wakePrompt) {
+        "current" -> "Prompt ${wakePromptVersion.orEmpty().take(7)} · reported ${hhmm(wakePromptAt)}"
+        "old" -> "Old prompt ${wakePromptVersion.orEmpty().take(7)} · reported ${hhmm(wakePromptAt)}"
+        "unknown" -> "Prompt unknown"
+        else -> null
+    }
+    /** A new token is all it needs; the paste box has the link to its task. */
+    val needsToken: Boolean get() = claude && wakeTrigger != null && (wakeState == "no_token" || wakeState == "refused")
+    val wakeTrouble: Boolean get() = wakeState in setOf("no_token", "refused", "failed")
+}
 
 private val AGENTS = listOf(
     AgentRow("cad-coord", "Example CAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 19),
@@ -69,6 +83,8 @@ private fun Coord.toRow(): AgentRow {
         wakesLastHour, wakesLastDay,
         action = act, actionIcon = actIcon,
         paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
+        wakeState = wakeState, wakeConfirmed = wakeConfirmed, wakePrompt = wakePrompt,
+        wakePromptVersion = wakePromptVersion, wakePromptAt = wakePromptAt,
     )
 }
 
@@ -192,14 +208,15 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
         E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Use New coordinator above to register one.") } }
         return
     }
+    WakeSummary(rowsAll.filter { it.live && !it.paused }, pick)
     E("div", "detail co", "--side:360px") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(92px,auto) minmax(max-content,auto)") {
-                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes / h", "").forEach { E("span") { T(it) } } }
-                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }) }
+                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(130px,1fr) minmax(max-content,auto)") {
+                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes", "").forEach { E("span") { T(it) } } }
+                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
                 }
             }
             }
@@ -215,7 +232,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
 }
 
 @Composable
-private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}) {
+private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}, onShow: () -> Unit = {}) {
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
         E("div", "row", "gap:12px;min-width:0") {
             E("span", "avwrap") { Avatar(r.id); E("i", "st ${r.tone}") }
@@ -229,7 +246,15 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
             E("div", "row", "gap:6px;font-weight:500") { Icon(if (r.cloud) "cloud" else "computer", "s"); T(r.runtime) }
             E("div", "mut") { T(r.routeLabel) }
         }
-        E("div", "hide-c") { E("span", "small num") { T(count(r.wakesH)) } }
+        E("div") {
+            val (tone, label) = wakeShown(r.wakeState)
+            E("span", "pill $tone") { T(label) }
+            hhmm(r.wakeConfirmed).takeIf { it.isNotEmpty() }?.let { E("div", "small mut", "margin-top:4px") { T("Confirmed $it") } }
+            r.promptNote?.let { E("div", "small mut", "margin-top:4px") { T(it) } }
+            if (r.live && (r.wakeTrouble || r.promptTrouble)) E("button", "btn sm tonal", "margin-top:6px", title = "Fix the wakes of ${r.id}", onClick = {
+                if (r.needsToken) WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) else onShow()
+            }) { Icon("alarm", "s"); T("Fix") }
+        }
         E("div", "end") {
             if (r.action != null) E("button", "btn sm" + if (r.action == "Resume") "" else " tonal", onClick = {
                 when (r.action) {
@@ -375,6 +400,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             }) { Icon("forum"); T("Message") }
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
+        if (a.live) WakeFix(a)
         if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {
             Icon("warning", fill = true)
             E("span", "grow") { T("Can't be woken yet: no wake routine. Claude coordinators are woken through their project's claude.ai routine.") }
@@ -392,6 +418,13 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
         E("div") {
             E("div", "lab", "margin-bottom:10px") { T("Wakes") }
             E("dl", "kv") {
+                E("dt") { T("State") }; E("dd") { T(wakeShown(a.wakeState).second) }
+                E("dt") { T("Last confirmed") }; E("dd", "num") { T(hhmm(a.wakeConfirmed).ifEmpty { "None recorded" }) }
+                if (a.claude) { E("dt") { T("Prompt") }; E("dd") { T(when (a.wakePrompt) { "current" -> "Up to date"; "old" -> "Out of date"; else -> "Unknown: never reported" }) } }
+                if (a.wakePromptVersion != null) {
+                    E("dt") { T("Prompt version") }; E("dd", "mono") { T(a.wakePromptVersion) }
+                    E("dt") { T("Reported") }; E("dd", "num") { T(hhmm(a.wakePromptAt)) }
+                }
                 E("dt") { T("Last hour") }; E("dd", "num") { T(count(a.wakesH)) }
                 E("dt") { T("Last 24 hours") }; E("dd", "num") { T(count(a.wakesD)) }
             }
@@ -399,6 +432,54 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
         if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {
             E("button", "btn sm dng", onClick = { onRemove() }) {
                 Icon("delete"); T("Deregister coordinator…")
+            }
+        }
+    }
+}
+
+/** One line that says whether anything is wrong with the wakes of the coordinators that are not paused. */
+@Composable
+private fun WakeSummary(rows: List<AgentRow>, onCoord: (String) -> Unit) {
+    if (rows.isEmpty()) return
+    val works = rows.count { it.wakeState == "works" }
+    val trouble = rows.filter { it.wakeTrouble }
+    val prompts = rows.filter { it.promptTrouble && it !in trouble }
+    E("div", "banner" + if (trouble.isEmpty()) "" else " warn", "margin-bottom:16px", attrs = mapOf("role" to "status")) {
+        Icon(if (trouble.isEmpty()) "alarm" else "warning", fill = trouble.isNotEmpty())
+        E("div", "grow") {
+            T("$works of ${rows.size} confirmed their last wake.")
+            listOf("Wakes don't work: " to trouble, "Prompt old or unknown: " to prompts).filter { it.second.isNotEmpty() }.forEach { (what, which) ->
+                E("div", "small") {
+                    T(what)
+                    which.forEachIndexed { i, r ->
+                        if (i > 0) T(", ")
+                        E("button", "linkbtn who bot", title = "Show ${r.id}", onClick = { onCoord(r.id) }) { T(r.id) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What to do about wakes that fail or a prompt that may be old. A missing wake task has its own notice. */
+@Composable
+private fun WakeFix(a: AgentRow) {
+    if (a.needsWake || (!a.wakeTrouble && !a.promptTrouble)) return
+    E("div", "banner" + if (a.wakeTrouble) " warn" else "", attrs = mapOf("role" to "status")) {
+        Icon(if (a.wakeTrouble) "warning" else "info", fill = a.wakeTrouble)
+        E("div", "grow col", "gap:8px;min-width:0") {
+            E("span") {
+                T(when (a.wakeState) {
+                    "refused" -> "Claude refused its wake token. It needs a new one."
+                    "no_token" -> "Its wake task has no token yet."
+                    "failed" -> "It did not confirm its last wake."
+                    else -> if (a.wakePrompt == "old") "Its wake task has an old prompt." else "It has not reported which prompt its wake task has."
+                })
+            }
+            if (a.needsToken) E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project), a.wakeTrigger) }) { Icon("alarm"); T("Paste wake token") }
+            else {
+                if (a.claude) { E("span", "small") { T("Send this in the project's main chat. It checks its wake task and repairs it:") }; CopyLine("dittospace own ${a.project}") }
+                if (a.wakeState == "failed") E("a", "btn sm txt", href = Route.Later("deliveries").path) { Icon("send"); T("See what went wrong") }
             }
         }
     }

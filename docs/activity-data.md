@@ -4,7 +4,7 @@ Time entries that an AI derives from ActivityWatch and sends to the companion. T
 
 ## The call
 
-The plugin is optional and off by default. Turn it on in the companion: Preferences → General → ActivityWatch local plugin.
+It is optional and off by default. Turn it on for a local vault in the companion: Preferences → Servers → Edit → ActivityWatch.
 
 `POST http://127.0.0.1:18475/mcp` is an MCP endpoint with one tool, `activity_push`. It is the only call the endpoint offers.
 

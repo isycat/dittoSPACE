@@ -57,7 +57,23 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
     var busy by remember(id) { mutableStateOf(false) }
     var err by remember(id) { mutableStateOf<String?>(null) }
     val urlOk = FIRE_URL.matches(url.trim())
+    // Read when Enter is pressed: what was typed just before may not be drawn yet.
+    fun canSave() = FIRE_URL.matches(url.trim()) && token.isNotBlank() && !busy
+    val ready = canSave()
     fun close() { WakeSetup.path = null }
+    fun save() {
+        if (!canSave()) return
+        busy = true
+        scope.launch {
+            try {
+                val res = api("PUT", id, json("fire_url" to url.trim(), "token" to token.trim()))
+                val problem = res?.wake_error as String?
+                token = ""; onSaved()
+                if (problem == null) { close(); Ui.toast("Token saved. ${WakeSetup.label} gets a wake now.") }
+                else err = "Token saved, but the first wake was not sent: $problem"
+            } catch (e: Throwable) { err = "Not saved: ${e.message ?: "the server refused"}" } finally { busy = false }
+        }
+    }
     E("div", "itemscrim", onClick = { close() })
     E("div", "itemmodal wakesetup", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Wake routine for ${WakeSetup.label}")) {
         E("div", "imbar") {
@@ -67,7 +83,7 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
         E("div", "imbody col", "gap:16px") {
             E("ol", "howto small", "margin:0;padding-left:20px;line-height:1.6") {
                 E("li") { T("Open ${WakeSetup.routine}: "); E("a", href = WakeSetup.taskUrl, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer")) { T(WakeSetup.taskUrl.removePrefix("https://")) }; T(".") }
-                E("li") { T("Choose Edit, then + → API → Generate token. Claude shows the token only once.") }
+                E("li") { T("Click Edit, then + in the Trigger row → API → Generate token. Claude shows the token only once.") }
                 E("li") { T(if (known != null) "Paste the token here. It goes straight to dittoSPACE and is stored encrypted." else "Paste the URL and the token here. They go straight to dittoSPACE and are stored encrypted.") }
             }
             if (known == null) E("label", "col", "gap:6px") {
@@ -77,20 +93,12 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
             }
             E("label", "col", "gap:6px") {
                 E("span", "lab") { T("Token") }
-                Input(InputType.Password) { classes("inp", "mono"); value(token); attr("autocomplete", "off"); attr("spellcheck", "false"); onInput { token = it.value; err = null } }
+                Input(InputType.Password) { classes("inp", "mono"); value(token); attr("autocomplete", "off"); attr("spellcheck", "false"); onInput { token = it.value; err = null }; onKeyDown { if (it.key == "Enter") { it.preventDefault(); save() } }; ref { if (known != null) it.focus(); onDispose { } } }
             }
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(it) } } }
             E("div", "row", "justify-content:flex-end;gap:8px") {
                 E("button", "btn txt", onClick = { close() }) { T("Cancel") }
-                E("button", "btn" + if (!urlOk || token.isBlank() || busy) " dis" else "", attrs = if (!urlOk || token.isBlank() || busy) mapOf("disabled" to "") else emptyMap(), onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            api("PUT", id, json("fire_url" to url.trim(), "token" to token.trim()))
-                            token = ""; close(); Ui.toast("Wake routine saved for ${WakeSetup.label}"); onSaved()
-                        } catch (e: Throwable) { err = "Not saved: ${e.message ?: "the server refused"}" } finally { busy = false }
-                    }
-                }) { Icon("check"); T(if (busy) "Saving…" else "Save") }
+                E("button", "btn" + if (!ready) " dis" else "", attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { save() }) { Icon("check"); T(if (busy) "Saving…" else "Save") }
             }
         }
     }

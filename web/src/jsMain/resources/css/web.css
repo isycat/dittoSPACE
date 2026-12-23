@@ -636,12 +636,12 @@ a.at { text-decoration: none; }
   .ilist > .it .side > .tags { flex: 1 1 0; min-width: 0; max-width: none; justify-content: flex-start; }
   .ilist > .it .side > .asgbtn, .ilist > .it .side > .asg { margin-left: auto; flex: none; }
   /* Coordinators: name | actions, then status | runtime. No lonely wrapped button. */
-  .dg.codg > .r { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm act" "st rt"; align-items: center; gap: 8px 12px; }
+  .dg.codg > .r { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm act" "st rt" "wk wk"; align-items: center; gap: 8px 12px; }
   .dg.codg > .r > :nth-child(1) { grid-area: nm; min-width: 0; }
   .dg.codg > .r > :nth-child(2) { grid-area: st; }
   .dg.codg > .r > :nth-child(3) { grid-area: rt; text-align: right; }
   .dg.codg > .r > :nth-child(3) .row { justify-content: flex-end; }
-  .dg.codg > .r > :nth-child(4) { display: none; }
+  .dg.codg > .r > :nth-child(4) { grid-area: wk; }
   .dg.codg > .r > :nth-child(5) { grid-area: act; display: flex; gap: 0; }
   .dg.codg > .r .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Deliveries: state | recipient | time, then what, then id | retry. Same spot on every card. */
@@ -1141,9 +1141,23 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .act-exp-card { display: flex; flex-direction: column; }
 .act-exp-empty { padding: 18px 6px; font-size: 13.5px; }
 .act-exp-split { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr); gap: 18px; align-items: stretch; }
-.act-exp-chart { min-width: 0; height: 320px; display: flex; align-items: center; }
+.act-exp-chart { position: relative; min-width: 0; height: 320px; display: flex; align-items: center; }
 .act-stack-svg { user-select: none; -webkit-user-select: none; touch-action: none; }
-.act-stack-svg.dragging { cursor: col-resize; }
+.act-stack-svg.dragging, .act-stack-svg.dragging .act-band { cursor: col-resize; }
+/* --c is the series colour, --cc its container. Hover and press add M3 state layers of 8% and 10%. */
+.act-band { fill: var(--cc); stroke: var(--c); stroke-width: 1.5; stroke-linejoin: round; cursor: crosshair; transition: fill .15s var(--std), opacity .2s var(--std); }
+.act-band.clickable { cursor: pointer; }
+.act-band.dim { opacity: .38; }
+.act-band.on { fill: color-mix(in srgb, var(--c) 8%, var(--cc)); }
+.act-band.on:active { fill: color-mix(in srgb, var(--c) 18%, var(--cc)); }
+.act-band-line { fill: none; stroke: var(--c); stroke-width: 3; stroke-linejoin: round; pointer-events: none; animation: act-line-in .3s var(--spring); }
+@keyframes act-line-in { from { stroke-width: 1.5; } }
+.act-band-dot { fill: var(--c); stroke: var(--sc-l); stroke-width: 2; pointer-events: none; transition: cx .2s var(--spring), cy .2s var(--spring); }
+.act-tip { position: absolute; top: 8px; left: calc(var(--at) + 14px); z-index: 5; width: max-content; min-width: 150px; max-width: 240px; padding: 10px 12px; border-radius: 12px; background: var(--sc-h); color: var(--ink); box-shadow: var(--md-sys-elevation-2); font-size: 12.5px; line-height: 18px; pointer-events: none; animation: pop .2s var(--spring); }
+.act-tip.left { left: auto; right: calc(100% - var(--at) + 14px); }
+.act-tip-head { gap: 16px; margin-bottom: 6px; font-weight: 600; }
+.act-tip-row { display: flex; align-items: center; gap: 8px; margin: 0 -6px; padding: 2px 6px; border-radius: 8px; color: var(--mut); }
+.act-tip-row.on { background: var(--cc); color: var(--ink); }
 .flow-touch-svg { user-select: none; -webkit-user-select: none; touch-action: none; }
 .act-range-dim { fill: var(--sc-l); opacity: .55; pointer-events: none; }
 .act-range-sel { fill: color-mix(in srgb, var(--pri) 14%, transparent); pointer-events: none; }
@@ -1152,11 +1166,12 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 .act-exp-legend { display: flex; flex-direction: column; min-width: 0; max-height: 320px; padding-left: 14px; border-left: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .act-leg-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 3px; padding-right: 4px; scrollbar-width: thin; }
-.act-leg-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 10px; background: transparent; color: var(--ink); font-size: 13.5px; text-align: left; transition: background .14s, opacity .14s; }
+.act-leg-row { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 6px 10px; border-radius: 10px; background: transparent; color: var(--ink); font-size: 13.5px; text-align: left; transition: background .15s var(--std), opacity .2s var(--std), border-radius .3s var(--spring); }
 .act-leg-row.clickable { cursor: pointer; }
-.act-leg-row:hover, .act-leg-row.active { background: var(--sc-h); }
+.act-leg-row:hover, .act-leg-row.active { background: color-mix(in srgb, var(--c) 8%, transparent); border-radius: 14px; }
+.act-leg-row.clickable:active { background: color-mix(in srgb, var(--c) 18%, transparent); border-radius: 18px; }
 .act-leg-row.dim { opacity: .4; }
-.act-leg-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.act-leg-dot { width: 12px; height: 12px; background: var(--cc); border: 1.5px solid var(--c); border-radius: 4px; flex: none; }
 .act-leg-name { flex: 1; min-width: 0; font-weight: 600; }
 .act-leg-hrs { flex: none; font-size: 12.5px; color: var(--mut); font-weight: 500; }
 .act-leg-row.active .act-leg-hrs { color: var(--ink); }

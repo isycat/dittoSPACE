@@ -1,5 +1,6 @@
 package space.ditto.companion
 
+import space.ditto.server.core.CoreJson
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.ensureDir
 import kotlin.test.Test
@@ -35,7 +36,7 @@ class CompanionConfigTest {
         assertEquals(migrated.servers[0].id, migrated.activeServerId)
         assertTrue(migrated.aiEnabled)
         assertFalse(migrated.launchOnStartup, "launch_on_startup must default to OFF")
-        assertFalse(migrated.activityPluginEnabled, "activity_plugin_enabled must default to OFF")
+        assertFalse(migrated.takesActivity())
         assertEquals("pc-testbox", migrated.ai.device)
         assertEquals(15, migrated.ai.quiet.cooldownMinutes)
         assertEquals(45, migrated.ai.quiet.afkAfterMinutes)
@@ -130,6 +131,24 @@ class CompanionConfigTest {
         assertEquals(TrayIcon.APPS, appsRow.icon)
         assertTrue(appsRow.hasSubmenu)
         assertTrue(appsRow.submenu.isNotEmpty())
+    }
+
+    @Test
+    fun modulesOfALocalVaultAreOffUntilTurnedOnForThatVault() {
+        // The companion-wide ActivityWatch switch of older versions does not turn it on for a vault.
+        val old = CoreJson.decodeFromString<CompanionConfig>(
+            """{"servers":[{"id":"v","name":"V","kind":"LOCAL","vault_dir":"C:\\\\v"}],"ai_enabled":true,"activity_plugin_enabled":true}""",
+        )
+        assertFalse(old.servers.single().aiEnabled)
+        assertFalse(old.servers.single().activityWatchEnabled)
+        assertFalse(old.takesActivity())
+        assertTrue(old.aiEnabled, "waking robot apps for a remote server is a setting of its own")
+
+        val on = old.copy(servers = old.servers.map { it.copy(aiEnabled = true, activityWatchEnabled = true) })
+        val again = CoreJson.decodeFromString<CompanionConfig>(CoreJson.encodeToString(CompanionConfig.serializer(), on))
+        assertEquals(on, again)
+        assertTrue(again.takesActivity())
+        assertFalse(again.copy(servers = again.servers.map { it.copy(kind = ServerKind.REMOTE) }).takesActivity())
     }
 
     private fun aiMenu(quiet: QuietConfig, paused: Boolean = false, now: Long = 1_000L): List<TrayEntry> =

@@ -12,6 +12,7 @@ hosting_site: my-site
 public_url: https://dittospace.example.com   # issuer + MCP URLs; Hosting forwards /oauth/**, /.well-known/**, /mcp/** to Cloud Run. Empty: the run.app URL
 custom_domain:                     # optional: own domain for the web UI (Hosting custom domain + Auth authorized domain)
 auth_providers: google              # sign-in buttons, comma list: google,github (github needs the GitHub provider in Firebase Auth)
+ai_enabled: false                  # true turns on the AI module (robots, MCP, wakes). Off, nothing of it is served or shown
 default_project: my-project       # project the web app opens
 default_project_name: My project
 mcp_url: https://my-site.example/mcp   # MCP base; each install connects to <mcp_url>/<runtime id> (integrations/install.sh)

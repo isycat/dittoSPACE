@@ -10,6 +10,13 @@ package space.ditto.server.ai
 object WakeText {
     /** How much of the last message a Claude wake shows. */
     const val LINE_TEXT = 120
+    private const val LINE_TITLE = 80
+
+    /** Starts the text of a wake about an item given to the coordinator. */
+    const val ASSIGNED = "Assigned to you: "
+
+    /** Stands in for the channel of the wake that is sent when a wake token is saved. No channel id has a colon. */
+    const val SETUP = "setup:wake"
 
     /** Longest message text in a companion digest or in the list of unconfirmed wakes. */
     const val SHORT_TEXT = 666
@@ -23,19 +30,44 @@ object WakeText {
     private val OWNER_WORD = Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE)
 
     /**
-     * All that a Claude wake task is sent: one line with the wake id and who wrote the last message of [batch], where,
-     * and how it starts. The task's run copies what it gets into the project chat, so nothing else may be in here,
-     * least of all instructions for the run. `inbox_read` returns the messages whole.
+     * All that a Claude wake task is sent: one line with who wrote the last message of [batch], where, and how it
+     * starts. The task's run copies what it gets into the project chat, so nothing else may be in here, least of all
+     * instructions for the run. The wake id is only in the link to the message on [origin]: it means nothing to the
+     * people who read the chat, but a saved prompt reports a wake without one. `inbox_read` returns the messages whole.
      */
-    fun claudeLine(wakeId: String, batch: List<WakeDelivery>): String {
+    fun claudeLine(wakeId: String, batch: List<WakeDelivery>, origin: String): String {
         val last = batch.last()
-        val count = if (batch.size > 1) " with ${batch.size} messages, the last" else ""
-        val text = fullText(last).replace(IMAGE, "[image]").replace(SPACE, " ").trim()
+        val item = itemOf(last)
+        val full = fullText(last)
+        val assigned = item != null && full.startsWith(ASSIGNED)
+        val title = last.title.ifEmpty { item.orEmpty() }
+        val said = if (item == null) full else full.removePrefix(ASSIGNED).removePrefix("$item: ").removePrefix(title)
+        val text = plain(said, wakeId)
         val start = text.replace(LEADING_MENTIONS, "").ifEmpty { text }
-        val cut = if (start.length > LINE_TEXT) start.take(LINE_TEXT).trimEnd().trimEnd { it.isHighSurrogate() } + "…" else start
-        val quote = PAYLOAD_TAG.replace(defuse(cut, wakeId), "routine fire payload").replace('"', '\'')
-        return "dittoSPACE wake $wakeId$count from ${sender(last, wakeId)} in ${place(last)}: \"$quote\" (inbox_read $wakeId)"
+        val quote = if (start.isEmpty()) "" else ": \"${short(start, LINE_TEXT)}\""
+        val who = defuse(last.author, wakeId)
+        val about = "\"${short(plain(title, wakeId), LINE_TITLE)}\""
+        val what = if (assigned) "$who assigned you $about" else if (item != null) "$who in $about" else "$who in ${place(last)}"
+        val more = if (batch.size > 1) " and ${batch.size - 1} more" else ""
+        return "[dittoSPACE wake](${origin.trimEnd('/')}${path(last)}?wake_id=$wakeId): $what$quote$more"
     }
+
+    private fun itemOf(d: WakeDelivery): String? =
+        if (d.channel.startsWith("item:")) d.channel.substringAfterLast('/') else null
+
+    private fun path(d: WakeDelivery): String {
+        if (d.channel == SETUP) return "/coordinators"
+        val item = itemOf(d) ?: return "/chat/${d.channel}/${d.seq}"
+        return "/p/${d.channel.removePrefix("item:").substringBefore('/')}/items/$item"
+    }
+
+    /** Text on one line, which can close neither its quotation marks nor the run's payload. */
+    private fun plain(text: String, fence: String): String =
+        PAYLOAD_TAG.replace(defuse(text.replace(IMAGE, "[image]").replace(SPACE, " ").trim(), fence), "routine fire payload")
+            .replace('"', '\'')
+
+    private fun short(text: String, max: Int): String =
+        if (text.length > max) text.take(max).trimEnd().trimEnd { it.isHighSurrogate() } + "…" else text
 
     /** One message as `2026-01-02 15:04 <where> @who: text`; more lines of the text are indented. */
     fun row(d: WakeDelivery, fence: String, max: Int = Int.MAX_VALUE): String {
@@ -48,6 +80,7 @@ object WakeText {
     private fun sender(d: WakeDelivery, fence: String): String = "@${defuse(d.author, fence)}" + if (d.owner) " (owner)" else ""
 
     private fun place(d: WakeDelivery): String = when {
+        d.channel == SETUP -> "wake setup"
         d.channel.startsWith("item:") -> d.channel.substringAfterLast('/')
         d.channel.startsWith("dm~") || d.channel.startsWith("dm-") || d.channel.startsWith("gdm~") -> "DM"
         else -> "#${d.channel}"

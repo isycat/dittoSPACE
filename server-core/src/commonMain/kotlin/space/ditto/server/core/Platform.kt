@@ -6,6 +6,14 @@ import kotlin.time.ExperimentalTime
 
 expect fun getEnv(name: String): String?
 
+/** An on/off setting, off when it is not set. Anything but `true` or `false` stops the start, so a typo is noticed. */
+fun envFlag(name: String, read: (String) -> String? = ::getEnv): Boolean =
+    when (val value = read(name)?.trim()?.lowercase().orEmpty()) {
+        "", "false" -> false
+        "true" -> true
+        else -> error("$name must be true or false, not \"$value\"")
+    }
+
 expect fun createHttpClient(): HttpClient
 
 expect fun readFileBytes(path: String): ByteArray?

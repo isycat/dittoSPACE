@@ -137,7 +137,7 @@ object ApiChat : ChatSource {
     /** A channel row from the API JSON or a Firestore channel doc (same field names). */
     private fun channelOf(id: String, c: dynamic) = ChatChannel(
         id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
-        topic = (c.topic as String?) ?: "", members = strs(c.members), agents = strs(c.coordinators ?: c.agents),
+        topic = (c.topic as String?) ?: "", members = strs(c.members), agents = if (Features.ai) strs(c.coordinators ?: c.agents) else emptyList(),
         owners = strs(c.owners),
         pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
         project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
@@ -246,7 +246,7 @@ object ApiChat : ChatSource {
         val reactions: Map<String, List<String>> = if (rx == null) emptyMap()
         else (js("Object").keys(rx) as Array<String>).associateWith { k -> strs(rx[k]) }
         return ChatMessage(
-            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = ((m.kind as String?) ?: "member").let { if (it == "agent") "coordinator" else it },
+            seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = ((m.kind as String?) ?: "member").let { if (it != "agent" && it != "coordinator") it else if (Features.ai) "coordinator" else "member" },
             text = (m.text as String?) ?: "", at = iso(m.at) ?: "", threadOf = (m.thread_of as Number?)?.toLong() ?: 0,
             replyCount = (m.reply_count as Number?)?.toInt() ?: 0, lastReplyAt = iso(m.last_reply_at), reactions = reactions,
             edited = iso(m.edited_at) != null, deleted = m.deleted == true,

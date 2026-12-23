@@ -30,13 +30,38 @@ fun connectThisPc() {
     Ui.toast("Asking the dittoSPACE companion on this PC. If nothing happens, install or start it first.")
 }
 
-private val SECTIONS = listOf(
+private val sections get() = listOf(
     "s-people" to ("group" to "People"), "s-access" to ("shield" to "Access"), "s-projects" to ("folder" to "Projects"),
     "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
     "s-github" to ("hub" to "GitHub"),
-)
+).filter { (id, _) ->
+    when (id) {
+        "s-devices" -> showDevices
+        "s-apps" -> Features.ai
+        else -> true
+    }
+}
+
+/** Pairing a PC is for waking robot apps on it. A local vault server cannot do that. */
+private val showDevices get() = Features.ai && !Config.local
 
 private val ROLE_ORDER = listOf("owner", "member", "robot", "default")
+
+/** Permissions that only mean something with robots. */
+private val ROBOT_PERMS = setOf("CHAT_DM_ROBOT", "ROBOTS_READ", "ROBOTS_TALK", "DELIVERIES_READ")
+
+private fun rolesOf(policy: AccessPolicy): List<String> =
+    (ROLE_ORDER.filter { it in policy.roles } + policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted())
+        .ifEmpty { ROLE_ORDER }
+        .filter { Features.ai || it != "robot" }
+
+private fun shownPerms(perms: List<String>) = if (Features.ai) perms else perms.filter { it !in ROBOT_PERMS }
+
+/** True for a robot's entry while the AI module is off. It is not shown, and saving keeps it as it is. */
+private fun hiddenRobot(policy: AccessPolicy, id: String, roles: List<String>?): Boolean {
+    fun robot(r: List<String>?) = !r.isNullOrEmpty() && r.all { it.equals("robot", ignoreCase = true) }
+    return !Features.ai && (robot(roles) || robot(policy.actors[id]))
+}
 
 private val PERM_LABELS = mapOf(
     "PROJECTS_READ" to "Projects",
@@ -96,7 +121,7 @@ fun SettingsScreen() {
     PageHead("Settings")
     E("div", "settings") {
         E("nav", "snav") {
-            SECTIONS.forEach { (id, v) ->
+            sections.forEach { (id, v) ->
                 E("a", href = "/settings", attrs = buildMap {
                     put("role", "tab"); put("aria-selected", (id == current).toString()); if (id == current) put("aria-current", "page")
                 }, onClick = {
@@ -109,7 +134,9 @@ fun SettingsScreen() {
             People()
             Access(access) { accessTick++ }
             Projects(access) { accessTick++ }
-            Devices(); Apps(); GitHub()
+            if (showDevices) Devices()
+            if (Features.ai) Apps()
+            GitHub()
         }
     }
 }
@@ -179,13 +206,12 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
 
     Sec("s-access", "Access") {
         Loaded(access, "access policy") { policy ->
-            val orderedRoles = (ROLE_ORDER.filter { it in policy.roles } +
-                policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted()).ifEmpty { ROLE_ORDER }
+            val orderedRoles = rolesOf(policy)
 
             E("div", "lab") { T("Roles") }
             E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin-top:8px") {
                 orderedRoles.forEach { roleName ->
-                    val perms = policy.roles[roleName].orEmpty()
+                    val perms = shownPerms(policy.roles[roleName].orEmpty())
                     val isAdmin = "ADMIN" in perms
                     E("div", "card flat r20 col", "gap:8px;padding:12px 14px") {
                         E("div", "row sp") {
@@ -209,7 +235,7 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
 
             if (policy.canEdit) {
                 val knownIds = people.map { it.id }.toSet()
-                val extraActors = policy.actors.keys.filterNot { it in knownIds }.sorted()
+                val extraActors = policy.actors.keys.filterNot { it in knownIds || hiddenRobot(policy, it, null) }.sorted()
                 val rows: List<Pair<String, Person?>> = people.map { it.id to it } + extraActors.map { it to null }
 
                 E("div", "lab", "margin-top:16px") { T("Member roles") }
@@ -269,7 +295,7 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
                     E("span", "av sys") { Icon("shield") }
                     E("div", "l") {
                         E("b") { T("Your access") }
-                        E("div", "small mut") { T("${policy.permissions.size} permissions") }
+                        E("div", "small mut") { T("${shownPerms(policy.permissions).size} permissions") }
                     }
                     E("span", "pill ${roleTone(policy.role)}".trim()) { T(roleLabel(policy.role)) }
                 }
@@ -284,15 +310,16 @@ private fun editProjectAccess(
     people: List<Person>,
     onReload: () -> Unit,
 ) {
-    val existing = policy.projects[project.id] ?: policy.projects.entries
+    val saved = policy.projects[project.id] ?: policy.projects.entries
         .firstOrNull { it.key.equals(project.id, ignoreCase = true) }?.value.orEmpty()
+    val hidden = saved.filter { (id, roles) -> hiddenRobot(policy, id, roles) }
+    val existing = saved - hidden.keys
     val candidateIds = (people.filter { it.role != "owner" }.map { it.id } + existing.keys).distinct().sorted()
     val memberOptions = candidateIds.map { id ->
         val p = people.firstOrNull { it.id == id }
         id to (p?.let { "${it.name} (@$id)" } ?: "@$id")
     }
-    val roleKeys = (ROLE_ORDER.filter { it in policy.roles } +
-        policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted()).ifEmpty { listOf("member", "default", "robot", "owner") }
+    val roleKeys = rolesOf(policy)
     val roleOptions = roleKeys.map { it to roleLabel(it) }
     val defaultRole = existing.values.firstOrNull()?.firstOrNull()
         ?: roleKeys.firstOrNull { it == "member" }
@@ -325,10 +352,10 @@ private fun editProjectAccess(
         val nextProjects = policy.projects.toMutableMap()
         val existingKey = nextProjects.keys.firstOrNull { it.equals(project.id, ignoreCase = true) }
         if (existingKey != null && existingKey != project.id) nextProjects.remove(existingKey)
-        if (picked.isEmpty()) {
+        if (picked.isEmpty() && hidden.isEmpty()) {
             nextProjects.remove(project.id)
         } else {
-            nextProjects[project.id] = picked.associateWith { listOf(chosenRole) }
+            nextProjects[project.id] = picked.associateWith { listOf(chosenRole) } + hidden
         }
         api("PUT", "/api/access", json("projects" to projectAccessMapToJs(nextProjects)))
         onReload()
@@ -340,7 +367,7 @@ private fun editProjectAccess(
 private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedBy { it.name }
-    val coords = useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) }
+    val coords = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) } else null
     var togglingProject by remember { mutableStateOf<String?>(null) }
     val policy = (access as? Load.Ready)?.value
 
@@ -350,8 +377,9 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
         E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px") {
             list.forEach { p ->
                 val isPrivate = p.private || (policy != null && p.id.lowercase() in policy.privateProjects)
-                val projAccess = policy?.projects?.entries
-                    ?.firstOrNull { it.key.equals(p.id, ignoreCase = true) }?.value.orEmpty()
+                val projAccess = if (policy == null) emptyMap() else policy.projects.entries
+                    .firstOrNull { it.key.equals(p.id, ignoreCase = true) }?.value.orEmpty()
+                    .filterNot { (id, roles) -> hiddenRobot(policy, id, roles) }
                 val busy = togglingProject == p.id
                 E("div", "card flat r20 col", "gap:10px") {
                     E("div", "row") {
@@ -467,8 +495,8 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                             }
                         }
                     }
-                    E("div", "lab") { T("Coordinators") }
-                    Loaded(coords, "coordinators") { cs ->
+                    if (coords != null) E("div", "lab") { T("Coordinators") }
+                    if (coords != null) Loaded(coords, "coordinators") { cs ->
                         val mine = cs.filter { it.project.equals(p.name, true) || it.project.equals(p.id, true) }
                         if (mine.isEmpty()) E("span", "mut small") { T("None yet") }
                         else E("div", "row wrap", "gap:6px") { mine.forEach { c -> E("span", "chip in") { Avatar(c.id, "xs"); E("span", "who bot") { T(c.id) } } } }
@@ -678,8 +706,12 @@ fun connectApps(device: String? = null, label: String = "your apps") {
 private fun Apps() {
     val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     Sec("s-apps", "Apps", {
-        E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
+        if (!Config.local) E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }) {
+        if (Config.local) E("div", "set") {
+            E("div", "l") { E("b") { T("Add an app") }; E("div") { T("Add this MCP server to the app, then sign in from there.") } }
+            CopyLine(Config.backendOrigin.trimEnd('/') + "/mcp")
+        }
         val list = (rts as? Load.Ready)?.value
         if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return@Sec }
         if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return@Sec }
@@ -690,10 +722,10 @@ private fun Apps() {
                 E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
                 E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
                 E("span", "pill $tone") { T(label) }
-                if (cloud && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
-                if (r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
+                if (cloud && !Config.local && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
+                if (!Config.local && r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
             }
-            SignInHow(r)
+            if (!Config.local) SignInHow(r)
         }
     }
     WakeSetupDialog { RuntimeRefresh.now() }

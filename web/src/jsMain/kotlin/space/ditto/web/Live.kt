@@ -46,6 +46,15 @@ data class Coord(
     val wakeTrigger: String? = null,
     /** Own project, then the project channels it joined (dev 4a90af8). */
     val follows: List<String> = emptyList(),
+    /** works | failed | waiting | untested | no_token | refused | unknown, from real wakes; null = the server doesn't say. */
+    val wakeState: String? = null,
+    /** When it last confirmed a wake that was sent to it. */
+    val wakeConfirmed: String? = null,
+    /** Claude: current | old | unknown (never reported), the prompt of its wake task. */
+    val wakePrompt: String? = null,
+    /** The hash of that prompt, and when the coordinator last reported it. */
+    val wakePromptVersion: String? = null,
+    val wakePromptAt: String? = null,
 )
 
 data class Runtime(val id: String, val kind: String, val label: String, val device: String?, val coords: List<String>, val lastSeen: String? = null, val state: String? = null,
@@ -168,6 +177,8 @@ fun parseCoord(a: dynamic): Coord {
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
         budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = (a.wakes_last_hour as? Number)?.toInt() ?: -1,
         wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), lastSeen = so(a.last_seen), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
+        wakeState = so(a.wake_state), wakeConfirmed = so(a.wake_confirmed), wakePrompt = so(a.wake_prompt),
+        wakePromptVersion = so(a.wake_prompt_version), wakePromptAt = so(a.wake_prompt_at),
     )
 }
 
@@ -324,6 +335,17 @@ fun Coord.statusShown(): Pair<String, String> =
         "idle" -> "" to "Idle"
         else -> "" to "Last use not known"
     } else statusTone(status)
+
+/** Pill tone and label that say whether wakes reach this coordinator. */
+fun wakeShown(state: String?): Pair<String, String> = when (state) {
+    "works" -> "ok" to "Wakes work"
+    "failed" -> "warn" to "Last wake failed"
+    "waiting" -> "" to "Not confirmed yet"
+    "untested" -> "" to "No wake confirmed yet"
+    "no_token" -> "warn" to "No token"
+    "refused" -> "err" to "Token refused"
+    else -> "" to "Not known"
+}
 
 /** Pill tone and label for an app, from its last recorded call. */
 fun useShown(state: String?, lastSeen: String?): Pair<String, String> {

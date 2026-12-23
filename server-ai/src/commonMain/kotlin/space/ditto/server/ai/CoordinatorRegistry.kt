@@ -38,6 +38,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SharedSet
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
@@ -49,7 +50,7 @@ import space.ditto.server.core.chat.ChatEventListener
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import space.ditto.server.core.git.FIRST_LOAD_WAIT
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.git.GitWorker
@@ -71,6 +72,27 @@ data class CoordinatorRecord(
     val enabled: Boolean = true,
     val paused: Boolean = false,
     @SerialName("pause_reason") val pauseReason: String = "",
+    /**
+     * Claude only: the wake task's prompt was changed for wakes without text. They do not work: a separate run acts in the
+     * coordinator's name. Nothing is sent until the prompt is changed back.
+     */
+    @SerialName("wake_direct") val wakeDirect: Boolean = false,
+    /** Claude only: the id of the wake task the coordinator registered. Its token may still be missing. */
+    @SerialName("wake_trigger") val wakeTrigger: String = "",
+    /** Claude only: the version of the prompt that its wake task had when the coordinator last sent it. Empty: never sent. */
+    @SerialName("wake_prompt") val wakePrompt: String = "",
+    @SerialName("wake_prompt_at") val wakePromptAt: String = "",
+    /** The version that a wake last asked it to save. */
+    @SerialName("wake_prompt_asked") val wakePromptAsked: String = "",
+)
+
+/** [trigger] is blank when no wake task is known. [refused]: Claude did not accept the token at the last wake. */
+data class WakeTaskStatus(
+    val trigger: String,
+    val hasToken: Boolean,
+    val refused: Boolean = false,
+    /** The stored tokens cannot be read now, so [hasToken] says nothing. */
+    val unreadable: Boolean = false,
 )
 
 @Serializable
@@ -88,6 +110,8 @@ data class WakeDelivery(
     @SerialName("last_error") val lastError: String = "",
     /** The whole message; [preview] is its start. */
     val text: String = "",
+    /** The item's title, for a wake about an item. */
+    val title: String = "",
     /** The text is the owner's own words, from their signed-in session. */
     val owner: Boolean = false,
     /** A robot caused this wake. Only these count towards [WakeLimits]. */
@@ -123,7 +147,7 @@ private data class WakeTaskReq(
  */
 class CoordinatorRegistry(
     private val github: GitHubClient? = null,
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private val chat: ChatService? = null,
@@ -279,9 +303,12 @@ class CoordinatorRegistry(
         val normalized = record.copy(id = safeId)
         deregisteredIds.remove(safeId)
         savedFields.remove(safeId)
-        coordinators[safeId] = normalized
+        // The caller may have read its record before [askForCurrentPrompts] marked it: a lost mark means a second wake.
+        val saved = coordinators.update(safeId) { cur ->
+            if (cur?.wakePromptAsked == ClaudeWakeSetup.VERSION) normalized.copy(wakePromptAsked = cur.wakePromptAsked) else normalized
+        } ?: normalized
         persistCoordinator(safeId)
-        return normalized
+        return saved
     }
 
     suspend fun deregister(id: String): Boolean {
@@ -345,11 +372,17 @@ class CoordinatorRegistry(
         val updated = coordinators.update(id) { it?.copy(paused = false, pauseReason = "") } ?: return null
         persistCoordinator(id)
         sendPaused(updated)
+        rollOutPrompt()
         return updated
     }
 
-    /** One wake for everything that arrived while [coord] was paused. */
+    /** Its message is too old to go out as a new wake. It stays in the inbox. */
+    private fun isOld(d: WakeDelivery): Boolean = nowMillis() - (parseIsoTimestampMillis(d.createdAt) ?: 0L) > DAY_MS
+
+    /** One wake for everything that arrived while [coord] was paused, except what is old by now. */
     private suspend fun sendPaused(coord: CoordinatorRecord) {
+        val old = registryMutex.withLock { deliveries.filter { it.coordinator == coord.id && it.state == "paused" && isOld(it) } }
+        for (d in old) changeDelivery(d.id) { it.copy(state = "failed", stopped = true, lastError = "more than a day old when ${coord.id} was resumed: it is only in the inbox") }
         val lead = registryMutex.withLock {
             val held = deliveries.filter { it.coordinator == coord.id && it.state == "paused" }
             val last = held.lastOrNull() ?: return
@@ -360,13 +393,14 @@ class CoordinatorRegistry(
         send(listOf(lead to coord))
     }
 
-    /** Sends [wakeId] again because the owner asked for it, whatever the limits say. Returns why it cannot, or null. */
+    /** Sends [wakeId] again because the owner asked for it, whatever the limits say, unless it is old. Returns why it cannot, or null. */
     suspend fun resend(wakeId: String): String? {
         ensureLoaded()
         val d = findDelivery(wakeId) ?: return "that wake no longer exists"
         val coord = coordinators[d.coordinator] ?: return "${d.coordinator} is not registered any more"
         if (!coord.enabled) return "${coord.id} is turned off"
         if (coord.paused) return "${coord.id} is paused"
+        if (isOld(d)) return "that message is from ${d.createdAt.take(10)}, too old for a new wake. It stays in the inbox of ${coord.id}"
         registryMutex.withLock {
             val cur = deliveries.firstOrNull { it.id == wakeId } ?: return "that wake no longer exists"
             if (cur.state == "acked") return "that wake was already read"
@@ -430,9 +464,12 @@ class CoordinatorRegistry(
      * Confirms the wakes of [coordinatorId] whose message it just read outside its inbox: the messages [seqs] of
      * [channel], or all of them when null. Without this they stay pending although nothing is left to read.
      */
-    suspend fun confirmRead(coordinatorId: String, channel: String, seqs: Set<Long>? = null) {
+    suspend fun confirmRead(coordinatorId: String, channel: String, seqs: Set<Long>? = null) =
+        confirm(pendingFor(coordinatorId).filter { it.channel == channel && (seqs == null || it.seq in seqs) })
+
+    /** Confirms the wakes [read], whose messages their coordinator was just given. */
+    suspend fun confirm(read: List<WakeDelivery>) {
         val now = formatEpochMillisIso(nowMillis())
-        val read = pendingFor(coordinatorId).filter { it.channel == channel && (seqs == null || it.seq in seqs) }
         for (d in read) changeDelivery(d.id) { it.readAt(now) }
         for (lead in read.map { it.sentWith.ifEmpty { it.id } }.distinct()) withdrawFromApp(lead)
     }
@@ -571,6 +608,107 @@ class CoordinatorRegistry(
 
     /** "sent" only means that the robot's app has the wake: Codex keeps it on a queue until the running turn ends. */
     private fun isUnconfirmed(d: WakeDelivery): Boolean = d.state in UNCONFIRMED
+
+    private val rollOutLock = Mutex()
+
+    @Volatile
+    private var robotCalled = false
+
+    /**
+     * A robot called a tool. The first call since the start begins the roll-out: a new prompt comes with a new server, so
+     * once per start is enough, and a server that is deployed but gets no traffic yet must not send wakes.
+     */
+    fun onRobotCall() {
+        if (robotCalled) return
+        robotCalled = true
+        rollOutPrompt()
+    }
+
+    /** Starts [askForCurrentPrompts]. Only for a server with saved state: elsewhere every start would ask again. */
+    fun rollOutPrompt() {
+        if (firestore != null && claudeWakeStore != null) wakeScope.launch { askForCurrentPrompts() }
+    }
+
+    /**
+     * Sends each Claude coordinator that can be woken and has not reported the current prompt one wake about it, once for
+     * each version. The first one goes alone, also after a restart, so that a mistake in a new prompt cannot reach them all:
+     * the others follow when a coordinator has reported the current prompt. Without a saved mark there is no wake, because
+     * the next start would send it again.
+     */
+    internal suspend fun askForCurrentPrompts() = rollOutLock.withLock {
+        val claude = list().filter { RobotNames.route(it.runtime) == "claude-wake-task" }
+        val reported = claude.any(ClaudeWakeSetup::hasCurrentPrompt)
+        if (!reported && claude.any { it.wakePromptAsked == ClaudeWakeSetup.VERSION }) return@withLock
+        val due = claude.filter { it.needsPromptWake() && wakeTaskOf(it).let { task -> task.hasToken && !task.refused } }
+        for (c in if (reported) due else due.take(1)) {
+            // It may have reported its prompt or been paused since.
+            val marked = coordinators.update(c.id) { if (it?.needsPromptWake() == true) it.copy(wakePromptAsked = ClaudeWakeSetup.VERSION) else it }
+            if (marked?.wakePromptAsked != ClaudeWakeSetup.VERSION) continue
+            if (!persistCoordinator(c.id)) {
+                coordinators.update(c.id) { it?.copy(wakePromptAsked = c.wakePromptAsked) }
+                println("wake problem: ${c.id} was not asked for its wake prompt, because that could not be saved")
+                continue
+            }
+            enqueueDeliveries(
+                targets = setOf(c.id),
+                channel = WakeText.SETUP,
+                seq = 0,
+                author = "dittoSPACE",
+                authorRole = "system",
+                text = if (c.wakePrompt.isEmpty()) ClaudeWakeSetup.UNKNOWN_PROMPT else ClaudeWakeSetup.NEW_PROMPT,
+                ownerWrote = false,
+            )
+        }
+    }
+
+    private fun CoordinatorRecord.needsPromptWake() = enabled && !paused && !wakeDirect &&
+        !ClaudeWakeSetup.hasCurrentPrompt(this) && wakePromptAsked != ClaudeWakeSetup.VERSION
+
+    /** The wake task of a Claude coordinator, and whether the server holds the token of that same task. */
+    suspend fun wakeTaskOf(c: CoordinatorRecord): WakeTaskStatus {
+        val stored = claudeWakeStore?.coordinatorTrigger(c.id).orEmpty()
+        val trigger = c.wakeTrigger.ifBlank { stored }
+        val hasToken = trigger == stored && claudeWakeStore?.hasCoordinatorWakeTask(c.id) == true
+        val last = registryMutex.withLock {
+            deliveries.lastOrNull { it.coordinator == c.id && (it.sentAt.isNotBlank() || ClaudeWakeStore.isRefusal(it.lastError)) }
+        }
+        return WakeTaskStatus(trigger, hasToken, refused = hasToken && last != null && ClaudeWakeStore.isRefusal(last.lastError), unreadable = claudeWakeStore?.isReadable() == false)
+    }
+
+    /**
+     * [by] saved a token for [trigger]: from now on that is the coordinator's task. The newest waiting wake is sent
+     * through it, or else one that says the token is saved, so that the coordinator can confirm that wakes work.
+     * Returns why that wake was not sent, or null.
+     */
+    private suspend fun wakeTaskSaved(id: String, trigger: String, by: MemberPrincipal): String? {
+        val before = get(id) ?: return null
+        if (before.wakeTrigger != trigger) {
+            // Another task has another prompt.
+            val sameTask = before.wakeTrigger.isBlank()
+            coordinators.update(id) {
+                it?.copy(wakeTrigger = trigger, wakeDirect = it.wakeDirect && sameTask, wakePrompt = if (sameTask) it.wakePrompt else "")
+            }
+            persistCoordinator(id)
+        }
+        val waiting = pendingFor(id).lastOrNull { !it.stopped && !isOld(it) }
+        if (waiting != null) {
+            resend(waiting.id)?.let { return it }
+        } else {
+            enqueueDeliveries(
+                targets = setOf(id),
+                channel = WakeText.SETUP,
+                seq = 0,
+                author = by.member.id,
+                authorRole = by.member.role,
+                text = "The wake token is saved. This is the first wake sent with it.",
+                ownerWrote = false,
+            )
+        }
+        val sent = registryMutex.withLock {
+            deliveries.lastOrNull { if (waiting != null) it.id == waiting.id else it.coordinator == id && it.channel == WakeText.SETUP }
+        }
+        return sent?.takeIf { it.state == "failed" || it.state == "paused" }?.lastError
+    }
 
     private fun isClaude(c: CoordinatorRecord): Boolean = c.runtime.contains("claude", ignoreCase = true)
 
@@ -797,7 +935,7 @@ class CoordinatorRegistry(
         val (newlyAssigned, mentioned) = targets.partition { it in assigned }
         // A comment is the preview itself. A mention in a task's description needs the description.
         val withBody = if (event == "commented" || item.bodyMd.isBlank()) preview else "$preview\n${item.bodyMd}"
-        val assignment = "Assigned to you: " + if (event == "created") withBody else preview
+        val assignment = WakeText.ASSIGNED + if (event == "created") withBody else preview
         for ((to, text) in listOf(newlyAssigned to assignment, mentioned to withBody)) {
             enqueueDeliveries(
                 targets = to.toSet(),
@@ -808,6 +946,7 @@ class CoordinatorRegistry(
                 text = text,
                 // An update's text is the item's title, which someone else may have written.
                 ownerWrote = event == "created" || event == "commented",
+                title = item.title,
             )
         }
     }
@@ -823,6 +962,7 @@ class CoordinatorRegistry(
         authorRole: String,
         text: String,
         ownerWrote: Boolean,
+        title: String = "",
         heldBack: String? = null,
     ) {
         if (targets.isEmpty()) return
@@ -854,6 +994,7 @@ class CoordinatorRegistry(
                     state = if (refusal != null) "failed" else if (coord.paused) "paused" else "queued",
                     createdAt = formatEpochMillisIso(nowMs),
                     text = text,
+                    title = title,
                     owner = ownerWrote && authorRole.equals("owner", ignoreCase = true),
                     lastError = refusal ?: if (coord.paused) "$coordId is paused: it gets this when it is resumed" else "",
                     byRobot = byRobot,
@@ -895,7 +1036,7 @@ class CoordinatorRegistry(
                 waiting.remove(coord.id)
                 lastWakeAt[coord.id] = nowMillis()
             }
-            deliveries.filter { (it.id == wakeId || it.sentWith == wakeId) && it.state != "acked" && it.state != "skipped" }
+            deliveries.filter { (it.id == wakeId || it.sentWith == wakeId && !isOld(it)) && it.state != "acked" && it.state != "skipped" }
         }
         // Paused, read or dismissed while it waited.
         val now = coordinators[coord.id]
@@ -912,6 +1053,8 @@ class CoordinatorRegistry(
             mirrorCompanionDelivery(batch, wakeId, now)
         } else if (wakeStore == null) {
             "wakes are not set up on this server"
+        } else if (now.wakeDirect) {
+            "its wake task is set up for wakes without text, which do not work: ${coord.id} has to call register and follow wake_setup"
         } else {
             runCatching { wakeStore.fireCoordinator(coord.id, wakeId, batch).getOrThrow() }
                 .exceptionOrNull()?.let { it.message.orEmpty().ifBlank { "the wake could not be sent" } }
@@ -1011,12 +1154,13 @@ class CoordinatorRegistry(
     }
 
     /** Saves the current state, one save at a time, so an older state never overwrites a newer one. */
-    private suspend fun persistCoordinator(id: String) {
-        val fs = firestore ?: return
-        persistWrites.withLock(id) { coordinators[id]?.let { saveCoordinator(fs, it) } }
+    private suspend fun persistCoordinator(id: String): Boolean {
+        val fs = firestore ?: return true
+        return persistWrites.withLock(id) { coordinators[id]?.let { saveCoordinator(fs, it) } ?: false }
     }
 
-    private suspend fun saveCoordinator(fs: FirestoreClient, rec: CoordinatorRecord) {
+    /** False when it could not be saved. */
+    private suspend fun saveCoordinator(fs: DocumentStore, rec: CoordinatorRecord): Boolean {
         val fields = buildJsonObject {
             put("id", rec.id)
             put("project", rec.project)
@@ -1028,9 +1172,14 @@ class CoordinatorRegistry(
             put("enabled", rec.enabled)
             put("paused", rec.paused)
             put("pause_reason", rec.pauseReason)
+            put("wake_direct", rec.wakeDirect)
+            put("wake_trigger", rec.wakeTrigger)
+            put("wake_prompt", rec.wakePrompt)
+            put("wake_prompt_at", rec.wakePromptAt)
+            put("wake_prompt_asked", rec.wakePromptAsked)
             put("deregistered", false)
         }
-        runCatching { fs.patchDocument("$COLLECTION_COORDINATORS/${rec.id}", fields) }
+        return runCatching { fs.patchDocument("$COLLECTION_COORDINATORS/${rec.id}", fields) }.isSuccess
     }
 
     /** See [persistCoordinator]. */
@@ -1041,7 +1190,7 @@ class CoordinatorRegistry(
         }
     }
 
-    private suspend fun saveDelivery(fs: FirestoreClient, d: WakeDelivery) {
+    private suspend fun saveDelivery(fs: DocumentStore, d: WakeDelivery) {
         val fields = buildJsonObject {
             put("id", d.id)
             put("coordinator", d.coordinator)
@@ -1055,12 +1204,32 @@ class CoordinatorRegistry(
             put("sent_at", d.sentAt)
             put("last_error", d.lastError)
             put("text", d.text)
+            put("title", d.title)
             put("owner", d.owner)
             put("by_robot", d.byRobot)
             put("sent_with", d.sentWith)
             put("stopped", d.stopped)
         }
         runCatching { fs.patchDocument("$COLLECTION_DELIVERIES/${d.id}", fields) }
+    }
+
+    /** It was sent, and its coordinator confirmed it. A message only read in the inbox proves nothing about wakes. */
+    private fun WakeDelivery.arrived() = state == "acked" && sentAt.isNotBlank()
+
+    /** Whether wakes reach a coordinator, going by the newest one of its [wakes] that was tried, however old. */
+    private fun wakeState(claude: Boolean, task: WakeTaskStatus, wakes: List<WakeDelivery>): String {
+        val last = wakes.lastOrNull {
+            !it.stopped && it.sentWith.isEmpty() && it.state !in NOT_SENT && (it.state != "acked" || it.arrived())
+        }
+        return when {
+            claude && task.unreadable -> "unknown"
+            claude && !task.hasToken -> "no_token"
+            task.refused -> "refused"
+            last == null -> "untested"
+            last.arrived() -> "works"
+            last.state == "failed" || last.state == "unread" -> "failed"
+            else -> "waiting"
+        }
     }
 
     fun install(routing: Routing, verifier: SessionVerifier) {
@@ -1086,7 +1255,7 @@ class CoordinatorRegistry(
                         val status = when {
                             !c.enabled -> "disabled"
                             c.paused -> "paused"
-                            lastWake?.state == "failed" || lastWake?.state == "unread" -> "not_picked_up"
+                            lastWake != null && (lastWake.state == "failed" || lastWake.state == "unread") && !isOld(lastWake) -> "not_picked_up"
                             else -> "idle"
                         }
                         val rtKind = when {
@@ -1096,8 +1265,7 @@ class CoordinatorRegistry(
                             else -> c.runtime
                         }
                         val follows = (listOf(c.project) + c.subscriptions).filter { it.isNotBlank() }.distinct()
-                        val wakeTaskSet = if (rtKind == "claude") claudeWakeStore?.hasCoordinatorWakeTask(c.id) == true else false
-                        val wakeTrigger = if (rtKind == "claude") claudeWakeStore?.coordinatorTrigger(c.id).orEmpty() else ""
+                        val wakeTask = if (rtKind == "claude") wakeTaskOf(c) else WakeTaskStatus("", false)
                         add(buildJsonObject {
                             put("id", c.id)
                             put("project", c.project)
@@ -1114,8 +1282,15 @@ class CoordinatorRegistry(
                             put("paused", c.paused)
                             put("status", status)
                             put("pause_reason", c.pauseReason)
-                            put("wake_task_set", wakeTaskSet)
-                            if (wakeTrigger.isNotBlank()) put("wake_trigger", wakeTrigger)
+                            put("wake_task_set", wakeTask.hasToken)
+                            if (wakeTask.trigger.isNotBlank()) put("wake_trigger", wakeTask.trigger)
+                            put("wake_state", wakeState(rtKind == "claude", wakeTask, wakes))
+                            wakes.filter { it.arrived() }.maxOfOrNull { it.ackedAt }?.let { put("wake_confirmed", it) }
+                            if (rtKind == "claude") {
+                                put("wake_prompt", if (c.wakePrompt.isEmpty()) "unknown" else if (ClaudeWakeSetup.hasCurrentPrompt(c)) "current" else "old")
+                                put("wake_prompt_version", c.wakePrompt)
+                                put("wake_prompt_at", c.wakePromptAt)
+                            }
                             put("inbox_pending", pending.size)
                             pending.firstOrNull()?.let { put("pending_wake", it.id) }
                             // A field that is not known is left out; the page then says so instead of showing 0.
@@ -1230,11 +1405,13 @@ class CoordinatorRegistry(
                 }
                 try {
                     val trigger = store.saveCoordinatorWakeTask(id, req.fireUrl, req.token)
+                    val problem = wakeTaskSaved(id, trigger, p)
                     val out = buildJsonObject {
                         put("ok", true)
                         put("coordinator", id)
                         put("wake_task_set", true)
                         if (trigger.isNotBlank()) put("wake_trigger", trigger)
+                        if (problem != null) put("wake_error", problem)
                     }
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
                 } catch (e: IllegalArgumentException) {
@@ -1413,6 +1590,11 @@ class CoordinatorRegistry(
                 enabled = f["enabled"]?.jsonPrimitive?.booleanOrNull ?: base?.enabled ?: true,
                 paused = f["paused"]?.jsonPrimitive?.booleanOrNull ?: base?.paused ?: false,
                 pauseReason = f["pause_reason"]?.jsonPrimitive?.content ?: base?.pauseReason.orEmpty(),
+                wakeDirect = f["wake_direct"]?.jsonPrimitive?.booleanOrNull ?: base?.wakeDirect ?: false,
+                wakeTrigger = f["wake_trigger"]?.jsonPrimitive?.content ?: base?.wakeTrigger.orEmpty(),
+                wakePrompt = f["wake_prompt"]?.jsonPrimitive?.content ?: base?.wakePrompt.orEmpty(),
+                wakePromptAt = f["wake_prompt_at"]?.jsonPrimitive?.content ?: base?.wakePromptAt.orEmpty(),
+                wakePromptAsked = f["wake_prompt_asked"]?.jsonPrimitive?.content ?: base?.wakePromptAsked.orEmpty(),
             )
 
         private fun decodeDelivery(id: String, f: JsonObject): WakeDelivery? {
@@ -1436,6 +1618,7 @@ class CoordinatorRegistry(
                 sentAt = if (handedOver) ackedAt else sentAt,
                 lastError = f["last_error"]?.jsonPrimitive?.content.orEmpty(),
                 text = f["text"]?.jsonPrimitive?.content.orEmpty(),
+                title = f["title"]?.jsonPrimitive?.content.orEmpty(),
                 owner = f["owner"]?.jsonPrimitive?.booleanOrNull ?: false,
                 byRobot = f["by_robot"]?.jsonPrimitive?.booleanOrNull ?: false,
                 sentWith = f["sent_with"]?.jsonPrimitive?.content.orEmpty(),

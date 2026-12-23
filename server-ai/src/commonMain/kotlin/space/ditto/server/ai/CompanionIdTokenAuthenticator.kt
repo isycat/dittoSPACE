@@ -14,7 +14,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.currentEpochMillis
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -45,7 +45,7 @@ private data class CompanionIdTokenClaims(
 class CompanionIdTokenAuthenticator(
     private val http: HttpClient,
     private val projectId: String,
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     private val keysUrl: String = DEFAULT_ID_TOKEN_KEYS_URL,
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : CompanionAuthenticator {

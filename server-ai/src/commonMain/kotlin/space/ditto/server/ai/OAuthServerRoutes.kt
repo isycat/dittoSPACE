@@ -38,9 +38,10 @@ import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
+import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.currentEpochMillis
-import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.DocumentStore
 import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.secureRandomBytes
 import kotlin.io.encoding.Base64
@@ -99,7 +100,7 @@ private data class IssuedToken(
 @OptIn(ExperimentalEncodingApi::class)
 class OAuthServer(
     private val sessionVerifier: SessionVerifier,
-    private val firestore: FirestoreClient? = null,
+    private val firestore: DocumentStore? = null,
     signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val legacyStateLoader: (suspend () -> String?)? = null,
@@ -271,8 +272,7 @@ class OAuthServer(
                 return@get
             }
 
-            val cookie = call.request.cookies["__session"]
-            val principal = if (!cookie.isNullOrBlank()) sessionVerifier.verify(cookie) else null
+            val principal = call.resolveMember(sessionVerifier)
             val runtimeHint = extractRuntimeHint(resource)
             val backPath = "/oauth/authorize?" + call.request.queryString()
             call.respondConsentPage(
@@ -339,8 +339,7 @@ class OAuthServer(
                     return@post
                 }
 
-                val cookie = call.request.cookies["__session"]
-                val principal = if (!cookie.isNullOrBlank()) sessionVerifier.verify(cookie) else null
+                val principal = call.resolveMember(sessionVerifier)
                 val backQuery = buildList {
                     add("response_type" to "code")
                     add("code_challenge_method" to "S256")

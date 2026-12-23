@@ -46,5 +46,5 @@ object CoordDir {
     }
 
     /** Best guess when the directory doesn't know the id yet. */
-    fun looksLikeCoordinator(id: String) = id.endsWith("-coord") || id.endsWith("-codex") || id.endsWith("-claude") || id.endsWith("-antigravity")
+    fun looksLikeCoordinator(id: String) = Features.ai && (id.endsWith("-coord") || id.endsWith("-codex") || id.endsWith("-claude") || id.endsWith("-antigravity"))
 }

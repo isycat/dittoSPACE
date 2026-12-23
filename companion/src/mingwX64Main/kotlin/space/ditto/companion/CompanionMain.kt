@@ -132,13 +132,23 @@ object CompanionApp : PreferencesCallbacks {
         // Must run BEFORE any window/UI call so Windows renders at true native DPI (never blurry DWM scaling).
         WindowsPlatform.initUiRuntime()
 
-        // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470]`)
+        // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470] [--ai] [--activitywatch]`)
         val serveIdx = args.indexOf("--serve-local")
         if (serveIdx >= 0) {
             val vaultDir = args.getOrNull(serveIdx + 1)?.takeIf { it.isNotBlank() } ?: CompanionPaths.defaultVaultDir()
             val portIdx = args.indexOf("--port")
             val port = portIdx.takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toIntOrNull() } ?: DEFAULT_LOCAL_PORT
-            runForegroundLocalServer(vaultDir, port)
+            runForegroundLocalServer(
+                ServerProfile(
+                    id = "cli",
+                    name = "",
+                    kind = ServerKind.LOCAL,
+                    vaultDir = vaultDir,
+                    port = port.coerceIn(1024, 65535),
+                    aiEnabled = "--ai" in args,
+                    activityWatchEnabled = "--activitywatch" in args,
+                ),
+            )
             return
         }
 
@@ -159,10 +169,10 @@ object CompanionApp : PreferencesCallbacks {
             config = CompanionConfigStore.load()
             // Sync Windows Run registry with config.launchOnStartup (default OFF).
             WindowsPlatform.setStartupEnabled(config.launchOnStartup)
-            // Start local ActivityWatch MCP plugin on 127.0.0.1 if enabled.
-            activityPlugin.syncWith(config.activityPluginEnabled, config.activityPluginPort)
+            // Take pushes from ActivityWatch on 127.0.0.1 if a local vault has it on.
+            activityPlugin.syncWith(config.takesActivity(), config.activityPluginPort)
             // Automatically start local server on startup if active server is LOCAL.
-            localServer.syncWith(config.activeServer(), config.activityPluginEnabled)
+            localServer.syncWith(config.activeServer())
             wakes.syncWith(config, isPaired())
             syncCodexHook()
 
@@ -213,18 +223,17 @@ object CompanionApp : PreferencesCallbacks {
         }
     }
 
-    private fun runForegroundLocalServer(vaultDir: String, port: Int) {
-        val cleanPort = port.coerceIn(1024, 65535)
+    private fun runForegroundLocalServer(profile: ServerProfile) {
         val webDirOverride = getEnv("DS_WEB_DIR")?.takeIf { it.isNotBlank() }
         val runtime = createLocalVaultRuntime(
-            vaultDir = vaultDir,
-            port = cleanPort,
+            vaultDir = profile.vaultDir,
+            port = profile.port,
             version = COMPANION_VERSION,
             webDir = webDirOverride,
             embeddedWebReader = EmbeddedWebAssets::read,
         )
-        embeddedServer(CIO, host = "127.0.0.1", port = cleanPort) {
-            configureCoreServer(config = runtime.config, runtime = runtime)
+        embeddedServer(CIO, host = "127.0.0.1", port = profile.port) {
+            configureCoreServer(runtime.config, localServerPlugins(profile, runtime, activityStore), runtime)
         }.start(wait = true)
     }
 
@@ -426,8 +435,8 @@ object CompanionApp : PreferencesCallbacks {
         if (prev.launchOnStartup != next.launchOnStartup) {
             WindowsPlatform.setStartupEnabled(next.launchOnStartup)
         }
-        activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
-        localServer.syncWith(next.activeServer(), next.activityPluginEnabled)
+        activityPlugin.syncWith(next.takesActivity(), next.activityPluginPort)
+        localServer.syncWith(next.activeServer())
         wakes.syncWith(next, isPaired())
         syncCodexHook()
         refreshTrayIcon()
@@ -451,7 +460,7 @@ object CompanionApp : PreferencesCallbacks {
 
     override fun openServer(server: ServerProfile) {
         if (server.kind == ServerKind.LOCAL) {
-            localServer.syncWith(server, config.activityPluginEnabled)
+            localServer.syncWith(server)
         }
         val url = server.browserUrl()
         if (url.isNotBlank()) {

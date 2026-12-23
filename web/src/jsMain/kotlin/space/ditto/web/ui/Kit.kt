@@ -241,12 +241,12 @@ fun EnumTag(key: String, value: String) {
     }
 }
 
-/** Order the enum chips are shown in, then the free tags. Legacy `cheap` is hidden. */
+/** Order the enum chips are shown in, then the free tags. Legacy `cheap` is hidden, and `model` without robots. */
 val ENUM_ORDER = listOf("model", "difficulty", "risk", "waiting", "delivery")
 
 @Composable
 fun Tags(enumTags: Map<String, List<String>>, tags: List<String>) {
-    val keys = (ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }).filter { it != "cheap" }
+    val keys = (ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }).filter { it != "cheap" && (it != "model" || space.ditto.web.Features.ai) }
     keys.forEach { k -> enumTags[k].orEmpty().forEach { v -> EnumTag(k, v) } }
     tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } }
 }

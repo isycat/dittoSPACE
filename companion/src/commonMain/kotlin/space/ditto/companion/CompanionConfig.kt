@@ -28,6 +28,10 @@ data class ServerProfile(
     @SerialName("vault_dir") val vaultDir: String = "",
     /** Loopback port for local vault server (always binds strictly to 127.0.0.1). */
     val port: Int = DEFAULT_LOCAL_PORT,
+    /** Local vaults only: runs the AI module (robots, MCP) in this server. */
+    @SerialName("ai_enabled") val aiEnabled: Boolean = false,
+    /** Local vaults only: takes time from ActivityWatch and shows it on this server's pages. */
+    @SerialName("activitywatch_enabled") val activityWatchEnabled: Boolean = false,
 ) {
     fun browserUrl(): String = when (kind) {
         ServerKind.LOCAL -> "http://127.0.0.1:${port.coerceIn(1024, 65535)}"
@@ -101,12 +105,10 @@ data class CompanionConfig(
     /** Selected server ID, or empty string `""` when NO active server is selected. */
     @SerialName("active_server") val activeServerId: String = "",
     val servers: List<ServerProfile> = emptyList(),
-    /** Gates all AI integration features & tray items without losing [ai] settings when false. */
+    /** Wakes robot apps on this PC and shows their tray items. [ai] keeps its settings when this is false. */
     @SerialName("ai_enabled") val aiEnabled: Boolean = false,
     /** Launches dittoSPACE companion (and active server if local) on Windows sign-in. Default OFF. */
     @SerialName("launch_on_startup") val launchOnStartup: Boolean = false,
-    /** Optional ActivityWatch push endpoint on 127.0.0.1 (data stored in ~/.dittospace/activity/activity.md). Default OFF. */
-    @SerialName("activity_plugin_enabled") val activityPluginEnabled: Boolean = false,
     @SerialName("activity_plugin_port") val activityPluginPort: Int = space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT,
     val ai: AiIntegrationConfig = AiIntegrationConfig(),
 ) {
@@ -115,6 +117,9 @@ data class CompanionConfig(
         val remotes = servers.filter { it.kind == ServerKind.REMOTE && it.browserUrl().startsWith("https://") }
         return (remotes.firstOrNull { it.id == activeServerId } ?: remotes.firstOrNull())?.browserUrl()
     }
+
+    /** The endpoint ActivityWatch pushes to runs while any local vault has ActivityWatch on. */
+    fun takesActivity(): Boolean = servers.any { it.kind == ServerKind.LOCAL && it.activityWatchEnabled }
 
     fun activeServer(): ServerProfile? =
         if (activeServerId.isBlank()) null

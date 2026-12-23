@@ -122,7 +122,7 @@ fun rememberReview(live: Item): Review {
 fun ReviewCard(review: Review) {
     val copy = review.copy
     E("section", "card") {
-        E("div", "ch") { E("h3") { T("What robots will get") } }
+        E("div", "ch") { E("h3") { T(if (Features.ai) "What robots will get" else "The whole report") } }
         E("p", "mut", "margin:0 0 12px") {
             T("The complete text, unformatted. Invisible characters are marked ")
             HiddenMark("like this")

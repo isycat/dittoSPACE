@@ -15,15 +15,18 @@ import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.envFlag
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.updates.CompanionUpdateRoutes
 
 /**
- * Full dittoSPACE binary — mounts the isolated :server-ai plugin onto :server-core.
+ * Full dittoSPACE binary. The isolated :server-ai plugin (robots, MCP, wakes) is mounted only when the
+ * deployment sets `DS_AI_ENABLED=true`. It is off by default.
  * Hosts that want a core-only deploy without AI build :server-app-core / Dockerfile.core.
  */
 fun main() {
+    val aiEnabled = envFlag("DS_AI_ENABLED")
     val runtime = CoreRuntime.fromEnv(defaultVersion = "kotlin-native-dev")
     val cfg = runtime.config
     val staticMcpToken = getEnv("DS_MCP_STATIC_TOKEN")?.takeIf { it.isNotBlank() }
@@ -65,7 +68,7 @@ fun main() {
         null
     }
     val wakeSecretResource = getEnv("DS_WAKE_SECRET")?.trim().orEmpty()
-    val aiPlugin = AiServerPlugin(
+    val aiPlugin = if (!aiEnabled) null else AiServerPlugin(
         verifier = runtime.verifier,
         mcpAuth = mcpAuth,
         companionAuth = companionAuth,

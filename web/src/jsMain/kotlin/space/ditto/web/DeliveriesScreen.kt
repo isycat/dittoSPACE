@@ -56,6 +56,9 @@ private fun routeName(r: String) = when (r) {
     "tray", "agentapi", "antigravity_tray" -> "Tray"; "" -> "—"; else -> r.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
+/** Above SAMPLE, whose deliveries read it. */
+private val RETRYABLE = setOf("sent", "failed", "unread", "skipped", "stopped")
+
 private val SAMPLE = listOf(
     Delivery("w_8f31", "sent", "cmp-coord", "coordinator", "2 events", "No inbox read after 10 min", "Wake task", "10:47", "waiting"),
     Delivery("w_8f2c", "acked", "cad-coord", "coordinator", "Approval on CAD-142", "25 s", "Wake task", "10:57", "wake"),
@@ -68,8 +71,6 @@ private val SAMPLE = listOf(
     Delivery("w_8e99", "failed", "dsp-coord", "coordinator", "Issue dittoSPACE#9", "429 · retry after 120 s", "Wake task", "10:22", "failed"),
     Delivery("w_8e71", "relayed", "dsp-coord", "coordinator", "Mention", "Waiting for inbox read", "Wake task", "09:40", "waiting"),
 )
-
-private val RETRYABLE = setOf("sent", "failed", "unread", "skipped", "stopped")
 
 private fun statePill(s: String): Triple<String, String, String> = when (s) { // tone, icon, label
     "sent" -> Triple("warn", "schedule", "Sent")
