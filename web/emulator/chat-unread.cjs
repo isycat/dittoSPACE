@@ -12,7 +12,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
 const now = new Date();
 const msg = (seq, text, author = "corin") => ({ seq, author, kind: "member", text, at: now, thread_of: 0 });
 async function chan(id, kind, name, seq, extra = {}) {
-  await db.doc(`channels/${id}`).set({ kind, name, seq, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "erin", created_at: now, ...extra });
+  await db.doc(`channels/${id}`).set({ kind, name, seq, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "alex", created_at: now, ...extra });
   await db.doc(`channels/${id}/chunks/000000`).set({ msgs: Array.from({ length: seq }, (_, i) => msg(i + 1, `${name} message ${i + 1}`)) });
 }
 async function post(id, seq, text) {
@@ -23,8 +23,8 @@ async function post(id, seq, text) {
   await chan("general", "channel", "general", 5);
   await chan("random", "channel", "random", 3);
   await chan("alpha", "channel", "alpha", 1);
-  await chan("dm~corin~erin", "dm", "corin", 2, { members: ["corin", "erin"] });
-  await db.doc("chat_state/erin").set({ channels: { alpha: { last_read_seq: 1, mentions: 0 }, general: { last_read_seq: 5, mentions: 0 }, random: { last_read_seq: 3, mentions: 0 }, "dm~corin~erin": { last_read_seq: 2, mentions: 0 } } });
+  await chan("dm~alex~corin", "dm", "corin", 2, { members: ["alex", "corin"] });
+  await db.doc("chat_state/alex").set({ channels: { alpha: { last_read_seq: 1, mentions: 0 }, general: { last_read_seq: 5, mentions: 0 }, random: { last_read_seq: 3, mentions: 0 }, "dm~alex~corin": { last_read_seq: 2, mentions: 0 } } });
   const reads = [];
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -34,7 +34,7 @@ async function post(id, seq, text) {
     const u = new URL(route.request().url());
     if (u.pathname === "/api/session") return route.fallback();
     if (u.pathname === "/api/chat/channels" && route.request().method() === "GET") {
-      const st = (await db.doc("chat_state/erin").get()).data().channels;
+      const st = (await db.doc("chat_state/alex").get()).data().channels;
       const docs = (await db.collection("channels").get()).docs.map((d) => ({ id: d.id, ...d.data(), last_at: undefined, created_at: undefined }));
       return route.fulfill({ json: { channels: docs.map((c) => ({ ...c, last_read_seq: st[c.id]?.last_read_seq ?? 0, unread: c.seq - (st[c.id]?.last_read_seq ?? 0) })) } });
     }
@@ -42,14 +42,14 @@ async function post(id, seq, text) {
     if (m) {
       const id = decodeURIComponent(m[1]); const seq = JSON.parse(route.request().postData()).seq;
       reads.push({ id, seq, t: Date.now() });
-      await db.doc("chat_state/erin").set({ channels: { [id]: { last_read_seq: seq, mentions: 0 } } }, { merge: true });
+      await db.doc("chat_state/alex").set({ channels: { [id]: { last_read_seq: seq, mentions: 0 } } }, { merge: true });
       return route.fulfill({ json: {} });
     }
     return route.fulfill({ json: { coordinators: [], runtimes: [], items: [], people: [] } });
   });
   await p.goto("http://127.0.0.1:8787/");
   await p.getByText("Continue with Google").waitFor();
-  await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+  await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
   await p.getByText("Chat").first().waitFor({ timeout: 20000 });
   await p.evaluate(() => { history.pushState(null, "", "/chat/general"); dispatchEvent(new PopStateEvent("popstate")); });
   await p.getByText("general message 5").waitFor({ timeout: 20000 });
@@ -70,7 +70,7 @@ async function post(id, seq, text) {
   await p.waitForTimeout(800);
   const r2 = await badge("random"); check(r2?.count === "2", `count goes to 2 (${JSON.stringify(r2)})`);
   // 2. DM from someone else.
-  await post("dm~corin~erin", 3, "psst");
+  await post("dm~alex~corin", 3, "psst");
   await p.waitForTimeout(800);
   const d1 = await badge("corin"); check(d1?.bold && d1.count === "1", `DM shows bold + 1 (${JSON.stringify(d1)})`);
   await p.screenshot({ path: require("os").tmpdir() + "/chat-unread-unread.png" });
@@ -98,7 +98,7 @@ async function post(id, seq, text) {
   const r3 = await badge("random"); check(r3 && !r3.bold && r3.count === "", `opening a channel clears it at once (${JSON.stringify(r3)})`);
   await p.waitForTimeout(1800);
   const r4 = await badge("random"); check(r4 && r4.count === "", `still clear after the server write (${JSON.stringify(r4)})`);
-  const st = (await db.doc("chat_state/erin").get()).data().channels.random.last_read_seq;
+  const st = (await db.doc("chat_state/alex").get()).data().channels.random.last_read_seq;
   check(st === 5, `server read mark for random = 5 (${st})`);
   // 6. Hidden tab: messages count up; coming back clears.
   await p.evaluate(() => { Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true }); document.dispatchEvent(new Event("visibilitychange")); });

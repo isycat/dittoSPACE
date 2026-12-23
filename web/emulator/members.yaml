@@ -2,9 +2,9 @@
 # a member is matched by Google email or by GitHub numeric id / login.
 # The Auth emulator's fake sign-in page lets you type any email, so these addresses are placeholders.
 members:
-  - id: erin
+  - id: alex
     role: owner
-    google: erin@example.com
+    google: alex@example.com
     github_id: "1000001"   # numeric GitHub id, as in providerData (spec §3.1)
   - id: corin
     role: member

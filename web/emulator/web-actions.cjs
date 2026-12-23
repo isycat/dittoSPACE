@@ -14,7 +14,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
 const now = new Date();
 const msg = (seq, text, author) => ({ seq, author, kind: "member", text, at: now, thread_of: 0 });
 async function chan(id, kind, name, msgs, extra = {}) {
-  await db.doc(`channels/${id}`).set({ kind, name, seq: msgs.length, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "erin", created_at: now, ...extra });
+  await db.doc(`channels/${id}`).set({ kind, name, seq: msgs.length, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "alex", created_at: now, ...extra });
   await db.doc(`channels/${id}/chunks/000000`).set({ msgs: msgs.map((m, i) => msg(i + 1, m[1], m[0])) });
 }
 async function changeMsg(id, seq, f) {
@@ -27,8 +27,8 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
 
 (async () => {
   for (const d of (await db.collection("channels").get()).docs) await db.recursiveDelete(d.ref);
-  await chan("general", "channel", "general", [["corin", "morning"], ["erin", "my first message"], ["erin", "a message to delete"], ["corin", "last one"]]);
-  await db.doc("chat_state/erin").set({ channels: { general: { last_read_seq: 4, mentions: 0 } } });
+  await chan("general", "channel", "general", [["corin", "morning"], ["alex", "my first message"], ["alex", "a message to delete"], ["corin", "last one"]]);
+  await db.doc("chat_state/alex").set({ channels: { general: { last_read_seq: 4, mentions: 0 } } });
   const calls = []; const uploads = [];
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
   const browser = await chromium.launch();
@@ -42,7 +42,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
     calls.push({ method, path: u.pathname + u.search, body });
     let m;
     if (u.pathname === "/api/chat/channels" && method === "GET") {
-      const st = (await db.doc("chat_state/erin").get()).data().channels;
+      const st = (await db.doc("chat_state/alex").get()).data().channels;
       const docs = (await db.collection("channels").get()).docs.map((d) => ({ id: d.id, ...d.data(), last_at: undefined, created_at: undefined }));
       return route.fulfill({ json: { channels: docs.map((c) => ({ ...c, last_read_seq: st[c.id]?.last_read_seq ?? 0 })) } });
     }
@@ -52,7 +52,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
       return route.fulfill({ status: 201, json: { id, kind: "channel", name: id, topic: body.topic } });
     }
     if (u.pathname === "/api/chat/dms" && method === "POST") {
-      const members = [...body.users, "erin"].sort(); const id = "dm~" + members.join("~");
+      const members = [...body.users, "alex"].sort(); const id = "dm~" + members.join("~");
       await chan(id, "dm", body.users.join(", "), [], { members });
       return route.fulfill({ json: { id, kind: "dm", members } });
     }
@@ -69,13 +69,13 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
     if ((m = u.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/messages$/)) && method === "POST") {
       const id = decodeURIComponent(m[1]); const ch = (await db.doc(`channels/${id}`).get()).data(); const seq = ch.seq + 1;
       const ref = db.doc(`channels/${id}/chunks/000000`); const msgs = (await ref.get()).data().msgs;
-      const nm = { ...msg(seq, body.text, "erin") };
+      const nm = { ...msg(seq, body.text, "alex") };
       await ref.set({ msgs: [...msgs, nm] }); await db.doc(`channels/${id}`).update({ seq });
       return route.fulfill({ status: 201, json: { message: { ...nm, at: now.toISOString() } } });
     }
     if ((m = u.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/read$/))) {
       const id = decodeURIComponent(m[1]);
-      await db.doc("chat_state/erin").set({ channels: { [id]: { last_read_seq: body.unread ? body.seq - 1 : body.seq, mentions: 0 } } }, { merge: true });
+      await db.doc("chat_state/alex").set({ channels: { [id]: { last_read_seq: body.unread ? body.seq - 1 : body.seq, mentions: 0 } } }, { merge: true });
       return route.fulfill({ json: { ok: true } });
     }
     if (u.pathname === "/api/members" && method === "POST") return route.fulfill({ status: 201, json: { member: body, restarting: true } });
@@ -95,7 +95,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   });
   await p.goto("http://127.0.0.1:8787/");
   await p.getByText("Continue with Google").waitFor();
-  await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+  await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
   await p.getByText("Chat").first().waitFor({ timeout: 20000 });
 
   // --- Backlog: Open / Done is a real toggle with the true count from the API.
@@ -155,7 +155,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   // Mark unread from "morning" (seq 1): badge 4, and it stays while the channel is open.
   await p.locator(".popmenu .mi", { hasText: "Mark unread" }).click();
   await p.waitForTimeout(2500);
-  const st = (await db.doc("chat_state/erin").get()).data().channels.general.last_read_seq;
+  const st = (await db.doc("chat_state/alex").get()).data().channels.general.last_read_seq;
   check(st === 0, `server read mark moved back to 0 (${st})`);
   const bdg = await p.locator("nav.rooms a", { hasText: "general" }).locator(".bdg").innerText().catch(() => "");
   check(bdg === "4", `general shows 4 unread and stays that way while open (${bdg})`);
@@ -193,7 +193,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   await p.locator('nav.rooms button[title="New message"]').click();
   await p.locator(".dsdlg").waitFor();
   const chips = await p.locator(".dsdlg .chip").allInnerTexts();
-  check(chips.length > 0 && !chips.some((c) => /^erin$/i.test(c.trim())), `DM picker lists people, not me (${chips.join(", ")})`);
+  check(chips.length > 0 && !chips.some((c) => /^alex$/i.test(c.trim())), `DM picker lists people, not me (${chips.join(", ")})`);
   await p.locator(".dsdlg .chip").first().click();
   await p.locator(".dsdlg button", { hasText: "Open" }).click();
   await p.waitForFunction(() => location.pathname.startsWith("/chat/dm~"), null, { timeout: 5000 }).catch(() => {});
@@ -226,7 +226,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
     // The local dev server has no SPA fallback for deep paths (Hosting does): start again from /.
     if ((await p.evaluate(() => document.body.innerText.trim())) === "not found") await p.goto("http://127.0.0.1:8787/");
     await Promise.race([p.getByText("Continue with Google").waitFor({ timeout: 20000 }), p.locator("nav.rail, .rail").first().waitFor({ timeout: 20000 })]).catch(() => {});
-    if (await p.getByText("Continue with Google").isVisible().catch(() => false)) await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+    if (await p.getByText("Continue with Google").isVisible().catch(() => false)) await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
     await p.getByText("Deliveries").first().waitFor({ timeout: 20000 });
   };
   await back();
@@ -248,7 +248,7 @@ const shot = (p, n) => p.screenshot({ path: require("os").tmpdir() + `/web-actio
   // Message on a coordinator opens the DM with it (was a plain link to /chat).
   await p.locator("aside button", { hasText: "Message" }).click();
   await p.waitForFunction(() => location.pathname.startsWith("/chat/dm~"), null, { timeout: 5000 }).catch(() => {});
-  check(calls.some((c) => c.path === "/api/chat/dms" && c.body?.users?.[0] === "cad-coord") && (await p.evaluate(() => location.pathname)) === "/chat/dm~cad-coord~erin", "Message on a coordinator opens its DM");
+  check(calls.some((c) => c.path === "/api/chat/dms" && c.body?.users?.[0] === "cad-coord") && (await p.evaluate(() => location.pathname)) === "/chat/dm~cad-coord~alex", "Message on a coordinator opens its DM");
   await p.evaluate(() => { history.pushState(null, "", "/coordinators"); dispatchEvent(new PopStateEvent("popstate")); });
   await card("Claude 1").waitFor({ timeout: 10000 });
   await card("Claude 1").locator('button[title="More actions"]').click();

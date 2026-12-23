@@ -28,7 +28,7 @@ import kotlinx.serialization.json.putJsonObject
 class ListenFailed(val status: Int, message: String) : Exception(message)
 
 /**
- * Holds one Firestore listen stream for this PC's pending deliveries, over the HTTP channel the Firebase
+ * Holds one Firestore listen stream for this PC's deliveries that need something done, over the HTTP channel the Firebase
  * web SDK uses. The server pushes each delivery; nothing is polled. Read access is limited by firestore.rules.
  */
 class DeliveryListener(
@@ -138,12 +138,23 @@ class DeliveryListener(
                         putJsonObject("compositeFilter") {
                             put("op", "AND")
                             putJsonArray("filters") {
-                                for ((field, value) in listOf("device" to device, "state" to "pending")) {
-                                    addJsonObject {
-                                        putJsonObject("fieldFilter") {
-                                            putJsonObject("field") { put("fieldPath", field) }
-                                            put("op", "EQUAL")
-                                            putJsonObject("value") { put("stringValue", value) }
+                                addJsonObject {
+                                    putJsonObject("fieldFilter") {
+                                        putJsonObject("field") { put("fieldPath", "device") }
+                                        put("op", "EQUAL")
+                                        putJsonObject("value") { put("stringValue", device) }
+                                    }
+                                }
+                                addJsonObject {
+                                    putJsonObject("fieldFilter") {
+                                        putJsonObject("field") { put("fieldPath", "state") }
+                                        put("op", "IN")
+                                        putJsonObject("value") {
+                                            putJsonObject("arrayValue") {
+                                                putJsonArray("values") {
+                                                    for (state in listOf(Delivery.PENDING, Delivery.READ)) addJsonObject { put("stringValue", state) }
+                                                }
+                                            }
                                         }
                                     }
                                 }

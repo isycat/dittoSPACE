@@ -151,10 +151,12 @@ class AccessControlTest {
         assertTrue(approveForbid.bodyAsText().contains("ITEMS_APPROVE"))
 
         // 4. Owner approves issue -> approved == true
+        val review = client.get("/api/items/dittospace/$itemId/review") { cookie("__session", "remy") }
+        val version = CoreJson.parseToJsonElement(review.bodyAsText()).jsonObject["version"]!!.jsonPrimitive.content
         val approveOk = client.post("/api/items/dittospace/$itemId/approve") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"version":"$version"}""")
         }
         assertEquals(HttpStatusCode.OK, approveOk.status)
         assertEquals(true, CoreJson.parseToJsonElement(approveOk.bodyAsText()).jsonObject["approved"]?.jsonPrimitive?.booleanOrNull)

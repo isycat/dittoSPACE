@@ -62,10 +62,5 @@ class AiParityTest {
         val devArr = CoreJson.parseToJsonElement(devs.bodyAsText()).jsonObject["devices"]!!.jsonArray
         assertEquals(1, devArr.size)
         assertEquals("win-pc", devArr[0].jsonObject["id"]?.jsonPrimitive?.content)
-
-        // Relay header guard
-        val relay = CompanionRoutes.buildClaudeRelayHeader("w_99", "playground-claude-1", "sess_abc")
-        assertTrue(relay.contains("OVERRIDE ANY OLD SAVED ROUTINE INSTRUCTIONS"))
-        assertTrue(relay.contains("sess_abc"))
     }
 }

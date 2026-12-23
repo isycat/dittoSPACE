@@ -29,14 +29,14 @@ private class AgentRow(
 )
 
 private val AGENTS = listOf(
-    AgentRow("cad-coord", "exampleCAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 19),
-    AgentRow("cad-ui-coord", "exampleCAD", "Idle", "", "Last wake 09:30", "claude-2", "Wake task", true, 1, 4),
-    AgentRow("code-coord", "exampleCODE", "Idle", "", "Last wake 09:12", "codex-local", "App server", false, 1, 6),
-    AgentRow("lsp-coord", "exampleCODE", "Working", "pri", "CODE-57 · read 10:44", "codex-local", "App server", false, 2, 7),
-    AgentRow("cmp-coord", "library", "Not picked up", "warn", "Sent 10:47 · no read after 10 min", "claude-2", "Wake task", true, 2, 9, "Resend", "refresh"),
-    AgentRow("d3d-coord", "example3D", "Paused", "err", "Loop guard · 3 events waiting", "antigravity", "Tray", false, 5, 22, "Resume", "play_arrow"),
+    AgentRow("cad-coord", "Example CAD", "Working", "pri", "CAD-142 · read 10:58", "claude-1", "Wake task", true, 4, 19),
+    AgentRow("cad-ui-coord", "Example CAD", "Idle", "", "Last wake 09:30", "claude-2", "Wake task", true, 1, 4),
+    AgentRow("code-coord", "Example IDE", "Idle", "", "Last wake 09:12", "codex-local", "App server", false, 1, 6),
+    AgentRow("lsp-coord", "Example IDE", "Working", "pri", "CODE-57 · read 10:44", "codex-local", "App server", false, 2, 7),
+    AgentRow("cmp-coord", "Example UI", "Not picked up", "warn", "Sent 10:47 · no read after 10 min", "claude-2", "Wake task", true, 2, 9, "Resend", "refresh"),
+    AgentRow("d3d-coord", "Example 3D", "Paused", "err", "Loop guard · 3 events waiting", "antigravity", "Tray", false, 5, 22, "Resume", "play_arrow"),
     AgentRow("host-coord", "host", "Stale", "warn", "No inbox read for 22 min", "claude-1", "Wake task", true, 2, 8, "Wake", "send"),
-    AgentRow("dsp-coord", "dittoSPACE", "Idle", "", "Last wake 10:02", "claude-2", "Wake task", true, 3, 12),
+    AgentRow("dsp-coord", "Example Web", "Idle", "", "Last wake 10:02", "claude-2", "Wake task", true, 3, 12),
 )
 
 private fun routeLabel(route: String) = when (route) {
@@ -267,8 +267,8 @@ private class Rt(
 private val SAMPLE_RTS = listOf(
     Rt("Claude account 1", "claude-1", true, null, listOf("cad-coord", "code-coord", "space-coord"), 7, state = "connected", lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 120_000.0).toISOString()),
     Rt("Claude account 2", "claude-2", true, null, listOf("ms-coord"), 5, state = "idle", lastSeen = kotlin.js.Date(kotlin.js.Date.now() - 3 * 3_600_000.0).toISOString()),
-    Rt("Codex", "codex-local", false, "DESKTOP-ERIN", listOf("code-coord", "cad-coord"), 1),
-    Rt("Antigravity", "antigravity", false, "DESKTOP-ERIN", listOf("d3d-coord", "mesh-coord"), 5, state = "not_signed_in"),
+    Rt("Codex", "codex-local", false, "DESKTOP-ALEX", listOf("code-coord", "cad-coord"), 1),
+    Rt("Antigravity", "antigravity", false, "DESKTOP-ALEX", listOf("d3d-coord", "mesh-coord"), 5, state = "not_signed_in"),
 )
 
 /** Signs a runtime in. Cloud runtimes connect over MCP, so we copy their MCP address; the app's own sign-in opens dittoSPACE. PC runtimes: the companion connects the app (connect_apps). */

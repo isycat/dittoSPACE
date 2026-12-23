@@ -44,6 +44,9 @@ private const val MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024
 private const val MAX_TOTAL_STAGED_BYTES = 32L * 1024L * 1024L
 private const val MAX_ATTACHMENTS = 10
 private const val MAX_ATTACHMENT_TEXT_CHARS = 128 * 1024
+
+/** All attachments of a report together. An item has to fit in a Firestore document, which holds 1 MiB. */
+private const val MAX_ATTACHMENTS_BYTES = 600_000
 private const val MAX_STAGED_REPORTS = 200
 private const val DEFAULT_TTL_MILLIS = 30L * 60L * 1000L
 private const val MAX_TITLE_CHARS = 200
@@ -132,7 +135,7 @@ private data class StagedReport(
 )
 
 /**
- * Browser-mediated bug report intake for desktop apps (example3D, exampleCAD, etc.).
+ * Browser-mediated bug report intake for desktop apps (any project's app).
  *
  * 1. The desktop app stages the report bundle via `POST /api/reports/stage` (public, bounded TTL)
  *    and opens the returned review URL (`/report/{token}`) in the user's default browser.
@@ -449,7 +452,8 @@ class BugReportRoutes(
                 val screenshotUrl = report.screenshotBytes?.let { bytes ->
                     val ext = report.screenshotExt ?: "png"
                     val imgMime = report.screenshotMime ?: "image/png"
-                    val hashHex = Rs256Verifier.sha256(bytes).take(16).joinToString("") { b ->
+                    // An id of its own: sending in a copy of a known picture must not tie that picture to the report.
+                    val hashHex = Rs256Verifier.sha256(report.token.encodeToByteArray() + bytes).take(16).joinToString("") { b ->
                         val v = b.toInt() and 0xff
                         "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
                     }
@@ -614,8 +618,15 @@ class BugReportRoutes(
             }
             appendLine("- **Annotations:** ${inlineCode(summary)}")
         }
+        var bytesLeft = MAX_ATTACHMENTS_BYTES
         for (att in report.attachments) {
-            val text = att.text
+            val full = att.text
+            val text = full?.let { takeBytes(it, bytesLeft) }
+            bytesLeft -= text?.encodeToByteArray()?.size ?: 0
+            if (full != null && text != full) {
+                appendLine()
+                appendLine("The attachment ${inlineCode(att.name)} was too long and is cut off.")
+            }
             if (!text.isNullOrBlank()) {
                 val fence = codeFenceFor(text)
                 appendLine()
@@ -631,6 +642,15 @@ class BugReportRoutes(
     companion object {
         const val ANONYMOUS_ACTOR = "anonymous"
         const val ANONYMOUS_ROLE = "default"
+
+        /** The longest start of [text] that takes at most [max] bytes. */
+        internal fun takeBytes(text: String, max: Int): String {
+            val bytes = text.encodeToByteArray()
+            if (bytes.size <= max) return text
+            var end = max.coerceAtLeast(0)
+            while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end-- // not inside a character
+            return bytes.decodeToString(0, end)
+        }
 
         private fun isBidiOrUnsafeControl(ch: Char): Boolean {
             val c = ch.code

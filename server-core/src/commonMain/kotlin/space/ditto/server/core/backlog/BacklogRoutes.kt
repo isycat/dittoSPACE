@@ -93,6 +93,12 @@ private data class PatchItemReq(
 )
 
 @Serializable
+private data class ApproveReq(
+    /** From `GET /api/items/{project}/{id}/review`. */
+    val version: String = "",
+)
+
+@Serializable
 private data class CommentReq(
     @SerialName("text_md") val textMd: String = "",
 )
@@ -143,6 +149,8 @@ class BacklogRoutes(
         val isPriv = accessControl.isProjectPrivate(resolvedId, proj?.private ?: false)
         return accessControl.canViewProject(p.member.id, p.member.role, resolvedId, isPriv)
     }
+
+    private fun itemsFor(p: MemberPrincipal): BacklogView = service.seenBy(p.member.id, p.member.role)
 
     fun install(routing: Routing) {
         routing.get("/api/projects") {
@@ -242,10 +250,10 @@ class BacklogRoutes(
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project)
                     val items = if (project != null) {
                         requireProjectAccess(p, project)
-                        service.listItems(project = project, limit = 200)
+                        itemsFor(p).listItems(project = project, limit = 200)
                     } else {
                         val projectsById = service.listProjects().associateBy { it.id.lowercase() }
-                        service.listItems(project = null, limit = 200)
+                        itemsFor(p).listItems(project = null, limit = 200)
                             .filter { canViewProjectId(p, it.project, projectsById) }
                     }
                     val tags = items
@@ -266,7 +274,7 @@ class BacklogRoutes(
                     val requestedLimit = q["limit"]?.toIntOrNull() ?: 50
                     val (items, total) = if (project != null) {
                         requireProjectAccess(p, project)
-                        service.listItemsWithTotal(
+                        itemsFor(p).listItemsWithTotal(
                             project = project,
                             q = q["q"],
                             state = q["state"],
@@ -276,7 +284,7 @@ class BacklogRoutes(
                         )
                     } else {
                         val projectsById = service.listProjects().associateBy { it.id.lowercase() }
-                        val allCandidate = service.listItemsWithTotal(
+                        val allCandidate = itemsFor(p).listItemsWithTotal(
                             project = null,
                             q = q["q"],
                             state = q["state"],
@@ -353,7 +361,7 @@ class BacklogRoutes(
                     }
                     requireProjectAccess(p, project)
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.trim())
-                    val item = service.getItem(project.trim(), id.trim())
+                    val item = itemsFor(p).getItem(project.trim(), id.trim())
                     requireProjectAccess(p, item.project)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -366,10 +374,9 @@ class BacklogRoutes(
                     val project = call.parameters["project"].orEmpty()
                     requireProjectAccess(p, project)
                     val req = decode<PatchItemReq>(call)
-                    val item = service.updateItem(
+                    val item = itemsFor(p).updateItem(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
-                        actorId = p.member.id,
                         baseSha = req.baseSha,
                         title = req.title,
                         state = req.state,
@@ -385,7 +392,6 @@ class BacklogRoutes(
                         roadmap = req.roadmap,
                         deadline = req.deadline,
                         bodyMd = req.bodyMd,
-                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
@@ -401,11 +407,9 @@ class BacklogRoutes(
                         throw BacklogException("invalid", "invalid item id")
                     }
                     requireProjectAccess(p, project)
-                    val deleted = service.deleteItem(
+                    val deleted = itemsFor(p).deleteItem(
                         project = project.trim(),
                         id = id.trim(),
-                        actorId = p.member.id,
-                        actorRole = p.member.role,
                     )
                     val resp = buildJsonObject {
                         put("ok", true)
@@ -417,12 +421,47 @@ class BacklogRoutes(
             }
         }
 
+        routing.get("/api/items/{project}/{id}/review") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    val item = service.itemForReview(project, call.parameters["id"].orEmpty(), p.member.id, p.member.role)
+                    val resp = buildJsonObject {
+                        put("version", BacklogService.reviewVersion(item))
+                        put("item", CoreJson.encodeToJsonElement(ItemRecord.serializer(), item))
+                    }
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resp))
+                }
+            }
+        }
+
         routing.post("/api/items/{project}/{id}/approve") {
             call.requireMember(verifier) { p ->
                 runBacklog(call) {
                     val project = call.parameters["project"].orEmpty()
                     requireProjectAccess(p, project)
+                    val req = decode<ApproveReq>(call)
+                    accessControl.require(p.member.id, p.member.role, Permission.ITEMS_APPROVE, project = project)
+                    if (req.version.isBlank()) throw BacklogException("invalid", "version is required: open the report and read it first")
                     val item = service.approveItem(
+                        project = project,
+                        id = call.parameters["id"].orEmpty(),
+                        actorId = p.member.id,
+                        actorRole = p.member.role,
+                        version = req.version,
+                    )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/dismiss") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    val item = service.dismissItem(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
                         actorId = p.member.id,
@@ -443,13 +482,11 @@ class BacklogRoutes(
                     }
                     requireProjectAccess(p, project)
                     val req = decode<MigrateItemReq>(call)
-                    val (oldId, migrated) = service.migrateItemId(
+                    val (oldId, migrated) = itemsFor(p).migrateItemId(
                         project = project.trim(),
                         id = id.trim(),
                         roadmap = req.roadmap,
                         explicitPrefix = req.prefix,
-                        actorId = p.member.id,
-                        actorRole = p.member.role,
                     )
                     val resp = buildJsonObject {
                         put("old_id", oldId)
@@ -467,12 +504,10 @@ class BacklogRoutes(
                     val project = call.parameters["project"].orEmpty()
                     requireProjectAccess(p, project)
                     val req = decode<CommentReq>(call)
-                    val item = service.addComment(
+                    val item = itemsFor(p).addComment(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
-                        actorId = p.member.id,
                         textMd = req.textMd,
-                        actorRole = p.member.role,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -486,10 +521,9 @@ class BacklogRoutes(
                     requireProjectAccess(p, project)
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
                     val req = decode<ItemReactionReq>(call)
-                    val item = service.toggleReaction(
+                    val item = itemsFor(p).toggleReaction(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
-                        actorId = p.member.id,
                         part = req.part,
                         emoji = req.emoji,
                         on = req.on,
@@ -506,7 +540,7 @@ class BacklogRoutes(
                     requireProjectAccess(p, project)
                     accessControl.require(p.member.id, p.member.role, Permission.ITEMS_WRITE, project = project.takeIf { it.isNotBlank() })
                     val link = decode<ItemLink>(call)
-                    val item = service.addLink(
+                    val item = itemsFor(p).addLink(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
                         link = link,
@@ -523,7 +557,7 @@ class BacklogRoutes(
                     requireProjectAccess(p, project)
                     accessControl.require(p.member.id, p.member.role, Permission.ITEMS_WRITE, project = project.takeIf { it.isNotBlank() })
                     val link = decode<ItemLink>(call)
-                    val item = service.removeLink(
+                    val item = itemsFor(p).removeLink(
                         project = project,
                         id = call.parameters["id"].orEmpty(),
                         url = link.url,
@@ -543,7 +577,7 @@ class BacklogRoutes(
                     if (SecurityValidators.safePathSegment(rawId.trim()) == null) {
                         throw BacklogException("invalid", "invalid item id")
                     }
-                    val item = service.getItem(project.trim(), rawId.trim())
+                    val item = itemsFor(p).getItem(project.trim(), rawId.trim())
                     requireProjectAccess(p, item.project)
                     call.respondText(GitHubBacklogStore.renderItemMarkdown(item), ContentType.Text.Plain, HttpStatusCode.OK)
                 }

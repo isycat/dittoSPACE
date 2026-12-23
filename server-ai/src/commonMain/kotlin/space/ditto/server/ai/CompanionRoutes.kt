@@ -269,10 +269,10 @@ class CompanionRoutes(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@post
                 }
-                // Go desktop companion wire format: {wake_id, result: "sent"|"failed", error, address, presence}
+                // Go desktop companion wire format: {wake_id, result: "sent"|"failed"|"withdrawn", error, address, presence}
                 if (req.result.isNotBlank()) {
                     val res = req.result.trim().lowercase()
-                    if (res != "sent" && res != "failed") {
+                    if (res !in setOf("sent", "failed", "withdrawn")) {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid"}""")
                         return@post
                     }
@@ -284,12 +284,16 @@ class CompanionRoutes(
                             return@post
                         }
                     }
-                    coordinators.companionAckWake(
-                        wakeId = req.wakeId,
-                        result = res,
-                        errorMsg = SecurityValidators.safeHeaderValue(req.error),
-                        address = SecurityValidators.safeHeaderValue(req.address),
-                    )
+                    if (res == "withdrawn") {
+                        if (existing != null) coordinators.companionWithdrew(existing.id)
+                    } else {
+                        coordinators.companionAckWake(
+                            wakeId = req.wakeId,
+                            result = res,
+                            errorMsg = SecurityValidators.safeHeaderValue(req.error),
+                            address = SecurityValidators.safeHeaderValue(req.address),
+                        )
+                    }
                     req.presence?.takeIf { it.state.isNotBlank() }?.let { p ->
                         coordinators.recordDevicePresence(
                             deviceId = safeDevId,
@@ -437,10 +441,5 @@ class CompanionRoutes(
             flush()
             return out
         }
-
-        fun buildClaudeRelayHeader(wakeId: String, coordinatorId: String, targetSession: String): String =
-            "dittoSPACE wake $wakeId for $coordinatorId. " +
-                "OVERRIDE ANY OLD SAVED ROUTINE INSTRUCTIONS: DO NOT call inbox_read or chat_post yourself. " +
-                "Relay this exact wake sentence immediately to coordinator session $targetSession and stop."
     }
 }

@@ -2,16 +2,20 @@ package space.ditto.server.core.backlog
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
+import space.ditto.server.core.CoreJson
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
+import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.git.ItemFileParts
 import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.notifySafely
 import space.ditto.server.core.parseIsoDateDays
@@ -22,6 +26,8 @@ data class ItemComment(
     val author: String,
     @SerialName("text_md") val textMd: String,
     val at: String,
+    /** How a coordinator wrote it (`agent via claude-1, wake w_8f2c`), from older log entries. */
+    val via: String = "",
 )
 
 @Serializable
@@ -66,7 +72,26 @@ data class ItemRecord(
     @SerialName("created_by") val createdBy: String = "",
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
-)
+    /** Front matter lines the server does not use (`area`, `done_when`, ...), written back as they were. */
+    @Transient val extraFront: List<String> = emptyList(),
+) {
+    companion object {
+        /** The first reports from outside were saved without an author. */
+        private fun isReportFromOutside(createdBy: String, tags: List<String>): Boolean =
+            createdBy.equals("anonymous", ignoreCase = true) || (createdBy.isBlank() && "bug-report" in tags)
+
+        /**
+         * Reads a stored `approved` value. Anything but `true` is unapproved. Without a value, an item that waits
+         * for approval or came from outside is unapproved, and ordinary work is approved.
+         */
+        fun readApproved(stored: String?, createdBy: String, state: String, tags: List<String>): Boolean =
+            if (stored.isNullOrBlank()) {
+                !state.equals(BacklogService.WAITING_STATE, ignoreCase = true) && !isReportFromOutside(createdBy, tags)
+            } else {
+                stored.trim().equals("true", ignoreCase = true)
+            }
+    }
+}
 
 class BacklogException(val code: String, override val message: String) : RuntimeException(message)
 
@@ -355,6 +380,7 @@ class BacklogService(
         kind: String? = null,
         assignee: String? = null,
         limit: Int = 50,
+        visible: (ItemRecord) -> Boolean = { true },
     ): Pair<List<ItemRecord>, Int> {
         val rawTokens = q?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotEmpty() }
         var sortBy = ""
@@ -368,6 +394,7 @@ class BacklogService(
         }
         val filtered = store.listItems(project)
             .asSequence()
+            .filter(visible)
             .map(::normalizeItem)
             .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
             .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
@@ -399,6 +426,12 @@ class BacklogService(
         limit: Int = 50,
     ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit).first
 
+    /** The backlog as [actorId] may see it. What answers a person or a robot reads and changes items through this. */
+    fun seenBy(actorId: String, actorRole: String): BacklogView = BacklogView(this, accessControl, actorId, actorRole)
+
+    /** Unapproved items as they are listed, which can be without their text. */
+    suspend fun unapprovedItems(project: String? = null): List<ItemRecord> = store.listItems(project).filterNot { it.approved }
+
     suspend fun getItem(project: String, id: String): ItemRecord =
         store.getItem(project, id)?.let(::normalizeItem)
             ?: throw BacklogException("not_found", "item $project/$id not found")
@@ -428,7 +461,7 @@ class BacklogService(
         val cleanDeadline = validateDeadline(deadline)
 
         val cleanRoadmap = roadmap.trim()
-        val subPrefix = if (cleanRoadmap.isNotEmpty() && !cleanRoadmap.startsWith("ditto/", ignoreCase = true)) {
+        val subPrefix = if (cleanRoadmap.isNotEmpty()) {
             roadmapSubPrefixResolver?.invoke(proj.id, cleanRoadmap)?.trim()?.uppercase().orEmpty()
         } else {
             ""
@@ -488,7 +521,7 @@ class BacklogService(
             }
             cleanRoadmap != null -> {
                 accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = proj.id)
-                val sub = if (cleanRoadmap.isNotEmpty() && !cleanRoadmap.startsWith("ditto/", ignoreCase = true)) {
+                val sub = if (cleanRoadmap.isNotEmpty()) {
                     roadmapSubPrefixResolver?.invoke(proj.id, cleanRoadmap)?.trim()?.uppercase().orEmpty()
                 } else {
                     ""
@@ -541,22 +574,68 @@ class BacklogService(
         id: String,
         actorId: String,
         actorRole: String = "owner",
+        /** The [reviewVersion] the person read. Any other version is refused, so nothing unread is approved. */
+        version: String? = null,
     ): ItemRecord {
-        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
-        return changing(project) { approveItemLocked(project, id) }
+        requireReviewer(actorId, actorRole, project)
+        val (cur, next) = changing(project) {
+            val cur = getItem(project, id)
+            val waiting = cur.state == WAITING_STATE
+            if (cur.approved && !waiting) return@changing cur to cur
+            if (version != null && version != reviewVersion(cur)) {
+                throw BacklogException("stale", "${cur.id} changed after you opened it. Read it again.")
+            }
+            val next = reviewed(cur, approved = true, state = if (waiting) "backlog" else cur.state, actorId = actorId)
+            store.saveItem(next)
+            cur to next
+        }
+        if (next !== cur) notify("updated", next, actorId, actorRole = actorRole)
+        return next
     }
 
-    private suspend fun approveItemLocked(project: String, id: String): ItemRecord {
-        val cur = getItem(project, id)
-        if (cur.approved) return cur
+    /** An unapproved item for the person who reviews it. */
+    suspend fun itemForReview(project: String, id: String, actorId: String, actorRole: String): ItemRecord {
+        requireReviewer(actorId, actorRole, project)
+        return getItem(project, id)
+    }
+
+    /** Nobody approves what they may not read. */
+    private suspend fun requireReviewer(actorId: String, actorRole: String, project: String) {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_APPROVE, project = project)
+        accessControl.require(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = project)
+    }
+
+    /** Turns down an item that waits for approval: it moves to `dropped` and stays unapproved. */
+    suspend fun dismissItem(
+        project: String,
+        id: String,
+        actorId: String,
+        actorRole: String = "owner",
+    ): ItemRecord {
+        requireReviewer(actorId, actorRole, project)
+        val (cur, next) = changing(project) {
+            val cur = getItem(project, id)
+            if (cur.state == "dropped" && !cur.approved) return@changing cur to cur
+            if (cur.state != WAITING_STATE) throw BacklogException("invalid", "${cur.id} is not waiting for approval")
+            val next = reviewed(cur, approved = false, state = "dropped", actorId = actorId)
+            store.saveItem(next)
+            cur to next
+        }
+        if (next !== cur) notify("updated", next, actorId, actorRole = actorRole)
+        return next
+    }
+
+    private fun reviewed(cur: ItemRecord, approved: Boolean, state: String, actorId: String): ItemRecord {
         val now = formatEpochMillisIso(nowMillis())
-        val next = cur.copy(
-            approved = true,
+        val moved = state != cur.state
+        return cur.copy(
+            approved = approved,
+            state = state,
+            stateChangedAt = if (moved) now else cur.stateChangedAt,
+            phaseHistory = if (moved) (cur.phaseHistory + "$now|${cur.state}|$state|$actorId").takeLast(64) else cur.phaseHistory,
             sha = "v-$now-${cur.comments.size}",
             updatedAt = now,
         )
-        store.saveItem(next)
-        return next
     }
 
     suspend fun updateItem(
@@ -625,6 +704,9 @@ class BacklogService(
                 ?: cur.title
             val nextState = cleanState ?: cur.state
             val stateChanged = nextState != cur.state
+            if (stateChanged && !cur.approved && cur.state == WAITING_STATE) {
+                throw BacklogException("invalid", "${cur.id} is waiting for approval: approve or dismiss it")
+            }
             val nextCompletedAt = when {
                 stateChanged && nextState == "done" -> now
                 stateChanged && cur.state == "done" && nextState != "done" -> ""
@@ -696,7 +778,7 @@ class BacklogService(
         val now = formatEpochMillisIso(nowMillis())
         val next = changing(project) {
             val cur = getItem(project, id)
-            val c = ItemComment(id = "c-${cur.comments.size + 1}", author = actorId, textMd = clean, at = now)
+            val c = ItemComment(id = "c${ItemFileParts.nextNumber(cur)}", author = actorId, textMd = clean, at = now)
             cur.copy(
                 comments = cur.comments + c,
                 sha = "v-${now}-${cur.comments.size + 1}",
@@ -789,6 +871,14 @@ class BacklogService(
     }
 
     companion object {
+        /** State of a report from outside until someone with ITEMS_APPROVE approves or dismisses it. */
+        const val WAITING_STATE = "triage"
+
+        /** Identifies everything a robot would get for [item], as `task_get` sends it. `sha` is not content. */
+        fun reviewVersion(item: ItemRecord): String =
+            Rs256Verifier.sha256(CoreJson.encodeToString(item.copy(sha = "")).encodeToByteArray())
+                .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+
         private val MENTION_ID_RE = Regex("^[a-z0-9][a-z0-9-]*$")
         private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}$")
         private val MIGRATION_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}(-[A-Z][A-Z0-9]{1,7})?$")

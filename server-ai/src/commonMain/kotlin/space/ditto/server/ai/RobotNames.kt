@@ -11,7 +11,7 @@ internal object RobotNames {
 
     fun isValidId(id: String): Boolean = COORDINATOR_ID.matches(id)
 
-    /** `<project>-<app>`, without the app's `-local` suffix (codex-local gives examplecad-codex). */
+    /** `<project>-<app>`, without the app's `-local` suffix (codex-local gives myproject-codex). */
     fun defaultId(project: String, app: String): String =
         "$project-${app.removeSuffix("-local")}".lowercase().replace(UNSAFE, "-").trim('-')
 

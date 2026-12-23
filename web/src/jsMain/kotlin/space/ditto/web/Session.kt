@@ -54,8 +54,8 @@ object Config {
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
     val backendOrigin: String = (c.backendOrigin as String?) ?: (kotlinx.browser.window.location.origin + basePath)
     /** The open project: starts from config, then follows /p/{project}/ in the URL and the project switcher. */
-    var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?) ?: "examplecad")
-    var projectName: String by androidx.compose.runtime.mutableStateOf((c.projectName as String?) ?: "exampleCAD")
+    var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?) ?: kotlinx.browser.localStorage.getItem("ds-project").orEmpty())
+    var projectName: String by androidx.compose.runtime.mutableStateOf((c.projectName as String?) ?: "")
 }
 
 sealed interface SessionState {
@@ -113,8 +113,8 @@ object Session {
 
     private fun startDemo() {
         val u: dynamic = js("({})")
-        u.uid = "erin"; u.displayName = "erin"; u.email = null; u.providerData = arrayOf<dynamic>()
-        state = SessionState.Member(u.unsafeCast<User>(), "owner", "erin")
+        u.uid = "alex"; u.displayName = "alex"; u.email = null; u.providerData = arrayOf<dynamic>()
+        state = SessionState.Member(u.unsafeCast<User>(), "owner", "alex")
     }
 
     private fun startLocal() {

@@ -61,7 +61,7 @@ private val SAMPLE = listOf(
     Delivery("w_8f2c", "acked", "cad-coord", "coordinator", "Approval on CAD-142", "25 s", "Wake task", "10:57", "wake"),
     Delivery("w_8f2b", "skipped", "cad-coord", "coordinator", "Mention", "Own event", "—", "10:56", "skipped"),
     Delivery("a_0412", "acked", "6 recipients", "announcement", "Alert from Corin", "4 of 6 acknowledged", "Announcement", "10:51", "announcement"),
-    Delivery("c_0412", "acked", "DESKTOP-ERIN", "device", "Quiet on", "0.4 s", "Control", "10:31", "control"),
+    Delivery("c_0412", "acked", "DESKTOP-ALEX", "device", "Quiet on", "0.4 s", "Control", "10:31", "control"),
     Delivery("w_8f20", "acked", "code-coord", "coordinator", "Assigned DSP-31", "6 s", "App server", "10:39", "wake"),
     Delivery("w_8f1a", "skipped", "d3d-coord", "coordinator", "State change D3D-77", "Agent paused", "Tray", "10:38", "skipped"),
     Delivery("w_8f02", "skipped", "host-coord", "coordinator", "Comment by code-coord", "Pair cap, 3 this hour", "—", "10:30", "skipped"),
@@ -206,7 +206,7 @@ private fun DeliveryAside(d: Delivery) {
                 E("div", "lab", "margin-bottom:6px") { T("Events in this wake") }
                 E("div", "rows", "margin:0 -12px") {
                     E("a", href = Route.Item("CMP-33").path) { KindBadge("bug"); E("div", "grow") { E("div", "t") { T("Item created") }; E("div", "sub key") { T("CMP-33") } }; E("span", "time") { T("10:20") } }
-                    E("a", href = Route.Later("chat").path) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #library") }; E("div", "sub") { T("by erin") } }; E("span", "time") { T("10:46") } }
+                    E("a", href = Route.Later("chat").path) { E("span", "kind spec") { Icon("alternate_email") }; E("div", "grow") { E("div", "t") { T("Mention in #Example UI") }; E("div", "sub") { T("by alex") } }; E("span", "time") { T("10:46") } }
                 }
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }

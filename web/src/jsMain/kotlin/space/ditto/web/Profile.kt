@@ -82,7 +82,7 @@ suspend fun loadMembers(): Map<String, Person> = try {
     }
 } catch (_: Throwable) { emptyMap() }
 
-/** Display name for the signed-in member: dittoSPACE's own (erin), never the Google/Firebase displayName. */
+/** Display name for the signed-in member: dittoSPACE's own, never the Google/Firebase displayName. */
 @Composable
 fun myName(s: SessionState.Member): String {
     val id = me(s)

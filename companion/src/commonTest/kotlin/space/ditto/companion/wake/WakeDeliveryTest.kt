@@ -130,6 +130,77 @@ class WakeDeliveryTest {
     }
 
     @Test
+    fun aReadWakeIsTakenOffTheQueue() = runTest {
+        val answers = mapOf(
+            "initialize" to "{}",
+            "thread/queue/list" to """{"data":[{"id":"q8","clientUserMessageId":"w_8"},{"id":"q9","clientUserMessageId":"w_9"}]}""",
+            "thread/queue/delete" to """{"deleted":true}""",
+        )
+        val platform = FakePlatform { codex(answers) }
+        val sender = CodexSender(platform, { "codex.exe" }, "1", {})
+        sender.withdraw(wake())
+        val process = platform.processes.single()
+        assertEquals("thread/queue/delete", process.methods().last())
+        assertTrue("\"q9\"" in process.written.last() && "q8" !in process.written.last())
+        assertTrue(process.killed)
+
+        sender.withdraw(wake().copy(wakeId = "w_1")) // it ran already
+        assertEquals("thread/queue/list", platform.processes.last().methods().last())
+    }
+
+    @Test
+    fun theHookTellsARunningTurnOnceAndOnlyItsOwnThread() = runTest {
+        val dir = "build\\test-codex-wakes"
+        val hook = CodexHook(dir)
+        val answers = mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""", "thread/queue/add" to "{}")
+        val sender = CodexSender(FakePlatform { codex(answers) }, { "codex.exe" }, "1", {}, hook)
+        fun event(name: String, session: String = "thread-1", more: String = "") =
+            hook.answer("""{"hook_event_name":"$name","session_id":"$session","tool_response":"å"$more}""")
+
+        sender.send(wake())
+        assertNull(event("PostToolUse", session = "thread-2"))
+        assertNull(event("PostToolUse", more = ""","agent_id":"sub-1""""))
+        assertNull(event("PostToolUse", session = "..\\\\thread-1"))
+        val told = assertNotNull(event("PostToolUse"))
+        assertTrue("wake w_9 for demo-codex" in told && "additionalContext" in told, told)
+        assertTrue("wake text" !in told) // other people's words come from inbox_read only
+        assertNull(event("PostToolUse"))
+
+        sender.send(wake()) // the queue ran it before a tool call did
+        assertNull(event("UserPromptSubmit", more = ""","prompt":"dittoSPACE wake w_9 for demo-codex. Coordinator""""))
+        assertNull(event("PostToolUse"))
+
+        sender.send(wake())
+        sender.withdraw(wake())
+        assertNull(event("PostToolUse"))
+        assertNull(hook.answer("not json"))
+    }
+
+    @Test
+    fun aWakeCodexRefusedIsNotToldByTheHook() = runTest {
+        val hook = CodexHook("build\\test-codex-wakes-refused")
+        val platform = FakePlatform { codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""")) }
+        assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, hook).send(wake()) }
+        assertNull(hook.answer("""{"hook_event_name":"PostToolUse","session_id":"thread-1"}"""))
+    }
+
+    @Test
+    fun theHookIsAddedToHooksJsonWithoutTouchingOthers() {
+        val exe = "C:\\u\\dittospace-companion.exe"
+        val other = """{"note":1,"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"mine"}]}]}}"""
+        val added = assertNotNull(CodexHook.configure(other, exe))
+        assertTrue("mine" in added && "note" in added && "UserPromptSubmit" in added)
+        // Runs in cmd and in PowerShell, whichever Codex uses.
+        assertTrue("cmd.exe /d /c call \\\"C:" in added, added)
+        assertNull(CodexHook.configure(added, exe))
+        val moved = assertNotNull(CodexHook.configure(added, "D:\\dittospace-companion.exe"))
+        assertTrue("C:" !in moved)
+        assertEquals(CoreJson.parseToJsonElement(other), CoreJson.parseToJsonElement(assertNotNull(CodexHook.configure(moved, null))))
+        assertNull(CodexHook.configure(null, null))
+        assertFailsWith<Exception> { CodexHook.configure("{broken", exe) }
+    }
+
+    @Test
     fun codexJoinsARunningTurn() = runTest {
         val platform = FakePlatform {
             codex(mapOf("initialize" to "{}", "thread/turns/list" to """{"data":[{"id":"t1","status":"inProgress"}]}""", "turn/steer" to "{}"))

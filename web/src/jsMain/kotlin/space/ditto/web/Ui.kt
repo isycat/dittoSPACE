@@ -8,8 +8,8 @@ import kotlinx.browser.localStorage
 import kotlinx.browser.window
 
 /**
- * Runtime deployment prefix: `"/space"` when served under `https://team.example/space`,
- * or `""` when served at the origin root (e.g. `https://dittospace.example.com`).
+ * Runtime deployment prefix: `"/space"` when served under `https://example.com/space`,
+ * or `""` when served at the origin root (e.g. `https://tracker.example.com`).
  */
 val basePath: String = run {
     val p = window.location.pathname
@@ -55,8 +55,6 @@ sealed interface Route {
     data object Backlog : Route { override val path get() = withBasePath("/p/${Config.project}/items") }
     data object Board : Route { override val path get() = withBasePath("/p/${Config.project}/board") }
     data object Roadmap : Route { override val path get() = withBasePath("/p/${Config.project}/roadmap") }
-    /** The roadmap of the ditto project as a whole. */
-    data object DittoRoadmap : Route { override val path get() = withBasePath("/roadmap") }
     data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${Config.project}/items/$id") }
     /** Browser review & submit page for a staged desktop bug report (/report/{token}). */
     data class ReportSubmit(val token: String) : Route { override val path get() = withBasePath("/report/$token") }
@@ -93,7 +91,7 @@ fun parseRoute(path: String): Route {
         }
         "backlog" -> Route.Backlog
         "board" -> Route.Board
-        "roadmap" -> Route.DittoRoadmap
+        "roadmap" -> Route.Roadmap
         "agents" -> Route.Later("coordinators")
         "announce", "announcements" -> Route.Later("chat")
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())

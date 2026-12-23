@@ -60,15 +60,20 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import space.ditto.companion.wake.AntigravitySender
+import space.ditto.companion.wake.CodexHook
 import space.ditto.companion.wake.CodexLocator
 import space.ditto.companion.wake.CodexSender
 import space.ditto.companion.wake.DeliveryListener
 import space.ditto.companion.wake.WakeService
+import space.ditto.companion.wake.WakeTarget
 import space.ditto.companion.wake.WindowsProcesses
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.createHttpClient
+import space.ditto.server.core.fileExists
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
+import space.ditto.server.core.readFileBytes
+import space.ditto.server.core.writeFileBytes
 
 private const val WM_TRAY_ICON = WM_APP + 101
 private const val WM_RESTART = WM_APP + 102
@@ -104,6 +109,7 @@ object CompanionApp : PreferencesCallbacks {
                 CodexLocator(WindowsProcesses) { config.ai.codex.exe }::find,
                 COMPANION_VERSION,
                 CompanionLogger::log,
+                CodexHook(CompanionPaths.codexWakesDir()),
             ),
             "antigravity-sidecar" to AntigravitySender(
                 WindowsProcesses,
@@ -158,6 +164,7 @@ object CompanionApp : PreferencesCallbacks {
             // Automatically start local server on startup if active server is LOCAL.
             localServer.syncWith(config.activeServer(), config.activityPluginEnabled)
             wakes.syncWith(config, isPaired())
+            syncCodexHook()
 
             iconApp = WindowsPlatform.createDittoIcon(64, null)
             iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
@@ -189,6 +196,20 @@ object CompanionApp : PreferencesCallbacks {
             iconNone?.let { DestroyIcon(it) }
             iconError?.let { DestroyIcon(it) }
             if (mutex != null) CloseHandle(mutex)
+        }
+    }
+
+    /** Codex runs this app's hook while wakes are on. Only a change is written, because Codex reviews changed hooks again. */
+    private fun syncCodexHook() {
+        val path = CompanionPaths.codexHooksPath()
+        if (!fileExists(path.substringBeforeLast('\\'))) return // no Codex on this PC
+        try {
+            val exe = WindowsPlatform.currentExecutablePath().takeIf { WakeTarget.of(config, isPaired()) != null }
+            val next = CodexHook.configure(readFileBytes(path)?.decodeToString(), exe) ?: return
+            if (!writeFileBytes(path, next.encodeToByteArray())) throw IllegalStateException("cannot write the file")
+            CompanionLogger.log(if (exe == null) "codex hook: removed" else "codex hook: added; Codex asks you to review it once")
+        } catch (e: Exception) {
+            CompanionLogger.log("codex hook: $path was left as it is: ${e.message}")
         }
     }
 
@@ -408,6 +429,7 @@ object CompanionApp : PreferencesCallbacks {
         activityPlugin.syncWith(next.activityPluginEnabled, next.activityPluginPort)
         localServer.syncWith(next.activeServer(), next.activityPluginEnabled)
         wakes.syncWith(next, isPaired())
+        syncCodexHook()
         refreshTrayIcon()
         PreferencesWindow.refresh()
     }
@@ -451,11 +473,14 @@ object CompanionApp : PreferencesCallbacks {
         if (confirm == IDYES) {
             WindowsPlatform.clearPairingCreds()
             wakes.syncWith(config, isPaired())
+            syncCodexHook()
             CompanionLogger.log("Cleared pairing credentials from Windows Credential Manager")
             PreferencesWindow.refresh()
         }
     }
 }
+
+private fun readStandardInput(): String = generateSequence(::readlnOrNull).joinToString("\n")
 
 @OptIn(ExperimentalForeignApi::class)
 private fun trayHostWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
@@ -464,5 +489,10 @@ private fun trayHostWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPAR
 }
 
 fun main(args: Array<String>) {
+    // Codex runs this after every tool call, so it comes before anything the tray app needs.
+    if (args.firstOrNull() == CodexHook.ARGUMENT) {
+        CodexHook(CompanionPaths.codexWakesDir()).answer(readStandardInput())?.let(::println)
+        return
+    }
     CompanionApp.run(args)
 }

@@ -15,6 +15,8 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -55,7 +57,7 @@ class RobotWakeTest {
     private val chat = ChatService(chatStore)
     private val dms = ChatExtensions(chat, chatStore)
     private val backlog = BacklogService(InMemoryBacklogStore())
-    private val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text.substringAfter("---\n"); Result.success("session_1") })
+    private val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("session_1") })
 
     private fun robotTest(batchMs: Long = 0, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
         val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, batchMs = batchMs)
@@ -203,11 +205,29 @@ class RobotWakeTest {
             coroutineScope { listOf("two", "three").map { async { say(a, "@$b $it") } }.forEach { it.await() } }
         }
         assertEquals(2, fired.size, fired.toString())
-        assertTrue("(2 events)" in fired.last())
+        assertTrue(" with 2 messages, the last from " in fired.last(), fired.last())
         val lead = robots.pendingFor(b).drop(1).single { it.sentWith.isEmpty() }
         val read = call(b, "inbox_read", "wake_id" to lead.id)
         assertTrue("two" in read && "three" in read, read)
         assertEquals(1, robots.pendingFor(b).size)
+    }
+
+    @Test
+    fun readingOneMessageOfAWaitingWakeStillSendsTheOthers() = robotTest(batchMs = 1_500) { robots ->
+        say(a, "@$b one")
+        withContext(Dispatchers.Default) {
+            coroutineScope {
+                launch { say(a, "@$b two") }
+                while (robots.listDeliveries().size < 2) delay(10)
+                launch { say(a, "@$b three") }
+                while (robots.listDeliveries().size < 3) delay(10)
+                call(b, "chat_read", "channel" to "alpha", "seq" to "2") // the message that leads the waiting wake
+            }
+        }
+        assertEquals(2, fired.size, fired.toString())
+        assertTrue("\"three\"" in fired.last() && " messages" !in fired.last(), fired.last())
+        assertEquals(listOf("@$b one", "@$b three"), robots.pendingFor(b).map { it.text })
+        assertTrue(robots.pendingFor(b).all { it.state == "sent" })
     }
 
     @Test
@@ -219,7 +239,7 @@ class RobotWakeTest {
         assertEquals(2, robots.pendingFor(b).size)
         robots.resume(b)
         assertEquals(1, fired.size)
-        assertTrue("(2 events)" in fired.single())
+        assertTrue(" with 2 messages, the last from @erin (owner) in #alpha: \"two\"" in fired.single(), fired.single())
     }
 
     @Test

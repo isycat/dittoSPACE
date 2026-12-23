@@ -31,7 +31,7 @@ import kotlin.js.Date
 val CHAT_VIEWS = setOf("threads", "mentions", "announcements")
 
 object ChatUi {
-    var channel: String by mutableStateOf("examplecad")
+    var channel: String by mutableStateOf("general")
     var thread: Long by mutableStateOf(0)
     /** "thread" or "details" in the right pane; null = closed (phones and narrow screens). */
     var side: String? by mutableStateOf(null)

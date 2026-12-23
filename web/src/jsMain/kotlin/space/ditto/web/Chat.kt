@@ -19,7 +19,7 @@ data class ChatChannel(
     val seq: Long = 0,
     /** Unread @mentions of me. */
     val mentions: Int = 0,
-    val createdBy: String = "erin",
+    val createdBy: String = "alex",
     val createdAt: String = "",
     /** Project id when this is a project's main channel (channel.project). */
     val project: String = "",
@@ -100,42 +100,42 @@ object SampleChat : ChatSource {
     private fun ago(min: Int) = Date(now - min * 60_000.0).toISOString()
 
     private var chans = listOf(
-        ChatChannel("general", "channel", "general", "Everything ditto."),
-        ChatChannel("examplecad", "channel", "examplecad", "exampleCAD kernel and app. Fillets, chamfers, STEP import.", members = listOf("erin", "corin"), agents = listOf("cad-coord", "code-coord"), pins = listOf(7)),
+        ChatChannel("general", "channel", "general", "Everything else."),
+        ChatChannel("examplecad", "channel", "examplecad", "Example CAD kernel and app. Fillets, chamfers, STEP import.", members = listOf("alex", "corin"), agents = listOf("cad-coord", "code-coord"), pins = listOf(7)),
         ChatChannel("examplecode", "channel", "examplecode", "The ditto IDE."),
-        ChatChannel("library", "channel", "library", "Bin sensors and the library app.", unread = 1),
+        ChatChannel("Example UI", "channel", "Example UI", "Bin sensors and the Example UI app.", unread = 1),
         ChatChannel("example3d", "channel", "example3d", "Viewer and three.js bits.", unread = 2),
         ChatChannel("host", "channel", "host", "Servers, DNS, deploys."),
         ChatChannel("dittospace", "channel", "dittospace", "This hub.", unread = 1),
-        ChatChannel("dm-cad", "dm", "cad-coord", members = listOf("erin", "cad-coord"), unread = 1),
-        ChatChannel("dm-dsp", "dm", "dsp-coord", members = listOf("erin", "dsp-coord")),
-        ChatChannel("dm-corin", "dm", "Corin", members = listOf("erin", "corin")),
-        ChatChannel("gdm-1", "group_dm", "cad-coord, code-coord", members = listOf("erin", "cad-coord", "code-coord")),
+        ChatChannel("dm-cad", "dm", "cad-coord", members = listOf("alex", "cad-coord"), unread = 1),
+        ChatChannel("dm-dsp", "dm", "dsp-coord", members = listOf("alex", "dsp-coord")),
+        ChatChannel("dm-corin", "dm", "Corin", members = listOf("alex", "corin")),
+        ChatChannel("gdm-1", "group_dm", "cad-coord, code-coord", members = listOf("alex", "cad-coord", "code-coord")),
     )
 
     private val msgs: MutableMap<String, MutableList<ChatMessage>> = mutableMapOf(
         "examplecad" to mutableListOf(
-            ChatMessage(1, "erin", "member", "fillet regression after the kernel bump, see CAD-139", ago(4 * 1440 + 60)),
-            ChatMessage(2, "cad-coord", "coordinator", "Bisected to kernel@4f1a. Reverted in exampleCAD#301.", ago(4 * 1440 + 53), reactions = mapOf("hooray" to listOf("erin", "corin")), via = "claude-1"),
+            ChatMessage(1, "alex", "member", "fillet regression after the kernel bump, see CAD-139", ago(4 * 1440 + 60)),
+            ChatMessage(2, "cad-coord", "coordinator", "Bisected to kernel@4f1a. Reverted in cad#301.", ago(4 * 1440 + 53), reactions = mapOf("hooray" to listOf("alex", "corin")), via = "claude-1"),
             ChatMessage(3, "corin", "member", "nice. I'm in a game for a bit, so no local builds please 🎮", ago(4 * 1440 + 40), edited = true),
             ChatMessage(4, "corin", "member", "", ago(4 * 1440 + 38), deleted = true),
-            ChatMessage(5, "erin", "member", "@cad-coord can you pick up CAD-142? Bracket-07 is the repro.", ago(95)),
-            ChatMessage(6, "cad-coord", "coordinator", "On it. Claimed CAD-142 for 60 min. Plan goes in the item before I touch the kernel.", ago(92), replyCount = 3, lastReplyAt = ago(22), reactions = mapOf("+1" to listOf("erin")), via = "claude-1"),
+            ChatMessage(5, "alex", "member", "@cad-coord can you pick up CAD-142? Bracket-07 is the repro.", ago(95)),
+            ChatMessage(6, "cad-coord", "coordinator", "On it. Claimed CAD-142 for 60 min. Plan goes in the item before I touch the kernel.", ago(92), replyCount = 3, lastReplyAt = ago(22), reactions = mapOf("+1" to listOf("alex")), via = "claude-1"),
             ChatMessage(7, "system", "system", "Paused d3d-coord: 120 writes in the last hour.", ago(37)),
-            ChatMessage(8, "cad-coord", "coordinator", "@erin proposed fix for CAD-142: drop coplanar edges from the chain instead of failing. 👍 to go ahead?", ago(33), reactions = mapOf("+1" to listOf("erin"), "eyes" to listOf("corin")), via = "claude-1"),
+            ChatMessage(8, "cad-coord", "coordinator", "@alex proposed fix for CAD-142: drop coplanar edges from the chain instead of failing. 👍 to go ahead?", ago(33), reactions = mapOf("+1" to listOf("alex"), "eyes" to listOf("corin")), via = "claude-1"),
         ),
     )
 
     init {
         msgs["examplecad"]!!.addAll(
             listOf(
-                ChatMessage(10, "erin", "member", "Bracket-07 also fails with a 2 mm radius, if that helps.", ago(89), threadOf = 6),
-                ChatMessage(11, "cad-coord", "coordinator", "Same root cause: the edge chain crosses a seam. Added it to the repro in CAD-142.", ago(83), threadOf = 6, reactions = mapOf("+1" to listOf("erin")), via = "claude-1"),
+                ChatMessage(10, "alex", "member", "Bracket-07 also fails with a 2 mm radius, if that helps.", ago(89), threadOf = 6),
+                ChatMessage(11, "cad-coord", "coordinator", "Same root cause: the edge chain crosses a seam. Added it to the repro in CAD-142.", ago(83), threadOf = 6, reactions = mapOf("+1" to listOf("alex")), via = "claude-1"),
                 ChatMessage(12, "cad-coord", "coordinator", "Plan is in the item. Waiting for your 👍 on the channel post.", ago(22), threadOf = 6, via = "claude-1"),
             ),
         )
         msgs["dm-cad"] = mutableListOf(ChatMessage(1, "cad-coord", "coordinator", "Heads up: CAD-139 is ready for review.", ago(50), via = "claude-1"))
-        msgs["general"] = mutableListOf(ChatMessage(1, "erin", "member", "Welcome to dittoSPACE chat. History is kept for good.", ago(9 * 1440)))
+        msgs["general"] = mutableListOf(ChatMessage(1, "alex", "member", "Welcome to dittoSPACE chat. History is kept for good.", ago(9 * 1440)))
     }
 
     override fun channels() = chans
@@ -183,7 +183,7 @@ object SampleChat : ChatSource {
     }
     override suspend fun openDm(users: List<String>): String {
         val id = "dm~" + users.sorted().joinToString("~")
-        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, if (users.size > 1) "group_dm" else "dm", users.joinToString(), members = users + "erin")
+        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, if (users.size > 1) "group_dm" else "dm", users.joinToString(), members = users + "alex")
         version++; return id
     }
 

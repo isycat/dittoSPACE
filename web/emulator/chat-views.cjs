@@ -13,7 +13,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
     await db.doc(`channels/${id}`).set({ kind: "channel", name: id, seq: 1, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "system", created_at: now });
     await db.doc(`channels/${id}/chunks/000000`).set({ msgs: [{ seq: 1, author: "corin", kind: "member", text: `${id} msg 1`, at: now, thread_of: 0 }] });
   }
-  await db.doc("chat_state/erin").set({ channels: { general: { last_read_seq: 1 }, random: { last_read_seq: 1 } } });
+  await db.doc("chat_state/alex").set({ channels: { general: { last_read_seq: 1 }, random: { last_read_seq: 1 } } });
   const at = now.toISOString();
   const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   // Hosting serves index.html for every app path; the dev server doesn't, so do it here.
@@ -26,15 +26,15 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
       const docs = (await db.collection("channels").get()).docs.map((d) => ({ id: d.id, ...d.data(), last_at: undefined, created_at: undefined }));
       return r.fulfill({ json: { channels: docs.map((c) => ({ ...c, last_read_seq: 1 })) } });
     }
-    if (u.pathname === "/api/chat/mentions") return r.fulfill({ json: { hits: [{ channel: "random", seq: 7, author: "cad-coord", at, snippet: "@erin the export is fixed" }] } });
-    if (u.pathname === "/api/chat/threads") return r.fulfill({ json: { threads: [{ channel: "general", seq: 1, author: "erin", snippet: "release plan", replies: 3, last_reply_at: at, last_author: "cad-coord" }] } });
-    if (u.pathname === "/api/announcements") return r.fulfill({ json: { announcements: [{ id: "a1", author: "erin", kind: "message", text: "Deploy at five", ack_required: true, recipients: [], counts: {}, at }] } });
+    if (u.pathname === "/api/chat/mentions") return r.fulfill({ json: { hits: [{ channel: "random", seq: 7, author: "cad-coord", at, snippet: "@alex the export is fixed" }] } });
+    if (u.pathname === "/api/chat/threads") return r.fulfill({ json: { threads: [{ channel: "general", seq: 1, author: "alex", snippet: "release plan", replies: 3, last_reply_at: at, last_author: "cad-coord" }] } });
+    if (u.pathname === "/api/announcements") return r.fulfill({ json: { announcements: [{ id: "a1", author: "alex", kind: "message", text: "Deploy at five", ack_required: true, recipients: [], counts: {}, at }] } });
     return r.fulfill({ json: { coordinators: [], people: [], items: [], projects: [] } });
   });
   await p.goto("http://127.0.0.1:8787/"); await p.getByText("Continue with Google").waitFor();
-  await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+  await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
   await p.waitForFunction(() => !document.body.textContent.includes("Continue with Google"), null, { timeout: 20000 });
-  const cases = [["mentions", "Mentions", "@erin the export is fixed"], ["threads", "Threads", "release plan"], ["announcements", "Announcements", "Deploy at five"]];
+  const cases = [["mentions", "Mentions", "@alex the export is fixed"], ["threads", "Threads", "release plan"], ["announcements", "Announcements", "Deploy at five"]];
   for (const [v, title, text] of cases) {
     await p.goto(`http://127.0.0.1:8787/chat/${v}`);
     await p.getByText(text).waitFor({ timeout: 20000 }).catch(() => {});
@@ -46,7 +46,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   }
   // Mention row opens its channel; then a sidebar entry returns to the view.
   await p.goto("http://127.0.0.1:8787/chat/mentions");
-  await p.getByText("@erin the export is fixed").click();
+  await p.getByText("@alex the export is fixed").click();
   await p.getByText("random msg 1").waitFor({ timeout: 15000 }).catch(() => {});
   check((await p.evaluate(() => location.pathname)) === "/chat/random/7" && (await p.getByText("random msg 1").count()) > 0, "a mention opens its channel at the message");
   await p.locator("nav.rooms a[href='/chat/threads']").click();
@@ -62,7 +62,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   await p.route((u) => u.port === "8787" && /\/api\/chat\/channels\/general\/messages$/.test(u.pathname), async (r) => {
     if (r.request().method() !== "POST") return r.fallback();
     const body = JSON.parse(r.request().postData()); posts.push(body);
-    return r.fulfill({ status: 201, json: { message: { seq: 100 + posts.length, author: "erin", kind: "member", text: body.text, at: new Date().toISOString(), thread_of: 0 } } });
+    return r.fulfill({ status: 201, json: { message: { seq: 100 + posts.length, author: "alex", kind: "member", text: body.text, at: new Date().toISOString(), thread_of: 0 } } });
   });
   const box = p.locator(".send.main textarea");
   await box.fill("loud one"); await box.press("Enter"); await p.waitForTimeout(500);

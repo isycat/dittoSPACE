@@ -206,19 +206,11 @@ private fun WikiHome() {
     }
 }
 
-private fun WSpace.displayName(): String = if (id == SHARED) "ditto." else name
+private fun WSpace.displayName(): String = if (id == SHARED) "Shared" else name
 
 @Composable
 private fun SpaceName(s: WSpace?, fallback: String = "") {
-    val isDitto = s?.id == SHARED || s?.name == "ditto." || (s == null && (fallback == SHARED || fallback == "shared"))
-    if (isDitto) {
-        E("span") {
-            T("ditto")
-            E("span", style = "color:var(--pri);font-weight:700") { T(".") }
-        }
-    } else {
-        T(s?.name ?: fallback)
-    }
+    T(s?.displayName() ?: if (fallback == SHARED || fallback == "shared") "Shared" else fallback)
 }
 
 @Composable
@@ -229,7 +221,7 @@ private fun SpaceMark(s: WSpace?, size: String = "sm") {
         safeImg != null -> E("span", "mark $size pic") { Img(safeImg, alt = "") { attr("draggable", "false"); attr("referrerpolicy", "no-referrer") } }
         s.icon.isNotEmpty() -> E("span", "mark $size emo") { T(s.icon) }
         s.id == SHARED -> E("span", "mark $size emo") { T("🌐") }
-        else -> E("span", "mark $size") { E("b") { T(s.name.removePrefix("ditto").take(1).uppercase()) } }
+        else -> E("span", "mark $size") { E("b") { T(s.name.take(1).uppercase()) } }
     }
 }
 

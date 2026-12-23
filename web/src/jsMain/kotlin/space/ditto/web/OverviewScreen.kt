@@ -288,9 +288,9 @@ private fun NeedRow(
 private class Proj(val mark: String, val name: String, val accent: String?, val open: Int, val split: List<Int>, val agent: String, val status: String, val tone: String)
 
 private val PROJECTS = listOf(
-    Proj("C", "exampleCAD", null, 38, listOf(6, 5, 3, 2, 22), "cad-coord", "Working", "pri"),
-    Proj("C", "exampleCODE", "var(--example-code)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
-    Proj("[]", "dittoSPACE", null, 29, listOf(5, 4, 2, 1, 17), "dsp-coord", "Idle", ""),
+    Proj("C", "Example CAD", null, 38, listOf(6, 5, 3, 2, 22), "cad-coord", "Working", "pri"),
+    Proj("C", "Example IDE", "var(--example-code)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
+    Proj("[]", "Example Web", null, 29, listOf(5, 4, 2, 1, 17), "dsp-coord", "Idle", ""),
 )
 private val SPLIT = listOf("var(--ter)" to "Ready", "var(--pri)" to "In progress", "var(--warn)" to "In review", "var(--err)" to "Blocked", "var(--sec-c)" to "Backlog")
 
@@ -369,7 +369,7 @@ private fun Devices() {
         E("div", "ch") { E("h3") { T("Devices") } }
         E("div", "row", "gap:12px") {
             E("span", "av sys l") { Icon("computer"); E("i", "st ok") }
-            E("div", "grow") { E("div", style = "font-weight:600") { T("DESKTOP-ERIN") }; E("div", "small mut") { T("Online") } }
+            E("div", "grow") { E("div", style = "font-weight:600") { T("DESKTOP-ALEX") }; E("div", "small mut") { T("Online") } }
         }
     }
 }
@@ -423,7 +423,8 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
         E("div", "ch") {
             E("div", "row", "gap:8px") {
                 E("h3") { T("Needs you") }
-                if (trouble.size + (if (failed > 0) 1 else 0) > 0) E("span", "bdg") { T("${trouble.size + if (failed > 0) 1 else 0}") }
+                val count = trouble.size + (if (failed > 0) 1 else 0) + o.waitingApprovalTotal
+                if (count > 0) E("span", "bdg") { T("$count") }
             }
             if (owner && dismissible.size >= 2) E("button", "btn sm txt", onClick = {
                 scope.launch {
@@ -435,8 +436,13 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                 }
             }) { Icon("close", "s"); T("Dismiss all") }
         }
-        if (trouble.isEmpty() && failed == 0) { E("p", "mut", "margin:0") { T("Nothing right now.") }; return@E }
+        if (trouble.isEmpty() && failed == 0 && o.waitingApproval.isEmpty()) { E("p", "mut", "margin:0") { T("Nothing right now.") }; return@E }
         E("div", "rows", "margin:0 -12px") {
+            o.waitingApproval.forEach {
+                WaitingRow(it.project, it.id, it.kind, it.title, it.createdBy, it.updatedAt, Follows.projectName(it.project), onDone = onReload)
+            }
+            val more = o.waitingApprovalTotal - o.waitingApproval.size
+            if (more > 0) E("div", "sub", "padding:8px 12px") { T("$more more wait in their project's Backlog.") }
             trouble.forEach { c ->
                 val (tone, label) = c.statusShown()
                 E("div", "hov", "align-items:center;flex-wrap:wrap;gap:10px") {

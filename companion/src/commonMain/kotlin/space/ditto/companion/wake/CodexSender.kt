@@ -79,7 +79,8 @@ class CodexConnection(private val process: ChildProcess) {
 
 /**
  * Wakes a robot in its own Codex thread. With the Codex app's server reachable, the text joins the running turn or
- * starts one. Otherwise it goes on the thread's queue, which the Codex app runs when that thread is open. The thread
+ * starts one. Otherwise it goes on the thread's queue, which the Codex app runs when that thread is open and its turn
+ * has ended, and [CodexHook] tells a turn that is still running. The thread
  * is never loaded here: that would lock the owner's Codex app out of it.
  */
 class CodexSender(
@@ -87,6 +88,8 @@ class CodexSender(
     private val exe: suspend () -> String?,
     private val version: String,
     private val log: (String) -> Unit,
+    /** Reaches a running turn. Null leaves wakes to the queue alone. */
+    private val hook: CodexHook? = null,
 ) : WakeSender {
     override suspend fun send(delivery: Delivery) {
         if (delivery.session.isBlank()) throw WakeFailed("${delivery.coordinator} has no Codex thread registered")
@@ -94,6 +97,22 @@ class CodexSender(
         connected(codex, listOf("app-server", "proxy"), PROXY_MS) { if (!direct(it, delivery)) enqueue(it, delivery) }
             ?: connected(codex, listOf("app-server"), START_MS) { enqueue(it, delivery) }
             ?: throw WakeFailed("Codex did not start")
+    }
+
+    override suspend fun withdraw(delivery: Delivery) {
+        if (delivery.session.isBlank()) return
+        hook?.remove(delivery)
+        val codex = exe() ?: throw WakeFailed("Codex was not found on this PC")
+        connected(codex, listOf("app-server"), START_MS) { connection ->
+            queued(connection, delivery)?.let { id ->
+                connection.call("thread/queue/delete") {
+                    put("threadId", delivery.session)
+                    put("queuedSubmissionId", id)
+                }
+                log("wakes: ${delivery.wakeId} for ${delivery.coordinator}: read, taken off the queue")
+            }
+            true
+        } ?: throw WakeFailed("Codex did not start")
     }
 
     /** Runs [use] on a new connection and closes it. Null when no connection could be made. */
@@ -159,7 +178,8 @@ class CodexSender(
         false
     }
 
-    private suspend fun enqueue(codex: CodexConnection, d: Delivery) {
+    /** The queue entry that holds wake [d], or null. */
+    private suspend fun queued(codex: CodexConnection, d: Delivery): String? {
         var cursor: String? = null
         do {
             val page = codex.call("thread/queue/list") {
@@ -167,14 +187,27 @@ class CodexSender(
                 put("limit", 100)
                 cursor?.let { put("cursor", it) }
             }
-            val queued = (page["data"] as? JsonArray).orEmpty()
-            if (queued.any { (it as? JsonObject)?.get("clientUserMessageId")?.jsonPrimitive?.contentOrNull == d.wakeId }) return
+            val entry = (page["data"] as? JsonArray).orEmpty().map { it as? JsonObject }
+                .firstOrNull { it?.get("clientUserMessageId")?.jsonPrimitive?.contentOrNull == d.wakeId }
+            entry?.get("id")?.jsonPrimitive?.contentOrNull?.let { return it }
             cursor = page["nextCursor"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
         } while (cursor != null)
-        codex.call("thread/queue/add") {
-            put("threadId", d.session)
-            put("clientUserMessageId", d.wakeId)
-            text(d.digest)
+        return null
+    }
+
+    private suspend fun enqueue(codex: CodexConnection, d: Delivery) {
+        if (queued(codex, d) != null) return
+        // First, so that an idle thread, which runs the queue at once, removes it again before its first tool call.
+        hook?.leave(d)
+        try {
+            codex.call("thread/queue/add") {
+                put("threadId", d.session)
+                put("clientUserMessageId", d.wakeId)
+                text(d.digest)
+            }
+        } catch (e: CodexError) {
+            hook?.remove(d)
+            throw e
         }
     }
 

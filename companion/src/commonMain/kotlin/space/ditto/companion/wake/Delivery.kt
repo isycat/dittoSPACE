@@ -20,6 +20,12 @@ data class Delivery(
     val created: String,
 ) {
     companion object {
+        /** To hand to the robot's app. */
+        const val PENDING = "pending"
+
+        /** The robot has read it: to take off the app's queue if it is still there. */
+        const val READ = "read"
+
         /** Reads one listen response; null when it is not an added or changed delivery. */
         fun from(response: JsonElement): Delivery? {
             val doc = (response as? JsonObject)?.obj("documentChange")?.obj("document") ?: return null
@@ -47,4 +53,7 @@ class WakeFailed(message: String) : Exception(message)
 fun interface WakeSender {
     /** Hands the wake to the robot's app. Throws [WakeFailed] with a reason the owner can act on. */
     suspend fun send(delivery: Delivery)
+
+    /** Drops a wake the robot has read from the app's queue. Does nothing when the app has no queue or it already ran. */
+    suspend fun withdraw(delivery: Delivery) = Unit
 }

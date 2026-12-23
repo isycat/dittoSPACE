@@ -13,7 +13,7 @@ What is in the spike:
 - Ctrl+Space or `/` palette (actions + item search from the loaded board), `?` cheat sheet, `g b`, `g k`,
   `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
 - Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
-- Data goes through `DataSource` (Data.kt): Firestore, or the sample exampleCAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
+- Data goes through `DataSource` (Data.kt): Firestore, or the sample Example CAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
 - `demo: true` in config.js: no sign-in, sample data (local previews only; the backend never serves it).
 
 ## Run locally (no Firebase project needed)
@@ -31,7 +31,7 @@ npm run serve                       # http://127.0.0.1:8787  bundle + /api/sessi
 ```
 
 `members.yaml` is the dev allow-list. The emulator's sign-in popup lets you type any account: use
-`erin@example.com` with Google to get in, any other address to see the refusal.
+`alex@example.com` with Google to get in, any other address to see the refusal.
 Headless check: `NODE_PATH=$(npm root -g) node proof7.cjs` (Playwright; signs in through the emulator's
 id-token path because the popup loads apis.google.com).
 

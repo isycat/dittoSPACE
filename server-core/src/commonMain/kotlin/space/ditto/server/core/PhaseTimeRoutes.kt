@@ -109,7 +109,7 @@ class PhaseTimeRoutes(
                 val projectsById = runCatching { backlog.listProjects() }.getOrDefault(emptyList())
                     .associateBy { it.id.lowercase() }
 
-                val allVisible = runCatching { backlog.listItems(project = projectFilter, limit = 5000) }
+                val allVisible = runCatching { backlog.seenBy(p.member.id, p.member.role).listItems(project = projectFilter, limit = 5000) }
                     .getOrDefault(emptyList())
                     .filter { canViewProject(p, it.project, projectsById) }
 

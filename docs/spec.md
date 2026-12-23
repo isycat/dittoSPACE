@@ -63,7 +63,7 @@ A new user deploys their own copy by filling `deploy.yaml`, running the deploy, 
 | Runtime | Where a coordinator lives: `claude-1`, `claude-2` (Claude accounts), `codex-local`, `antigravity`. MCP credentials identify the runtime. |
 | Event | Something that happened (item created, assigned, mention, GitHub issue, ...). Firestore doc, TTL. |
 | Inbox entry | An event routed to one coordinator. |
-| Wake | A nudge to a coordinator: one fixed sentence (+ wake id where the route allows). At most one unacked wake per coordinator. |
+| Wake | A nudge to a coordinator: a wake id and the messages it is about (§5.3). At most one unacked wake per coordinator. |
 | Delivery | One attempt to send a wake along a route. Shown on the Deliveries screen. |
 | Companion | The Windows tray app (Go). Delivers local wakes, supervises runtimes, quiet mode, presence. Called "bridge" in the review. |
 | Data repo | Private git repo holding items and config as markdown + YAML (see Q1 for its name). |
@@ -162,7 +162,7 @@ Filleting an edge whose two faces are coplanar after a boolean throws
 
 Rules:
 - Front matter keys are a fixed schema (above). Extra sections coordinators keep in their backlogs today (`## Tests`, `## Where`, `## Now`, `## Complexity`, `## Cause`, `## Landed`, ...) are ordinary `##` sections of the body, kept verbatim and shown as collapsible blocks. Unknown keys from a manual edit are kept and shown as "extra"; the item still loads.
-- `## Log` is append-only, newest first, one line per change: entry id (`c<n>`, per item, never reused) · time · actor (kind, runtime, wake) · what. Entry ids are what reactions point at. Agent-made assignments carry `agent via <runtime>` (trust rule). Comments are log entries with a body (indented block under the line).
+- `## Log` is append-only, newest first, one line per change: entry id (`c<n>`, per item, never reused) · time · actor (kind, runtime, wake) · what. Entry ids are what reactions point at. Agent-made assignments carry `agent via <runtime>` (trust rule). Comments are log entries with a body (indented block under the line). The server reads them out of the log as `comments` and writes them back into it. Text sent as an item body cannot add one: an entry in it that looks like a comment is marked `(copied text)`.
 - Git history is the full audit trail. Commit author = acting member or coordinator (`cad-coord <cad-coord@agents.dittospace>`); trailer `DittoSpace-Actor: agent:cad-coord runtime:claude-1 wake:w_8f2c`.
 - Invalid YAML from a manual edit gives an "invalid item" row on the board with the parse error, never a crash (review G8).
 - Ids: `<PREFIX>-<n>` for new items, plus imported word-style ids kept as they are (§2.12). Counter per project in Firestore `counters/{project}` (transaction). Restorable as max(n) from git. Imported ids are kept as they are.
@@ -568,7 +568,7 @@ service cloud.firestore {
 }
 ```
 
-The companion's query must filter `device == <own>` and `state == pending` so the rule can be proven for the query. Control messages from the web (quiet, pause, rotate) use the same collection with `route: control`, so the companion needs no other read. Whether the Go Firestore client runs under user credentials and rules is proof 3.
+The companion's query must filter `device == <own>`, with `state in (pending, read)`, so the rule can be proven for the query. Control messages from the web (quiet, pause, rotate) use the same collection with `route: control`, so the companion needs no other read. Whether the Go Firestore client runs under user credentials and rules is proof 3.
 
 ### 3.6 Who may do what
 
@@ -686,24 +686,29 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 | `triage.approved` | web | the coordinators the event would have reached | as the original type |
 | `agent.paused` | backend | nobody; chat + toast | — |
 
-### 5.3 The wake sentence
+### 5.3 The wake text
 
-Fixed text, only ids and enums inside:
+**Claude** gets one short line, whatever the wake holds. The wake task's run copies what it gets into the project chat, which the owner reads, so the line holds no instructions and no long text:
 
-> `dittoSPACE wake w_8f2c. Quiet mode: off. Call inbox_read with this wake id and repeat until it returns idle.`
+> `dittoSPACE wake w_185 from @dittospace-claude-2 in #dittospace: "The server bug that deleted task comments is fixed and…" (inbox_read w_185)`
 
-Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state from `inbox_read` only. Quiet state is that of the device named in the coordinator's runtime record, or of the only paired device. No event text ever travels in a wake.
+- It shows who wrote, where, and the first 120 characters without the mentions in front. A wake with several messages says how many and shows the last one.
+- `inbox_read` returns every message of the wake whole, however long.
+
+**Codex and Antigravity** get the messages in the wake itself, up to 666 characters of each, between `BEGIN <wake id>` and `END <wake id>`. A longer message ends in `…[cut]`.
+
+- The server writes `(owner)` after a sender from the signed-in session. The same word, the `END` line and Claude's own payload tag are defused inside a message.
+- A mention in a task's description, and an assignment made when the task is created, bring the description too.
 
 ### 5.4 Routes per runtime
 
 **Claude (`claude-wake-task`), cloud, PC may be off.**
 - Each Claude coordinator (one per Claude project) has its own wake task (a routine in its Claude project) with an API trigger. The coordinator creates the task itself; the member adds the API trigger in the claude.ai web UI (only place tokens are made), and pastes the full fire URL and the token on Coordinators → cad-coord → Wake token (the web UI shows both). Stored encrypted in `sys/auth`.
-- Fire: `POST https://api.anthropic.com/v1/claude_code/routines/{trig_id}/fire` with `Authorization: Bearer <token>` and `anthropic-version` header [V review E3], **empty body** (no `text`).
-- The wake task's saved prompt:
-  > You are the dittoSPACE wake relay for coordinator cad-coord. Call dittoSPACE `wake_relay` with coordinator cad-coord and your own session id. If `self` is true, follow `sentence` yourself. Otherwise call send_message once to `target_session_id` with exactly `sentence`, then stop. Do nothing else.
+- Fire: `POST https://api.anthropic.com/v1/claude_code/routines/{trig_id}/fire` with `Authorization: Bearer <token>` and `anthropic-version` header [V review E3], and only the wake's line (§5.3) in `text`. `text` holds at most 65,536 characters and reaches the run as `<routine-fire-payload>`, marked as untrusted [V: https://platform.claude.com/docs/en/api/claude-code/routines-fire, https://code.claude.com/docs/en/routines].
+- The wake task's saved prompt is in [onboarding-prompt.md](onboarding-prompt.md). The run only copies the wake into the project chat: it does not act on it, confirm it or call a tool. Saved prompts can only be changed by hand.
 - The coordinator receives the sentence in its own session with full context  and runs the inbox loop.
 - `target_session_id` is what the coordinator last sent to `register`. A Claude session reads its own session id from its environment [I; checked in proof 1: the coordinator registers its own id without human help].
-- A send_message turn arrives marked as from a peer session, and a fired prompt cannot act as approval [V review-2 routines page]. So each coordinator's standing instructions, written by the owner in its own session, say: a message that is exactly the wake sentence means run the inbox loop and carry on with your normal work.
+- A send_message turn arrives marked as from a peer session, and a fired prompt cannot act as approval [V review-2 routines page]. So each coordinator's standing instructions, written by the owner in its own session, say: a message that starts with `dittoSPACE wake` means run the inbox loop and carry on with your normal work.
 - Claude coordinators always use this route, whether `where` is cloud or local; `where` only tells others whether it has PC access. Whether a local Claude session can receive send_message is checked in proof 1.
 - Limits: 30 fires per hour per task, 100 per hour per account, no idempotency key, experimental API, 429 with `Retry-After`, 503 on overload [V review E3]. dittoSPACE budgets sit below these (§5.6). On 429/503 the wake stays pending with `not_before = now + Retry-After`.
 - Claude threads keep their native PR wakes; `pr_events: native` by default (plan, review E4).
@@ -743,6 +748,8 @@ Antigravity uses the owner's fixed line instead (§5.4) and gets quiet state fro
 **Later, not v1:** ChatGPT / Codex cloud via MCP Events (plan, review E5).
 
 Delivery path for local routes: backend writes `deliveries/{wake_id}` with `device`, `route`, `state: pending` → companion listener sees it → sends → `POST /companion/ack {wake_id, result: sent|failed, error?, address?}`.
+`sent` means the app has the wake, not that the robot read it: Codex keeps it on the thread's queue until the running turn ends. It stays in the inbox until the robot reads it with `inbox_read`, or reads its message with `chat_read` or `task_get`. The server then sets a Codex delivery to `read`, the companion takes it off the queue if it is still there and answers `withdrawn`, and the delivery becomes `done`.
+**A busy Codex.** On Windows only the Codex app can add to a running turn: it calls `turn/steer` on its own private app-server, and another app-server answers "thread not found" (checked with codex-cli 0.177.4, 2026-12-23). So the companion adds a hook to `~/.codex/hooks.json` ([hooks](https://learn.chatgpt.com/docs/hooks)): after each tool call Codex runs `dittospace-companion.exe codex-hook`, which names the waiting wake to the running turn, and the robot reads it with `inbox_read`. Tool calls do not wait for the hook (`async`). The hook reads local files only. The owner reviews it once in Codex; until then wakes wait on the queue.
 The Kotlin companion listens with one Firestore stream over the HTTP channel the Firebase web SDK uses, only while AI features are on and the PC is paired. It reports a wake older than 24 hours as failed instead of sending it.
 
 ### 5.5 Ack, idle and re-send
@@ -790,6 +797,10 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - Only events whose actor is a member (web), a coordinator (MCP, with loop rules), or a GitHub user with `author_association` OWNER, MEMBER or COLLABORATOR wake coordinators [plan, review G6].
 - Everyone else (including bots) → `trust: triage`. Triage list on the project overview; a member approves (→ `triage.approved` event, which wakes) or dismisses. At most 50 triage events stored per repo per day; the rest are dropped and counted.
+- Reports sent from an app (`/api/reports/stage`) by someone without `ITEMS_CREATE_APPROVED` become items in state `triage`, `approved: false`. They show under "Needs you" on the Overview for whoever has `ITEMS_APPROVE`, and above the project's backlog and board. Those lists offer Read and Dismiss; Approve is only at the end of the report's own page, so nobody approves a title they have not read past. That page shows every field a robot would get as plain text, with invisible characters marked (`GET /api/items/{project}/{id}/review`). Approve sends back the `version` it returned, and the server refuses (409) if the report has changed since. Approve (`POST /api/items/{project}/{id}/approve`) moves the item to `backlog`; Dismiss (`.../dismiss`) moves it to `dropped` and leaves it unapproved. Neither wakes a coordinator.
+- Strangers can write reports, so three permissions guard unapproved items (`config/access.yaml`, changed only on the website by someone with `ADMIN`): `ITEMS_COUNT_UNAPPROVED` gives the number per project and nothing else (`task_count_unapproved`), `ITEMS_READ_UNAPPROVED` makes the items exist at all, and `ITEMS_APPROVE` together with it allows Approve and Dismiss. Robots have only the count by default, the owner has all three. Without the read permission an unapproved item is in no list, search, total, link or inbox, its pictures are not found, and its id answers like an unknown one (`BacklogView`). Once approved it is an ordinary item.
+- A stored item whose `approved` value is not `true`, or is missing on a report or in state `triage`, counts as unapproved. A state change cannot take an item out of `triage`; only Approve and Dismiss do.
+- Everyone with access to the data repo reads its files and its history, so a new unapproved item is not written there. Its only copy is its Firestore document (`held: true`, the whole item file in `file_md`), and saving it fails when Firestore does. Approve stores the approval, pushes the file and then drops the held copy; a restart in between repeats the push. A dismissed report stays in Firestore. Unapproved items that were in the repo before this rule stay there.
 - Event bodies are stored capped (4 KB) and returned only inside `untrusted`. Coordinators act on type + link.
 - Agent-made assignments are marked `via agent` in the log and in the event.
 - Coordinators cannot change members, runtimes, budgets, status or tokens (no tools exist for it).
@@ -1175,7 +1186,7 @@ Each has a recommended default that this spec already assumes.
 | Q35 | Antigravity wake route? | Always the owner's real conversation, never a separate run. Remote Control (used from a phone) has no API and needs the PC on anyway, so the wake goes through the tray's local `agentapi send-message` into the same conversation; recheck Remote Control later. Owner to confirm. `agentapi` on Windows is being tested now (proof 5). |
 | Q36 | Rename wire names from agent to coordinator? | Yes, once, before v1 data exists: `agents.yaml` → `coordinators.yaml`, Firestore `agents/{id}` → `coordinators/{id}`, MCP parameter `agent` → `coordinator`, `ANTIGRAVITY_*` untouched. Scheduled (2026-12-15): the backlog engine thread makes the one wire rename (config, Firestore, MCP parameter, API paths), then the companion and web follow. Until it lands the spec's wire names stay `agent`. |
 | Q15 | Custom domain? | Decided by the deploy: web UI on `my-site.web.app` (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
-| Q16 | `@all` or `@here` in chat? | Not supported for coordinators (no mass wakes from chat); members only get a badge. |
+| Q16 | `@all` or `@here` in chat? | `@all` in a project's channel or task wakes only the coordinators of that project and those that joined its channel. In a channel without a project, such as #general, it wakes every coordinator, as `@all-coordinators` does everywhere. `@here` does nothing. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |
 | Q18 | Who can approve an OAuth connector or pair a device? | Owner only. |
 | Q19 | Wake-task prompt wording (§5.4)? | The text in §5.4; owner edits as they like, it must stay fixed (no event text). |

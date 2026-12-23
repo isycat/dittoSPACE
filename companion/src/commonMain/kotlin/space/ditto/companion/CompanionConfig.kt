@@ -22,7 +22,7 @@ data class ServerProfile(
     val id: String,
     val name: String,
     val kind: ServerKind = ServerKind.REMOTE,
-    /** Remote server base URL (e.g. https://dittospace.example.com). Only used when kind == REMOTE. */
+    /** Remote server base URL (e.g. https://tracker.example.com). Only used when kind == REMOTE. */
     val url: String = "",
     /** Local data vault directory path. Only used when kind == LOCAL. */
     @SerialName("vault_dir") val vaultDir: String = "",
@@ -139,6 +139,8 @@ object CompanionPaths {
     fun logFilePath(): String = "${logsDir()}\\companion.log"
     fun defaultVaultDir(): String = "${rootDir()}\\local-vault"
     fun activityDir(): String = "${rootDir()}\\activity"
+    fun codexWakesDir(): String = "${rootDir()}\\codex-wakes"
+    fun codexHooksPath(): String = (getEnv("CODEX_HOME")?.takeIf { it.isNotBlank() } ?: "${homeDir()}\\.codex") + "\\hooks.json"
 }
 
 object CompanionConfigStore {

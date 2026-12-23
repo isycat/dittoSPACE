@@ -1,7 +1,7 @@
 
 # dittoSPACE items
 
-Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-142`; across projects write `examplecad/KB-27`.
+Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-142`; across projects write `webapp/KB-27`.
 
 ## Find and read
 
@@ -48,8 +48,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 ## Roadmap
 
 - Each project has a roadmap of entries (`roadmap_list`, `roadmap_get`, `roadmap_set`, `roadmap_set_state`); project `ditto` is the roadmap of ditto as a whole. They live in the data repo under roadmap/.
-- Link an item to an entry with `task_set_fields roadmap=<slug>` (or `roadmap=ditto/<slug>` for a whole-ditto goal). Unknown slugs return `bad_roadmap` with the valid list. Progress is counted from the linked items; never write it down.
-- A project entry joins a whole-ditto goal with `roadmap_set parent=<slug>`.
+- Link an item to an entry with `task_set_fields roadmap=<slug>`. Unknown slugs return `bad_roadmap` with the valid list. Progress is counted from the linked items; never write it down.
 - Mark an entry `active` when work starts and `done` when its items are done; `task_list q=roadmap:<slug>` lists its items, `roadmap:none` the unlinked ones.
 
 ## Wiki

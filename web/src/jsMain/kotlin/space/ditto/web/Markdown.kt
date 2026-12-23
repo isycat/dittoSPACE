@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.core.ImageUrls
 import space.ditto.web.ui.escapeHtml
 
 /**
@@ -19,7 +20,7 @@ object Markdown {
     // Every literal ] is escaped: Kotlin/JS compiles Regex with the "u" flag, where a lone ] is a syntax error
     // (that broke the whole Markdown object, so every item failed to open with "reading 'yb'").
     private val OL = Regex("^\\s*(\\d{1,3})[.)] ")
-    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\((/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif)|/api/chat/images/[0-9a-f]{32})\\)")
+    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\((${ImageUrls.GENERAL}|${ImageUrls.CHAT})\\)")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
     private val WIKILINK_ITEM = Regex("\\[\\[([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z0-9]{1,8})?-\\d+)(?:\\|([^\\]\\n]+))?\\]\\]")
 

@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.core.ImageUrls
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.await
@@ -19,7 +20,7 @@ object ChatImages {
     const val MAX = 900 * 1024
     const val MAX_GENERAL = 10 * 1024 * 1024
     private val OK = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
-    val LINE = Regex("!\\[[^\\]\\n]*\\]\\((/api/chat/images/[0-9a-f]{32}|/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|webp|gif))\\)")
+    val LINE = Regex("!\\[[^\\]\\n]*\\]\\((${ImageUrls.CHAT}|${ImageUrls.GENERAL})\\)")
 
     fun markdown(url: String) = "![image]($url)"
 

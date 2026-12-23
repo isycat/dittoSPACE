@@ -90,9 +90,11 @@ object Projects {
                     customFields = customFields,
                 )
             }.filter { it.id.isNotEmpty() }
-            list.firstOrNull { it.id == Config.project }?.let { Config.projectName = it.name }
+            val current = list.firstOrNull { it.id == Config.project }
+            if (current != null) Config.projectName = current.name
+            else if (Config.project.isEmpty()) list.firstOrNull { !it.hidden }?.let { select(it.id) }
         } catch (_: Throwable) {
-            if (list.isEmpty()) list = listOf(ProjectInfo(Config.project, Config.projectName))
+            if (list.isEmpty() && Config.project.isNotEmpty()) list = listOf(ProjectInfo(Config.project, Config.projectName))
         }
     }
 
@@ -108,13 +110,14 @@ object Projects {
         if (norm.isBlank() || norm == Config.project) return
         Config.project = norm
         Config.projectName = list.firstOrNull { it.id == norm }?.name ?: id
+        kotlinx.browser.localStorage.setItem("ds-project", norm)
         Ui.focus = -1
     }
 }
 
 /** POST /api/projects (owner): adds a project to config/projects.yaml and ensures its #project channel. */
 fun newProjectDialog(onCreated: () -> Unit = {}) = Dlg.form("New project", listOf(
-    Dlg.Field("name", "Name", placeholder = "e.g. exampleCAD", hint = "Its slug becomes the project id and #channel name."),
+    Dlg.Field("name", "Name", placeholder = "e.g. Example CAD", hint = "Its slug becomes the project id and #channel name."),
     Dlg.Field("key", "Item prefix (optional)", placeholder = "e.g. CAD", hint = "Uppercase letters/digits (auto-picked from the name if blank).", required = false, mono = true),
     Dlg.Field("repos", "GitHub repos (optional)", placeholder = "owner/repo, owner/repo2", hint = "Comma-separated repositories for code permalinks and GitHub events.", required = false, mono = true),
 ), "Create project", okIcon = "add") { v ->

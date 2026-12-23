@@ -677,5 +677,28 @@ class AiPersistenceTest {
         }
         assertEquals(HttpStatusCode.NoContent, ackResp.status)
         assertEquals("sent", docs["deliveries/${wake.id}"]!!["state"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+
+        // Codex keeps wakes on a queue: once read, the companion is asked to take it off, and then it is done.
+        plugin.coordinators.register(
+            CoordinatorRecord(id = "examplecode-codex", project = "examplecode", runtime = "antigravity", addressKind = "codex-app-server", addressId = "thread-1"),
+        )
+        chat.postMessage("examplecode", "erin", "@examplecode-codex look", actorRole = "owner")
+        val codex = plugin.coordinators.pendingFor("examplecode-codex").single()
+        fun state() = docs["deliveries/${codex.id}"]!!["state"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content
+        suspend fun companionSays(result: String) = client.post("/companion/ack") {
+            header(HttpHeaders.Authorization, "Bearer pc-id-tok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"wake_id":"${codex.id}","result":"$result"}""")
+        }
+        companionSays("sent")
+        assertEquals("sent", state())
+        assertEquals(1, plugin.coordinators.pendingFor("examplecode-codex").size)
+        plugin.coordinators.confirmRead("examplecode-codex", "examplecode", setOf(codex.seq))
+        assertEquals("read", state())
+        companionSays("sent") // a late report does not undo it
+        assertEquals("read", state())
+        assertEquals(HttpStatusCode.NoContent, companionSays("withdrawn").status)
+        assertEquals("done", state())
+        assertEquals("acked", plugin.coordinators.findDelivery(codex.id)!!.state)
     }
 }

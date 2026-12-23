@@ -53,6 +53,8 @@ private val PERM_LABELS = mapOf(
     "ITEMS_CREATE" to "Create items",
     "ITEMS_CREATE_APPROVED" to "Pre-approved items",
     "ITEMS_APPROVE" to "Approve items",
+    "ITEMS_COUNT_UNAPPROVED" to "Count unapproved items",
+    "ITEMS_READ_UNAPPROVED" to "Read unapproved items",
     "ITEMS_WRITE" to "Edit items",
     "WIKI_READ_PUBLIC" to "Public wiki",
     "WIKI_READ_PRIVATE" to "Private wiki",

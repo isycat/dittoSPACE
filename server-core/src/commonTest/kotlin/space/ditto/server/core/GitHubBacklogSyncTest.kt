@@ -347,6 +347,7 @@ class GitHubBacklogSyncTest {
                     deletedFsDocs += relPath
                     respond("{}", HttpStatusCode.OK)
                 }
+                HttpMethod.Post -> respond("[]", HttpStatusCode.OK)
                 else -> respond("{}", HttpStatusCode.MethodNotAllowed)
             }
         })

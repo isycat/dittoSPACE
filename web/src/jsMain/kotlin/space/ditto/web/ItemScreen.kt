@@ -100,8 +100,11 @@ fun me(s: SessionState.Member): String? {
 }
 
 @Composable
-private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
+private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     val data = LocalData.current
+    val review = if (live.state == WAITING_STATE && canReview(live.project.ifBlank { Config.project })) rememberReview(live) else null
+    // A reviewer reads the copy they approve, not whatever is newest.
+    val item = review?.copy?.item ?: live
     val scope = rememberCoroutineScope()
     /** Runs a write; until the web API exists the real source refuses with a plain message. */
     fun write(block: suspend () -> Unit) {
@@ -208,7 +211,8 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
             }
         }
         Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
-            StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
+            if (item.state == WAITING_STATE) StatePill(item.state, big = true)
+            else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
             Span({ classes("mut") }) {
                 Text("opened by ")
                 Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
@@ -217,6 +221,13 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
                 val updatedPart = ago(item.updated).takeIf { it.isNotEmpty() }?.let { " · updated $it" } ?: ""
                 Text("$createdPart$updatedPart · $n comment${if (n == 1) "" else "s"}")
             }
+        }
+    }
+    if (item.state == WAITING_STATE) Div({ classes("banner", "warn"); style { property("flex-wrap", "wrap"); property("margin-bottom", "16px") } }) {
+        Icon("schedule", fill = true)
+        Span({ classes("grow") }) {
+            Text(if (item.reporter.isBlank()) "Waiting for approval." else "Waiting for approval, sent by ${item.reporter}.")
+            if (review != null) Text(" Approve is at the end of the report.")
         }
     }
     Div({ classes("detail") }) {
@@ -240,6 +251,7 @@ private fun ItemDetail(item: Item, me: String?, inModal: Boolean = false) {
                     if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
+                if (review != null) ReviewCard(review)
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
             }
         }
@@ -660,7 +672,7 @@ private fun addItemLink(item: Item) {
     }
 }
 
-/** https://github.com/example/exampleCAD/pull/318 -> exampleCAD#318 */
+/** https://github.com/example/cad/pull/318 -> cad#318 */
 private fun githubShort(url: String): String {
     Regex("github\\.com/[^/]+/([^/]+)/(?:pull|issues)/(\\d+)").find(url)?.let { return "${it.groupValues[1]}#${it.groupValues[2]}" }
     Regex("github\\.com/[^/]+/([^/]+)/commit/([0-9a-f]{7})").find(url)?.let { return it.groupValues[2] }

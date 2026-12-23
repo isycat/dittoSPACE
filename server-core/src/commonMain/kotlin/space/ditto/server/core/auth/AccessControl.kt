@@ -45,6 +45,12 @@ enum class Permission {
     ITEMS_CREATE,
     ITEMS_CREATE_APPROVED,
     ITEMS_APPROVE,
+
+    /** See how many items wait for approval, and nothing else about them. */
+    ITEMS_COUNT_UNAPPROVED,
+
+    /** See unapproved items at all. Without it they do not exist: strangers can send in reports. */
+    ITEMS_READ_UNAPPROVED,
     ITEMS_WRITE,
     WIKI_READ_PUBLIC,
     WIKI_READ_PRIVATE,
@@ -106,6 +112,7 @@ data class AccessConfig(
                     Permission.OVERVIEW_READ,
                     Permission.ITEMS_CREATE,
                     Permission.ITEMS_CREATE_APPROVED,
+                    Permission.ITEMS_COUNT_UNAPPROVED,
                     Permission.ITEMS_WRITE,
                     Permission.WIKI_READ_PUBLIC,
                     Permission.WIKI_READ_PRIVATE,

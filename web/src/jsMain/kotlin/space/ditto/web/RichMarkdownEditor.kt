@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.core.ImageUrls
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -51,7 +52,7 @@ object RichMarkdownCodec {
     private val HEADING = Regex("^(#{1,4})\\s+(.*)$")
     private val QUOTE = Regex("^>\\s?(.*)$")
     // Restrict inline markdown images to same-origin uploaded images (matching Markdown.kt read view).
-    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\(((?:/img/\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|jpeg|webp|gif))|(?:/api/chat/images/[0-9a-f]{32})|(?:/api/images/[^)\\s]+))\\)")
+    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\(((?:${ImageUrls.GENERAL})|(?:${ImageUrls.CHAT})|(?:/api/images/[^)\\s]+))\\)")
     private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
 
     fun markdownToRichHtml(md: String): String {

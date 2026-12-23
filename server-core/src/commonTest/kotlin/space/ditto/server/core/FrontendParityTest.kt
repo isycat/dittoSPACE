@@ -87,7 +87,7 @@ class FrontendParityTest {
         assertEquals(false, dsSpace["shared"]?.jsonPrimitive?.boolean)
         assertEquals(2, dsSpace["pages"]?.jsonPrimitive?.int)
         val sharedSpace = spaces.first { it.jsonObject["id"]?.jsonPrimitive?.content == "_shared" }.jsonObject
-        assertEquals("ditto.", sharedSpace["name"]?.jsonPrimitive?.content)
+        assertEquals("Shared", sharedSpace["name"]?.jsonPrimitive?.content)
         assertEquals(true, sharedSpace["shared"]?.jsonPrimitive?.boolean)
 
         // 2. GET /api/wiki/{space}/tree -> folder + entries with updated/kind/children
@@ -197,7 +197,7 @@ class FrontendParityTest {
         assertEquals(1, itemsObj["rows"]!!.jsonArray.size)
         assertEquals(1, itemsObj["items"]!!.jsonArray.size)
 
-        // GET /api/roadmap/dittospace -> includes progress, items, children, done_links, unlinked, no_entry
+        // GET /api/roadmap/dittospace -> includes progress, items, done_links, unlinked, no_entry
         val rmResp = client.get("/api/roadmap/dittospace") { cookie("__session", "erin") }
         assertEquals(HttpStatusCode.OK, rmResp.status)
         val rmObj = CoreJson.parseToJsonElement(rmResp.bodyAsText()).jsonObject

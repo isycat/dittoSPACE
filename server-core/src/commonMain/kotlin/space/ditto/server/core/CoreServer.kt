@@ -97,7 +97,7 @@ internal fun stripBasePathPrefix(uri: String, prefix: String = "/space"): String
 /**
  * Transparently strips a leading `/space` prefix from incoming request paths before routing
  * so the same Cloud Run service can be served at both `/` and `/space` (e.g. via Firebase Hosting
- * rewrites on `https://team.example/space`).
+ * rewrites on `https://example.com/space`).
  */
 val StripBasePathPlugin = createApplicationPlugin(name = "StripBasePath") {
     application.intercept(ApplicationCallPipeline.Setup) {

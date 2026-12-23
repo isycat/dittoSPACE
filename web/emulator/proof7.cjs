@@ -24,7 +24,7 @@ async function session(browser, ctxOpts, email, tag) {
 (async () => {
   const browser = await chromium.launch();
   for (const [tag, opts] of [["desktop", { viewport: { width: 1280, height: 800 } }], ["phone", { ...devices["Pixel 7"] }]]) {
-    const { ctx, p, errors } = await session(browser, opts, "erin@example.com", tag);
+    const { ctx, p, errors } = await session(browser, opts, "alex@example.com", tag);
     await p.getByText("Fillet fails on edges shared by coplanar faces").first().waitFor({ timeout: 15000 });
     const text = await p.evaluate(() => document.body.innerText);
     check(text.includes("Fillet fails on edges shared by coplanar faces") && text.includes("CAD-142"), `${tag}: board titles in document.body.innerText`);

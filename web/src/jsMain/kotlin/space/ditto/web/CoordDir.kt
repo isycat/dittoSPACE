@@ -31,7 +31,7 @@ object CoordDir {
         return cs
     }
 
-    /** Runtime kind, then runtime id, then the id's suffix (playground-claude), so a brand logo always shows. */
+    /** Runtime kind, then runtime id, then the id's suffix (web-app-claude), so a brand logo always shows. */
     private fun kindOf(c: Coord): String = listOf(c.runtimeKind, c.runtime, c.id.substringAfterLast('-')).map(::brandKind)
         .firstOrNull { it in space.ditto.web.ui.BRAND_SVG } ?: brandKind(c.runtimeKind.ifEmpty { c.runtime })
 

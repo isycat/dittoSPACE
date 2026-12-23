@@ -120,7 +120,6 @@ class EpicPrefixAndAliasTest {
             title = "Performance Epic",
             section = "Now",
             target = "",
-            parent = "",
             bodyMd = "Make it fly",
             actorId = "alice",
             subPrefix = "PERF",

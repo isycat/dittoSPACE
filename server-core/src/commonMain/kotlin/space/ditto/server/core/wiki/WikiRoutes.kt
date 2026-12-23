@@ -185,7 +185,7 @@ class WikiRoutes(
                         byId[SHARED_SPACE] = WikiSpaceView(
                             id = SHARED_SPACE,
                             space = SHARED_SPACE,
-                            name = "ditto.",
+                            name = "Shared",
                             icon = "🌐",
                             iconImage = "",
                             shared = true,
@@ -200,7 +200,7 @@ class WikiRoutes(
                             byId[sp] = WikiSpaceView(
                                 id = sp,
                                 space = sp,
-                                name = if (sp == SHARED_SPACE) "ditto." else sp,
+                                name = if (sp == SHARED_SPACE) "Shared" else sp,
                                 icon = if (sp == SHARED_SPACE) "🌐" else "",
                                 shared = sp == SHARED_SPACE,
                                 pages = count,
@@ -294,6 +294,7 @@ class WikiRoutes(
                 page,
                 allInSpace,
                 allPages,
+                viewer = p,
                 canViewProject = { projId -> canViewSpace(p, projId, privMap) },
                 canReadBacklog = { projId ->
                     p != null && accessControl.can(p.member.id, p.member.role, Permission.BACKLOG_READ, project = projId)
@@ -350,6 +351,7 @@ class WikiRoutes(
                 page,
                 allInSpace,
                 allPages,
+                viewer = p,
                 canViewProject = { projId -> canViewSpace(p, projId, privMap) },
                 canReadBacklog = { projId ->
                     p != null && accessControl.can(p.member.id, p.member.role, Permission.BACKLOG_READ, project = projId)
@@ -567,6 +569,7 @@ class WikiRoutes(
         page: WikiPage,
         allInSpace: List<WikiPage>,
         allPages: List<WikiPage>,
+        viewer: MemberPrincipal?,
         canViewProject: suspend (String) -> Boolean = { true },
         canReadBacklog: suspend (String) -> Boolean = { true },
     ): JsonObject {
@@ -620,7 +623,9 @@ class WikiRoutes(
         }
 
         val itemBacklinks = buildJsonArray {
-            val items = runCatching { backlog?.listItems(limit = 200).orEmpty() }.getOrDefault(emptyList())
+            val items = runCatching {
+                viewer?.let { backlog?.seenBy(it.member.id, it.member.role)?.listItems(limit = 200) }.orEmpty()
+            }.getOrDefault(emptyList())
             for (item in items) {
                 if (!canViewProject(item.project) || !canReadBacklog(item.project)) continue
                 val linked = item.links.any { l ->

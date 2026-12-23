@@ -50,7 +50,6 @@ data class RoadmapEntry(
     val state: String = "planned", // planned | active | done | dropped
     val rank: Int = 0,
     val target: String = "",
-    val parent: String = "",
     @SerialName("sub_prefix") val subPrefix: String = "",
     @SerialName("body_md") val bodyMd: String = "",
     val sha: String = "r1",
@@ -66,7 +65,6 @@ private data class CreateRoadmapReq(
     val title: String = "",
     val section: String = "Planned",
     val target: String = "",
-    val parent: String = "",
     @SerialName("sub_prefix") val subPrefix: String = "",
     @SerialName("body_md") val bodyMd: String = "",
 )
@@ -78,7 +76,6 @@ private data class PatchRoadmapReq(
     val section: String? = null,
     val state: String? = null,
     val target: String? = null,
-    val parent: String? = null,
     @SerialName("sub_prefix") val subPrefix: String? = null,
     val rank: Int? = null,
     @SerialName("body_md") val bodyMd: String? = null,
@@ -233,7 +230,6 @@ class RoadmapService(
         title: String,
         section: String,
         target: String,
-        parent: String,
         bodyMd: String,
         actorId: String,
         subPrefix: String = "",
@@ -258,7 +254,6 @@ class RoadmapService(
             state = "planned",
             rank = entries.values.count { it.project == project } + 1,
             target = target.trim(),
-            parent = parent.trim(),
             subPrefix = cleanSubPrefix,
             bodyMd = bodyMd,
             sha = "rm-$now-1",
@@ -275,21 +270,6 @@ class RoadmapService(
         push(entry, "create")
     }
 
-    suspend fun listAll(): List<RoadmapEntry> {
-        if (!localVaultDir.isNullOrBlank()) {
-            ensureHydrated("ditto")
-            return entries.values
-        }
-        val projectsToHydrate = if (github != null && !treeLoaded) {
-            ensureHydrated("ditto")
-            knownPaths.keys.map { it.first }.distinct()
-        } else {
-            knownPaths.keys.map { it.first }.distinct()
-        }
-        for (p in projectsToHydrate) ensureHydrated(p)
-        return entries.values
-    }
-
     suspend fun update(
         project: String,
         slug: String,
@@ -299,7 +279,6 @@ class RoadmapService(
         section: String?,
         state: String?,
         target: String?,
-        parent: String? = null,
         rank: Int?,
         bodyMd: String?,
         note: String?,
@@ -322,7 +301,6 @@ class RoadmapService(
             section = section?.trim()?.ifEmpty { cur.section } ?: cur.section,
             state = nextState,
             target = target?.trim() ?: cur.target,
-            parent = parent?.trim() ?: cur.parent,
             subPrefix = nextSubPrefix,
             rank = rank ?: cur.rank,
             bodyMd = bodyMd ?: cur.bodyMd,
@@ -371,7 +349,6 @@ class RoadmapService(
             appendLine("state: ${entry.state}")
             appendLine("rank: ${entry.rank}")
             if (entry.target.isNotBlank()) appendLine("target: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.target)}")
-            if (entry.parent.isNotBlank()) appendLine("parent: ${GitHubBacklogStore.yamlQuoteIfNeeded(entry.parent)}")
             if (entry.subPrefix.isNotBlank()) appendLine("sub_prefix: ${entry.subPrefix}")
             if (entry.created.isNotBlank()) appendLine("created: ${GitHubBacklogStore.yamlQuoteIfNeeded(normalizeTimestamp(entry.created))}")
             if (entry.updated.isNotBlank()) appendLine("updated: ${GitHubBacklogStore.yamlQuoteIfNeeded(normalizeTimestamp(entry.updated))}")
@@ -387,7 +364,6 @@ class RoadmapService(
             var state = "planned"
             var rank = 0
             var target = ""
-            var parent = ""
             var subPrefix = ""
             var created = ""
             var updated = ""
@@ -409,7 +385,6 @@ class RoadmapService(
                             "state" -> if (v.isNotBlank()) state = v
                             "rank" -> rank = v.toIntOrNull() ?: v.firstOrNull()?.code ?: 0
                             "target" -> target = v
-                            "parent" -> parent = v
                             "sub_prefix" -> subPrefix = v.trim().uppercase()
                             "created" -> created = normalizeTimestamp(v)
                             "updated" -> updated = normalizeTimestamp(v)
@@ -427,7 +402,6 @@ class RoadmapService(
                 state = state,
                 rank = rank,
                 target = target,
-                parent = parent,
                 subPrefix = subPrefix,
                 bodyMd = bodyMd,
                 sha = sha,
@@ -466,7 +440,7 @@ class RoadmapRoutes(
         privMap: Map<String, Boolean>? = null,
     ): Boolean {
         val norm = projectId.trim().lowercase()
-        if (norm.isEmpty() || norm == "ditto") {
+        if (norm.isEmpty()) {
             return accessControl.can(p.member.id, p.member.role, Permission.PROJECTS_READ)
         }
         val isPriv = if (privMap != null) {
@@ -483,7 +457,7 @@ class RoadmapRoutes(
         if (!canViewProject(p, projectId)) {
             throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
         }
-        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() }
         accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = scope)
     }
 
@@ -491,23 +465,17 @@ class RoadmapRoutes(
         if (!canViewProject(p, projectId)) {
             throw AccessDeniedException(Permission.PROJECTS_READ, "actor '${p.member.id}' cannot access private project '$projectId'")
         }
-        val scope = projectId.trim().takeIf { it.isNotEmpty() && !it.equals("ditto", ignoreCase = true) }
+        val scope = projectId.trim().takeIf { it.isNotEmpty() }
         accessControl.require(p.member.id, p.member.role, Permission.ROADMAP_WRITE, project = scope)
     }
     private fun buildEntryJson(
         entry: RoadmapEntry,
         projectItems: List<ItemRecord>,
-        allEntries: List<RoadmapEntry>,
     ): kotlinx.serialization.json.JsonObject {
         val matchedItems = projectItems.filter { it.roadmap == entry.slug }
         val byState = matchedItems.groupingBy { it.state }.eachCount()
         val doneCount = matchedItems.count { it.state == "done" }
         val openCount = matchedItems.count { it.state != "done" && it.state != "wontfix" }
-        val children = if (entry.project == "ditto") {
-            allEntries.filter { it.project != "ditto" && it.parent == entry.slug }
-        } else {
-            emptyList()
-        }
         val doneLinks = matchedItems.filter { it.state == "done" }.flatMap { item ->
             item.links.map { link -> item.id to link }
         }
@@ -519,7 +487,6 @@ class RoadmapRoutes(
             put("state", entry.state)
             put("rank", entry.rank)
             put("target", entry.target)
-            put("parent", entry.parent)
             put("sub_prefix", entry.subPrefix)
             put("body_md", entry.bodyMd)
             put("sha", entry.sha)
@@ -554,16 +521,6 @@ class RoadmapRoutes(
                     })
                 }
             })
-            put("children", kotlinx.serialization.json.buildJsonArray {
-                for (ch in children) {
-                    add(buildJsonObject {
-                        put("project", ch.project)
-                        put("slug", ch.slug)
-                        put("title", ch.title)
-                        put("state", ch.state)
-                    })
-                }
-            })
             put("done_links", kotlinx.serialization.json.buildJsonArray {
                 for ((itemId, l) in doneLinks) {
                     add(buildJsonObject {
@@ -585,18 +542,8 @@ class RoadmapRoutes(
                     requireRoadmapRead(p, project)
                     val state = call.request.queryParameters["state"]
                     val list = service.list(project, state)
-                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
-                    val allEntries = if (project == "ditto") {
-                        service.listAll().filter { canViewProject(p, it.project, privMap) }
-                    } else {
-                        list
-                    }
                     val projectItems = runCatching {
-                        if (project == "ditto") {
-                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
-                        } else {
-                            backlog?.listItems(project = project, limit = 500).orEmpty()
-                        }
+                        backlog?.seenBy(p.member.id, p.member.role)?.listItems(project = project, limit = 500).orEmpty()
                     }.getOrDefault(emptyList())
                     val knownSlugs = service.list(project, "all").map { it.slug }.toSet()
                     val openItems = projectItems.filter { it.state != "done" && it.state != "wontfix" }
@@ -610,7 +557,7 @@ class RoadmapRoutes(
                         put("project", project)
                         put("sections", kotlinx.serialization.json.JsonArray(sections.map { kotlinx.serialization.json.JsonPrimitive(it) }))
                         put("entries", kotlinx.serialization.json.buildJsonArray {
-                            for (e in list) add(buildEntryJson(e, projectItems, allEntries))
+                            for (e in list) add(buildEntryJson(e, projectItems))
                         })
                         put("unlinked", buildJsonObject { unlinkedCounts.forEach { (k, v) -> put(k, v) } })
                         put("no_entry", noEntry)
@@ -632,7 +579,6 @@ class RoadmapRoutes(
                         title = req.title,
                         section = req.section,
                         target = req.target,
-                        parent = req.parent,
                         bodyMd = req.bodyMd,
                         actorId = p.member.id,
                         subPrefix = req.subPrefix,
@@ -649,20 +595,10 @@ class RoadmapRoutes(
                     requireRoadmapRead(p, project)
                     val slug = call.parameters["slug"].orEmpty()
                     val entry = service.get(project, slug)
-                    val privMap = if (project == "ditto") projectPrivacyMap() else emptyMap()
-                    val allEntries = if (project == "ditto") {
-                        service.listAll().filter { canViewProject(p, it.project, privMap) }
-                    } else {
-                        listOf(entry)
-                    }
                     val projectItems = runCatching {
-                        if (project == "ditto") {
-                            backlog?.listItems(limit = 500).orEmpty().filter { canViewProject(p, it.project, privMap) }
-                        } else {
-                            backlog?.listItems(project = project, limit = 500).orEmpty()
-                        }
+                        backlog?.seenBy(p.member.id, p.member.role)?.listItems(project = project, limit = 500).orEmpty()
                     }.getOrDefault(emptyList())
-                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildEntryJson(entry, projectItems, allEntries)))
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildEntryJson(entry, projectItems)))
                 }
             }
         }
@@ -682,7 +618,6 @@ class RoadmapRoutes(
                         section = req.section,
                         state = req.state,
                         target = req.target,
-                        parent = req.parent,
                         rank = req.rank,
                         bodyMd = req.bodyMd,
                         note = req.note,

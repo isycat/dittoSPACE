@@ -59,6 +59,7 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
         may("assignee", "Person or coordinator id."),
         may("limit", "1 to 100, 25 unless given.", "integer"),
     ),
+    "task_count_unapproved" to listOf(may("project", "Project id. All your projects when left out. Only the number of tasks waiting for approval is given.")),
     "task_get" to ITEM,
     "task_assign" to ITEM + listOf(
         may("assignees", "Replaces everyone assigned.", LIST),

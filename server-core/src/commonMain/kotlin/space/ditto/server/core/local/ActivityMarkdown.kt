@@ -15,7 +15,7 @@ data class LocalActivityEntry(
     /** The user's calendar date, `YYYY-MM-DD`. */
     val date: String,
     @SerialName("duration_seconds") val durationSeconds: Long,
-    /** Project ID (e.g. `examplecad`) or custom project name (e.g. `talking to robot`). */
+    /** Project ID (e.g. `myproject`) or custom project name (e.g. `talking to robot`). */
     val project: String = "",
     /** Optional dittoSPACE task ID (e.g. `CAD-42`). */
     @SerialName("task_id") val taskId: String = "",

@@ -170,10 +170,12 @@ button:disabled { cursor: default; }
 
 /* Board: no CSS snap; BoardScreen glides on to a lane once the scroll has come to rest (settleOnLanes). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
-.page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+.page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+/* Only the lanes flex: a shrinking child here gets sliced (the chip row). A screen too short for the lanes scrolls. */
+.page[data-screen="board"] > * { flex-shrink: 0; }
 .boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -20px 0 -4px; }
 .app.rail-closed .boardwrap { margin-left: -20px; }
-.page[data-screen="board"] .boardwrap { flex: 1 1 auto; min-height: 0; }
+.page[data-screen="board"] .boardwrap { flex: 1 1 0; min-height: 220px; }
 .page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 0 20px 8px 4px; box-sizing: border-box; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 20px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow-y: auto; }
@@ -359,6 +361,7 @@ button:disabled { cursor: default; }
 .boardfade:active .boardarrow { transform: scale(.94); }
 @media (max-width: 599px) {
   .boardwrap { margin: 0 -10px; }
+  .boardhead .finp { order: 1; } /* views, followers and sort share one row; the filter takes the next */
   .page[data-screen="board"] .board { padding: 0 10px 8px; }
   .boardfade { width: 26px; }
 }

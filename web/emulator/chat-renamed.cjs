@@ -11,10 +11,10 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   const now = new Date();
   await db.doc("channels/general").set({ kind: "channel", name: "general", seq: 2, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "system", created_at: now });
   await db.doc("channels/general/chunks/000000").set({ msgs: [
-    { seq: 1, author: "erin", kind: "member", text: "ping @old-coord please", at: now, thread_of: 0 },
+    { seq: 1, author: "alex", kind: "member", text: "ping @old-coord please", at: now, thread_of: 0 },
     { seq: 2, author: "old-coord", kind: "coordinator", text: "Confirmed, received", at: new Date(+now + 60000), thread_of: 0 },
   ] });
-  await db.doc("chat_state/erin").set({ channels: { general: { last_read_seq: 2 } } });
+  await db.doc("chat_state/alex").set({ channels: { general: { last_read_seq: 2 } } });
   const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1280, height: 800 } });
   await p.route((u) => u.port === "8787" && u.pathname.startsWith("/api/") && u.pathname !== "/api/session", async (r) => {
     const u = new URL(r.request().url());
@@ -23,7 +23,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
     return r.fulfill({ json: { people: [], items: [], projects: [] } });
   });
   await p.goto("http://127.0.0.1:8787/"); await p.getByText("Continue with Google").waitFor();
-  await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+  await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
   await p.getByText("Chat").first().waitFor({ timeout: 20000 });
   await p.evaluate(() => { history.pushState(null, "", "/chat/general"); dispatchEvent(new PopStateEvent("popstate")); });
   await p.getByText("Confirmed, received").waitFor({ timeout: 15000 });

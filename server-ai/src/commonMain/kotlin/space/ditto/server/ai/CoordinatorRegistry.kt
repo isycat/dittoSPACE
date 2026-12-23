@@ -417,13 +417,27 @@ class CoordinatorRegistry(
 
     suspend fun ackWake(wakeId: String, coordinatorId: String): WakeDelivery? {
         ensureLoaded()
-        if (findDelivery(wakeId)?.coordinator != coordinatorId) return null
+        val before = findDelivery(wakeId)
+        if (before?.coordinator != coordinatorId) return null
         val now = formatEpochMillisIso(nowMillis())
-        val acked = changeDelivery(wakeId) { if (it.state == "acked") it else it.copy(state = "acked", ackedAt = now) }
-        for (d in sentWith(wakeId)) changeDelivery(d.id) { if (it.state == "acked") it else it.copy(state = "acked", ackedAt = now) }
-        updateCompanionDeliveryState(wakeId, "sent")
+        val acked = changeDelivery(wakeId) { it.readAt(now) }
+        for (d in sentWith(wakeId)) changeDelivery(d.id) { it.readAt(now) }
+        if (before.state != "acked") withdrawFromApp(wakeId)
         return acked
     }
+
+    /**
+     * Confirms the wakes of [coordinatorId] whose message it just read outside its inbox: the messages [seqs] of
+     * [channel], or all of them when null. Without this they stay pending although nothing is left to read.
+     */
+    suspend fun confirmRead(coordinatorId: String, channel: String, seqs: Set<Long>? = null) {
+        val now = formatEpochMillisIso(nowMillis())
+        val read = pendingFor(coordinatorId).filter { it.channel == channel && (seqs == null || it.seq in seqs) }
+        for (d in read) changeDelivery(d.id) { it.readAt(now) }
+        for (lead in read.map { it.sentWith.ifEmpty { it.id } }.distinct()) withdrawFromApp(lead)
+    }
+
+    private fun WakeDelivery.readAt(now: String) = if (state == "acked") this else copy(state = "acked", ackedAt = now)
 
     /** The other messages that went out with [wakeId]. */
     suspend fun sentWith(wakeId: String): List<WakeDelivery> {
@@ -460,7 +474,7 @@ class CoordinatorRegistry(
         val change = { cur: WakeDelivery ->
             cur.copy(
                 state = if (cur.state == "acked") "acked" else nextState,
-                ackedAt = if (result == "sent" && cur.ackedAt.isBlank()) nowIso else cur.ackedAt,
+                sentAt = if (result == "sent" && cur.sentAt.isBlank()) nowIso else cur.sentAt,
                 lastError = if (nextState == "failed") errorMsg.trim().take(500) else "",
             )
         }
@@ -473,7 +487,8 @@ class CoordinatorRegistry(
                 persistCoordinator(d.coordinator)
             }
         }
-        updateCompanionDeliveryState(wakeId, nextState)
+        // Once read, the state says whether the app still has to drop it: see [withdrawFromApp].
+        if (updatedDelivery?.state != "acked") updateCompanionDeliveryState(wakeId, nextState)
         return updatedDelivery
     }
 
@@ -542,23 +557,20 @@ class CoordinatorRegistry(
         if (id !in coordinators) return false
         for (d in pendingFor(id)) {
             changeDelivery(d.id) { if (it.state == "acked") it else it.copy(state = "skipped") }
+            withdrawFromApp(d.id)
         }
         return true
     }
 
-    /** Wakes the coordinator has not confirmed, including failed ones. */
+    /** Wakes the coordinator has not read, including failed ones. This is its inbox. */
     suspend fun pendingFor(coordinatorId: String): List<WakeDelivery> {
         ensureLoaded()
         flagUnread()
         return registryMutex.withLock { deliveries.filter { it.coordinator == coordinatorId && isUnconfirmed(it) } }
     }
 
-    /** Caller holds [registryMutex]. A companion puts the wake into the thread itself, so its "sent" is final. */
-    private fun isUnconfirmed(d: WakeDelivery): Boolean = when (d.state) {
-        "queued", "failed", "unread", "paused" -> true
-        "sent" -> coordinators[d.coordinator]?.let(::isClaude) == true
-        else -> false
-    }
+    /** "sent" only means that the robot's app has the wake: Codex keeps it on a queue until the running turn ends. */
+    private fun isUnconfirmed(d: WakeDelivery): Boolean = d.state in UNCONFIRMED
 
     private fun isClaude(c: CoordinatorRecord): Boolean = c.runtime.contains("claude", ignoreCase = true)
 
@@ -584,7 +596,8 @@ class CoordinatorRegistry(
         val late = registryMutex.withLock {
             deliveries.filter {
                 when (it.state) {
-                    "sent" -> it.sentAt.isNotBlank() && it.sentAt <= before && isUnconfirmed(it)
+                    // Apps on the PC hold a wake until the robot's turn ends, so waiting there is not a failure.
+                    "sent" -> it.sentAt.isNotBlank() && it.sentAt <= before && coordinators[it.coordinator]?.let(::isClaude) == true
                     "queued" -> it.createdAt.isNotBlank() && it.createdAt <= before
                     else -> false
                 }
@@ -687,9 +700,11 @@ class CoordinatorRegistry(
                         }
                     }
                 }
-                ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS -> {
-                    candidates += coordIds
-                }
+                // Everyone in the channel. One without a project, like #general, has no robots of its own.
+                ChatMentions.GROUP_ALL -> candidates += if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
+                    it.id in channel.owners || channel.id in it.subscriptions || it.follows(channel.project)
+                }.map { it.id }
+                ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
                 else -> {
                     if (m in coordIds) candidates += m
                 }
@@ -748,9 +763,8 @@ class CoordinatorRegistry(
                         }
                     }
                 }
-                ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS -> {
-                    candidates += coordIds
-                }
+                ChatMentions.GROUP_ALL -> candidates += coordSnapshot.filter { it.follows(item.project) }.map { it.id }
+                ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
                 else -> {
                     if (m in coordIds) candidates += m
                 }
@@ -765,8 +779,26 @@ class CoordinatorRegistry(
             if (isProjPriv && !accessControl.canViewProject(coordId, "robot", item.project, true)) continue
             targets += coordId
         }
+        if (!item.approved) {
+            val blind = targets.filterNot { accessControl.can(it, "robot", Permission.ITEMS_READ_UNAPPROVED, project = item.project) }.toSet()
+            targets -= blind
+            // The website shows why they were not woken.
+            enqueueDeliveries(
+                targets = blind,
+                channel = "item:${item.project}/${item.id}",
+                seq = item.comments.size.toLong(),
+                author = actorId,
+                authorRole = actorRole,
+                text = "You were named on ${item.id} before it was approved. Read the task.",
+                ownerWrote = false,
+                heldBack = "${item.id} is not approved, and they may not read unapproved items",
+            )
+        }
         val (newlyAssigned, mentioned) = targets.partition { it in assigned }
-        for ((to, text) in listOf(newlyAssigned to "Assigned to you: $preview", mentioned to preview)) {
+        // A comment is the preview itself. A mention in a task's description needs the description.
+        val withBody = if (event == "commented" || item.bodyMd.isBlank()) preview else "$preview\n${item.bodyMd}"
+        val assignment = "Assigned to you: " + if (event == "created") withBody else preview
+        for ((to, text) in listOf(newlyAssigned to assignment, mentioned to withBody)) {
             enqueueDeliveries(
                 targets = to.toSet(),
                 channel = "item:${item.project}/${item.id}",
@@ -780,6 +812,9 @@ class CoordinatorRegistry(
         }
     }
 
+    private fun CoordinatorRecord.follows(project: String): Boolean =
+        project.isNotBlank() && (this.project == project || project in subscriptions)
+
     private suspend fun enqueueDeliveries(
         targets: Set<String>,
         channel: String,
@@ -788,6 +823,7 @@ class CoordinatorRegistry(
         authorRole: String,
         text: String,
         ownerWrote: Boolean,
+        heldBack: String? = null,
     ) {
         if (targets.isEmpty()) return
         flagUnread()
@@ -800,6 +836,7 @@ class CoordinatorRegistry(
                 val coord = coordinators[coordId] ?: continue
                 val open = waiting[coordId]
                 val refusal = when {
+                    heldBack != null -> heldBack
                     !coord.enabled -> "$coordId is turned off"
                     // With one open, it joins a wake that goes out anyway.
                     coord.paused || !byRobot || open != null -> null
@@ -858,7 +895,7 @@ class CoordinatorRegistry(
                 waiting.remove(coord.id)
                 lastWakeAt[coord.id] = nowMillis()
             }
-            deliveries.filter { it.id == wakeId || it.sentWith == wakeId }
+            deliveries.filter { (it.id == wakeId || it.sentWith == wakeId) && it.state != "acked" && it.state != "skipped" }
         }
         // Paused, read or dismissed while it waited.
         val now = coordinators[coord.id]
@@ -868,7 +905,7 @@ class CoordinatorRegistry(
             }
             return
         }
-        if (batch.none { it.id == wakeId && it.state == "queued" }) return
+        if (batch.none { it.state == "queued" }) return
         for (d in batch) persistDelivery(d.id)
         val wakeStore = claudeWakeStore
         val problem = if (!isClaude(coord)) {
@@ -876,7 +913,7 @@ class CoordinatorRegistry(
         } else if (wakeStore == null) {
             "wakes are not set up on this server"
         } else {
-            runCatching { wakeStore.fireCoordinator(coord.id, wakeId, batch.size).getOrThrow() }
+            runCatching { wakeStore.fireCoordinator(coord.id, wakeId, batch).getOrThrow() }
                 .exceptionOrNull()?.let { it.message.orEmpty().ifBlank { "the wake could not be sent" } }
         }
         // The app on the PC reports its own result later.
@@ -944,6 +981,22 @@ class CoordinatorRegistry(
             )
         }.exceptionOrNull()?.let { "could not hand it to the app on the PC: ${it.message.orEmpty().take(200)}" }
     }
+
+    /**
+     * Asks the companion to take wake [wakeId] off the Codex thread's queue once nothing in it is unread.
+     * Codex would otherwise still show it as waiting, and run it later although it was read.
+     */
+    private suspend fun withdrawFromApp(wakeId: String) {
+        val lead = findDelivery(wakeId) ?: return
+        val coord = coordinators[lead.coordinator] ?: return
+        // Codex is the only app with a queue. A wake that joined another or was stopped was never handed over.
+        if (resolveCompanionRoute(coord) != "codex-app-server" || lead.stopped || lead.sentWith.isNotEmpty()) return
+        if ((sentWith(wakeId) + lead).any(::isUnconfirmed)) return
+        updateCompanionDeliveryState(wakeId, "read")
+    }
+
+    /** The companion took the wake off the app's queue, or it was not on it any more. */
+    suspend fun companionWithdrew(wakeId: String) = updateCompanionDeliveryState(wakeId, "done")
 
     private suspend fun updateCompanionDeliveryState(wakeId: String, state: String) {
         val fs = firestore ?: return
@@ -1327,6 +1380,7 @@ class CoordinatorRegistry(
         private const val HOUR_MS = 3_600_000L
         const val DAY_MS = 24 * HOUR_MS
         const val COLLECTION_DELIVERIES = "wake_deliveries"
+        private val UNCONFIRMED = setOf("queued", "sent", "failed", "unread", "paused")
         const val COLLECTION_COMPANION_DELIVERIES = "deliveries"
         const val COLLECTION_DEVICES = "devices"
         const val COLLECTION_COMPANION_LEASES = "companion_leases"
@@ -1364,6 +1418,11 @@ class CoordinatorRegistry(
         private fun decodeDelivery(id: String, f: JsonObject): WakeDelivery? {
             val coord = f["coordinator"]?.jsonPrimitive?.content.orEmpty()
             if (coord.isBlank()) return null
+            val state = f["state"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "queued"
+            val ackedAt = normalizeTimestamp(f["acked_at"]?.jsonPrimitive?.content.orEmpty())
+            val sentAt = normalizeTimestamp(f["sent_at"]?.jsonPrimitive?.content.orEmpty())
+            // Before 2026-12-23 a wake handed to an app on the PC was saved with that time as acked_at.
+            val handedOver = state == "sent" && sentAt.isBlank()
             return WakeDelivery(
                 id = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id,
                 coordinator = coord,
@@ -1371,10 +1430,10 @@ class CoordinatorRegistry(
                 seq = f["seq"]?.jsonPrimitive?.longOrNull ?: 0L,
                 author = f["author"]?.jsonPrimitive?.content.orEmpty(),
                 preview = f["preview"]?.jsonPrimitive?.content.orEmpty(),
-                state = f["state"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "queued",
+                state = state,
                 createdAt = normalizeTimestamp(f["created_at"]?.jsonPrimitive?.content.orEmpty()),
-                ackedAt = normalizeTimestamp(f["acked_at"]?.jsonPrimitive?.content.orEmpty()),
-                sentAt = normalizeTimestamp(f["sent_at"]?.jsonPrimitive?.content.orEmpty()),
+                ackedAt = if (handedOver) "" else ackedAt,
+                sentAt = if (handedOver) ackedAt else sentAt,
                 lastError = f["last_error"]?.jsonPrimitive?.content.orEmpty(),
                 text = f["text"]?.jsonPrimitive?.content.orEmpty(),
                 owner = f["owner"]?.jsonPrimitive?.booleanOrNull ?: false,

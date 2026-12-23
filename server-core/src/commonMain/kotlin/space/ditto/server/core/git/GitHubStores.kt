@@ -22,6 +22,7 @@ import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SharedSet
 import space.ditto.server.core.SingleFlight
+import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.formatTiming
@@ -47,6 +48,12 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
     private val latest = SharedMap<Any, Int>()
 
     fun isPending(key: Any): Boolean = key in pending
+
+    /** How many changes were made to [key]. A file read before the last of them is out of date. */
+    fun changes(key: Any): Int = latest[key] ?: 0
+
+    /** Whether the file was read from the repo or pushed to it. */
+    fun isInRepo(path: String): Boolean = path in shas
 
     fun remember(path: String, sha: String) {
         if (sha.isNotBlank()) shas[path] = sha
@@ -260,6 +267,13 @@ class GitHubBacklogStore(
     private val stubItems = SharedSet<Pair<String, String>>()
     private val knownItemPaths = SharedMap<Pair<String, String>, String>()
     private val hydratedProjects = SharedSet<String>()
+
+    /**
+     * Items whose only copy is their Firestore document. Strangers can send in reports, and everyone with
+     * access to the repo reads its files and its history, so an item goes there once it is approved. It
+     * stays in here until that push has succeeded.
+     */
+    private val held = SharedSet<Pair<String, String>>()
     private val counters = SharedMap<String, Int>()
     private val pusher = FilePusher(gh, git)
 
@@ -283,13 +297,21 @@ class GitHubBacklogStore(
     @Volatile
     private var allDoneHydrated = false
 
+    @Volatile
+    private var heldLoaded = false
+
     private fun raiseCounter(key: String, to: Int?) {
         if (to != null) counters.update(key) { maxOf(it ?: 0, to) }
     }
 
-    /** Caches what was read from the repo, unless a newer change of ours is cached or waiting to be pushed. */
-    private fun cacheFromRepo(record: ItemRecord, path: String, replace: Boolean): ItemRecord? {
+    /**
+     * Caches what was read from the repo, unless a newer change of ours is cached or waiting to be pushed.
+     * [changesBefore] is [FilePusher.changes] from before the file was read.
+     */
+    private fun cacheFromRepo(record: ItemRecord, path: String, replace: Boolean, changesBefore: Int? = null): ItemRecord? {
         val key = record.project to record.id
+        // Changed and pushed while the file was being read: the push has its own pull.
+        if (changesBefore != null && pusher.changes(key) != changesBefore) return items[key]
         pusher.remember(path, record.sha)
         val stored = items.update(key) { cur ->
             when {
@@ -407,6 +429,7 @@ class GitHubBacklogStore(
             val key = proj to id
             val num = id.substringAfterLast('-', "").toIntOrNull()
             raiseCounter(proj, num)
+            if (obj.str("held") == "true") continue // [loadHeld] reads it with its text
             if (key in items && key !in stubItems) continue
             val tags = (obj["tags"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
@@ -427,12 +450,14 @@ class GitHubBacklogStore(
                     ?: obj.str("updated_at")
                     ?: "",
             )
+            val state = obj.str("state") ?: "backlog"
+            val createdBy = obj.str("reporter") ?: obj.str("created_by") ?: ""
             val row = ItemRecord(
                 id = id,
                 project = proj,
                 title = obj.str("title") ?: id,
                 kind = obj.str("kind") ?: "task",
-                state = obj.str("state") ?: "backlog",
+                state = state,
                 priority = priority,
                 assignees = assignees,
                 tags = tags,
@@ -444,9 +469,9 @@ class GitHubBacklogStore(
                 stateChangedAt = normalizeTimestamp(obj.str("state_changed_at") ?: ""),
                 bodyMd = "",
                 createdAt = normalizeTimestamp(obj.str("created") ?: obj.str("created_at") ?: ""),
-                createdBy = obj.str("reporter") ?: obj.str("created_by") ?: "",
+                createdBy = createdBy,
                 updatedAt = updated,
-                approved = obj.str("approved")?.toBooleanStrictOrNull() ?: true,
+                approved = ItemRecord.readApproved(obj.str("approved"), createdBy, state, tags),
             )
             cacheStub(key) { row }
         }
@@ -454,11 +479,63 @@ class GitHubBacklogStore(
     }
 
     private suspend fun ensureItemsHydrated(project: String?) {
+        try {
+            ensureHeldLoaded()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            // The other items are still there, and the next call tries again.
+            println(formatTiming("firestore", "load held items", Duration.ZERO, "failed ${e::class.simpleName}"))
+        }
         if (project.isNullOrBlank()) {
             if (!allBoardsHydrated) hydration.withLock("") { if (!allBoardsHydrated) hydrateAll() }
         } else if (project !in hydratedProjects) {
             hydration.withLock(project) { if (project !in hydratedProjects) hydrateProject(project) }
         }
+    }
+
+    private suspend fun ensureHeldLoaded() {
+        val fs = firestore ?: return
+        if (!heldLoaded) hydration.withLock("held:") { if (!heldLoaded) loadHeld(fs) }
+    }
+
+    private suspend fun loadHeld(fs: FirestoreClient) {
+        val query = buildJsonObject {
+            put("from", buildJsonArray {
+                add(buildJsonObject { put("collectionId", "items") })
+            })
+            put("where", buildJsonObject {
+                put("fieldFilter", buildJsonObject {
+                    put("field", buildJsonObject { put("fieldPath", "held") })
+                    put("op", "EQUAL")
+                    put("value", buildJsonObject { put("booleanValue", true) })
+                })
+            })
+        }
+        for (doc in fs.runQuery("", query)) ingestHeldDoc(doc)
+        heldLoaded = true
+    }
+
+    private suspend fun ingestHeldDoc(doc: FirestoreDocument) {
+        fun str(k: String): String = (doc.fields[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val project = str("project")
+        val id = str("id")
+        val text = str("file_md")
+        if (str("held") != "true" || project.isBlank() || id.isBlank() || text.isBlank()) return
+        val key = project to id
+        if (key in held) return
+        val item = parseItemMarkdown(project, id, str("sha"), text)
+        val path = itemPath(project, id)
+        // Approved, and the server stopped before the push was confirmed.
+        val file = if (item.approved) gh.getFile(path) else null
+        raiseCounter(project, id.substringAfterLast('-', "").toIntOrNull())
+        if (file != null) {
+            cacheFromRepo(parseItemMarkdown(project, id, file.sha, file.content), path, replace = false)
+            syncItemToFirestore(key)
+            return
+        }
+        held += key
+        cacheChange(item)
+        if (item.approved) pushItem(item, "update $id")
     }
 
     private suspend fun hydrateAll() {
@@ -514,6 +591,7 @@ class GitHubBacklogStore(
                     add(buildJsonObject { put("fieldPath", "id") })
                     add(buildJsonObject { put("fieldPath", "project") })
                     add(buildJsonObject { put("fieldPath", "front") })
+                    add(buildJsonObject { put("fieldPath", "held") })
                 })
             })
             put("from", buildJsonArray {
@@ -537,6 +615,7 @@ class GitHubBacklogStore(
                     add(buildJsonObject { put("fieldPath", "id") })
                     add(buildJsonObject { put("fieldPath", "project") })
                     add(buildJsonObject { put("fieldPath", "front") })
+                    add(buildJsonObject { put("fieldPath", "held") })
                 })
             })
             put("from", buildJsonArray {
@@ -549,6 +628,7 @@ class GitHubBacklogStore(
     private fun ingestFrontDocs(docs: List<FirestoreDocument>, fallbackProject: String?) {
         fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         for (doc in docs) {
+            if ((doc.fields["held"] as? JsonPrimitive)?.contentOrNull == "true") continue // [loadHeld] reads it with its text
             val front = doc.fields["front"] as? JsonObject ?: continue
             val project = fallbackProject
                 ?: doc.fields.str("project")
@@ -581,8 +661,12 @@ class GitHubBacklogStore(
             val frontUpdatedAt = normalizeTimestamp(front.str("updated") ?: front.str("updated_at") ?: "")
             val frontCompletedAt = normalizeTimestamp(front.str("completed_at") ?: "")
             val frontStateChangedAt = normalizeTimestamp(front.str("state_changed_at") ?: "")
+            val frontState = front.str("state") ?: "done"
+            val approved = ItemRecord.readApproved(front.str("approved"), frontCreatedBy, frontState, tags)
             cacheStub(key) { existing ->
                 existing?.copy(
+                    // Older board rows do not say it.
+                    approved = existing.approved && approved,
                     createdBy = existing.createdBy.ifBlank { frontCreatedBy },
                     createdAt = existing.createdAt.ifBlank { frontCreatedAt },
                     updatedAt = existing.updatedAt.ifBlank { frontUpdatedAt },
@@ -596,7 +680,7 @@ class GitHubBacklogStore(
                     project = project,
                     title = front.str("title") ?: id,
                     kind = front.str("kind") ?: "task",
-                    state = front.str("state") ?: "done",
+                    state = frontState,
                     priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
                     assignees = assignees,
                     tags = tags,
@@ -612,7 +696,7 @@ class GitHubBacklogStore(
                     createdBy = frontCreatedBy,
                     createdAt = frontCreatedAt,
                     updatedAt = frontUpdatedAt,
-                    approved = front.str("approved")?.toBooleanStrictOrNull() ?: true,
+                    approved = approved,
                 )
             }
         }
@@ -710,7 +794,10 @@ class GitHubBacklogStore(
         }
         ensureItemsHydrated(resolvedProject)
         findCachedMatch(resolvedProject, safeId)?.let { return hydrateCanonicalRecord(it) }
-        return null
+        // Saved by the previous revision after this one had loaded the held items.
+        val doc = firestore?.let { fs -> runCatching { fs.getDocument("items/$resolvedProject~$safeId") }.getOrNull() } ?: return null
+        ingestHeldDoc(doc)
+        return items[key]?.takeIf { key in held }
     }
 
     override suspend fun findItem(id: String): ItemRecord? {
@@ -730,6 +817,7 @@ class GitHubBacklogStore(
     }
 
     override suspend fun nextSeqForPrefix(project: String, prefix: String): Int {
+        ensureHeldLoaded() // their numbers are not in the repo
         ensureItemsHydrated(project)
         ensureTreeLoaded()
         val upperPrefix = prefix.trim().uppercase()
@@ -787,13 +875,17 @@ class GitHubBacklogStore(
         val newKey = finalItem.project to finalItem.id
         val oldPath = itemPath(project, oldId)
         val newPath = itemPath(finalItem.project, finalItem.id)
-        pushItem(finalItem, "migrate $oldId -> ${finalItem.id}")
-        pusher.enqueue(oldKey, "delete migrated item") {
-            pusher.delete(oldPath, "backlog(${finalItem.project}): remove migrated $oldId (now ${finalItem.id})")
+        val wasHeld = oldKey in held
+        if (wasHeld) saveHeld(finalItem) else pushItem(finalItem, "migrate $oldId -> ${finalItem.id}")
+        if (!wasHeld || finalItem.approved) {
+            pusher.enqueue(oldKey, "delete migrated item") {
+                pusher.delete(oldPath, "backlog(${finalItem.project}): remove migrated $oldId (now ${finalItem.id})")
+            }
         }
-        cacheChange(finalItem)
+        if (!wasHeld) cacheChange(finalItem)
         knownItemPaths[newKey] = newPath
         items.remove(oldKey)
+        held.remove(oldKey)
         stubItems.remove(oldKey)
         knownItemPaths.remove(oldKey)
         syncItemToFirestore(oldKey)
@@ -813,7 +905,35 @@ class GitHubBacklogStore(
             if (newSha.isNotBlank()) {
                 items.update(key) { cur -> if (cur === item) item.copy(sha = newSha) else cur }
             }
+            if (key in held) {
+                held.remove(key)
+                syncItemToFirestore(key)
+            }
         }
+    }
+
+    /**
+     * Saves an item to Firestore only, and fails when that fails: there is no other copy. An approved one is
+     * then pushed. Its approval is stored first, so that a restart before the push repeats it.
+     */
+    private suspend fun saveHeld(item: ItemRecord) {
+        val key = item.project to item.id
+        val fs = firestore ?: throw BacklogException("unavailable", "${item.id} cannot be saved: unapproved items need Firestore")
+        boardWrites.withLock(item.project) {
+            val isNew = key !in held
+            held += key
+            try {
+                syncItemDocToFirestore(fs, item)
+            } catch (e: Exception) {
+                if (isNew) held.remove(key)
+                currentCoroutineContext().ensureActive()
+                println(formatTiming("firestore", "save held item", Duration.ZERO, "failed ${e::class.simpleName}"))
+                throw BacklogException("unavailable", "${item.id} could not be saved; try again")
+            }
+            cacheChange(item)
+        }
+        syncItemToFirestore(key) // the board row
+        if (item.approved) pushItem(item, "update ${item.id}")
     }
 
     /** Writes the cached state of an item, or its removal, to its board row and its document. */
@@ -836,9 +956,14 @@ class GitHubBacklogStore(
     }
 
     override suspend fun saveItem(item: ItemRecord) {
+        val key = item.project to item.id
+        if (key in held || (!item.approved && !pusher.isInRepo(itemPath(item.project, item.id)))) {
+            saveHeld(item)
+            return
+        }
         cacheChange(item)
         pushItem(item, "update ${item.id}")
-        syncItemToFirestore(item.project to item.id)
+        syncItemToFirestore(key)
     }
 
     override suspend fun deleteItem(project: String, id: String): Boolean {
@@ -851,10 +976,16 @@ class GitHubBacklogStore(
             knownItemPaths.remove(key)
             return false
         }
-        val repoPath = knownItemPaths[key] ?: itemPath(key.first, key.second)
-        pusher.enqueue(key, "delete item") {
-            pusher.delete(repoPath, "backlog(${key.first}): delete ${key.second}")
+        if (key in held && items[key]?.approved == false) {
+            // The only copy, so it is gone once Firestore says so.
+            firestore?.deleteDocument("items/${key.first}~${key.second}")
+        } else {
+            val repoPath = knownItemPaths[key] ?: itemPath(key.first, key.second)
+            pusher.enqueue(key, "delete item") {
+                pusher.delete(repoPath, "backlog(${key.first}): delete ${key.second}")
+            }
         }
+        held.remove(key)
         items.remove(key)
         stubItems.remove(key)
         knownItemPaths.remove(key)
@@ -869,12 +1000,14 @@ class GitHubBacklogStore(
 
     private fun buildBoardRowJson(item: ItemRecord, prevRow: JsonObject? = null): JsonObject = buildJsonObject {
         prevRow?.forEach { (k, v) ->
-            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at") put(k, v)
+            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at" && k != "held") put(k, v)
         }
         put("id", item.id)
         put("title", item.title)
         put("kind", item.kind)
         put("state", item.state)
+        put("approved", item.approved)
+        if ((item.project to item.id) in held) put("held", true)
         put("priority", normalizePriority(item.priority))
         if (item.createdBy.isNotBlank()) put("reporter", item.createdBy)
         if (item.createdAt.isNotBlank()) put("created", normalizeTimestamp(item.createdAt))
@@ -1000,7 +1133,13 @@ class GitHubBacklogStore(
             put("id", item.id)
             put("project", item.project)
             put("front", front)
-            put("body_md", item.bodyMd)
+            if ((item.project to item.id) in held) {
+                put("held", true)
+                put("sha", item.sha)
+                put("file_md", renderItemMarkdown(item))
+            } else {
+                put("body_md", item.bodyMd)
+            }
         }
         fs.patchDocument("items/${item.project}~${item.id}", fields)
     }
@@ -1015,6 +1154,10 @@ class GitHubBacklogStore(
     suspend fun resyncAll(projectFilter: String? = null): ResyncReport = resyncMutex.withLock {
         val filter = projectFilter?.trim()?.takeIf { it.isNotEmpty() }
         val errors = SharedList<String>()
+        // Without them the boards would be written without their rows.
+        runCatching { ensureHeldLoaded() }.onFailure { err ->
+            return@withLock ResyncReport(errors = listOf("load held items: ${err.message ?: "unknown error"}"))
+        }
 
         runCatching { loadProjects() }.onFailure { err -> errors += "load $PROJECTS_YAML_PATH: ${err.message ?: "unknown error"}" }
         ensureTreeLoaded(forceReload = true)
@@ -1032,13 +1175,17 @@ class GitHubBacklogStore(
             val paths = knownItemPaths.entries.filter { it.first.first == proj }
             val fetched = mutableListOf<Pair<String, String>>()
             for (batch in paths.chunked(8)) {
+                val changesBefore = batch.associate { (key, _) -> key to pusher.changes(key) }
                 val files = coroutineScope {
                     batch.map { (_, repoPath) -> async { runCatching { gh.getFile(repoPath) } } }.awaitAll()
                 }
                 batch.zip(files) { (key, repoPath), result ->
                     result.mapCatching { file ->
                         if (file != null) {
-                            cacheFromRepo(parseItemMarkdown(key.first, key.second, file.sha, file.content), repoPath, replace = true)
+                            cacheFromRepo(
+                                parseItemMarkdown(key.first, key.second, file.sha, file.content), repoPath,
+                                replace = true, changesBefore = changesBefore[key],
+                            )
                             fetched += key
                         }
                     }.onFailure { err -> errors += "fetch $repoPath: ${err.message ?: "unknown error"}" }
@@ -1049,7 +1196,7 @@ class GitHubBacklogStore(
             if (treeLoaded) {
                 // Gone from the repo.
                 val inRepo = paths.mapTo(mutableSetOf()) { it.first }
-                items.removeIf { key, _ -> key.first == proj && key !in inRepo && !pusher.isPending(key) }
+                items.removeIf { key, _ -> key.first == proj && key !in inRepo && key !in held && !pusher.isPending(key) }
                 stubItems.removeIf { it.first == proj && it !in inRepo && !pusher.isPending(it) }
             }
             hydratedProjects += proj
@@ -1113,6 +1260,7 @@ class GitHubBacklogStore(
 
             val key = proj to id
             touchedProjects += proj
+            val changesBefore = pusher.changes(key)
             val fileResult = runCatching { gh.getFile(repoPath) }
             if (fileResult.isFailure) {
                 errors += "fetch $repoPath: ${fileResult.exceptionOrNull()?.message ?: "unknown error"}"
@@ -1120,10 +1268,16 @@ class GitHubBacklogStore(
             }
             val file = fileResult.getOrNull()
             if (file != null) {
-                cacheFromRepo(parseItemMarkdown(proj, id, file.sha, file.content), repoPath, replace = true)
-                if (!pusher.isPending(key)) knownItemPaths[key] = repoPath
+                cacheFromRepo(
+                    parseItemMarkdown(proj, id, file.sha, file.content), repoPath,
+                    replace = true, changesBefore = changesBefore,
+                )
+                if (!pusher.isPending(key)) {
+                    knownItemPaths[key] = repoPath
+                    held.remove(key)
+                }
                 raiseCounter(proj, id.substringAfterLast('-', "").toIntOrNull())
-            } else if (!pusher.isPending(key)) {
+            } else if (key !in held && !pusher.isPending(key) && pusher.changes(key) == changesBefore) {
                 items.remove(key)
                 stubItems.remove(key)
                 knownItemPaths.remove(key)
@@ -1140,6 +1294,7 @@ class GitHubBacklogStore(
     }
 
     override suspend fun nextSeq(projectId: String): Int {
+        ensureHeldLoaded()
         ensureItemsHydrated(projectId)
         ensureTreeLoaded()
         return counters.update(projectId) { (it ?: 0) + 1 } ?: 1
@@ -1600,7 +1755,10 @@ class GitHubBacklogStore(
             if (safeRank.isNotBlank()) appendLine("rank: ${yamlQuoteIfNeeded(safeRank)}")
             val safeAliases = item.aliases.map(::sanitizeFrontmatterListItem).filter { it.isNotEmpty() }.distinct()
             if (safeAliases.isNotEmpty()) appendLine("aliases: [${safeAliases.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
-            if (!item.approved) appendLine("approved: false")
+            // Written out where a missing value means unapproved.
+            if (!item.approved || !ItemRecord.readApproved(null, item.createdBy, item.state, item.tags)) {
+                appendLine("approved: ${item.approved}")
+            }
             val safeCreatedBy = sanitizeFrontmatterScalar(item.createdBy)
             if (safeCreatedBy.isNotBlank()) appendLine("created_by: ${yamlQuoteIfNeeded(safeCreatedBy)}")
             val safeCreatedAt = sanitizeFrontmatterScalar(normalizeTimestamp(item.createdAt))
@@ -1630,26 +1788,58 @@ class GitHubBacklogStore(
                     }
                 }
             }
+            append(ItemFileParts.renderLinks(item.links))
+            append(ItemFileParts.renderReactions(item.reactions))
+            for (line in item.extraFront) appendLine(line)
             appendLine("---")
             appendLine()
-            append(item.bodyMd)
+            append(ItemFileParts.bodyWithComments(item))
+        }
+
+        /** Front matter keys that [parseItemMarkdown] reads. `links` and `reactions` are read by [ItemFileParts]. */
+        private val FRONT_KEYS = setOf(
+            "id", "project", "title", "kind", "state", "priority", "roadmap", "deadline", "due", "rank", "aliases", "approved",
+            "created_by", "reporter", "created_at", "created", "updated_at", "updated", "completed_at", "state_changed_at",
+            "phase_history", "assignees", "tags", "enum_tags",
+        )
+
+        /** The lines of each front matter key: its own line and those under it. */
+        private fun frontMatterBlocks(front: List<String>): Map<String, List<String>> {
+            val blocks = linkedMapOf<String, MutableList<String>>()
+            var current: MutableList<String>? = null
+            for (line in front) {
+                val top = line.isNotBlank() && line[0] !in " \t-#" && ':' in line
+                if (top) current = blocks.getOrPut(line.substringBefore(':').trim()) { mutableListOf() }
+                current?.add(line)
+            }
+            return blocks
         }
 
         fun parseItemMarkdown(project: String, id: String, sha: String, raw: String): ItemRecord {
             val lines = raw.lines()
+            // Without readable front matter nothing says who wrote it, so it counts as unapproved.
             if (lines.firstOrNull()?.trim() != "---") {
-                return ItemRecord(id = id, project = project, title = id, bodyMd = raw, sha = sha)
+                return ItemRecord(id = id, project = project, title = id, bodyMd = raw, sha = sha, approved = false)
             }
             val endIdx = lines.drop(1).indexOfFirst { it.trim() == "---" }
             if (endIdx < 0) {
-                return ItemRecord(id = id, project = project, title = id, bodyMd = raw, sha = sha)
+                return ItemRecord(id = id, project = project, title = id, bodyMd = raw, sha = sha, approved = false)
             }
             val meta = mutableMapOf<String, String>()
             val blockLists = mutableMapOf<String, MutableList<String>>()
             val enumTags = linkedMapOf<String, String>()
             var activeBlockKey = ""
+            var enumListKey = ""
+            val front = lines.subList(1, endIdx + 1)
+            val blocks = frontMatterBlocks(front)
+            val links = blocks["links"]?.let(ItemFileParts::parseLinks)
+            val reactions = blocks["reactions"]?.let(ItemFileParts::parseReactions)
+            // A key this server does not read stays in the file as it is.
+            val extraFront = blocks.filterKeys {
+                it !in FRONT_KEYS && !(it == "links" && links != null) && !(it == "reactions" && reactions != null)
+            }.values.flatten()
 
-            for (line in lines.subList(1, endIdx + 1)) {
+            for (line in front) {
                 val trimmed = line.trim()
                 if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
                 val indent = line.takeWhile { it == ' ' || it == '\t' }.length
@@ -1659,7 +1849,12 @@ class GitHubBacklogStore(
                         if (c > 0) {
                             val ek = trimmed.substring(0, c).trim()
                             val ev = unquote(trimmed.substring(c + 1).trim())
+                            enumListKey = ek.takeIf { ev.isEmpty() }.orEmpty()
                             if (ek.isNotEmpty() && ev.isNotEmpty()) enumTags[ek] = ev
+                        } else if (enumListKey.isNotEmpty() && trimmed.startsWith("- ")) {
+                            // A list of values, kept as `[a, b]`.
+                            val value = unquote(trimmed.removePrefix("- ").trim())
+                            enumTags[enumListKey] = enumTags[enumListKey]?.let { "${it.dropLast(1)}, $value]" } ?: "[$value]"
                         }
                         continue
                     }
@@ -1671,6 +1866,8 @@ class GitHubBacklogStore(
                         continue
                     }
                 }
+                // Lines under a key such as `legacy` are not keys of the item.
+                if (indent > 0) continue
                 activeBlockKey = ""
                 val c = line.indexOf(':')
                 if (c > 0) {
@@ -1683,7 +1880,7 @@ class GitHubBacklogStore(
                     }
                 }
             }
-            val body = lines.drop(endIdx + 2).joinToString("\n").trimStart('\n')
+            val (body, comments) = ItemFileParts.takeComments(lines.drop(endIdx + 2).joinToString("\n").trimStart('\n'))
             fun parseList(key: String): List<String> {
                 val inline = meta[key]?.let(::parseInlineList).orEmpty()
                 val block = blockLists[key].orEmpty()
@@ -1695,15 +1892,19 @@ class GitHubBacklogStore(
             val canonicalProject = project.trim().ifBlank { scalar("project") }
             val priority = normalizePriority(scalar("priority").ifBlank { enumTags["priority"] })
 
+            val state = scalar("state").ifBlank { "backlog" }
+            val tags = parseList("tags")
+            val createdBy = scalar("created_by").ifBlank { scalar("reporter") }
+
             return ItemRecord(
                 id = canonicalId,
                 project = canonicalProject,
                 title = scalar("title").ifBlank { canonicalId },
                 kind = scalar("kind").ifBlank { "task" },
-                state = scalar("state").ifBlank { "backlog" },
+                state = state,
                 priority = priority,
                 assignees = parseList("assignees"),
-                tags = parseList("tags"),
+                tags = tags,
                 enumTags = enumTags,
                 roadmap = scalar("roadmap"),
                 aliases = parseList("aliases"),
@@ -1713,9 +1914,13 @@ class GitHubBacklogStore(
                 stateChangedAt = normalizeTimestamp(scalar("state_changed_at")),
                 phaseHistory = parseList("phase_history"),
                 bodyMd = body,
+                comments = comments,
+                links = links.orEmpty(),
+                reactions = reactions.orEmpty(),
+                extraFront = extraFront,
                 sha = sha,
-                approved = scalar("approved").lowercase().let { if (it.isEmpty()) true else it != "false" },
-                createdBy = scalar("created_by").ifBlank { scalar("reporter") },
+                approved = "approved" !in blockLists && ItemRecord.readApproved(scalar("approved"), createdBy, state, tags),
+                createdBy = createdBy,
                 createdAt = normalizeTimestamp(scalar("created_at").ifBlank { scalar("created") }),
                 updatedAt = normalizeTimestamp(scalar("updated_at").ifBlank { scalar("updated") }),
             )

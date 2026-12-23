@@ -131,10 +131,11 @@ class ClaudeWakeStoreTest {
         assertEquals("trig_01Example123", afterCad["wake_trigger"]!!.jsonPrimitive.content)
 
         // Firing the coordinator sends the exact wake text and token
-        val fireRes = wakeStore.fireCoordinator("examplecad-claude-2", "w_7")
+        val batch = listOf(WakeDelivery(id = "w_7", coordinator = "examplecad-claude-2", channel = "examplecad", seq = 1, author = "erin", preview = "hi"))
+        val fireRes = wakeStore.fireCoordinator("examplecad-claude-2", "w_7", batch)
         assertTrue(fireRes.isSuccess)
         assertEquals(1, fired.size)
-        assertEquals(WakeText.claudeRelay("w_7", "examplecad-claude-2"), fired[0].third)
+        assertEquals("dittoSPACE wake w_7 from @erin in #examplecad: \"hi\" (inbox_read w_7)", fired[0].third)
 
         // An account's relay task cannot reach a project coordinator, so it does not make the runtime wakeable
         val rtRes = client.put("/api/runtimes/claude-2/wake-task") {

@@ -99,8 +99,13 @@ class WakeService(
                             scope.launch { report(target, session, "/companion/presence", presence()) }
                         },
                         onDelivery = { d ->
-                            if (d.device == target.device && d.state == "pending" && d.route in senders && seen.add("${d.wakeId} ${d.created}")) {
-                                scope.launch { report(target, session, "/companion/ack", result(d, deliver(d))) }
+                            if (d.device == target.device && d.route in senders && seen.add("${d.state} ${d.wakeId} ${d.created}")) {
+                                scope.launch {
+                                    when (d.state) {
+                                        Delivery.PENDING -> report(target, session, "/companion/ack", result(d, deliver(d)))
+                                        Delivery.READ -> if (withdraw(d)) report(target, session, "/companion/ack", withdrawn(d))
+                                    }
+                                }
                             }
                         },
                     )
@@ -137,6 +142,22 @@ class WakeService(
         }
         log("wakes: ${d.wakeId} for ${d.coordinator}: ${failure ?: "sent"}")
         return failure
+    }
+
+    /** False when the app could not be asked. The server keeps the request, so it is done when this app next starts. */
+    internal suspend fun withdraw(d: Delivery): Boolean = try {
+        locks.getValue(d.route).withLock { senders.getValue(d.route).withdraw(d) }
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        log("wakes: ${d.wakeId} for ${d.coordinator} was read but could not be taken off the queue: ${e.message}")
+        false
+    }
+
+    private fun withdrawn(d: Delivery) = buildJsonObject {
+        put("wake_id", d.wakeId)
+        put("result", "withdrawn")
     }
 
     private fun result(d: Delivery, failure: String?) = buildJsonObject {

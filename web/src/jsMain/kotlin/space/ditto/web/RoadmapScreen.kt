@@ -26,17 +26,13 @@ import kotlin.js.json
  * holds the entry slug). Entries live in the data repo as roadmap/<project>/<slug>.md; progress is counted by the
  * backend from the items. One GET /api/roadmap/{project} per visit and after each write (no Firestore reads).
  */
-/** Roadmap scope of the ditto project as a whole (backend backlog.GlobalRoadmap). */
-const val GLOBAL_ROADMAP = "ditto"
-
 class RoadmapLink(val type: String, val url: String, val label: String, val item: String = "")
 class RoadmapItem(val id: String, val project: String, val title: String, val state: String, val kind: String, val links: List<RoadmapLink> = emptyList())
-class RoadmapChild(val project: String, val slug: String, val title: String, val state: String)
 class RoadmapProgress(val done: Int, val open: Int, val total: Int, val byState: Map<String, Int>)
 class RoadmapEntry(
     val slug: String, val title: String, val section: String, val state: String, val target: String, val doneAt: String,
     val sha: String, val progress: RoadmapProgress, val items: List<RoadmapItem>, val invalid: String?,
-    val parent: String, val children: List<RoadmapChild>, val doneLinks: List<RoadmapLink> = emptyList(),
+    val doneLinks: List<RoadmapLink> = emptyList(),
     val subPrefix: String = "",
 )
 class RoadmapData(val project: String, val sections: List<String>, val entries: List<RoadmapEntry>, val unlinked: Map<String, Int>, val noEntry: Int)
@@ -64,11 +60,10 @@ private fun parseEntry(d: dynamic): RoadmapEntry {
         val ls = (it.links as? Array<dynamic>)?.map(::parseLink).orEmpty()
         RoadmapItem(str(it.id), str(it.project), str(it.title), str(it.state), str(it.kind), ls)
     }.orEmpty()
-    val ch = (d.children as? Array<dynamic>)?.map { RoadmapChild(str(it.project), str(it.slug), str(it.title), str(it.state)) }.orEmpty()
     val dls = (d.done_links as? Array<dynamic>)?.map(::parseLink).orEmpty()
     return RoadmapEntry(str(d.slug), str(d.title), str(d.section), str(d.state), str(d.target), str(d.done_at), str(d.sha),
         RoadmapProgress((p?.done as? Int) ?: 0, (p?.open as? Int) ?: 0, (p?.total as? Int) ?: 0, bs), items, d.invalid as? String,
-        str(d.parent), ch, dls, str(d.sub_prefix).trim().uppercase())
+        dls, str(d.sub_prefix).trim().uppercase())
 }
 
 internal fun parseRoadmapData(d: dynamic): RoadmapData = parseRoadmap(d)
@@ -96,14 +91,6 @@ object Roadmaps {
     var showDone: Boolean by mutableStateOf(false)
     /** Expanded entries (show their items). */
     var expanded: Set<String> by mutableStateOf(emptySet())
-    /** Open entries of the whole-ditto roadmap (parent picker on project entries). */
-    var global: RoadmapData? by mutableStateOf(null)
-        private set
-
-    fun loadGlobal() {
-        scope.launch { try { global = parseRoadmap(api("GET", "/api/roadmap/$GLOBAL_ROADMAP")) } catch (_: Throwable) { } }
-    }
-
     fun load(p: String) {
         if (project != p) { open = null; done = null; error = null; project = p }
         scope.launch { refresh(p) }
@@ -114,7 +101,6 @@ object Roadmaps {
             val o = parseRoadmap(api("GET", "/api/roadmap/$p"))
             val d = parseRoadmap(api("GET", "/api/roadmap/$p?state=done"))
             if (project == p) { open = o; done = d; error = null }
-            if (p == GLOBAL_ROADMAP) global = o
         } catch (e: Throwable) {
             if (project == p) error = e.message ?: "Could not load the roadmap"
         }
@@ -125,9 +111,9 @@ object Roadmaps {
 
     fun titleOf(slug: String): String? = choices().firstOrNull { it.slug == slug }?.title
 
-    suspend fun create(title: String, section: String, target: String, body: String, parent: String, subPrefix: String = "") {
+    suspend fun create(title: String, section: String, target: String, body: String, subPrefix: String = "") {
         val p = project ?: Config.project
-        val payload = json("title" to title, "section" to section, "target" to target, "body_md" to body, "parent" to parent)
+        val payload = json("title" to title, "section" to section, "target" to target, "body_md" to body)
         val cleanSub = subPrefix.trim().uppercase()
         if (cleanSub.isNotEmpty()) payload["sub_prefix"] = cleanSub
         api("POST", "/api/roadmap/$p", payload)
@@ -148,28 +134,12 @@ object Roadmaps {
     }
 }
 
-private val Roadmaps.isGlobal get() = project == GLOBAL_ROADMAP
-
 @Composable
 fun RoadmapScreen(project: String) {
-    LaunchedEffect(project) { Roadmaps.load(project); if (project != GLOBAL_ROADMAP) Roadmaps.loadGlobal() }
-    val global = project == GLOBAL_ROADMAP
+    LaunchedEffect(project) { Roadmaps.load(project) }
     Div({ style { property("max-width", "1080px") } }) {
         Div({ classes("pagehead"); style { property("gap", "10px"); property("margin-left", "0"); property("margin-right", "0") } }) {
-            if (global) H1({ style { property("margin-right", "4px") } }) {
-                Text("ditto"); org.jetbrains.compose.web.dom.B({ style { property("color", "var(--pri)") } }) { Text(".") }; Text(" roadmap")
-            } else ProjectViews(Route.Roadmap)
-            // This project's roadmap, or the one for the ditto. project as a whole.
-            Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Which roadmap") }) {
-                A(Route.Roadmap.path, { if (!global) attr("aria-current", "page") }) { ProjectMark(size = "xs"); Text(Config.projectName) }
-                A(Route.DittoRoadmap.path, { if (global) attr("aria-current", "page") }) {
-                    Icon("hub")
-                    Span {
-                        Text("ditto")
-                        org.jetbrains.compose.web.dom.B({ style { property("color", if (global) "currentColor" else "var(--pri)") } }) { Text(".") }
-                    }
-                }
-            }
+            ProjectViews(Route.Roadmap)
             Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
                 Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
                     Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
@@ -190,7 +160,7 @@ fun RoadmapScreen(project: String) {
             Button({ classes("btn", "txt"); onClick { Roadmaps.load(project) } }) { Icon("refresh"); Text("Try again") }
         }
         data == null -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading roadmap…") } }
-        else -> RoadmapBody(data, Roadmaps.showDone, global)
+        else -> RoadmapBody(data, Roadmaps.showDone)
     }
 }
 
@@ -205,7 +175,7 @@ fun ProjectViews(current: Route) {
 }
 
 @Composable
-private fun RoadmapBody(d: RoadmapData, doneView: Boolean, global: Boolean) {
+private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
     if (!doneView && (d.unlinked.isNotEmpty())) {
         val n = d.unlinked.values.sum()
         Div({ classes("banner", "quiet", "rmnote") }) {
@@ -224,7 +194,6 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean, global: Boolean) {
             P({ classes("mut") }) {
                 Text(when {
                     doneView -> "Nothing on this roadmap is finished yet."
-                    global -> "The ditto roadmap has no entries yet. Add the big goals here; project entries can then join one."
                     else -> "${Config.projectName} has no roadmap entries yet."
                 })
             }
@@ -263,7 +232,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             }) {
                 Span({ classes("chev") }) { Icon("expand_more") }
                 Span({ classes("rmtitle") }) { Text(e.title) }
-                if (e.subPrefix.isNotEmpty() && !Roadmaps.isGlobal) {
+                if (e.subPrefix.isNotEmpty()) {
                     val projKey = Projects.keyOf(d.project.ifBlank { Config.project })
                     Span({ classes("pill", "line", "mono"); attr("title", "Epic ID prefix") }) { Text("$projKey-${e.subPrefix}") }
                 }
@@ -275,9 +244,6 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                 Span({ classes("pill", "ok") }) { Icon("check_circle", fill = true); Text("Done $doneLabel") }
             }
                 if (e.invalid != null) Span({ classes("pill", "err"); attr("title", e.invalid) }) { Text("Can't read") }
-                if (e.parent.isNotEmpty()) A(Route.DittoRoadmap.path, { classes("pill", "ter"); attr("title", "Part of the ditto roadmap") }) {
-                    Icon("hub"); Text(Roadmaps.global?.entries?.firstOrNull { it.slug == e.parent }?.title ?: e.parent)
-                }
             }
             Button({ classes("ib"); attr("title", "Entry actions"); attr("aria-haspopup", "menu"); onClick { ev -> entryMenu(ev.nativeEvent, e, d) } }) { Icon("more_vert") }
         }
@@ -299,21 +265,12 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                 }
             }
         }
-        if (open && e.children.isNotEmpty()) Div({ classes("rmkids") }) {
-            e.children.forEach { c ->
-                A(withBasePath("/p/${c.project}/roadmap"), { classes("chip"); attr("title", "Project roadmap entry") }) {
-                    ProjectMark(Projects.byId(c.project)?.name ?: c.project, "xs", c.project); Text(c.title)
-                    if (c.state == "done") Icon("check_circle", fill = true)
-                }
-            }
-        }
         if (open) Div({ classes("ilist", "rmitems") }) {
             if (e.items.isEmpty()) P({ classes("small", "mut"); style { property("margin", "6px 12px") } }) {
-                Text(if (Roadmaps.isGlobal) "Project entries join this from their Edit dialog; items count here through them, or directly with roadmap=ditto/${e.slug}."
-                    else "Link items from an item's Roadmap field, or with task_set_fields roadmap=${e.slug}.")
+                Text("Link items from an item's Roadmap field, or with task_set_fields roadmap=${e.slug}.")
             }
             e.items.forEach { it ->
-                // Items of this project open as the modal; items of other projects (ditto roadmap) open on their own page.
+                // Items of this project open as the modal; items of other projects open on their own page.
                 val here = it.project.isEmpty() || it.project == Config.project
                 val href = if (here) Route.Item(it.id).path else withBasePath("/p/${it.project}/items/${it.id}")
                 Div({
@@ -357,7 +314,7 @@ private fun entryFields(e: RoadmapEntry?, d: RoadmapData?): List<Dlg.Field> = li
     Dlg.Field("title", "Title", e?.title.orEmpty(), "Fillets and shells"),
     Dlg.Field("section", "Section", e?.section.orEmpty(), d?.sections?.filter { it.isNotEmpty() }?.take(3)?.joinToString(", ")?.let { "e.g. $it" } ?: "e.g. G3 Robust modelling",
         hint = "Entries with the same section are grouped together.", required = false),
-    if (Roadmaps.isGlobal) null else Dlg.Field(
+    Dlg.Field(
         key = "sub_prefix",
         label = "Sub-ID (optional)",
         value = e?.subPrefix.orEmpty(),
@@ -367,10 +324,6 @@ private fun entryFields(e: RoadmapEntry?, d: RoadmapData?): List<Dlg.Field> = li
         mono = true,
     ),
     Dlg.Field("target", "Target", e?.target.orEmpty(), "Version or date, e.g. 0.9", required = false),
-    // Project entries can join a goal of the ditto roadmap as a whole.
-    if (Roadmaps.isGlobal) null else Dlg.Field("parent", "Part of ditto goal", e?.parent.orEmpty(),
-        options = listOf("" to "None") + Roadmaps.global?.entries.orEmpty().map { it.slug to it.title }, required = false,
-        hint = if (Roadmaps.global?.entries.isNullOrEmpty()) "The ditto roadmap has no entries yet." else null),
     Dlg.Field("body", "What it delivers", "", "What this delivers, in plain words. Done when …", multiline = true, required = false),
 )
 
@@ -381,7 +334,6 @@ private fun newEntry() {
             v["section"].orEmpty(),
             v["target"].orEmpty(),
             v["body"].orEmpty(),
-            v["parent"].orEmpty(),
             v["sub_prefix"].orEmpty(),
         )
         Ui.toast("Added to the roadmap")
@@ -392,10 +344,7 @@ private fun editEntry(e: RoadmapEntry, d: RoadmapData) {
     // The body isn't in the list; editing it here would wipe it, so only the short fields are edited from the list.
     Dlg.form("Edit roadmap entry", entryFields(e, d).dropLast(1), "Save") { v ->
         val body = json("title" to v["title"], "section" to v["section"], "target" to v["target"])
-        if (!Roadmaps.isGlobal) {
-            body["parent"] = v["parent"].orEmpty()
-            body["sub_prefix"] = v["sub_prefix"].orEmpty().trim().uppercase()
-        }
+        body["sub_prefix"] = v["sub_prefix"].orEmpty().trim().uppercase()
         Roadmaps.patch(e, body)
     }
 }
@@ -432,16 +381,14 @@ private fun entryMenu(ev: org.w3c.dom.events.Event, e: RoadmapEntry, d: RoadmapD
 @Composable
 fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     val data = LocalData.current
-    LaunchedEffect(Config.project) { if (Roadmaps.project != Config.project && Ui.route != Route.DittoRoadmap) Roadmaps.load(Config.project) }
+    LaunchedEffect(Config.project) { if (Roadmaps.project != Config.project) Roadmaps.load(Config.project) }
     val cur = item.roadmap?.trim().orEmpty()
-    LaunchedEffect(Unit) { if (Roadmaps.global == null) Roadmaps.loadGlobal() }
-    val known = Roadmaps.titleOf(cur) ?: cur.removePrefix("$GLOBAL_ROADMAP/").takeIf { cur.startsWith("$GLOBAL_ROADMAP/") }
-        ?.let { g -> Roadmaps.global?.entries?.firstOrNull { it.slug == g }?.title?.let { "ditto: $it" } }
+    val known = Roadmaps.titleOf(cur)
     Div({ classes("row"); style { property("gap", "8px") } }) {
         Div({ classes("grow"); style { property("font-weight", "500") } }) {
             when {
                 cur.isEmpty() -> Span({ classes("mut") }) { Text("None") }
-                known != null -> A(if (cur.startsWith("$GLOBAL_ROADMAP/")) Route.DittoRoadmap.path else Route.Roadmap.path) { Text(known) }
+                known != null -> A(Route.Roadmap.path) { Text(known) }
                 else -> { Text(cur); Span({ classes("small", "mut") }) { Text(" (not an entry)") } }
             }
         }
@@ -451,8 +398,7 @@ fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
 
 private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
     val es = (if (Roadmaps.project == Config.project) Roadmaps.choices() else emptyList()).filter { it.state != "dropped" }
-    val gs = Roadmaps.global?.entries.orEmpty()
-    if (es.isEmpty() && gs.isEmpty()) {
+    if (es.isEmpty()) {
         Dlg.confirm("No roadmap entries", "${Config.projectName} has no roadmap entries yet. Open the Roadmap to add one.", "Open Roadmap", danger = false) {
             Ui.go(Route.Roadmap)
         }
@@ -463,10 +409,9 @@ private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
         val tagPart = if (it.subPrefix.isNotEmpty()) " ($projKey-${it.subPrefix})" else ""
         val donePart = if (it.state == "done") " (done)" else ""
         it.slug to "${it.title}$tagPart$donePart"
-    } + gs.map { "$GLOBAL_ROADMAP/${it.slug}" to "ditto: ${it.title}" }
+    }
     val cur = item.roadmap?.trim().orEmpty().takeIf { s -> opts.any { it.first == s } } ?: ""
-    Dlg.form("Roadmap entry for ${item.id}", listOf(Dlg.Field("slug", "Entry", cur, options = opts, required = false,
-        hint = "Pick this project's entry when there is one; it counts toward its ditto goal too.")), "Save") { v ->
+    Dlg.form("Roadmap entry for ${item.id}", listOf(Dlg.Field("slug", "Entry", cur, options = opts, required = false,)), "Save") { v ->
         val chosenSlug = v["slug"].orEmpty().trim()
         api("PATCH", "/api/items/${Config.project}/${item.id}", json("roadmap" to chosenSlug))
         reloadItemData(item.id)

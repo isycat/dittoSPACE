@@ -3,7 +3,7 @@ package space.ditto.web
 import kotlin.js.Date
 
 /**
- * In-memory sample backlog, the same exampleCAD example the approved mockups show (docs/mockups). Changes made
+ * In-memory sample backlog, the same Example CAD example the approved mockups show (docs/mockups). Changes made
  * in the app (reactions, comments, state) live until the tab reloads. Names and numbers are examples.
  */
 object SampleData : DataSource {
@@ -13,16 +13,16 @@ object SampleData : DataSource {
     private fun ago(min: Int) = Date(now - min * 60_000.0).toISOString()
 
     private val people = listOf(
-        Person("erin", "erin", false, "owner"),
+        Person("alex", "alex", false, "owner"),
         Person("corin", "Corin", false, "member"),
-        Person("cad-coord", "cad-coord", true, "exampleCAD"),
-        Person("code-coord", "code-coord", true, "exampleCODE"),
+        Person("cad-coord", "cad-coord", true, "Example CAD"),
+        Person("code-coord", "code-coord", true, "Example IDE"),
         Person("host-coord", "host-coord", true, "host"),
-        Person("cmp-coord", "cmp-coord", true, "library"),
-        Person("d3d-coord", "d3d-coord", true, "example3D"),
+        Person("cmp-coord", "cmp-coord", true, "Example UI"),
+        Person("d3d-coord", "d3d-coord", true, "Example 3D"),
         Person("dsp-coord", "dsp-coord", true, "dittoSPACE"),
-        Person("cad-ui-coord", "cad-ui-coord", true, "exampleCAD"),
-        Person("lsp-coord", "lsp-coord", true, "exampleCODE"),
+        Person("cad-ui-coord", "cad-ui-coord", true, "Example CAD"),
+        Person("lsp-coord", "lsp-coord", true, "Example IDE"),
     ).associateBy { it.id }
 
     private class Seed(
@@ -39,10 +39,10 @@ object SampleData : DataSource {
         Seed("CAD-151", "task", "STEP import drops colours on assemblies", "inbox", 3, 11, t("difficulty" to "D3", "waiting" to "owner"), listOf("io/step"), issue = 322),
         Seed("CAD-145", "bug", "Shell command leaves sliver faces on thin walls", "ready", 1, 60, t("model" to "opus", "difficulty" to "D4", "risk" to "kernel"), listOf("shell"), listOf("cad-coord"), comments = 2),
         Seed("DOC-12", "task", "Document the fillet edge-chain rules", "ready", 4, 4 * 1440, t("model" to "haiku", "difficulty" to "D1", "cheap" to "yes"), listOf("docs")),
-        Seed("CAD-142", "bug", "Fillet fails on edges shared by coplanar faces", "in_progress", 1, 2, t("model" to "opus", "difficulty" to "D4", "risk" to "kernel"), listOf("fillet", "regression"), listOf("erin", "cad-coord"), comments = 5, approvals = 2, pr = 318, claim = "cad-coord"),
-        Seed("TEST-31", "task", "Port boolean regression suite to golden files", "in_progress", 2, 180, t("model" to "sonnet", "difficulty" to "D2", "cheap" to "yes"), listOf("golden"), listOf("erin"), comments = 1),
-        Seed("CAD-139", "feature", "Variable-radius fillets", "review", 2, 58, t("model" to "opus", "difficulty" to "D5", "risk" to "kernel", "risk" to "format"), listOf("fillet"), listOf("erin", "cad-coord"), comments = 8, pr = 316),
-        Seed("CAD-120", "bug", "Undo after fillet restores the wrong edge selection", "blocked", 0, 1440, t("model" to "sonnet", "difficulty" to "D3", "risk" to "ui", "waiting" to "thread"), listOf("undo", "needs-repro"), listOf("erin", "cad-coord"), comments = 4, issue = 298),
+        Seed("CAD-142", "bug", "Fillet fails on edges shared by coplanar faces", "in_progress", 1, 2, t("model" to "opus", "difficulty" to "D4", "risk" to "kernel"), listOf("fillet", "regression"), listOf("alex", "cad-coord"), comments = 5, approvals = 2, pr = 318, claim = "cad-coord"),
+        Seed("TEST-31", "task", "Port boolean regression suite to golden files", "in_progress", 2, 180, t("model" to "sonnet", "difficulty" to "D2", "cheap" to "yes"), listOf("golden"), listOf("alex"), comments = 1),
+        Seed("CAD-139", "feature", "Variable-radius fillets", "review", 2, 58, t("model" to "opus", "difficulty" to "D5", "risk" to "kernel", "risk" to "format"), listOf("fillet"), listOf("alex", "cad-coord"), comments = 8, pr = 316),
+        Seed("CAD-120", "bug", "Undo after fillet restores the wrong edge selection", "blocked", 0, 1440, t("model" to "sonnet", "difficulty" to "D3", "risk" to "ui", "waiting" to "thread"), listOf("undo", "needs-repro"), listOf("alex", "cad-coord"), comments = 4, issue = 298),
         Seed("KB-27", "spec", "Constraint solver v2: degrees-of-freedom report", "backlog", 2, 300, t("model" to "gpt", "difficulty" to "D5", "risk" to "kernel"), listOf("solver", "design"), comments = 3),
         Seed("CAD-117", "feature", "Measure tool: distance between two faces", "backlog", 3, 2 * 1440, t("model" to "codex", "difficulty" to "D2", "cheap" to "yes"), listOf("measure")),
     )
@@ -58,28 +58,28 @@ object SampleData : DataSource {
             id = s.id, kind = s.kind, project = "examplecad", title = s.title, state = s.state, priority = s.p, area = "",
             goal = if (detailed) "G3 Robust modelling" else null,
             doneWhen = if (detailed) "Fillet succeeds on all 12 parts in tests/fillet/regress" else null,
-            assignees = s.assignees, reporter = "erin",
+            assignees = s.assignees, reporter = "alex",
             links = buildList {
-                s.pr?.let { add(Link("pr", "https://github.com/example/exampleCAD/pull/$it", if (detailed) "Drop coplanar edges from fillet chains" else null)) }
-                s.issue?.let { add(Link("issue", "https://github.com/example/exampleCAD/issues/$it", null)) }
-                if (detailed) add(Link("commit", "https://github.com/example/exampleCAD/commit/4e1c9a0", "Add bracket-07 regression case"))
+                s.pr?.let { add(Link("pr", "https://github.com/example/cad/pull/$it", if (detailed) "Drop coplanar edges from fillet chains" else null)) }
+                s.issue?.let { add(Link("issue", "https://github.com/example/cad/issues/$it", null)) }
+                if (detailed) add(Link("commit", "https://github.com/example/cad/commit/4e1c9a0", "Add bracket-07 regression case"))
             },
             created = ago(if (detailed) 15 * 1440 else s.updatedMin + 600), updated = ago(s.updatedMin),
             bodyHtml = if (detailed) CAD142_BODY else "<p>${s.title}.</p>",
-            log = if (detailed) cad142Log() else listOf(LogEntry("e1", ago(s.updatedMin + 600), "erin", null, "created this item", null)),
-            reactions = if (detailed) mapOf("body" to mapOf("+1" to listOf("erin", "corin"), "rocket" to listOf("cad-coord")), "c3" to mapOf("+1" to listOf("erin"), "eyes" to listOf("corin"))) else emptyMap(),
+            log = if (detailed) cad142Log() else listOf(LogEntry("e1", ago(s.updatedMin + 600), "alex", null, "created this item", null)),
+            reactions = if (detailed) mapOf("body" to mapOf("+1" to listOf("alex", "corin"), "rocket" to listOf("cad-coord")), "c3" to mapOf("+1" to listOf("alex"), "eyes" to listOf("corin"))) else emptyMap(),
             enumTags = s.tags, tags = s.free, roadmap = if (detailed) "0.9 Fillets and shells" else null,
             claim = s.claim,
         )
     }
 
     private fun cad142Log(): List<LogEntry> = listOf( // newest first, like the real log (spec §2.3)
-        LogEntry("e5", ago(2), "cad-coord", "claude-1", "linked exampleCAD#318", null),
-        LogEntry("e4", ago(9), "erin", null, "approved c3", null),
+        LogEntry("e5", ago(2), "cad-coord", "claude-1", "linked cad#318", null),
+        LogEntry("e4", ago(9), "alex", null, "approved c3", null),
         LogEntry("c3", ago(21), "cad-coord", "claude-1 · w_7d10", "commented",
             "<p>Proposed fix: in <code>Solve</code>, when the two faces are coplanar within <code>tol.Angular</code>, drop the edge from the chain and carry on. I will add bracket-07 as a regression case.</p><p>OK to go ahead?</p>"),
         LogEntry("e3", ago(40), "cad-coord", "claude-1", "moved this to In progress", null),
-        LogEntry("e2", ago(45), "erin", null, "assigned cad-coord", null),
+        LogEntry("e2", ago(45), "alex", null, "assigned cad-coord", null),
     )
 
     private fun row(i: Item): BoardRow {
@@ -204,6 +204,17 @@ object SampleData : DataSource {
             next = next.copy(tags = (next.tags.filter { it !in rem } + add).distinct())
         }
         items[itemId] = next
+        changed(itemId)
+    }
+
+    override suspend fun loadReview(project: String, itemId: String): ReviewCopy {
+        val i = items[itemId] ?: error("$itemId does not exist")
+        return ReviewCopy(i, listOf("title" to i.title, "body_md" to i.bodyMd), "sample")
+    }
+
+    override suspend fun review(project: String, itemId: String, approve: Boolean, version: String) {
+        val i = items[itemId] ?: return
+        items[itemId] = i.copy(state = if (approve) "backlog" else "dropped", updated = Date().toISOString())
         changed(itemId)
     }
 

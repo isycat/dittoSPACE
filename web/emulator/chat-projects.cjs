@@ -13,12 +13,12 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
     await db.doc(`channels/${id}`).set({ kind: "channel", name: id, ...(project ? { project } : {}), seq: n, last_at: now, chunks: [{ n: 0, first_seq: 1, first_at: now }], created_by: "system", created_at: now });
     await db.doc(`channels/${id}/chunks/000000`).set({ msgs: Array.from({ length: n }, (_, i) => ({ seq: i + 1, author: "corin", kind: "member", text: `${id} msg ${i + 1}`, at: now, thread_of: 0 })) });
   };
-  await mk("general", "", 1); await mk("random", "", 1); await mk("examplecad", "examplecad", 2); await mk("examplemesh", "examplemesh", 1);
-  await db.doc("chat_state/erin").set({ channels: { general: { last_read_seq: 1 }, random: { last_read_seq: 1 }, examplecad: { last_read_seq: 1 }, examplemesh: { last_read_seq: 1 } } });
+  await mk("general", "", 1); await mk("random", "", 1); await mk("examplecad", "examplecad", 2); await mk("exampleengine", "exampleengine", 1);
+  await db.doc("chat_state/alex").set({ channels: { general: { last_read_seq: 1 }, random: { last_read_seq: 1 }, examplecad: { last_read_seq: 1 }, exampleengine: { last_read_seq: 1 } } });
   const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   await p.route((u) => u.port === "8787" && u.pathname.startsWith("/api/") && u.pathname !== "/api/session", async (r) => {
     const u = new URL(r.request().url());
-    if (u.pathname === "/api/projects") return r.fulfill({ json: { projects: [{ id: "examplecad", key: "CAD", name: "exampleCAD" }, { id: "examplemesh", key: "MS", name: "examplemesh-engine" }] } });
+    if (u.pathname === "/api/projects") return r.fulfill({ json: { projects: [{ id: "examplecad", key: "CAD", name: "Example CAD" }, { id: "exampleengine", key: "MS", name: "example-engine" }] } });
     if (u.pathname === "/api/chat/channels") {
       const docs = (await db.collection("channels").get()).docs.map((d) => ({ id: d.id, ...d.data(), last_at: undefined, created_at: undefined }));
       return r.fulfill({ json: { channels: docs.map((c) => ({ ...c, last_read_seq: 1 })) } });
@@ -26,7 +26,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
     return r.fulfill({ json: { coordinators: [], people: [], items: [] } });
   });
   await p.goto("http://127.0.0.1:8787/"); await p.getByText("Continue with Google").waitFor();
-  await p.evaluate(() => window.dsEmulatorSignIn("erin@example.com"));
+  await p.evaluate(() => window.dsEmulatorSignIn("alex@example.com"));
   await p.getByText("Chat").first().waitFor({ timeout: 20000 });
   const link = await p.locator("a.projchat").getAttribute("href").catch(() => null);
   check(link === "/chat/examplecad", `backlog page has a project chat link (${link})`);
@@ -37,7 +37,7 @@ const fails = []; const check = (ok, w) => { console.log(`${ok ? "PASS" : "FAIL"
   const side = await p.evaluate(() => { const out = []; let sec = ""; for (const el of document.querySelector("nav.rooms").children) { if (el.classList.contains("h")) sec = el.textContent.trim(); else if (el.tagName === "A" && el.getAttribute("href") !== "/chat") out.push(sec + ":" + el.textContent.trim()); } return out; });
   console.log(side);
   check(side.includes("Channels:general") && side.includes("Channels:random") && !side.some((s) => s.startsWith("Channels:examplecad")), "plain channels under Channels");
-  check(side.some((s) => s.startsWith("Projects:") && s.includes("exampleCAD")) && side.some((s) => s.startsWith("Projects:") && s.includes("examplemesh-engine")), "project channels under Projects with project names");
+  check(side.some((s) => s.startsWith("Projects:") && s.includes("Example CAD")) && side.some((s) => s.startsWith("Projects:") && s.includes("example-engine")), "project channels under Projects with project names");
   const hl = await p.locator(".chat .thread > header .projlink").getAttribute("href").catch(() => null);
   check(hl === "/p/examplecad/items", `channel header links to the backlog (${hl})`);
   await p.screenshot({ path: require("os").tmpdir() + "/proj-chat.png", clip: { x: 0, y: 0, width: 1280, height: 560 } });

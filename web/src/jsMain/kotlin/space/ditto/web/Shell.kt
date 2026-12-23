@@ -58,7 +58,7 @@ fun Workspace(s: SessionState.Member) {
 
     // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
     DisposableEffect(data, Config.project) {
-        val unsubscribe = data.watchBoard(
+        val unsubscribe = if (Config.project.isEmpty()) ({}) else data.watchBoard(
             Config.project,
             { b -> board = BoardState.Ready(b ?: Board(Config.project, emptyList(), 0)) },
             { code, msg -> board = BoardState.Error(code, msg) },
@@ -126,7 +126,6 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
     val route = Ui.route
     val navRoute = when (route) {
         is Route.Item -> Route.Backlog
-        Route.DittoRoadmap -> Route.Roadmap
         is Route.Wiki -> Route.Wiki()
         Route.Later("flow") -> Route.Later("activity")
         else -> route
@@ -176,11 +175,13 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             UserMenu(s)
         }
-        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap, Route.DittoRoadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
-            when (route) {
+        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
+            val needsProject = route == Route.Backlog || route == Route.Board || route == Route.Roadmap ||
+                route is Route.Item || (route is Route.Wiki && route.space == null)
+            if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("No project open yet.") } }
+            else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
                 Route.Roadmap -> RoadmapScreen(Config.project)
-                Route.DittoRoadmap -> RoadmapScreen(GLOBAL_ROADMAP)
                 is Route.Item -> ItemScreen(route.id, s)
                 is Route.ReportSubmit -> ReportSubmitScreen(route.token, s)
                 is Route.Wiki -> WikiScreen(route)
@@ -233,18 +234,17 @@ private fun DestLink(d: Dest, active: Boolean) {
     }
 }
 
-/** "exampleCAD" -> ditto + bold accent "CAD", like the ditto wordmarks. */
+/** A project's name as shown beside its mark. */
 @Composable
 fun ProjectWordmark(name: String, size: String = "18px") {
     Span({ classes("wordmark"); style { property("font-size", size) } }) {
         Span({ classes("nw") }) {
-            if (name.startsWith("ditto")) { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(name.removePrefix("ditto")) } }
-            else Text(name)
+            Text(name)
         }
     }
 }
 
-/** The project's letter tile ("C" for exampleCAD), also used by chat for project channels. */
+/** The project's letter tile (its image, emoji or first letter), also used by chat for project channels. */
 @Composable
 fun ProjectMark(name: String = Config.projectName, size: String = "sm", project: String = Config.project) {
     val p = Projects.byId(project)
@@ -254,7 +254,7 @@ fun ProjectMark(name: String = Config.projectName, size: String = "sm", project:
             Img(safeImg, alt = "") { attr("draggable", "false"); attr("referrerpolicy", "no-referrer") }
         }
         p != null && p.icon.isNotEmpty() -> Span({ classes("mark", size, "emo") }) { Text(p.icon) }
-        else -> Span({ classes("mark", size) }) { B { Text(name.removePrefix("ditto").take(1).uppercase()) } }
+        else -> Span({ classes("mark", size) }) { B { Text(name.take(1).uppercase()) } }
     }
 }
 
@@ -270,7 +270,7 @@ private fun TopLeft(route: Route) {
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
         Route.Backlog, Route.Board, Route.Roadmap, is Route.Wiki -> {
-            val isSharedWiki = route is Route.Wiki && (route.space == "shared" || route.space == "ditto")
+            val isSharedWiki = route is Route.Wiki && (route.space == "shared" || route.space == "_shared")
             Button({
                 classes("row", "projpill"); attr("title", if (route is Route.Wiki) "Switch space" else "Switch project"); attr("aria-haspopup", "menu")
                 onClick { e ->
@@ -281,11 +281,8 @@ private fun TopLeft(route: Route) {
                     val items = if (route is Route.Wiki) {
                         val sharedItem = space.ditto.web.ui.MenuItem(
                             "public",
-                            "ditto.",
+                            "Shared",
                             lead = { Span({ classes("mark", "xs", "emo") }) { Text("🌐") } },
-                            labelContent = {
-                                Span { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(".") } }
-                            },
                             checked = isSharedWiki,
                         ) { Ui.navigate("/wiki/shared") }
                         listOf(sharedItem) + projItems
@@ -296,7 +293,7 @@ private fun TopLeft(route: Route) {
                 if (isSharedWiki) {
                     Span({ classes("mark", "sm", "emo") }) { Text("🌐") }
                     Span({ classes("wordmark"); style { property("font-size", "18px") } }) {
-                        Span({ classes("nw") }) { Text("ditto"); B({ style { property("color", "var(--pri)") } }) { Text(".") } }
+                        Span({ classes("nw") }) { Text("Shared") }
                     }
                 } else {
                     ProjectMark(); ProjectWordmark(Config.projectName)

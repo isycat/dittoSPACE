@@ -9,7 +9,7 @@ import kotlin.js.json
 
 /**
  * Where the screens get their data. [FirestoreData] reads what the backend writes (spec §2.5; clients never
- * write Firestore). [SampleData] is an in-memory exampleCAD backlog for the parts the backend does not serve yet:
+ * write Firestore). [SampleData] is an in-memory Example CAD backlog for the parts the backend does not serve yet:
  * the app falls back to it when the project has no board doc, and `demo: true` in config.js uses it with no
  * sign-in at all (local previews only; the backend's config.js never sets it).
  *
@@ -52,6 +52,10 @@ interface DataSource {
     suspend fun patch(itemId: String, body: dynamic)
     /** Permanently deletes an item from the backlog (remains in data repo git history). */
     suspend fun delete(itemId: String)
+    /** Approves a waiting report (it moves to Backlog) or dismisses it (it moves to Dropped). */
+    suspend fun review(project: String, itemId: String, approve: Boolean, version: String = "")
+    /** Everything a robot would get for a waiting report, and the version that approving it covers. */
+    suspend fun loadReview(project: String, itemId: String): ReviewCopy
 }
 
 /** Core item enum-tag definitions (AI-specific tags like "model" are supplied by :web-ai). */
@@ -166,6 +170,13 @@ object FirestoreData : DataSource {
     override suspend fun patch(itemId: String, body: dynamic) {
         api("PATCH", path(itemId), body)
         refresh(itemId)
+    }
+
+    override suspend fun loadReview(project: String, itemId: String): ReviewCopy = fetchReview(project, itemId)
+
+    override suspend fun review(project: String, itemId: String, approve: Boolean, version: String) {
+        api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json("version" to version))
+        if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
     }
 
     override suspend fun delete(itemId: String) {
@@ -314,6 +325,14 @@ object RestData : DataSource {
         api("PATCH", path(itemId), body)
         refresh(itemId)
         refreshBoards(Config.project)
+    }
+
+    override suspend fun loadReview(project: String, itemId: String): ReviewCopy = fetchReview(project, itemId)
+
+    override suspend fun review(project: String, itemId: String, approve: Boolean, version: String) {
+        api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json("version" to version))
+        if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
+        refreshBoards(project)
     }
 
     override suspend fun delete(itemId: String) {
