@@ -56,7 +56,7 @@ sealed interface Route {
     data object Board : Route { override val path get() = withBasePath("/p/${Config.project}/board") }
     data object Roadmap : Route { override val path get() = withBasePath("/p/${Config.project}/roadmap") }
     data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${Config.project}/items/$id") }
-    /** Browser review & submit page for a staged desktop bug report (/report/{token}). */
+    /** Browser review & submit page for a feedback sent from an app (/report/{token}). */
     data class ReportSubmit(val token: String) : Route { override val path get() = withBasePath("/report/$token") }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
     data class Later(val name: String) : Route { override val path get() = withBasePath(if (name == "overview") "/" else "/$name") }

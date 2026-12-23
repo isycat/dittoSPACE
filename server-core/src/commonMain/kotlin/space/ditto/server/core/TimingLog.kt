@@ -10,11 +10,20 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
- * One-line timing logs. They hold names, durations and error types only: never arguments, message
- * text, query strings or error messages, which can repeat what someone wrote.
+ * One-line timing logs. They hold names, durations, error types and a [LoggedCause] only: never arguments,
+ * message text, query strings or error messages, which can repeat what someone wrote.
  */
 internal fun formatTiming(kind: String, name: String, took: Duration, outcome: String): String =
     "timing $kind ${name.map { if (it in ' '..'~') it else '?' }.joinToString("").take(120)} ${took.inWholeMilliseconds}ms $outcome"
+
+/** An error that tells the log why it happened. */
+interface LoggedCause {
+    /** Fixed text from the code, never anything a person or robot sent. */
+    val logCause: String
+}
+
+internal fun failure(e: Throwable): String =
+    "failed ${e::class.simpleName}" + (e as? LoggedCause)?.let { " (${it.logCause})" }.orEmpty()
 
 /** Runs [block] and logs how long it took. */
 suspend fun <T> logTimed(kind: String, name: String, block: suspend () -> Result<T>): Result<T> {
@@ -22,7 +31,7 @@ suspend fun <T> logTimed(kind: String, name: String, block: suspend () -> Result
     var outcome = "cancelled"
     try {
         val result = block()
-        outcome = result.exceptionOrNull()?.let { "failed ${it::class.simpleName}" } ?: "ok"
+        outcome = result.exceptionOrNull()?.let(::failure) ?: "ok"
         return result
     } finally {
         println(formatTiming(kind, name, started.elapsedNow(), outcome))

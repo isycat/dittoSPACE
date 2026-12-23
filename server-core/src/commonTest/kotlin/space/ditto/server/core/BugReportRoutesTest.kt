@@ -9,11 +9,16 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import space.ditto.core.FeedbackType
+import space.ditto.core.FeedbackVibe
 import space.ditto.server.core.auth.AccessConfig
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
@@ -130,7 +135,7 @@ class BugReportRoutesTest {
         // 3. Submit anonymously -> createdBy="anonymous", approved=false, state="triage"
         val anonSubmit = client.post("/api/reports/stage/$token1/submit") {
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, anonSubmit.status)
         val anonItem = CoreJson.parseToJsonElement(anonSubmit.bodyAsText()).jsonObject
@@ -140,14 +145,14 @@ class BugReportRoutesTest {
         assertEquals("triage", anonItem["state"]?.jsonPrimitive?.content)
 
         val stored1 = assertNotNull(store.getItem("example3d", "D3D-1"))
-        assertTrue(stored1.bodyMd.contains("![Bug report screenshot](/img/2026-"))
+        assertTrue(stored1.bodyMd.contains("![Feedback screenshot](/img/2026-"))
         assertTrue(stored1.bodyMd.contains("frames.csv"))
-        assertEquals(listOf("bug-report"), stored1.tags)
+        assertEquals(listOf("feedback", "bug-report"), stored1.tags)
 
         // Re-submitting same token is idempotent
         val repeatSubmit = client.post("/api/reports/stage/$token1/submit") {
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.OK, repeatSubmit.status)
         assertEquals("D3D-1", CoreJson.parseToJsonElement(repeatSubmit.bodyAsText()).jsonObject["id"]?.jsonPrimitive?.content)
@@ -167,7 +172,7 @@ class BugReportRoutesTest {
         val bobD3dSubmit = client.post("/api/reports/stage/$token2/submit") {
             cookie("__session", "bob")
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, bobD3dSubmit.status)
         val bobD3dItem = CoreJson.parseToJsonElement(bobD3dSubmit.bodyAsText()).jsonObject
@@ -184,7 +189,7 @@ class BugReportRoutesTest {
         val bobCadSubmit = client.post("/api/reports/stage/$token3/submit") {
             cookie("__session", "bob")
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, bobCadSubmit.status)
         val bobCadItem = CoreJson.parseToJsonElement(bobCadSubmit.bodyAsText()).jsonObject
@@ -201,7 +206,7 @@ class BugReportRoutesTest {
         val ellaCadSubmit = client.post("/api/reports/stage/$token4/submit") {
             cookie("__session", "erin")
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, ellaCadSubmit.status)
         val ellaCadItem = CoreJson.parseToJsonElement(ellaCadSubmit.bodyAsText()).jsonObject
@@ -291,7 +296,7 @@ class BugReportRoutesTest {
 
         val submitResp = client.post("/api/reports/stage/$token/submit") {
             contentType(ContentType.Application.Json)
-            setBody("""{"project":"example3d"}""")
+            setBody("""{"project":"example3d","type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, submitResp.status)
         val itemId = CoreJson.parseToJsonElement(submitResp.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
@@ -317,5 +322,124 @@ class BugReportRoutesTest {
         // Attachment containing ``` must be wrapped in a 4-backtick fence so it cannot break out
         assertTrue(item.bodyMd.contains("````"), "attachment containing triple backticks must use a longer fence")
         assertTrue(item.bodyMd.contains("### Attachment: `crash'log.txt`"))
+    }
+
+    @Test
+    fun previewShowsTheTextOfTextFilesAsItWillBeFiled() = testApplication {
+        val ac = AccessControl(initialConfig = AccessConfig.DEFAULT)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Example", "EX")
+        application {
+            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac).install(this) }
+        }
+        suspend fun stage(attachments: List<StagedAttachment>): String {
+            val resp = client.post("/api/reports/stage") {
+                contentType(ContentType.Application.Json)
+                setBody(CoreJson.encodeToString(StageBugReportReq(project = "example", title = "Save fails", attachments = attachments)))
+            }
+            return CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject["token"]!!.jsonPrimitive.content
+        }
+        suspend fun preview(token: String) =
+            CoreJson.parseToJsonElement(client.get("/api/reports/stage/$token").bodyAsText()).jsonObject["attachments"]!!.jsonArray.map { it.jsonObject }
+
+        val mixed = preview(
+            stage(
+                listOf(
+                    StagedAttachment(name = "app.log", text = "line 1\n<b>line 2</b>\u202E"),
+                    StagedAttachment(name = "state.bin", contentType = "application/octet-stream", base64 = "AAEC"),
+                ),
+            ),
+        )
+        assertEquals("line 1\n<b>line 2</b>", mixed[0]["text"]?.jsonPrimitive?.content)
+        assertEquals(false, mixed[0]["cut"]?.jsonPrimitive?.booleanOrNull)
+        assertFalse("text" in mixed[1], "a file without text has no preview")
+
+        // Three bytes a character: two files are over the 600,000 bytes an item can hold.
+        val long = "\u20AC".repeat(128 * 1024)
+        val token = stage(listOf(StagedAttachment(name = "a.log", text = long), StagedAttachment(name = "b.log", text = long)))
+        val big = preview(token)
+        assertEquals(false, big[0]["cut"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, big[1]["cut"]?.jsonPrimitive?.booleanOrNull)
+        val submit = client.post("/api/reports/stage/$token/submit") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"bug"}""")
+        }
+        val id = CoreJson.parseToJsonElement(submit.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+        val body = backlog.getItem("example", id).bodyMd
+        for (file in big) assertTrue(body.contains("\n" + file["text"]!!.jsonPrimitive.content + "\n"), "the item has the text that was shown")
+    }
+
+    private fun feedbackTest(block: suspend ApplicationTestBuilder.(BacklogService) -> Unit) = testApplication {
+        val ac = AccessControl(initialConfig = AccessConfig.DEFAULT)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Example", "EX")
+        application {
+            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac).install(this) }
+        }
+        block(backlog)
+    }
+
+    private suspend fun ApplicationTestBuilder.stageFeedback(extra: String): String {
+        val resp = client.post("/api/reports/stage") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"project":"example","title":"Hello"$extra}""")
+        }
+        assertEquals(HttpStatusCode.Created, resp.status, extra)
+        return CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject["token"]!!.jsonPrimitive.content
+    }
+
+    private suspend fun ApplicationTestBuilder.submitFeedback(token: String, body: String) =
+        client.post("/api/reports/stage/$token/submit") {
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+
+    @Test
+    fun typeAndVibeFromTheAppArePreselectedAndOtherValuesSelectNothing() = feedbackTest {
+        suspend fun selected(extra: String): Pair<String?, String?> {
+            val o = CoreJson.parseToJsonElement(client.get("/api/reports/stage/${stageFeedback(extra)}").bodyAsText()).jsonObject
+            return o["type"]!!.jsonPrimitive.contentOrNull to o["vibe"]!!.jsonPrimitive.contentOrNull
+        }
+        for (type in FeedbackType.entries) assertEquals(type.id to null, selected(""","type":"${type.id}""""))
+        for (vibe in FeedbackVibe.FACES) assertEquals(null to vibe.id, selected(""","vibe":"${vibe.id}""""))
+        assertEquals(null to "🚀", selected(""","vibe":"🚀""""))
+        for (extra in listOf("", ""","type":null,"vibe":null""", ""","type":"praise","vibe":"furious"""", ""","type":7,"vibe":[1]""", ""","vibe":"🚀🚀"""")) {
+            assertEquals(null to null, selected(extra), extra)
+        }
+    }
+
+    @Test
+    fun aTypeMustBeChosenAndThePagesChoiceIsFiled() = feedbackTest { backlog ->
+        val token = stageFeedback(""","type":"bug","vibe":"happy"""")
+        for (body in listOf("", "{}", """{"type":null}""", """{"type":"praise"}""", """{"type":"bug","vibe":"furious"}""")) {
+            assertEquals(HttpStatusCode.BadRequest, submitFeedback(token, body).status, body)
+        }
+        assertEquals(0, backlog.listItems("example").size)
+
+        suspend fun filed(body: String, token: String) = submitFeedback(token, body).let { resp ->
+            assertEquals(HttpStatusCode.Created, resp.status)
+            val obj = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
+            assertEquals(false, obj["approved"]?.jsonPrimitive?.booleanOrNull, "every type waits for approval")
+            assertEquals("triage", obj["state"]?.jsonPrimitive?.content)
+            backlog.getItem("example", obj["id"]!!.jsonPrimitive.content)
+        }
+
+        val question = filed("""{"type":"question","vibe":"confused"}""", token)
+        assertEquals("task", question.kind)
+        assertEquals(listOf("feedback", "question"), question.tags)
+        assertTrue(question.bodyMd.contains("- **Type:** Question\n- **Vibe:** 🤔 Confused\n"), question.bodyMd)
+
+        val feature = filed("""{"type":"feature","vibe":null}""", stageFeedback(""","vibe":"happy""""))
+        assertEquals("feature", feature.kind)
+        assertEquals(listOf("feedback", "feature-request"), feature.tags)
+        assertFalse("Vibe" in feature.bodyMd, "a cleared vibe is not filed")
+
+        val general = filed("""{"type":"general"}""", stageFeedback(""))
+        assertEquals("task", general.kind)
+        assertFalse("Vibe" in general.bodyMd)
+
+        val custom = filed("""{"type":"general","vibe":"👩‍💻"}""", stageFeedback(""))
+        assertTrue(custom.bodyMd.contains("- **Vibe:** 👩‍💻\n"), custom.bodyMd)
+        assertEquals(listOf("feedback"), general.tags)
     }
 }

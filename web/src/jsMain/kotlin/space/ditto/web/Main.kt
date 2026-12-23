@@ -31,6 +31,7 @@ fun App() {
     val reportRoute = Ui.route as? Route.ReportSubmit
     if (reportRoute != null) {
         ReportSubmitScreen(reportRoute.token, Session.state)
+        space.ditto.web.ui.RxPicker()
         return
     }
     when (val s = Session.state) {

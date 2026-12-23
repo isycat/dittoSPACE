@@ -70,6 +70,33 @@ class McpFullToolsTest {
             .jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
     }
 
+    @Test
+    fun aRefusedItemSaysWhyAndIsNotCreated() = testApplication {
+        val backlog = BacklogService(InMemoryBacklogStore())
+        backlog.createProject("examplecad", "CAD")
+        val plugin = AiServerPlugin(
+            mcpAuth = McpAuthenticator { if (it == "tok") "claude-1" else null },
+            backlog = backlog,
+            publicOrigin = "https://dittospace.example.com",
+        )
+        plugin.coordinators.register(CoordinatorRecord(id = "cad-claude-1", project = "examplecad", runtime = "claude-1"))
+        application { configureCoreServer(CoreServerConfig(version = "mcp-refusal-test"), listOf(plugin)) }
+
+        suspend fun create(vararg args: Pair<String, String>) = mcpCall("tok", "task_create", buildJsonObject {
+            put("title", "Example")
+            for ((k, v) in args) put(k, v)
+        })
+        assertEquals("error: project is required", create("coordinator" to "cad-claude-1"))
+        assertEquals("error: invalid project", create("coordinator" to "cad-claude-1", "project" to "a/b"))
+        assertEquals(
+            "error: unknown coordinator nobody: call register with your project first",
+            create("coordinator" to "nobody", "project" to "examplecad"),
+        )
+        assertTrue(backlog.listItems("examplecad").isEmpty())
+        assertTrue("Example" in create("coordinator" to "cad-claude-1", "project" to "examplecad"))
+        assertEquals(1, backlog.listItems("examplecad").size)
+    }
+
     @OptIn(ExperimentalEncodingApi::class)
     @Test
     fun allRoadmapWikiLinksAgentStatusImagesClaimsChatJoinAndWakeErrorToolsWork() = testApplication {

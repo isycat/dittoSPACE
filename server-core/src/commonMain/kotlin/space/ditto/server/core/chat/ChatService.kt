@@ -6,6 +6,7 @@ import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
 import space.ditto.core.SubscriptionPostDto
 import space.ditto.server.core.KeyedMutex
+import space.ditto.server.core.LoggedCause
 import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
@@ -63,7 +64,9 @@ data class ChatReadResponse(
     @SerialName("has_more") val hasMore: Boolean = false,
 )
 
-class ChatException(val code: String, override val message: String) : RuntimeException(message)
+class ChatException(val code: String, override val message: String) : RuntimeException(message), LoggedCause {
+    override val logCause get() = code
+}
 
 /**
  * Generic core hook fired when a chat message is posted.

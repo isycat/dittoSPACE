@@ -15,13 +15,13 @@ import space.ditto.web.REACTIONS
 import space.ditto.web.Ui
 
 /** An emoji picker request: where to anchor it (viewport px) and what to do with the pick. */
-class RxPick(val left: Double, val top: Double, val bottom: Double, val right: Double, val onPick: (String) -> Unit)
+class RxPick(val left: Double, val top: Double, val bottom: Double, val right: Double, val full: Boolean, val onPick: (String) -> Unit)
 
-/** Opens the reaction picker under (or above) the element that was clicked. */
-fun openRxPicker(e: Event, onPick: (String) -> Unit) {
+/** Opens the reaction picker under (or above) the element that was clicked. [full] starts with all emojis instead of the usual reactions. */
+fun openRxPicker(e: Event, full: Boolean = false, onPick: (String) -> Unit) {
     val el = (e.target as? Element)?.closest("button") ?: return
     val r = el.getBoundingClientRect()
-    Ui.rxPick = RxPick(r.left, r.top, r.bottom, r.right, onPick)
+    Ui.rxPick = RxPick(r.left, r.top, r.bottom, r.right, full, onPick)
 }
 
 private const val PICK_H = 52
@@ -60,7 +60,7 @@ private val FULL_EMOJIS = listOf(
 @Composable
 fun RxPicker() {
     val p = Ui.rxPick ?: return
-    var expanded by remember(p) { mutableStateOf(false) }
+    var expanded by remember(p) { mutableStateOf(p.full) }
     var query by remember(p) { mutableStateOf("") }
     val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
     val w = if (expanded) 320.0 else if (vw < 420.0) 9 * 34.0 + 8 * 2.0 + 12.0 else 9 * 40.0 + 8 * 2.0 + 12.0

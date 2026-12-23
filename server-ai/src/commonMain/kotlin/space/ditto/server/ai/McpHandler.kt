@@ -33,6 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.LoggedCause
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
@@ -85,6 +86,12 @@ private data class JsonRpcRequest(
     val method: String = "",
     val params: JsonObject = JsonObject(emptyMap()),
 )
+
+/** A tool call that is turned down. [logCause] goes to the log, the message to the robot. */
+private class ToolRefusal(override val logCause: String, message: String) : IllegalStateException(message), LoggedCause
+
+/** [cause] is logged, so it must be fixed text. Anything from the call belongs in [message] only. */
+private fun refuse(cause: String, message: String = cause): Nothing = throw ToolRefusal(cause, message)
 
 fun interface McpAuthenticator {
     /** Returns the name the connection was approved for: an app (`claude-2`) or a single coordinator. */
@@ -252,7 +259,7 @@ class McpHandler(
                                 else -> executeTool(resolveActor(connectionId, toolName, args), toolName, args)
                             }
                         }
-                    } ?: Result.failure(IllegalStateException(TOOL_TIMEOUT_TEXT))
+                    } ?: Result.failure(ToolRefusal("timed out", TOOL_TIMEOUT_TEXT))
                 }
                 coordinators.onRobotCall()
                 val text = outcome.getOrElse { e -> "error: ${e.message}" }
@@ -401,13 +408,13 @@ class McpHandler(
 
         "chat_join" -> {
             val channel = strArg(args, "channel").ifBlank { strArg(args, "project") }.trim().removePrefix("#")
-            if (channel.isEmpty() || SecurityValidators.safePathSegment(channel) == null) error("valid channel is required")
+            if (channel.isEmpty() || SecurityValidators.safePathSegment(channel) == null) refuse("valid channel is required")
             val svc = chat
             if (svc != null) {
                 val existingCh = svc.getChannel(channel)
                 if (existingCh != null) {
                     if (!svc.canAccessChannel(existingCh, coordinatorId, "robot")) {
-                        error("forbidden: cannot join channel $channel")
+                        refuse("channel not allowed", "forbidden: cannot join channel $channel")
                     }
                 } else {
                     // Prevent pre-subscribing to a private project's channel name before it is created.
@@ -431,7 +438,7 @@ class McpHandler(
 
         "chat_leave" -> {
             val channel = strArg(args, "channel").ifBlank { strArg(args, "project") }.trim().removePrefix("#")
-            if (channel.isEmpty()) error("channel is required")
+            if (channel.isEmpty()) refuse("channel is required")
             val cur = coordinators.get(coordinatorId)
                 ?: CoordinatorRecord(id = coordinatorId, project = "", runtime = "mcp")
             val updated = coordinators.register(
@@ -451,7 +458,7 @@ class McpHandler(
             val svc = itemsFor(coordinatorId) ?: return "backlog unavailable"
             val reqProj = optStrArg(args, "project")?.trim()?.takeIf { it.isNotEmpty() }
             if (reqProj != null) {
-                val safeProj = SecurityValidators.safePathSegment(reqProj) ?: error("invalid project")
+                val safeProj = SecurityValidators.safePathSegment(reqProj) ?: refuse("invalid project")
                 requireProjectAccess(coordinatorId, safeProj)
                 accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = safeProj)
                 val items = svc.listItems(
@@ -495,7 +502,7 @@ class McpHandler(
             val projects = if (asked != null) {
                 requireProjectAccess(coordinatorId, asked)
                 accessControl.require(coordinatorId, "robot", Permission.ITEMS_COUNT_UNAPPROVED, project = asked)
-                listOf(backlog?.listProjects()?.firstOrNull { it.id.equals(asked, ignoreCase = true) }?.id ?: error("project $asked not found"))
+                listOf(backlog?.listProjects()?.firstOrNull { it.id.equals(asked, ignoreCase = true) }?.id ?: refuse("project not found", "project $asked not found"))
             } else {
                 backlog?.listProjects().orEmpty().filter { canViewProject(coordinatorId, it.id, it.private) }.map { it.id }
             }
@@ -544,8 +551,9 @@ class McpHandler(
 
         "task_create" -> {
             val svc = backlog ?: return "backlog unavailable"
-            val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
-                ?: error("invalid project")
+            val asked = strArg(args, "project").trim()
+            if (asked.isEmpty()) refuse("project is required")
+            val project = SecurityValidators.safePathSegment(asked) ?: refuse("invalid project")
             requireProjectAccess(coordinatorId, project)
             val item = svc.createItem(
                 project = project,
@@ -704,11 +712,11 @@ class McpHandler(
 
     /** Opens the DM named as `@id`. Robots may only DM people. */
     private suspend fun openDm(coordinatorId: String, channel: String): String {
-        val ext = chatExtensions ?: error("DMs are unavailable")
+        val ext = chatExtensions ?: refuse("DMs are unavailable")
         val users = channel.split(',').map { it.trim().removePrefix("@").trim() }.filter { it.isNotEmpty() }
         val people = ext.resolveAnnouncementRecipients(emptyList(), listOf("all-people"))
         for (u in users) {
-            if (people.isNotEmpty() && u !in people && !ext.isRobotTarget(u)) error("there is no one called $u")
+            if (people.isNotEmpty() && u !in people && !ext.isRobotTarget(u)) refuse("person not found", "there is no one called $u")
         }
         return ext.openDm(coordinatorId, users, actorRole = "robot").id
     }
@@ -743,19 +751,19 @@ class McpHandler(
         val onlyLooks = tool == "agent_status" && AGENT_STATUS_UPDATE_ARGS.none { it in args && args[it] !is JsonNull }
         if (!coordinators.isApp(connectionId)) {
             if (named.isEmpty() || named == connectionId || onlyLooks) return connectionId
-            error("forbidden: this connection is coordinator $connectionId and cannot act as $named")
+            refuse("connection of another coordinator", "forbidden: this connection is coordinator $connectionId and cannot act as $named")
         }
         if (named.isEmpty() || named == connectionId) {
             if (tool == "deregister") coordinatorAt(connectionId, strArg(args, "address_id"))?.let { return it.id }
-            if (tool in TOOLS_NEEDING_A_COORDINATOR) error(nameACoordinator(connectionId))
+            if (tool in TOOLS_NEEDING_A_COORDINATOR) refuse("coordinator is required", nameACoordinator(connectionId))
             return connectionId
         }
         val rec = coordinators.get(named)
         return when {
             rec != null && rec.runtime == connectionId -> rec.id.also { coordinators.lastUse.coordinator(it) }
             onlyLooks -> connectionId
-            rec == null -> error("unknown coordinator $named: call register with your project first")
-            else -> error("forbidden: coordinator $named does not belong to $connectionId")
+            rec == null -> refuse("unknown coordinator", "unknown coordinator $named: call register with your project first")
+            else -> refuse("coordinator of another app", "forbidden: coordinator $named does not belong to $connectionId")
         }
     }
 
@@ -790,7 +798,7 @@ class McpHandler(
 
     private suspend fun handleRegister(connectionId: String, args: JsonObject): String {
         val asked = strArg(args, "project").trim()
-        if (asked.isNotEmpty() && SecurityValidators.safePathSegment(asked) == null) error("invalid project")
+        if (asked.isNotEmpty() && SecurityValidators.safePathSegment(asked) == null) refuse("invalid project")
         val known = if (asked.isEmpty()) null else backlog?.listProjects()?.firstOrNull {
             it.id.equals(asked, ignoreCase = true) || it.name.equals(asked, ignoreCase = true)
         }
@@ -815,10 +823,10 @@ class McpHandler(
         }
         val existing = coordinators.get(id)
         if (isApp && existing != null && project.isNotEmpty() && existing.project != project) {
-            error("coordinator $id belongs to project ${existing.project}")
+            refuse("coordinator of another project", "coordinator $id belongs to project ${existing.project}")
         }
         if (existing == null && known?.shared == true) {
-            error("${known.id} is a shared project: register with your own project, then chat_join ${known.id}")
+            refuse("shared project", "${known.id} is a shared project: register with your own project, then chat_join ${known.id}")
         }
         if (project.isNotEmpty()) requireProjectAccess(id, project)
         val base = existing ?: CoordinatorRecord(id = id, project = project, runtime = "")
@@ -871,14 +879,14 @@ class McpHandler(
         val named = strArg(args, "coordinator").trim().takeIf { it != app }.orEmpty()
         val rec = if (named.isEmpty()) null else coordinators.get(named)
         if (rec != null) {
-            if (rec.runtime != app) error("forbidden: coordinator $named does not belong to $app")
+            if (rec.runtime != app) refuse("coordinator of another app", "forbidden: coordinator $named does not belong to $app")
             return rec.id
         }
-        if (project.isEmpty()) error("project is required")
+        if (project.isEmpty()) refuse("project is required")
         val base = RobotNames.defaultId(project, app)
         if (named.isNotEmpty()) {
             if (!RobotNames.isValidId(named) || (named != base && !named.startsWith("$base-"))) {
-                error("invalid coordinator id $named: a new coordinator of $project on $app is called $base")
+                refuse("invalid coordinator id", "invalid coordinator id $named: a new coordinator of $project on $app is called $base")
             }
             return named
         }
@@ -888,10 +896,10 @@ class McpHandler(
             if (addressId.isEmpty()) return (mine.firstOrNull { it.id == base } ?: mine.first()).id
             if (app.startsWith("claude")) {
                 if (args["move"]?.jsonPrimitive?.booleanOrNull == true) return mine.first().id
-                error("$project already has a Claude coordinator, ${mine.first().id}, in another session; set move: true to make this session the coordinator instead")
+                refuse("project has a coordinator", "$project already has a Claude coordinator, ${mine.first().id}, in another session; set move: true to make this session the coordinator instead")
             }
         }
-        if (!RobotNames.isValidId(base)) error("invalid project for a coordinator id: $project")
+        if (!RobotNames.isValidId(base)) refuse("invalid project", "invalid project for a coordinator id: $project")
         if (coordinators.get(base) == null) return base
         var n = 2
         while (coordinators.get("$base-$n") != null) n++
@@ -929,7 +937,7 @@ class McpHandler(
     private suspend fun handleRoadmapList(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
         val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
-            ?: error("valid project is required")
+            ?: refuse("valid project is required")
         requireProjectAccess(coordinatorId, project)
         accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = project)
         val state = optStrArg(args, "state")
@@ -987,9 +995,9 @@ class McpHandler(
     private suspend fun handleRoadmapGet(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
         val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
-            ?: error("valid project is required")
+            ?: refuse("valid project is required")
         val slug = SecurityValidators.safePathSegment(strArg(args, "slug").trim())
-            ?: error("valid slug is required")
+            ?: refuse("valid slug is required")
         requireProjectAccess(coordinatorId, project)
         accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = project)
         val entry = svc.get(project, slug)
@@ -999,11 +1007,11 @@ class McpHandler(
     private suspend fun handleRoadmapSet(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
         val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
-            ?: error("valid project is required")
+            ?: refuse("valid project is required")
         requireProjectAccess(coordinatorId, project)
         accessControl.require(coordinatorId, "robot", Permission.ROADMAP_WRITE, project = project)
         val slug = strArg(args, "slug").trim()
-        if (slug.isNotEmpty() && SecurityValidators.safePathSegment(slug) == null) error("invalid slug")
+        if (slug.isNotEmpty() && SecurityValidators.safePathSegment(slug) == null) refuse("invalid slug")
         val baseSha = optStrArg(args, "base_sha")
         val title = optStrArg(args, "title")
         val section = optStrArg(args, "section")
@@ -1075,11 +1083,11 @@ class McpHandler(
     private suspend fun handleRoadmapSetState(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
         val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
-            ?: error("valid project is required")
+            ?: refuse("valid project is required")
         val slug = SecurityValidators.safePathSegment(strArg(args, "slug").trim())
-            ?: error("valid slug is required")
+            ?: refuse("valid slug is required")
         val state = strArg(args, "state").trim()
-        if (state.isEmpty()) error("state is required")
+        if (state.isEmpty()) refuse("state is required")
         requireProjectAccess(coordinatorId, project)
         accessControl.require(coordinatorId, "robot", Permission.ROADMAP_WRITE, project = project)
         val updated = svc.update(
@@ -1146,7 +1154,7 @@ class McpHandler(
     private suspend fun handleWikiList(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         val scope = space.takeUnless { it == "_shared" }
         val canPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
@@ -1179,13 +1187,13 @@ class McpHandler(
     private suspend fun handleWikiGet(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         val path = strArg(args, "path")
         val scope = space.takeUnless { it == "_shared" }
         val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
         if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
-            if (!isPub) error("forbidden: private wiki page requires WIKI_READ_PRIVATE")
+            if (!isPub) refuse("forbidden: private wiki page requires WIKI_READ_PRIVATE")
             accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         }
         val page = svc.getPage(space, path)
@@ -1195,7 +1203,7 @@ class McpHandler(
     private suspend fun handleWikiSet(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
@@ -1218,14 +1226,14 @@ class McpHandler(
     private suspend fun handleWikiMove(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val from = optStrArg(args, "from")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "path")
         val to = optStrArg(args, "to")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "new_path")
-        if (from.isBlank() || to.isBlank()) error("from and to paths are required")
+        if (from.isBlank() || to.isBlank()) refuse("from and to paths are required")
         val moved = svc.movePage(
             space = space,
             fromPath = from,
@@ -1239,7 +1247,7 @@ class McpHandler(
     private suspend fun handleWikiDelete(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
@@ -1256,13 +1264,13 @@ class McpHandler(
     private suspend fun handleWikiHistory(coordinatorId: String, args: JsonObject): String {
         val svc = wiki ?: return "wiki unavailable"
         val space = wikiSpaceArg(args)
-        if (space.isEmpty()) error("space is required")
+        if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
         val path = strArg(args, "path")
         val scope = space.takeUnless { it == "_shared" }
         val isPub = path.trim().trim('/').let { it == "public" || it.startsWith("public/") }
         if (!accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)) {
-            if (!isPub) error("forbidden: private wiki page requires WIKI_READ_PRIVATE")
+            if (!isPub) refuse("forbidden: private wiki page requires WIKI_READ_PRIVATE")
             accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         }
         val page = svc.getPage(space, path)
@@ -1352,10 +1360,10 @@ class McpHandler(
             rawUrl.isNotBlank() -> rawUrl
             index != null -> {
                 val cur = svc.getItem(project, id)
-                if (index !in cur.links.indices) error("link index $index out of range")
+                if (index !in cur.links.indices) refuse("link index out of range", "link index $index out of range")
                 cur.links[index].url
             }
-            else -> error("url or index is required")
+            else -> refuse("url or index is required")
         }
         val item = svc.removeLink(project, id, targetUrl)
         return CoreJson.encodeToString(item)
@@ -1412,7 +1420,7 @@ class McpHandler(
         }
         val rec = coordinators.get(requestedCoord)
         if (rec != null && requestedCoord != coordinatorId && rec.project.isNotBlank() && !canViewProject(coordinatorId, rec.project)) {
-            error("coordinator not found")
+            refuse("coordinator not found")
         }
         return CoreJson.encodeToString(buildCoordinatorStatusJson(requestedCoord, rec, coordinatorId))
     }
@@ -1471,7 +1479,7 @@ class McpHandler(
     private suspend fun handleClaimAcquire(coordinatorId: String, args: JsonObject): String {
         pruneExpiredClaims()
         val (project, id) = resolveItemProjectAndId(args, coordinatorId)
-        if (id.isEmpty()) error("id is required")
+        if (id.isEmpty()) refuse("id is required")
         if (project.isNotEmpty()) {
             requireProjectAccess(coordinatorId, project)
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = project)
@@ -1530,7 +1538,7 @@ class McpHandler(
     private suspend fun handleClaimRenew(coordinatorId: String, args: JsonObject): String {
         pruneExpiredClaims()
         val (project, id) = resolveItemProjectAndId(args, coordinatorId)
-        if (id.isEmpty()) error("id is required")
+        if (id.isEmpty()) refuse("id is required")
         if (project.isNotEmpty()) {
             requireProjectAccess(coordinatorId, project)
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = project)
@@ -1587,7 +1595,7 @@ class McpHandler(
     private suspend fun handleClaimRelease(coordinatorId: String, args: JsonObject): String {
         pruneExpiredClaims()
         val (project, id) = resolveItemProjectAndId(args, coordinatorId)
-        if (id.isEmpty()) error("id is required")
+        if (id.isEmpty()) refuse("id is required")
         if (project.isNotEmpty()) {
             requireProjectAccess(coordinatorId, project)
             accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = project)
@@ -1634,20 +1642,20 @@ class McpHandler(
         val canRead = accessControl.can(coordinatorId, "robot", Permission.BACKLOG_READ) ||
             accessControl.can(coordinatorId, "robot", Permission.CHANNELS_READ_PUBLIC) ||
             accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC)
-        if (!canRead) error("forbidden: image read permission required")
+        if (!canRead) refuse("forbidden: image read permission required")
         val rawId = strArg(args, "id").trim()
-        if (rawId.isEmpty()) error("id is required")
+        if (rawId.isEmpty()) refuse("id is required")
         val cleanId = rawId
             .removePrefix("/img/")
             .removePrefix("/api/chat/images/")
             .trimStart('/')
         val candidates = resolveImageObjectPaths(cleanId)
-        if (candidates.isEmpty()) error("invalid image id")
-        if (itemsFor(coordinatorId)?.hidesImage(cleanId) == true) error("image $cleanId not found")
+        if (candidates.isEmpty()) refuse("invalid image id")
+        if (itemsFor(coordinatorId)?.hidesImage(cleanId) == true) refuse("image not found", "image $cleanId not found")
         val found = candidates.firstNotNullOfOrNull { path -> store.get(path) }
-            ?: error("image $cleanId not found")
+            ?: refuse("image not found", "image $cleanId not found")
         val (mime, data) = found
-        if (!SecurityValidators.isAllowedImageMime(mime)) error("image $cleanId not found")
+        if (!SecurityValidators.isAllowedImageMime(mime)) refuse("image not found", "image $cleanId not found")
         return CoreJson.encodeToString(
             buildJsonObject {
                 put("id", cleanId)
@@ -1664,10 +1672,10 @@ class McpHandler(
         val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE) ||
             accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC) ||
             accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE)
-        if (!canUpload) error("forbidden: image upload permission required")
+        if (!canUpload) refuse("forbidden: image upload permission required")
         val rawB64 = optStrArg(args, "data_base64")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "base64")
-        if (rawB64.isBlank()) error("data_base64 is required")
+        if (rawB64.isBlank()) refuse("data_base64 is required")
         val bytes = decodeBase64Payload(rawB64, MCP_MAX_IMAGE_BYTES)
         val filename = strArg(args, "filename")
         return storeUploadedImage(store, bytes, filename)
@@ -1677,7 +1685,7 @@ class McpHandler(
         val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE) ||
             accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC) ||
             accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE)
-        if (!canUpload) error("forbidden: image upload permission required")
+        if (!canUpload) refuse("forbidden: image upload permission required")
         val url = strArg(args, "url").trim()
         if (url.isEmpty()) {
             val base = publicOrigin.trimEnd('/')
@@ -1692,18 +1700,18 @@ class McpHandler(
         }
         val store = imageStore ?: return "image store unavailable"
         val safeUrl = SecurityValidators.safePublicFetchUrl(url)
-            ?: error("url must be a public https:// URL (private/internal/loopback/metadata hosts are forbidden)")
+            ?: refuse("url must be a public https:// URL (private/internal/loopback/metadata hosts are forbidden)")
         if (!SecurityValidators.verifyPublicDnsResolution(safeUrl, dnsResolver)) {
-            error("url host resolved to a forbidden private/internal IP or could not be resolved")
+            refuse("url host resolved to a forbidden private/internal IP or could not be resolved")
         }
         val bytes = withTimeout(15_000L) {
             val resp = imageFetchClient.get(safeUrl)
             if (resp.status != HttpStatusCode.OK) {
-                error("failed to fetch image URL")
+                refuse("failed to fetch image URL")
             }
             val declaredLen = resp.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull()
             if (declaredLen != null && declaredLen > MCP_MAX_IMAGE_BYTES.toLong()) {
-                error("image exceeds 10 MB limit")
+                refuse("image exceeds 10 MB limit")
             }
             val ch = resp.bodyAsChannel()
             val chunks = mutableListOf<ByteArray>()
@@ -1714,7 +1722,7 @@ class McpHandler(
                 if (n < 0) break
                 if (n == 0) continue
                 total += n
-                if (total > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
+                if (total > MCP_MAX_IMAGE_BYTES) refuse("image exceeds 10 MB limit")
                 chunks += buf.copyOf(n)
             }
             if (chunks.isEmpty()) ByteArray(0)
@@ -1741,11 +1749,11 @@ class McpHandler(
         filename: String,
         sourceUrl: String? = null,
     ): String {
-        if (bytes.isEmpty()) error("empty image")
-        if (bytes.size > MCP_MAX_IMAGE_BYTES) error("image exceeds 10 MB limit")
+        if (bytes.isEmpty()) refuse("empty image")
+        if (bytes.size > MCP_MAX_IMAGE_BYTES) refuse("image exceeds 10 MB limit")
         val sniffed = ImagesRoutes.sniffImage(bytes)
         if (sniffed == null || !SecurityValidators.isAllowedImageMime(sniffed.second)) {
-            error("unsupported image format (only png, jpeg, webp, and gif are allowed)")
+            refuse("unsupported image format (only png, jpeg, webp, and gif are allowed)")
         }
         val (ext, mime) = sniffed
         val hashHex = sha256Hex16(bytes)
@@ -1778,12 +1786,12 @@ class McpHandler(
     private suspend fun handleProjectSetIcon(coordinatorId: String, args: JsonObject): String {
         val svc = backlog ?: return "backlog unavailable"
         val projRef = strArg(args, "project").trim()
-        if (projRef.isEmpty()) error("project is required")
+        if (projRef.isEmpty()) refuse("project is required")
         val proj = svc.listProjects().firstOrNull {
             it.id.equals(projRef, ignoreCase = true) ||
                 it.key.equals(projRef, ignoreCase = true) ||
                 it.name.equals(projRef, ignoreCase = true)
-        } ?: error("project $projRef not found")
+        } ?: refuse("project not found", "project $projRef not found")
         requireProjectAccess(coordinatorId, proj.id)
         accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = proj.id)
 
@@ -1796,11 +1804,11 @@ class McpHandler(
             clear -> ""
             imageB64 != null -> {
                 val bytes = decodeBase64Payload(imageB64, MCP_MAX_ICON_BYTES)
-                if (bytes.isEmpty()) error("empty icon image")
-                if (bytes.size > MCP_MAX_ICON_BYTES) error("icon image exceeds 32 KB limit")
+                if (bytes.isEmpty()) refuse("empty icon image")
+                if (bytes.size > MCP_MAX_ICON_BYTES) refuse("icon image exceeds 32 KB limit")
                 val sniffed = ImagesRoutes.sniffImage(bytes)
                 if (sniffed == null || !SecurityValidators.isAllowedImageMime(sniffed.second)) {
-                    error("unsupported icon image format (only png, jpeg, webp, and gif are allowed)")
+                    refuse("unsupported icon image format (only png, jpeg, webp, and gif are allowed)")
                 }
                 val (ext, mime) = sniffed
                 val path = "img/project-icons/${proj.id}.$ext"
@@ -1813,12 +1821,12 @@ class McpHandler(
                 if (lowerIcon.startsWith("data:") || lowerIcon.startsWith("javascript:") ||
                     lowerIcon.startsWith("vbscript:") || lowerIcon.contains("://") || cleanIcon.startsWith("/")
                 ) {
-                    SecurityValidators.safeImageUrl(cleanIcon) ?: error("unsafe project icon url")
+                    SecurityValidators.safeImageUrl(cleanIcon) ?: refuse("unsafe project icon url")
                 } else {
                     cleanIcon.take(64)
                 }
             }
-            else -> error("provide icon, emoji, image_base64, or clear=true")
+            else -> refuse("provide icon, emoji, image_base64, or clear=true")
         }
 
         firestore?.let { fs ->
@@ -1848,14 +1856,14 @@ class McpHandler(
         val wakeId = if (rawWakeId.isEmpty()) {
             ""
         } else {
-            SecurityValidators.safePathSegment(rawWakeId) ?: error("invalid wake_id")
+            SecurityValidators.safePathSegment(rawWakeId) ?: refuse("invalid wake_id")
         }
         // Always bind wake_error and wake acknowledgment strictly to the authenticated coordinatorId.
         val targetCoord = coordinatorId
         val errMsg = optStrArg(args, "error")?.takeIf { it.isNotBlank() }
             ?: optStrArg(args, "message")?.takeIf { it.isNotBlank() }
             ?: optStrArg(args, "reason")?.takeIf { it.isNotBlank() }
-            ?: error("error or message is required")
+            ?: refuse("error or message is required")
         val at = formatEpochMillisIso(nowMillis())
         val record = WakeErrorRecord(wakeId = wakeId, coordinator = targetCoord, error = errMsg.take(500), at = at)
         coordinators.reportWakeError(targetCoord, wakeId, errMsg)
@@ -1894,22 +1902,22 @@ class McpHandler(
             id = id.substringAfter('/').trim()
         }
         if (project.isEmpty() && id.isNotEmpty()) {
-            val safeLookupId = SecurityValidators.safePathSegment(id) ?: error("invalid item id")
+            val safeLookupId = SecurityValidators.safePathSegment(id) ?: refuse("invalid item id")
             val found = itemsFor(coordinatorId)?.findItemById(safeLookupId)
             if (found != null) {
                 if (!canViewProject(coordinatorId, found.project)) {
                     // Never leak private project name or item existence via error message.
-                    error("item not found")
+                    refuse("item not found")
                 }
                 project = found.project
                 id = found.id
             }
         }
         if (project.isNotEmpty() && SecurityValidators.safePathSegment(project) == null) {
-            error("invalid project")
+            refuse("invalid project")
         }
         if (id.isNotEmpty() && SecurityValidators.safePathSegment(id) == null) {
-            error("invalid item id")
+            refuse("invalid item id")
         }
         return project to id
     }
@@ -1932,9 +1940,9 @@ class McpHandler(
 
     private fun decodeBase64Payload(raw: String, maxBytes: Int): ByteArray {
         val maxB64Chars = (maxBytes.toLong() * 4L / 3L) + 4096L
-        if (raw.length > maxB64Chars) error("base64 payload exceeds limit")
+        if (raw.length > maxB64Chars) refuse("base64 payload exceeds limit")
         val stripped = raw.trim().substringAfter(";base64,").replace(Regex("\\s+"), "")
-        if (stripped.length > maxB64Chars) error("base64 payload exceeds limit")
+        if (stripped.length > maxB64Chars) refuse("base64 payload exceeds limit")
         return Base64.decode(stripped)
     }
 

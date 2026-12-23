@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.chat.ChatService
@@ -276,5 +277,11 @@ class SharedStateConcurrencyTest {
     @Test
     fun timingLinesHoldNoLineBreaks() {
         assertEquals("timing tool a?b 5ms ok", formatTiming("tool", "a\nb", 5.milliseconds, "ok"))
+    }
+
+    @Test
+    fun aFailureIsLoggedWithItsFixedCauseAndNeverItsMessage() {
+        assertEquals("failed BacklogException (not_found)", failure(BacklogException("not_found", "what someone wrote")))
+        assertEquals("failed IllegalStateException", failure(IllegalStateException("what someone wrote")))
     }
 }

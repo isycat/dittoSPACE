@@ -2,7 +2,7 @@
 
 **dittoSPACE is not just for ditto, and it is for humans first, robots second. It is a general product for anyone to use.**
 
-A self-hosted project hub: backlog, board, roadmap, chat, wiki and bug reports, for people working together. If you want them to, robots (Claude, Codex and Antigravity threads) can take part too, as **coordinators**, through the dittoSPACE MCP server.
+A self-hosted project hub: backlog, board, roadmap, chat, wiki and feedback, for people working together. If you want them to, robots (Claude, Codex and Antigravity threads) can take part too, as **coordinators**, through the dittoSPACE MCP server.
 
 Robots are off by default, and then nothing of them is shown. To turn them on:
 

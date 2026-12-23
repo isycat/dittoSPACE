@@ -14,10 +14,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import space.ditto.core.FeedbackType
+import space.ditto.core.FeedbackVibe
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
@@ -81,6 +85,10 @@ data class StagedAttachment(
 
 @Serializable
 data class StageBugReportReq(
+    /** A [FeedbackType] id. Any JSON is accepted: an application must never lose feedback over a value unknown here. */
+    val type: JsonElement? = null,
+    /** A [FeedbackVibe] id, as lenient as [type]. */
+    val vibe: JsonElement? = null,
     val project: String = "",
     val app: String = "",
     @SerialName("app_name") val appName: String = "",
@@ -98,6 +106,9 @@ data class StageBugReportReq(
 
 @Serializable
 data class SubmitStagedReportReq(
+    /** Required: what the page showed as selected, also when the application had passed it. */
+    val type: String? = null,
+    val vibe: String? = null,
     val project: String? = null,
     val title: String? = null,
     val description: String? = null,
@@ -116,6 +127,8 @@ private data class SubmittedItemSummary(
 private data class StagedReport(
     val token: String,
     val createdAtMillis: Long,
+    val type: FeedbackType?,
+    val vibe: FeedbackVibe?,
     val project: String,
     val app: String,
     val appName: String,
@@ -135,7 +148,7 @@ private data class StagedReport(
 )
 
 /**
- * Browser-mediated bug report intake for desktop apps (any project's app).
+ * Browser-mediated feedback intake (bugs, feature requests, questions, anything else) for desktop apps (any project's app).
  *
  * 1. The desktop app stages the report bundle via `POST /api/reports/stage` (public, bounded TTL)
  *    and opens the returned review URL (`/report/{token}`) in the user's default browser.
@@ -145,7 +158,7 @@ private data class StagedReport(
  *    if they hold `ITEMS_CREATE_APPROVED` for that project) or anonymously (pending approval).
  * 3. Clicking Submit calls same-origin `POST /api/reports/stage/{token}/submit`, which checks
  *    [AccessControl] for the caller + target project, uploads the screenshot to [ImageStore], and
- *    creates the bug item in [BacklogService].
+ *    creates the item in [BacklogService].
  */
 class BugReportRoutes(
     private val verifier: SessionVerifier,
@@ -242,6 +255,8 @@ class BugReportRoutes(
             val report = StagedReport(
                 token = token,
                 createdAtMillis = now,
+                type = FeedbackType.of(idOf(req.type)),
+                vibe = FeedbackVibe.of(idOf(req.vibe)),
                 project = cleanProject,
                 app = cleanApp,
                 appName = sanitizeSingleLine(req.appName, MAX_META_CHARS).ifEmpty { cleanApp },
@@ -283,7 +298,7 @@ class BugReportRoutes(
             val token = call.parameters["token"].orEmpty().trim()
             val report = findReport(token)
             if (report == null) {
-                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"staged bug report not found or expired"}""")
+                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"staged feedback not found or expired"}""")
                 return@get
             }
             val principal = optionalPrincipal(call)
@@ -305,6 +320,8 @@ class BugReportRoutes(
 
             val out = buildJsonObject {
                 put("token", report.token)
+                put("type", report.type?.id)
+                put("vibe", report.vibe?.id)
                 put("project", resolvedProject)
                 put("app", report.app)
                 put("app_name", report.appName)
@@ -334,11 +351,17 @@ class BugReportRoutes(
                     }
                 })
                 put("attachments", buildJsonArray {
-                    for (att in report.attachments) {
+                    val texts = filedTexts(report.attachments)
+                    for ((i, att) in report.attachments.withIndex()) {
                         add(buildJsonObject {
                             put("name", att.name)
                             put("content_type", att.contentType)
                             put("size", att.text?.length ?: att.base64?.length ?: 0)
+                            // The text the item will get, so people can read what they send. Shown as plain text only.
+                            texts[i]?.let { text ->
+                                put("text", text)
+                                put("cut", text != att.text)
+                            }
                         })
                     }
                 })
@@ -394,7 +417,7 @@ class BugReportRoutes(
             val token = call.parameters["token"].orEmpty().trim()
             val report = findReport(token)
             if (report == null) {
-                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"staged bug report not found or expired"}""")
+                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"staged feedback not found or expired"}""")
                 return@post
             }
             report.submitted?.let { already ->
@@ -444,6 +467,16 @@ class BugReportRoutes(
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"title is required"}""")
                 return@post
             }
+            val type = FeedbackType.of(req.type)
+            if (type == null) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"choose a feedback type"}""")
+                return@post
+            }
+            val vibe = FeedbackVibe.of(req.vibe)
+            if (vibe == null && req.vibe != null) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unknown vibe"}""")
+                return@post
+            }
 
             try {
                 accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = targetProject)
@@ -462,16 +495,16 @@ class BugReportRoutes(
                     "/img/$imgId"
                 }
 
-                val bodyMd = buildItemMarkdown(report, finalDesc, screenshotUrl, actorId, principal != null)
+                val bodyMd = buildItemMarkdown(report, type, vibe, finalDesc, screenshotUrl, actorId, principal != null)
                 val initialState = if (preApproved) "backlog" else "triage"
                 val item = backlog.createItem(
                     project = targetProject,
                     title = finalTitle,
                     actorId = actorId,
-                    kind = "bug",
+                    kind = type.itemKind,
                     state = initialState,
                     priority = "p2",
-                    tags = listOf("bug-report"),
+                    tags = listOfNotNull("feedback", type.tag),
                     bodyMd = bodyMd,
                     actorRole = actorRole,
                 )
@@ -582,6 +615,8 @@ class BugReportRoutes(
 
     private fun buildItemMarkdown(
         report: StagedReport,
+        type: FeedbackType,
+        vibe: FeedbackVibe?,
         description: String,
         screenshotUrl: String?,
         actorId: String,
@@ -594,12 +629,14 @@ class BugReportRoutes(
         if (screenshotUrl != null) {
             val safeShot = SecurityValidators.safeImageUrl(screenshotUrl)
             if (safeShot != null) {
-                appendLine("![Bug report screenshot]($safeShot)")
+                appendLine("![Feedback screenshot]($safeShot)")
                 appendLine()
             }
         }
-        appendLine("## Report details")
+        appendLine("## Feedback details")
         appendLine()
+        appendLine("- **Type:** ${type.label}")
+        if (vibe != null) appendLine("- **Vibe:** ${vibe.emoji} ${vibe.label}".trimEnd())
         val reporterLabel = if (signedIn) "@${sanitizeSingleLine(actorId, 80)}" else "anonymous"
         appendLine("- **Reporter:** ${inlineCode(reporterLabel)}")
         if (report.appName.isNotBlank()) appendLine("- **App:** ${inlineCode(report.appName)}")
@@ -618,12 +655,10 @@ class BugReportRoutes(
             }
             appendLine("- **Annotations:** ${inlineCode(summary)}")
         }
-        var bytesLeft = MAX_ATTACHMENTS_BYTES
-        for (att in report.attachments) {
-            val full = att.text
-            val text = full?.let { takeBytes(it, bytesLeft) }
-            bytesLeft -= text?.encodeToByteArray()?.size ?: 0
-            if (full != null && text != full) {
+        val texts = filedTexts(report.attachments)
+        for ((i, att) in report.attachments.withIndex()) {
+            val text = texts[i]
+            if (text != att.text) {
                 appendLine()
                 appendLine("The attachment ${inlineCode(att.name)} was too long and is cut off.")
             }
@@ -642,6 +677,18 @@ class BugReportRoutes(
     companion object {
         const val ANONYMOUS_ACTOR = "anonymous"
         const val ANONYMOUS_ROLE = "default"
+
+        private fun idOf(value: JsonElement?): String? = (value as? JsonPrimitive)?.contentOrNull
+
+        /** What the item gets of each attachment's text, within [MAX_ATTACHMENTS_BYTES] together. Null for one without text. */
+        internal fun filedTexts(attachments: List<StagedAttachment>): List<String?> {
+            var bytesLeft = MAX_ATTACHMENTS_BYTES
+            return attachments.map { att ->
+                val text = att.text?.let { takeBytes(it, bytesLeft) }
+                bytesLeft -= text?.encodeToByteArray()?.size ?: 0
+                text
+            }
+        }
 
         /** The longest start of [text] that takes at most [max] bytes. */
         internal fun takeBytes(text: String, max: Int): String {

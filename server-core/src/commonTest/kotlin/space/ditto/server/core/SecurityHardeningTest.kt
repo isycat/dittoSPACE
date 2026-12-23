@@ -418,7 +418,7 @@ class SecurityHardeningTest {
         val submitted = client.post("/api/reports/stage/$token/submit") {
             cookie("__session", "erin")
             contentType(ContentType.Application.Json)
-            setBody("{}")
+            setBody("""{"type":"bug"}""")
         }
         assertEquals(HttpStatusCode.Created, submitted.status)
         val itemId = CoreJson.parseToJsonElement(submitted.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content

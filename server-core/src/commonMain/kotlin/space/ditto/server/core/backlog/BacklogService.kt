@@ -6,6 +6,7 @@ import kotlinx.serialization.Transient
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.KeyedMutex
+import space.ditto.server.core.LoggedCause
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
@@ -93,7 +94,9 @@ data class ItemRecord(
     }
 }
 
-class BacklogException(val code: String, override val message: String) : RuntimeException(message)
+class BacklogException(val code: String, override val message: String) : RuntimeException(message), LoggedCause {
+    override val logCause get() = code
+}
 
 /**
  * Generic core hook for backlog events. Core knows nothing about AI/wakes;
