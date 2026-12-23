@@ -157,16 +157,20 @@ class RobotIdentityTest {
         assertTrue("have it call create_trigger" in first && "Never use send_later" in first, first)
         assertRefused(call("claude-2", "register", args("trigger" to "https://evil.example")), "address.trigger")
 
-        assertTrue("Check the prompt of your wake task trig_01New" in setup("trigger" to "trig_01New"))
-        val old = setup("prompt" to "This task belongs to coordinator alpha-claude-2. An older text.")
+        val main = arrayOf("tied_to" to "session_1", "main_chat" to "cse_1")
+        assertRefused(call("claude-2", "register", args("trigger" to "trig_01New")), "address.tied_to")
+        assertRefused(call("claude-2", "register", args("trigger" to "trig_01New", "tied_to" to "session_2", "main_chat" to "cse_1")), "tied to a thread")
+        assertEquals("", robots.get("alpha-claude-2")!!.wakeTrigger)
+        assertTrue("Check your wake task trig_01New" in setup("trigger" to "trig_01New", *main))
+        val old = setup("prompt" to "This task belongs to coordinator alpha-claude-2. An older text.", *main)
         assertTrue("is not the current one" in old && ClaudeWakeSetup.prompt("alpha-claude-2") in old, old)
-        val needsToken = setup("prompt" to ClaudeWakeSetup.prompt("alpha-claude-2").replace(". ", ".\n"))
+        val needsToken = setup("prompt" to ClaudeWakeSetup.prompt("alpha-claude-2").replace(". ", ".\n"), *main)
         assertEquals(ClaudeWakeSetup.VERSION, robots.get("alpha-claude-2")!!.wakePrompt)
         assertTrue("(https://claude.ai/code/routines/trig_01New)" in needsToken, needsToken)
         assertTrue("/coordinators?c=alpha-claude-2&wake=trig_01New)" in needsToken, needsToken)
         assertEquals("trig_01New", robots.wakeTaskOf(robots.get("alpha-claude-2")!!).trigger)
 
-        setup("trigger" to "trig_02Other")
+        setup("trigger" to "trig_02Other", *main)
         assertEquals("", robots.get("alpha-claude-2")!!.wakePrompt, "another task has another prompt")
 
         assertTrue("wake_setup" !in call("codex-local", "register", "coordinator" to "alpha-codex", "project" to "alpha"))
@@ -175,7 +179,9 @@ class RobotIdentityTest {
     /** The owner chose this text. The version was computed from the task that had it on 2026-12-23. */
     @Test
     fun theWakePromptIsTheOneTheOwnerChose() {
-        assertEquals("f5ef4e348965", ClaudeWakeSetup.VERSION)
+        assertEquals("e73a205c8e46", ClaudeWakeSetup.VERSION, "every owner has to allow a new prompt in each project: change WakeText.claudeLine instead")
+        assertEquals("[dittoSPACE wake](", ClaudeWakeSetup.LINE_START)
+        assertTrue("the one that starts with [dittoSPACE wake]" in ClaudeWakeSetup.prompt("alpha-claude-2"))
         assertEquals(ClaudeWakeSetup.VERSION, ClaudeWakeSetup.versionOf(ClaudeWakeSetup.prompt("alpha-claude-2"), "alpha-claude-2"))
     }
 

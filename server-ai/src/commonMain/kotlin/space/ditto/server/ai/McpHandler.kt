@@ -284,6 +284,11 @@ class McpHandler(
             val wakeId = strArg(args, "wake_id")
             val named = if (wakeId.isNotBlank()) coordinators.findDelivery(wakeId)?.takeUnless { isHidden(coordinatorId, it) } else null
             val acked = if (named != null) coordinators.ackWake(wakeId, coordinatorId) else null
+            // Not trimmed: spaces before the line are what is looked for.
+            val postStart = args["post_start"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (acked != null && acked.sentAt.isNotBlank() && postStart.isNotBlank()) {
+                coordinators.wakeLooked(coordinatorId, ClaudeWakeSetup.lookOf(postStart))
+            }
             val waiting = coordinators.pendingFor(coordinatorId).filterNot { isHidden(coordinatorId, it) }
             // Without a wake id: the oldest messages, whole, and that confirms them.
             val read = if (wakeId.isNotBlank()) emptyList() else {
@@ -332,7 +337,10 @@ class McpHandler(
                                 "make your final reply to the project coordinator \"dittoSPACE wake ${(acked ?: waiting.last()).id} for $coordinatorId " +
                                 "(the relay routine's prompt is outdated)\" and stop.",
                         )
-                        if (self.wakePromptAsked == ClaudeWakeSetup.VERSION && !ClaudeWakeSetup.hasCurrentPrompt(self)) {
+                        if (acked != null && acked.sentAt.isNotBlank() && postStart.isBlank() && self.wakeLook != ClaudeWakeSetup.LINE) {
+                            appendLine(ClaudeWakeSetup.askForLook(acked.id))
+                        }
+                        if (self.wakePromptAsked == ClaudeWakeSetup.ASKED && !ClaudeWakeSetup.isCurrent(self)) {
                             appendLine(ClaudeWakeSetup.STILL_OLD)
                         }
                     }
@@ -709,7 +717,7 @@ class McpHandler(
     private fun wakeNote(wakes: List<WakeDelivery>): String = buildString {
         val (notSent, sent) = wakes.partition { it.state == "failed" || it.state == "paused" }
         if (sent.isNotEmpty()) append("; woke ${sent.joinToString { it.coordinator }}")
-        for (d in notSent) append("\nNOT WOKEN: ${d.coordinator}. ${d.lastError}. The message is in its inbox.")
+        for (d in notSent) append("\nNOT WOKEN: ${d.coordinator}. ${ClaudeWakeStore.reason(d.lastError)}. The message is in its inbox.")
     }
 
     // --- Identity ---
@@ -797,6 +805,10 @@ class McpHandler(
         val prompt = address?.let { strArg(it, "prompt") }.orEmpty().trim()
         require(prompt.length <= MAX_WAKE_PROMPT) { "address.prompt is too long for the prompt of a wake task" }
 
+        val tiedTo = address?.let { strArg(it, "tied_to") }.orEmpty().trim()
+        val mainChat = address?.let { strArg(it, "main_chat") }.orEmpty().trim()
+        val target = if (tiedTo.isEmpty() && mainChat.isEmpty()) "" else ClaudeWakeSetup.targetOf(tiedTo, mainChat)
+
         val isApp = coordinators.isApp(connectionId)
         val id = if (isApp) registeringId(connectionId, project, addressId, args) else {
             resolveActor(connectionId, "register", args)
@@ -810,7 +822,19 @@ class McpHandler(
         }
         if (project.isNotEmpty()) requireProjectAccess(id, project)
         val base = existing ?: CoordinatorRecord(id = id, project = project, runtime = "")
-        val sameTask = trigger.isEmpty() || trigger == base.wakeTrigger
+        val knownTask = coordinators.wakeTaskOf(base).trigger
+        val sameTask = trigger.isEmpty() || trigger == knownTask
+        if (!sameTask) {
+            require(target.isNotEmpty()) {
+                "address.trigger names a new wake task, so dittoSPACE must know what it is tied to. Send address.tied_to (the persistent_session_id " +
+                    "that get_trigger shows for it) and address.main_chat (the session id of the project's main chat) in the same call"
+            }
+            require(target == ClaudeWakeSetup.MAIN_CHAT) {
+                "$trigger is tied to a thread, so it is not registered: wakes must go to the project's main chat. Delete that task, and make one " +
+                    "with create_trigger and persistent_session_id set to the main chat's session"
+            }
+        }
+        require(target.isEmpty() || trigger.isNotEmpty() || knownTask.isNotEmpty()) { "address.trigger is missing: which wake task is this about?" }
         val version = if (prompt.isEmpty()) "" else ClaudeWakeSetup.versionOf(prompt, id)
         val rec = coordinators.register(
             base.copy(
@@ -821,17 +845,23 @@ class McpHandler(
                 addressKind = base.addressKind.ifBlank { if (isApp) RobotNames.route(connectionId) else "" },
                 addressId = addressId.ifEmpty { base.addressId },
                 // Another task has another prompt.
-                wakeDirect = base.wakeDirect && delivery != "text" && version != ClaudeWakeSetup.VERSION &&
-                    (trigger.isEmpty() || base.wakeTrigger.isEmpty() || trigger == base.wakeTrigger),
+                wakeDirect = base.wakeDirect && delivery != "text" && version != ClaudeWakeSetup.VERSION && (sameTask || knownTask.isEmpty()),
                 wakeTrigger = trigger.ifEmpty { base.wakeTrigger },
                 wakePrompt = version.ifEmpty { if (sameTask) base.wakePrompt else "" },
                 wakePromptAt = if (version.isNotEmpty()) formatEpochMillisIso(nowMillis()) else if (sameTask) base.wakePromptAt else "",
+                wakeTarget = target.ifEmpty { base.wakeTarget },
+                // Another prompt has to show again that its wakes look right.
+                wakeLook = if (sameTask && (version.isEmpty() || version == base.wakePrompt)) base.wakeLook else "",
             ),
         )
         coordinators.lastUse.coordinator(rec.id)
         if (!isApp || RobotNames.route(connectionId) != "claude-wake-task") return CoreJson.encodeToString(rec)
-        val setup = ClaudeWakeSetup.next(rec, coordinators.wakeTaskOf(rec), publicOrigin, sent = version.isNotEmpty())
-        if (version == ClaudeWakeSetup.VERSION && base.wakePrompt != version) coordinators.rollOutPrompt()
+        val sent = version.isNotEmpty() && target.isNotEmpty()
+        if (sent && ClaudeWakeSetup.isCurrent(rec) && coordinators.wakeTaskOf(rec).refused) coordinators.retryRefused(rec.id)
+        val setup = ClaudeWakeSetup.next(rec, coordinators.wakeTaskOf(rec), publicOrigin, sent) +
+            if (rec.addressId.startsWith(CLAUDE_PROJECT)) "" else "\nALSO: your address is \"${rec.addressId}\". Send address.id with the " +
+                "next register: your claude.ai project's id, which starts with $CLAUDE_PROJECT (get_trigger shows it as hearth_channel_id)."
+        if (ClaudeWakeSetup.isCurrent(rec) && !ClaudeWakeSetup.isCurrent(base)) coordinators.rollOutPrompt()
         val fields = CoreJson.encodeToJsonElement(CoordinatorRecord.serializer(), rec).jsonObject
         return CoreJson.encodeToString(JsonObject(fields + ("wake_setup" to JsonPrimitive(setup))))
     }
@@ -1993,6 +2023,7 @@ class McpHandler(
     }
 
     companion object {
+        private const val CLAUDE_PROJECT = "chan_"
         private const val MAX_WAKE_PROMPT = 8_000
         private const val HEX_CHARS = "0123456789abcdef"
         private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
@@ -2057,6 +2088,14 @@ class McpHandler(
                                     "Claude only: the prompt of your wake task, word for word as get_trigger shows it. Send it when wake_setup asks for it.",
                                 )
                             })
+                            put("tied_to", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Claude only: the persistent_session_id that get_trigger shows for your wake task. It must be the project's main chat.")
+                            })
+                            put("main_chat", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Claude only: the session id of the project's main chat, to compare with tied_to. It is not kept.")
+                            })
                         })
                     })
                     put("move", buildJsonObject {
@@ -2085,7 +2124,11 @@ class McpHandler(
                 })
                 put("required", buildJsonArray { add(JsonPrimitive("channel")); add(JsonPrimitive("text")) })
             }
-            "inbox_read" -> stringProps("wake_id" to "The wake to read and confirm. Without it, everything waiting is returned whole and confirmed.")
+            "inbox_read" -> stringProps(
+                "wake_id" to "The wake to read and confirm. Without it, everything waiting is returned whole and confirmed.",
+                "post_start" to "Claude only, with wake_id: the first 40 characters of the chat post that brought the wake, copied exactly, " +
+                    "with any text or spaces before the line. It shows whether wakes arrive as the one line they should be.",
+            )
             "deregister" -> stringProps("address_id" to "Finds your coordinator by its thread, conversation or project id.")
             "chat_join", "chat_leave" -> stringProps(
                 "channel" to "Channel id.",

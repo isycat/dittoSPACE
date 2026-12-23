@@ -32,8 +32,9 @@ object WakeText {
     /**
      * All that a Claude wake task is sent: one line with who wrote the last message of [batch], where, and how it
      * starts. The task's run copies what it gets into the project chat, so nothing else may be in here, least of all
-     * instructions for the run. The wake id is only in the link to the message on [origin]: it means nothing to the
-     * people who read the chat, but a saved prompt reports a wake without one. `inbox_read` returns the messages whole.
+     * instructions for the run. It must stay one line and start with [ClaudeWakeSetup.LINE_START]; the rest can change.
+     * The wake id is only in the link to the message on [origin]: it means nothing to the people who read the chat, but
+     * a saved prompt reports a wake without one. `inbox_read` returns the messages whole.
      */
     fun claudeLine(wakeId: String, batch: List<WakeDelivery>, origin: String): String {
         val last = batch.last()
@@ -49,7 +50,7 @@ object WakeText {
         val about = "\"${short(plain(title, wakeId), LINE_TITLE)}\""
         val what = if (assigned) "$who assigned you $about" else if (item != null) "$who in $about" else "$who in ${place(last)}"
         val more = if (batch.size > 1) " and ${batch.size - 1} more" else ""
-        return "[dittoSPACE wake](${origin.trimEnd('/')}${path(last)}?wake_id=$wakeId): $what$quote$more"
+        return "${ClaudeWakeSetup.LINE_START}${origin.trimEnd('/')}${path(last)}?wake_id=$wakeId): $what$quote$more"
     }
 
     private fun itemOf(d: WakeDelivery): String? =

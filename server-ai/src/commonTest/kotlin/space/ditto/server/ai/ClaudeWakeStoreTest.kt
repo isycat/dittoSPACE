@@ -39,6 +39,29 @@ class ClaudeWakeStoreTest {
         if (token == "ok") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null
     }
 
+    /** The first answer is the example in https://platform.claude.com/docs/en/api/claude-code/routines-fire. */
+    @Test
+    fun theRunIsReadFromClaudesAnswerInBothForms() {
+        val url = "https://claude.ai/code/session_01HJKLMNOPQRSTUVWXYZ"
+        fun answer(fields: String) = ClaudeWakeStore.runIdIn("""{"type":"routine_fire",$fields}""")
+        val run = "session_01HJKLMNOPQRSTUVWXYZ"
+        assertEquals(run, answer(""""claude_code_session_id":"$run","claude_code_session_url":"$url""""))
+        assertEquals(run, answer(""""claude_code_session_id":"cse_01HJKLMNOPQRSTUVWXYZ""""))
+        assertEquals(run, answer(""""claude_code_session_id":null,"claude_code_session_url":"$url?from=api""""))
+        for (none in listOf(""""claude_code_session_id":"../../evil"""", """"claude_code_session_id":{"a":1}""", """"other":1""")) {
+            assertEquals("", answer(none), none)
+        }
+        for (broken in listOf("", "<html>", "[]")) assertEquals("", ClaudeWakeStore.runIdIn(broken))
+    }
+
+    @Test
+    fun theLogOfAnUnknownAnswerHasNoValues() {
+        val body = """{"type":"secret one","data":{"run_id":"abc_secret two","token":"sk-ant-secret three","note_id":"secret four"},"list":["secret five"]}"""
+        assertEquals("{type, data: {run_id: abc_..., token, note_id}, list}", ClaudeWakeStore.shapeOf(body))
+        assertEquals("not JSON, 11 characters", ClaudeWakeStore.shapeOf("<secret six"))
+        assertEquals("JSON, but not an object", ClaudeWakeStore.shapeOf("[1]"))
+    }
+
     @Test
     fun parsesLegacyStateYamlWakeTasksAndValidatesFireUrls() {
         val yaml = """
@@ -94,6 +117,8 @@ class ClaudeWakeStoreTest {
                 runtime = "claude-2",
                 where = "cloud",
                 enabled = true,
+                wakeTrigger = "trig_01Example123",
+                wakeTarget = ClaudeWakeSetup.MAIN_CHAT,
             ),
         )
 
@@ -148,7 +173,7 @@ class ClaudeWakeStoreTest {
 
         // A new task the coordinator registered has no token yet; saving one sends the waiting wake
         registry.register(registry.get("examplecad-claude-2")!!.copy(wakeTrigger = "trig_01New"))
-        assertEquals(WakeTaskStatus("trig_01New", false), registry.wakeTaskOf(registry.get("examplecad-claude-2")!!))
+        assertEquals(WakeTaskStatus("trig_01New", false, oldTaskWakes = true), registry.wakeTaskOf(registry.get("examplecad-claude-2")!!))
         assertEquals(
             HttpStatusCode.OK,
             client.put("/api/coordinators/examplecad-claude-2/wake-task") {

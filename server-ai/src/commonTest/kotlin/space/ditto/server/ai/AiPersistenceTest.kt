@@ -246,7 +246,7 @@ class AiPersistenceTest {
         assertNotNull(reg1.get("ds-ag"))
         reg1.pause("ds-ag", "maintenance")
         reg1.register(CoordinatorRecord(id = "ds-codex", project = "dittospace", runtime = "codex"))
-        reg1.register(CoordinatorRecord(id = "ds-claude", project = "dittospace", runtime = "claude-2", wakeDirect = true, wakePrompt = "v1", wakePromptAt = "t", wakePromptAsked = "v2"))
+        reg1.register(CoordinatorRecord(id = "ds-claude", project = "dittospace", runtime = "claude-2", wakeDirect = true, wakePrompt = "v1", wakePromptAt = "t", wakePromptAsked = "v2", wakeTarget = "main"))
         reg1.upsertCompanionDevice(CompanionDevice(id = "win-pc", label = "Remy PC", platform = "windows", lastSeen = "100"))
 
         // Cold start into a fresh CoordinatorRegistry
@@ -257,7 +257,7 @@ class AiPersistenceTest {
         assertEquals("maintenance", ag.pauseReason)
         assertEquals(false, reg2.get("ds-codex")!!.wakeDirect)
         assertTrue(reg2.get("ds-claude")!!.wakeDirect)
-        assertEquals(listOf("v1", "t", "v2"), reg2.get("ds-claude")!!.let { listOf(it.wakePrompt, it.wakePromptAt, it.wakePromptAsked) })
+        assertEquals(listOf("v1", "t", "v2", "main"), reg2.get("ds-claude")!!.let { listOf(it.wakePrompt, it.wakePromptAt, it.wakePromptAsked, it.wakeTarget) })
         assertEquals(1, reg2.listCompanionDevices().size)
         assertEquals("win-pc", reg2.listCompanionDevices()[0].id)
     }

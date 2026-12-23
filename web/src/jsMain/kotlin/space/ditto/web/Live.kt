@@ -46,12 +46,23 @@ data class Coord(
     val wakeTrigger: String? = null,
     /** Own project, then the project channels it joined (dev 4a90af8). */
     val follows: List<String> = emptyList(),
-    /** works | failed | waiting | untested | no_token | refused | unknown, from real wakes; null = the server doesn't say. */
+    /** works | failed | waiting | untested | no_token | refused | on_thread | unknown, from real wakes; null = the server doesn't say. */
     val wakeState: String? = null,
+    /** Why the newest wake failed, in Claude's own words when it refused it. */
+    val wakeProblem: String? = null,
     /** When it last confirmed a wake that was sent to it. */
     val wakeConfirmed: String? = null,
     /** Claude: current | old | unknown (never reported), the prompt of its wake task. */
     val wakePrompt: String? = null,
+    /** main | thread | unknown: what a Claude robot's wake task is tied to, as the robot reported it. */
+    val wakeTarget: String? = null,
+    val wakeLook: String? = null,
+    /** token | own | resend: the one step that repairs its wakes; null = nothing to do. */
+    val wakeFix: String? = null,
+    /** Claude's raw answer behind [wakeProblem]. */
+    val wakeProblemRaw: String? = null,
+    /** Its new task has no token yet, and the one before still wakes it. */
+    val oldTaskWakes: Boolean = false,
     /** The hash of that prompt, and when the coordinator last reported it. */
     val wakePromptVersion: String? = null,
     val wakePromptAt: String? = null,
@@ -68,6 +79,13 @@ data class Wake(
     val lastError: String?, val skipReason: String?, val events: List<OpsEvent>, val created: String?, val sentAt: String?, val ackedAt: String?,
     /** The robot limit stopped it, so it was never sent. */
     val stopped: Boolean,
+    /** [lastError] in plain words. */
+    val problem: String? = null,
+    /** token | own: what has to be repaired before a wake can arrive. */
+    val fix: String? = null,
+    val wakeTrigger: String? = null,
+    /** The session Claude started for it. */
+    val runId: String? = null,
 )
 
 data class OverviewItem(
@@ -177,7 +195,7 @@ fun parseCoord(a: dynamic): Coord {
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
         budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = (a.wakes_last_hour as? Number)?.toInt() ?: -1,
         wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), lastSeen = so(a.last_seen), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
-        wakeState = so(a.wake_state), wakeConfirmed = so(a.wake_confirmed), wakePrompt = so(a.wake_prompt),
+        wakeState = so(a.wake_state), wakeProblem = so(a.wake_problem), wakeConfirmed = so(a.wake_confirmed), wakePrompt = so(a.wake_prompt), wakeTarget = so(a.wake_target), wakeLook = so(a.wake_look), wakeFix = so(a.wake_fix)?.ifEmpty { null }, wakeProblemRaw = so(a.wake_problem_raw), oldTaskWakes = a.old_task_wakes == true,
         wakePromptVersion = so(a.wake_prompt_version), wakePromptAt = so(a.wake_prompt_at),
     )
 }
@@ -192,7 +210,7 @@ fun parseEvent(e: dynamic) = OpsEvent(s(e.id), s(e.type), s(e.project), so(e.ite
 fun parseWake(w: dynamic) = Wake(
     s(w.wake_id), s(w.coordinator), s(w.runtime), s(w.route), s(w.state), n(w.attempts), so(w.last_error), so(w.skip_reason),
     (w.events as Array<dynamic>?)?.map { parseEvent(it) } ?: emptyList(), so(w.created), so(w.sent_at), so(w.acked_at),
-    w.stopped == true,
+    w.stopped == true, so(w.problem)?.ifEmpty { null }, so(w.fix)?.ifEmpty { null }, so(w.wake_trigger), so(w.run_id)?.ifEmpty { null },
 )
 
 private fun parseOverviewItem(x: dynamic) = OverviewItem(
@@ -321,20 +339,41 @@ fun minsAgo(iso: String?): Int? = iso?.let {
 }
 
 /** A Claude coordinator is woken through its claude.ai routine; without one it can't be woken at all. */
-val Coord.needsWakeTask: Boolean get() = runtimeKind == "claude" && !wakeTaskSet && enabled && runtime !in WakeFallback.ready
+val Coord.needsWakeTask: Boolean get() = runtimeKind == "claude" && !wakeTaskSet && !oldTaskWakes && enabled && runtime !in WakeFallback.ready
 
 /** Claude runtimes with a fallback relay routine (Settings › Apps), from the last /api/runtimes read. */
 object WakeFallback { var ready: Set<String> by androidx.compose.runtime.mutableStateOf(emptySet()) }
 
 /** Status for display: a coordinator that can't be woken never shows as "Woken"). */
 fun Coord.statusShown(): Pair<String, String> =
-    if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Unwakeable"
+    if (wakeBroken && oldTaskWakes) "warn" to "Needs a token"
+    else if (wakeBroken && wakeState != "no_token") wakeShown(wakeState)
+    else if (needsWakeTask && status in setOf("woken", "idle", "working", "not_picked_up", "stale")) "warn" to "Unwakeable"
     // "idle" from the server only means nothing is wrong; what it is really doing comes from its last recorded call.
     else if (status == "idle") when (useState) {
         "connected" -> "ok" to "Active"
         "idle" -> "" to "Idle"
         else -> "" to "Last use not known"
     } else statusTone(status)
+
+/** Its wake task itself needs a step from someone. Sending a wake again does not help. */
+val Coord.wakeBroken: Boolean get() = enabled && status != "paused" && (wakeFix == "own" || wakeFix == "token") &&
+    wakeState in setOf("no_token", "refused", "on_thread") && runtime !in WakeFallback.ready
+
+/** What is wrong with a coordinator's wakes, in one sentence; null when nothing is known to be. */
+fun wakeCause(state: String?, fix: String?, problem: String?, trigger: String?, oldTaskWakes: Boolean): String? = when (state) {
+    "no_token" -> when {
+        trigger == null -> "It has no wake task yet, so it can't be woken."
+        fix != "token" -> "It has not reported yet that its wake task goes to the main chat, so its token can't be saved."
+        oldTaskWakes -> "Its new wake task needs its token. Until then the old task still wakes it."
+        else -> "Its wake task needs its token. Until then it can't be woken."
+    }
+    "on_thread" -> problem?.let { "$it." } ?: "Its wake task goes to a thread instead of the main chat. Its wakes stop when that thread is closed."
+    "refused" -> problem?.let { "$it." } ?: "Claude refused its last wake."
+    "failed" -> problem?.let { "Its last wake failed: $it." } ?: "It did not pick up its last wake."
+    "wrapped" -> "Its last wake arrived with extra text around the line, so its link may not work."
+    else -> null
+}
 
 /** Pill tone and label that say whether wakes reach this coordinator. */
 fun wakeShown(state: String?): Pair<String, String> = when (state) {
@@ -343,7 +382,9 @@ fun wakeShown(state: String?): Pair<String, String> = when (state) {
     "waiting" -> "" to "Not confirmed yet"
     "untested" -> "" to "No wake confirmed yet"
     "no_token" -> "warn" to "No token"
-    "refused" -> "err" to "Token refused"
+    "refused" -> "err" to "Refused by Claude"
+    "on_thread" -> "err" to "Tied to a thread"
+    "wrapped" -> "warn" to "Wakes look wrong"
     else -> "" to "Not known"
 }
 

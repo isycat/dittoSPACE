@@ -171,7 +171,8 @@ class ClaudeWakeStore(
 
     /**
      * Sends wake [wakeId], with the messages in [batch], through [coordinatorId]'s own wake task. There is no
-     * fallback to the runtime's relay task: that run cannot reach a project coordinator.
+     * fallback to the runtime's relay task: that run cannot reach a project coordinator. Returns the id of the session
+     * that Claude started for it, or "" when its answer names none.
      */
     suspend fun fireCoordinator(coordinatorId: String, wakeId: String, batch: List<WakeDelivery>): Result<String> {
         ensureLoaded()
@@ -201,10 +202,12 @@ class ClaudeWakeStore(
             }
             val body = resp.bodyAsText().take(4096)
             if (resp.status.value !in 200..299) {
-                error("$FIRE_FAILED${resp.status.value}: ${body.take(200)}")
+                error("$FIRE_FAILED${resp.status.value}: ${body.take(400)}")
             }
-            val obj = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull()
-            obj?.get("claude_code_session_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+            runIdIn(body).ifEmpty {
+                println("wake: Claude's answer names no run that dittoSPACE knows: ${shapeOf(body)}")
+                ""
+            }
         }.recoverCatching { e ->
             // The reason is stored and shown on the website.
             throw IllegalStateException(e.message.orEmpty().replace(token, "[token]"))
@@ -297,6 +300,38 @@ class ClaudeWakeStore(
     }
 
     companion object {
+        private val RUN_ID = Regex("^(?:session|cse)_([A-Za-z0-9]+)$")
+
+        /**
+         * The run that [body], Claude's answer to a wake, names, as `session_...`: the form that its page on claude.ai has.
+         * Claude also writes the same run as `cse_...`. Empty when it names none.
+         */
+        internal fun runIdIn(body: String): String {
+            val answer = parsed(body) as? JsonObject ?: return ""
+            return listOf("claude_code_session_id", "claude_code_session_url").firstNotNullOfOrNull { field ->
+                val value = (answer[field] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                RUN_ID.find(value.substringBefore('?').substringAfterLast('/'))?.let { "session_${it.groupValues[1]}" }
+            }.orEmpty()
+        }
+
+        /** What [body] looks like, for the log: its field names and how its ids start, never a whole value. */
+        internal fun shapeOf(body: String): String = when (val answer = parsed(body)) {
+            is JsonObject -> shapeOf(answer, 0).take(300)
+            null -> "not JSON, ${body.length} characters"
+            else -> "JSON, but not an object"
+        }
+
+        private fun shapeOf(obj: JsonObject, depth: Int): String = obj.entries.joinToString(", ", "{", "}") { (name, value) ->
+            name.take(40) + when {
+                value is JsonObject -> if (depth < 2) ": " + shapeOf(value, depth + 1) else ": {...}"
+                value is JsonPrimitive && name.endsWith("id") -> ID_START.find(value.content)?.let { ": ${it.value}..." }.orEmpty()
+                else -> ""
+            }
+        }
+
+        private fun parsed(body: String) = runCatching { CoreJson.parseToJsonElement(body) }.getOrNull()
+
+        private val ID_START = Regex("^[a-z]{1,12}_")
         private const val DOC_WAKE_TASKS = "sys/wake_tasks"
         const val ANTHROPIC_VERSION = "2023-06-01"
         private val FIRE_URL_RE = Regex("""^https://api\.anthropic\.com/v1/claude_code/routines/(trig_[A-Za-z0-9_-]+)/fire$""")
@@ -306,7 +341,31 @@ class ClaudeWakeStore(
         private const val FIRE_FAILED = "Anthropic routine fire failed: HTTP "
 
         /** Whether a fire failed with [problem] because the task or its token is no good, so that trying again is no use. */
-        fun isRefusal(problem: String): Boolean = listOf("401", "403", "404").any { problem.startsWith(FIRE_FAILED + it) }
+        fun isRefusal(problem: String): Boolean =
+            isClosedThread(problem) || listOf("401", "403", "404").any { problem.startsWith(FIRE_FAILED + it) }
+
+        /** The task belongs to a thread that is closed. Its token still works once the thread is open again. */
+        fun isClosedThread(problem: String): Boolean = problem.startsWith(FIRE_FAILED) && "thread is resolved" in problem
+
+        private val MESSAGE_RE = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)*)""")
+
+        /** Claude did not accept the token; the task itself may be fine. */
+        fun isBadToken(problem: String): Boolean = problem.startsWith(FIRE_FAILED + "401")
+
+        /** A failed wake in plain words. [problem] itself has Claude's raw answer, which can advise what does not help here. */
+        fun reason(problem: String): String {
+            if (!problem.startsWith(FIRE_FAILED)) return problem
+            val status = problem.removePrefix(FIRE_FAILED).takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+            return when {
+                isClosedThread(problem) -> "This wake task belongs to a closed thread, so Claude refuses it"
+                isBadToken(problem) -> "Claude does not accept the token of this wake task"
+                status == 404 -> "Claude does not find this wake task: it was probably deleted"
+                status == 429 -> "Claude takes no more wakes for this task right now"
+                status >= 500 -> "Claude had a fault and did not take this wake"
+                else -> MESSAGE_RE.find(problem)?.groupValues?.get(1)?.replace("\\\"", "\"")?.let { "Claude refused this wake: $it" }
+                    ?: "Claude refused this wake (HTTP $status)"
+            }
+        }
 
         fun isValidFireUrl(url: String): Boolean = FIRE_URL_RE.matches(url.trim())
 

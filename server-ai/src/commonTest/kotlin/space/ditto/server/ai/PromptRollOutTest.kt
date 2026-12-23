@@ -48,12 +48,12 @@ class PromptRollOutTest {
     private fun server() = CoordinatorRegistry(firestore = saved, claudeWakeStore = tasks, batchMs = 0)
 
     private suspend fun CoordinatorRegistry.add(name: String, prompt: String = "", paused: Boolean = false) {
-        register(CoordinatorRecord(id = "$name-claude-2", project = name, runtime = "claude-2", paused = paused, wakePrompt = prompt))
+        register(CoordinatorRecord(id = "$name-claude-2", project = name, runtime = "claude-2", paused = paused, wakePrompt = prompt, wakeTarget = ClaudeWakeSetup.MAIN_CHAT))
         tasks.saveCoordinatorWakeTask("$name-claude-2", "https://api.anthropic.com/v1/claude_code/routines/trig_$name/fire", "test-token")
     }
 
     private suspend fun CoordinatorRegistry.report(name: String) {
-        register(get("$name-claude-2")!!.copy(wakePrompt = ClaudeWakeSetup.VERSION))
+        register(get("$name-claude-2")!!.copy(wakePrompt = ClaudeWakeSetup.VERSION, wakeTarget = ClaudeWakeSetup.MAIN_CHAT))
     }
 
     private fun woken() = fired.toList().map { it.first }
@@ -101,7 +101,7 @@ class PromptRollOutTest {
         val text = fired.toList().single().second
         assertTrue("Report it now" in text && "changed" !in text && "Update" !in text, text)
 
-        val current = robots.get("alpha-claude-2")!!.copy(wakePrompt = ClaudeWakeSetup.VERSION)
+        val current = robots.get("alpha-claude-2")!!.copy(wakePrompt = ClaudeWakeSetup.VERSION, wakeTarget = ClaudeWakeSetup.MAIN_CHAT)
         val next = ClaudeWakeSetup.next(current, robots.wakeTaskOf(current), "https://hub.test", sent = true)
         assertTrue(next.startsWith("Ready") && "update_trigger" !in next, next)
     }
@@ -153,5 +153,32 @@ class PromptRollOutTest {
         withTimeout(20.seconds) { while (fired.size == 0) delay(10.milliseconds) }
         robots.askForCurrentPrompts()
         assertEquals(listOf("alpha"), woken())
+    }
+
+    @Test
+    fun aRobotWhoseWakeIsRefusedDoesNotHoldUpTheOthers() = runBlocking {
+        val refusing = ClaudeWakeStore(fireOverride = { url, _, text ->
+            fired += url.substringAfter("trig_").substringBefore('/') to text
+            if (fired.size == 1) Result.failure(IllegalStateException("Anthropic routine fire failed: HTTP 403: closed")) else Result.success("session_1")
+        })
+        val robots = CoordinatorRegistry(firestore = saved, claudeWakeStore = refusing, batchMs = 0)
+        for (name in listOf("alpha", "beta", "gamma")) {
+            robots.register(CoordinatorRecord(id = "$name-claude-2", project = name, runtime = "claude-2", wakePrompt = "older"))
+            refusing.saveCoordinatorWakeTask("$name-claude-2", "https://api.anthropic.com/v1/claude_code/routines/trig_$name/fire", "test-token")
+        }
+        robots.askForCurrentPrompts()
+        withTimeout(20.seconds) { while (fired.size < 2) delay(10.milliseconds) }
+        robots.askForCurrentPrompts()
+        assertEquals(2, woken().distinct().size, "the next robot takes over, and only that one: ${woken()}")
+        assertEquals(2, fired.size)
+    }
+
+    @Test
+    fun aRobotWithTheRightPromptIsAskedOnceWhereItsTaskGoes() = runBlocking {
+        val robots = server()
+        robots.add("alpha", prompt = ClaudeWakeSetup.VERSION)
+        robots.register(robots.get("alpha-claude-2")!!.copy(wakeTarget = "", wakePromptAsked = ClaudeWakeSetup.VERSION))
+        repeat(2) { robots.askForCurrentPrompts() }
+        assertTrue("goes to the project's main chat" in fired.toList().single().second, fired.toList().toString())
     }
 }

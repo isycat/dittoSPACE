@@ -416,8 +416,8 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
     val scope = rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     // Only people pause robots (the server never does it by itself), so a paused one needs nothing here.
-    val trouble = coords.filter { it.enabled && it.status != "paused" && (it.status in setOf("stale", "not_picked_up") || it.needsWakeTask) }
-    val dismissible = trouble.filter { it.status == "not_picked_up" || it.status == "stale" }
+    val trouble = coords.filter { it.enabled && it.status != "paused" && (it.status in setOf("stale", "not_picked_up") || it.needsWakeTask || it.wakeBroken) }
+    val dismissible = trouble.filter { !it.needsWakeTask && !it.wakeBroken }
     val failed = o.deliveries24h?.get("failed") ?: 0
     E("section", "card") {
         E("div", "ch") {
@@ -450,14 +450,12 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                         Avatar(c.id, "s")
                         E("div", "grow") {
                             E("div", "t who bot") { T(c.id) }
-                            E("div", "sub") { T(if (c.needsWakeTask) "No wake routine yet. Paste one to wake it." else "${c.project} · ${c.runtimeLabel}") }
+                            E("div", "sub") { T(wakeCause(c.wakeState, c.wakeFix, c.wakeProblem, c.wakeTrigger, c.oldTaskWakes) ?: "${c.project} · ${c.runtimeLabel}") }
                         }
                     }
                     E("span", "pill $tone") { T(label) }
                     when {
-                        c.needsWakeTask -> E("button", "btn sm tonal", onClick = {
-                            WakeSetup.forCoordinator(c.id, Follows.projectName(c.project), c.wakeTrigger)
-                        }) { Icon("alarm", "s"); T("Paste token") }
+                        c.needsWakeTask || c.wakeBroken -> WakeSteps(c.id, c.project, c.wakeTrigger, c.wakeFix)
                         owner && c.status == "not_picked_up" -> {
                             E("button", "btn sm tonal", onClick = {
                                 scope.launch {

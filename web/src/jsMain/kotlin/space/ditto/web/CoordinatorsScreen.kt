@@ -23,13 +23,13 @@ private class AgentRow(
     val wakesH: Int, val wakesD: Int,
     val action: String? = null, val actionIcon: String? = null,
     val paused: Boolean = status == "Paused", val subscriptions: List<String> = emptyList(), val live: Boolean = false,
-    /** A Claude coordinator with no wake task: it can't be woken. */
-    val needsWake: Boolean = false, val claude: Boolean = false, val runtimeId: String = "",
+    val claude: Boolean = false, val runtimeId: String = "",
     val wakeTrigger: String? = null,
-    val wakeState: String? = null, val wakeConfirmed: String? = null, val wakePrompt: String? = null,
-    val wakePromptVersion: String? = null, val wakePromptAt: String? = null,
+    val wakeState: String? = null, val wakeProblem: String? = null, val wakeConfirmed: String? = null, val wakePrompt: String? = null,
+    val wakePromptVersion: String? = null, val wakePromptAt: String? = null, val wakeTarget: String? = null,
+    val wakeLook: String? = null, val wakeFix: String? = null, val wakeProblemRaw: String? = null, val oldTaskWakes: Boolean = false,
 ) {
-    val promptTrouble: Boolean get() = wakePrompt == "old" || wakePrompt == "unknown"
+    val promptTrouble: Boolean get() = wakePrompt == "old" || wakePrompt == "unknown" || (claude && wakeTarget == "unknown")
     /** "Prompt f5ef4e3 · reported 10:47". */
     val promptNote: String? get() = when (wakePrompt) {
         "current" -> "Prompt ${wakePromptVersion.orEmpty().take(7)} · reported ${hhmm(wakePromptAt)}"
@@ -38,8 +38,8 @@ private class AgentRow(
         else -> null
     }
     /** A new token is all it needs; the paste box has the link to its task. */
-    val needsToken: Boolean get() = claude && wakeTrigger != null && (wakeState == "no_token" || wakeState == "refused")
-    val wakeTrouble: Boolean get() = wakeState in setOf("no_token", "refused", "failed")
+    val needsToken: Boolean get() = wakeFix == "token"
+    val wakeTrouble: Boolean get() = wakeState in setOf("no_token", "refused", "on_thread", "failed", "wrapped")
 }
 
 private val AGENTS = listOf(
@@ -65,7 +65,7 @@ private fun Coord.toRow(): AgentRow {
     val (tone, label) = statusShown()
     val noteText = when {
         pauseReason != null -> pauseReason
-        needsWakeTask -> "Can't be woken yet: no wake routine"
+        wakeBroken -> wakeCause(wakeState, wakeFix, wakeProblem, wakeTrigger, oldTaskWakes) ?: "Its wakes need a repair"
         !note.isNullOrBlank() -> note
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
         !hhmm(lastRead).isEmpty() -> "Read ${hhmm(lastRead)}"
@@ -75,16 +75,17 @@ private fun Coord.toRow(): AgentRow {
     }
     val (act, actIcon) = when {
         status == "paused" -> "Resume" to "play_arrow"
-        status == "not_picked_up" -> "Resend" to "refresh"
+        status == "not_picked_up" && !wakeBroken -> "Resend" to "refresh"
         else -> null to null
     }
     return AgentRow(
         id, project, label, tone, noteText, runtimeLabel, routeLabel(route), runtimeKind == "claude",
         wakesLastHour, wakesLastDay,
         action = act, actionIcon = actIcon,
-        paused = status == "paused", subscriptions = follows, live = true, needsWake = needsWakeTask, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
-        wakeState = wakeState, wakeConfirmed = wakeConfirmed, wakePrompt = wakePrompt,
-        wakePromptVersion = wakePromptVersion, wakePromptAt = wakePromptAt,
+        paused = status == "paused", subscriptions = follows, live = true, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
+        wakeState = wakeState, wakeProblem = wakeProblem, wakeConfirmed = wakeConfirmed, wakePrompt = wakePrompt,
+        wakePromptVersion = wakePromptVersion, wakePromptAt = wakePromptAt, wakeTarget = wakeTarget, wakeLook = wakeLook,
+        wakeFix = wakeFix, wakeProblemRaw = wakeProblemRaw, oldTaskWakes = oldTaskWakes,
     )
 }
 
@@ -401,11 +402,6 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         if (a.live) WakeFix(a)
-        if (a.needsWake) E("div", "banner warn", attrs = mapOf("role" to "status")) {
-            Icon("warning", fill = true)
-            E("span", "grow") { T("Can't be woken yet: no wake routine. Claude coordinators are woken through their project's claude.ai routine.") }
-            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project), a.wakeTrigger) }) { Icon("alarm"); T("Paste wake token") }
-        }
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
             E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.cloud) " · cloud" else " · this PC") }
@@ -420,7 +416,9 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             E("dl", "kv") {
                 E("dt") { T("State") }; E("dd") { T(wakeShown(a.wakeState).second) }
                 E("dt") { T("Last confirmed") }; E("dd", "num") { T(hhmm(a.wakeConfirmed).ifEmpty { "None recorded" }) }
+                if (a.claude) { E("dt") { T("Goes to") }; E("dd") { T(when (a.wakeTarget) { "main" -> "Main chat"; "thread" -> "A thread"; else -> "Unknown: never reported" }) } }
                 if (a.claude) { E("dt") { T("Prompt") }; E("dd") { T(when (a.wakePrompt) { "current" -> "Up to date"; "old" -> "Out of date"; else -> "Unknown: never reported" }) } }
+                if (a.claude) { E("dt") { T("Arrive as") }; E("dd") { T(when (a.wakeLook) { "line" -> "One line with a link"; "wrapped" -> "The line with extra text around it"; else -> "Unknown: never reported" }) } }
                 if (a.wakePromptVersion != null) {
                     E("dt") { T("Prompt version") }; E("dd", "mono") { T(a.wakePromptVersion) }
                     E("dt") { T("Reported") }; E("dd", "num") { T(hhmm(a.wakePromptAt)) }
@@ -448,7 +446,7 @@ private fun WakeSummary(rows: List<AgentRow>, onCoord: (String) -> Unit) {
         Icon(if (trouble.isEmpty()) "alarm" else "warning", fill = trouble.isNotEmpty())
         E("div", "grow") {
             T("$works of ${rows.size} confirmed their last wake.")
-            listOf("Wakes don't work: " to trouble, "Prompt old or unknown: " to prompts).filter { it.second.isNotEmpty() }.forEach { (what, which) ->
+            listOf("Wakes need a repair: " to trouble, "Prompt old or unknown: " to prompts).filter { it.second.isNotEmpty() }.forEach { (what, which) ->
                 E("div", "small") {
                     T(what)
                     which.forEachIndexed { i, r ->
@@ -461,26 +459,22 @@ private fun WakeSummary(rows: List<AgentRow>, onCoord: (String) -> Unit) {
     }
 }
 
-/** What to do about wakes that fail or a prompt that may be old. A missing wake task has its own notice. */
+/** What is wrong with a coordinator's wakes or its prompt, and only the step that repairs it. */
 @Composable
 private fun WakeFix(a: AgentRow) {
-    if (a.needsWake || (!a.wakeTrouble && !a.promptTrouble)) return
+    if (!a.wakeTrouble && !a.promptTrouble) return
+    val cause = wakeCause(a.wakeState, a.wakeFix, a.wakeProblem, a.wakeTrigger, a.oldTaskWakes) ?: when (a.wakePrompt) {
+        "current" -> "It has not reported whether its wake task goes to the main chat."
+        "old" -> "Its wake task has an old prompt."
+        else -> "It has not reported which prompt its wake task has."
+    }
     E("div", "banner" + if (a.wakeTrouble) " warn" else "", attrs = mapOf("role" to "status")) {
         Icon(if (a.wakeTrouble) "warning" else "info", fill = a.wakeTrouble)
         E("div", "grow col", "gap:8px;min-width:0") {
-            E("span") {
-                T(when (a.wakeState) {
-                    "refused" -> "Claude refused its wake token. It needs a new one."
-                    "no_token" -> "Its wake task has no token yet."
-                    "failed" -> "It did not confirm its last wake."
-                    else -> if (a.wakePrompt == "old") "Its wake task has an old prompt." else "It has not reported which prompt its wake task has."
-                })
-            }
-            if (a.needsToken) E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(a.id, Follows.projectName(a.project), a.wakeTrigger) }) { Icon("alarm"); T("Paste wake token") }
-            else {
-                if (a.claude) { E("span", "small") { T("Send this in the project's main chat. It checks its wake task and repairs it:") }; CopyLine("dittospace own ${a.project}") }
-                if (a.wakeState == "failed") E("a", "btn sm txt", href = Route.Later("deliveries").path) { Icon("send"); T("See what went wrong") }
-            }
+            E("span") { T(cause) }
+            WakeSteps(a.id, a.project, a.wakeTrigger, a.wakeFix)
+            if (a.wakeState == "failed") E("a", "btn sm txt", href = Route.Later("deliveries").path) { Icon("send"); T("See what went wrong") }
+            RawAnswer(a.wakeProblemRaw, a.wakeProblem)
         }
     }
 }

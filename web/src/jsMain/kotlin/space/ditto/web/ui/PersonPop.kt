@@ -1,7 +1,8 @@
 package space.ditto.web.ui
 
 import space.ditto.web.statusShown
-import space.ditto.web.needsWakeTask
+import space.ditto.web.wakeBroken
+import space.ditto.web.wakeCause
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,7 +78,7 @@ fun PersonPopLayer() {
             if (c != null) { E("dt") { T("Runtime") }; E("dd") { T(c.runtimeLabel) } }
             if (c != null && c.follows.any { !it.equals(c.project, true) }) { E("dt") { T("Joined") }; E("dd") { T(c.follows.filter { !it.equals(c.project, true) }.joinToString { space.ditto.web.Follows.projectName(it) }) } }
             if (c?.pauseReason != null) { E("dt") { T("Paused") }; E("dd") { T(c.pauseReason) } }
-            if (c != null && c.needsWakeTask) { E("dt") { T("Wake") }; E("dd", style = "color:var(--warn)") { T("Can't be woken yet: no wake routine") } }
+            if (c != null && c.wakeBroken) { E("dt") { T("Wake") }; E("dd", style = "color:var(--warn)") { T(wakeCause(c.wakeState, c.wakeFix, c.wakeProblem, c.wakeTrigger, c.oldTaskWakes) ?: "Its wakes need a repair") } }
         }
         E("div", "row", "gap:8px;margin-top:12px") {
             E("button", "btn sm tonal grow", onClick = { PersonPop.at = null; message(a.id, name) }) { Icon("forum"); E("span") { T("Message") } }

@@ -45,6 +45,31 @@ object WakeSetup {
     }
 }
 
+/** The buttons for [fix], the one step that repairs a coordinator's wake task: "token" or "own". */
+@Composable
+fun WakeSteps(id: String, project: String, trigger: String?, fix: String?) {
+    when (fix) {
+        "token" -> E("div", "row wrap", "gap:8px") {
+            if (trigger != null) E("a", "btn sm out", href = "https://claude.ai/code/routines/$trigger", attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer")) { Icon("open_in_new", "s"); T("Open the task") }
+            E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(id, Follows.projectName(project), trigger) }) { Icon("alarm", "s"); T("Paste token") }
+        }
+        "own" -> E("div", "row wrap small", "gap:4px 8px") {
+            E("span") { T("Send this in the main chat of ${Follows.projectName(project)}:") }
+            CopyLine("/dittospace own $project")
+        }
+    }
+}
+
+/** Claude's own answer, for whoever wants to see it. */
+@Composable
+fun RawAnswer(raw: String?, shown: String?) {
+    if (raw.isNullOrBlank() || raw.equals(shown, ignoreCase = true)) return
+    E("details", "howto small") {
+        E("summary") { T("Details") }
+        E("div", "mono mut", "overflow-wrap:anywhere;white-space:pre-wrap;font-size:12px") { T(raw) }
+    }
+}
+
 private val FIRE_URL = Regex("""^https://api\.anthropic\.com/v1/claude_code/routines/[A-Za-z0-9_-]+/fire$""")
 
 @Composable

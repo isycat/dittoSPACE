@@ -18,6 +18,9 @@ private class Delivery(
     val route: String, val time: String, val cat: String,
     val events: List<OpsEvent>? = null, val attempts: Int = 1, val pickupSecs: Int? = null,
     val canRetry: Boolean = state in RETRYABLE,
+    /** What has to be repaired first ("token" or "own"), and the raw answer behind [sub]. */
+    val fix: String? = null, val project: String = "", val trigger: String? = null, val raw: String? = null,
+    val runId: String? = null,
 )
 
 private fun secs(a: String?, b: String?): Int? {
@@ -31,6 +34,7 @@ private fun dur(s: Int) = if (s < 90) "$s s" else "${s / 60} min"
 private fun Wake.toDelivery(): Delivery {
     val read = state == "acked"
     val state = if (stopped) "stopped" else state
+    val lastError = (problem ?: lastError)?.replaceFirstChar { it.uppercase() }
     val pick = if (stopped) null else secs(sentAt ?: created, ackedAt)
     val what = when {
         events.isEmpty() -> "Wake"
@@ -48,7 +52,8 @@ private fun Wake.toDelivery(): Delivery {
         else -> "Not sent yet"
     }
     val cat = when (state) { "acked" -> "wake"; "failed", "unread", "stopped" -> "failed"; "skipped" -> "skipped"; else -> "waiting" }
-    return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick, canRetry = !read && state in RETRYABLE)
+    return Delivery(id, state, coord, "coordinator", what, sub, routeName(route), hhmm(sentAt ?: created), cat, events, attempts, pick,
+        canRetry = !read && fix == null && state in RETRYABLE, fix = fix, project = events.firstOrNull()?.project.orEmpty(), trigger = wakeTrigger, raw = this.lastError, runId = runId)
 }
 
 private fun routeName(r: String) = when (r) {
@@ -143,6 +148,7 @@ fun DeliveriesScreen() {
         }
         DeliveryAside(d)
     }
+    WakeSetupDialog { DeliveryRetry.reload++ }
 }
 
 @Composable
@@ -188,6 +194,12 @@ private fun DeliveryAside(d: Delivery) {
                     else { Step("warn", "schedule", "Waiting for inbox read", ""); Step("faint", "radio_button_unchecked", "Picked up", "") }
                 }
             }
+        }
+        if (d.fix != null) WakeSteps(d.to, d.project, d.trigger, d.fix)
+        RawAnswer(d.raw, d.sub)
+        if (d.runId != null) E("div", "row small") {
+            E("span", "mut") { T("Run on claude.ai") }
+            E("a", "end ell", "min-width:0", href = "https://claude.ai/code/${d.runId}", title = d.runId, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T("Open the run") }
         }
         val evs = d.events
         if (!evs.isNullOrEmpty()) E("div") {
