@@ -249,7 +249,7 @@ object ApiChat : ChatSource {
             seq = (m.seq as Number).toLong(), author = (m.author as String?) ?: "", kind = ((m.kind as String?) ?: "member").let { if (it != "agent" && it != "coordinator") it else if (Features.ai) "coordinator" else "member" },
             text = (m.text as String?) ?: "", at = iso(m.at) ?: "", threadOf = (m.thread_of as Number?)?.toLong() ?: 0,
             replyCount = (m.reply_count as Number?)?.toInt() ?: 0, lastReplyAt = iso(m.last_reply_at), reactions = reactions,
-            edited = iso(m.edited_at) != null, deleted = m.deleted == true,
+            edited = iso(m.edited_at) != null, deleted = m.deleted == true, subscription = parseSubscriptionPost(m.subscription),
         )
     }
 
@@ -296,6 +296,8 @@ object ApiChat : ChatSource {
             if (n != chunkN) follow(channel, n)
         }, chunkFail(channel))
     }
+
+    override fun reload(channel: String) { if (Config.local) loadLocalMessages(channel) }
 
     private fun loadLocalMessages(channel: String) {
         scope.launch {

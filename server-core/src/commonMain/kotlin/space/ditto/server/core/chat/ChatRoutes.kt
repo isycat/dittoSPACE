@@ -431,37 +431,39 @@ class ChatRoutes(
             }
         }
     }
+}
 
-    private suspend inline fun <reified T> decode(call: ApplicationCall): T {
-        val raw = call.receiveBoundedText(64 * 1024)
-            ?: throw ChatException("too_large", "request body too large")
-        return runCatching { CoreJson.decodeFromString<T>(raw) }
-            .getOrElse { throw ChatException("invalid", "bad json") }
-    }
+internal suspend inline fun <reified T> decode(call: ApplicationCall): T {
+    val raw = call.receiveBoundedText(64 * 1024)
+        ?: throw ChatException("too_large", "request body too large")
+    return runCatching { CoreJson.decodeFromString<T>(raw) }
+        .getOrElse { throw ChatException("invalid", "bad json") }
+}
 
-    private suspend fun runChat(call: ApplicationCall, block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (e: AccessDeniedException) {
-            val err = buildJsonObject {
-                put("error", "forbidden")
-                put("permission", e.permission.name)
-                put("message", e.message)
-            }
-            call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
-        } catch (e: ChatException) {
-            val status = when (e.code) {
-                "not_found" -> HttpStatusCode.NotFound
-                "forbidden" -> HttpStatusCode.Forbidden
-                "invalid" -> HttpStatusCode.BadRequest
-                "too_large" -> HttpStatusCode.PayloadTooLarge
-                else -> HttpStatusCode.InternalServerError
-            }
-            val err = buildJsonObject {
-                put("error", e.code)
-                put("message", e.message)
-            }
-            call.respondJson(status, CoreJson.encodeToString(err))
+/** Runs [block] and answers a refusal as JSON. */
+internal suspend fun runChat(call: ApplicationCall, block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (e: AccessDeniedException) {
+        val err = buildJsonObject {
+            put("error", "forbidden")
+            put("permission", e.permission.name)
+            put("message", e.message)
         }
+        call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
+    } catch (e: ChatException) {
+        val status = when (e.code) {
+            "not_found" -> HttpStatusCode.NotFound
+            "forbidden" -> HttpStatusCode.Forbidden
+            "invalid" -> HttpStatusCode.BadRequest
+            "too_large" -> HttpStatusCode.PayloadTooLarge
+            "too_many" -> HttpStatusCode.TooManyRequests
+            else -> HttpStatusCode.InternalServerError
+        }
+        val err = buildJsonObject {
+            put("error", e.code)
+            put("message", e.message)
+        }
+        call.respondJson(status, CoreJson.encodeToString(err))
     }
 }

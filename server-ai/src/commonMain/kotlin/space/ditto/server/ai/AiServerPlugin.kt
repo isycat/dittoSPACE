@@ -24,6 +24,7 @@ import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.resolveHostIps
+import space.ditto.server.core.subscriptions.SubscriptionService
 import space.ditto.server.core.wiki.WikiService
 
 /**
@@ -71,6 +72,7 @@ class AiServerPlugin(
         claudeWakeStore = claudeWakeStore,
     ),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
+    private val subscriptions: SubscriptionService? = null,
 ) : ServerPlugin {
     override val name: String = "ai"
 
@@ -167,6 +169,7 @@ class AiServerPlugin(
                 firestore = firestore,
                 accessControl = accessControl,
                 dnsResolver = dnsResolver,
+                subscriptions = subscriptions,
             ).install(routing)
         }
     }

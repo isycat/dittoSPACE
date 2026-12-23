@@ -88,6 +88,7 @@ fun main() {
         wakeSecretResource = wakeSecretResource,
         gcpTokenProvider = gcpTok,
         accessControl = runtime.accessControl,
+        subscriptions = runtime.subscriptions,
     )
     val updates = getEnv("DS_UPDATE_GCS")?.trim()?.removePrefix("gs://")?.takeIf { '/' in it }?.let { location ->
         gcpTok?.let { tokens ->

@@ -815,7 +815,8 @@ class CoordinatorRegistry(
         authorRole: String,
     ) {
         if (mentions.isEmpty() && !channel.isDm) return // Plain channel messages NEVER wake anyone.
-        if (!accessControl.can(message.author, authorRole, Permission.ROBOTS_TALK)) return
+        // For a release post the person who subscribed the channel was checked: the author is a source, not a member.
+        if (authorRole != ChatService.SOURCE_ROLE && !accessControl.can(message.author, authorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
         // Text the server posts for GitHub: anyone who can open an issue or push may have written it.
         if (authorRole == ChatService.ROBOT_ROLE && message.author !in coordinators) return
@@ -968,7 +969,9 @@ class CoordinatorRegistry(
         if (targets.isEmpty()) return
         flagUnread()
         val nowMs = nowMillis()
-        val byRobot = authorRole.equals(ChatService.ROBOT_ROLE, ignoreCase = true) || author in coordinators
+        // A release counts too: a robot that is woken by one may publish the next.
+        val byRobot = authorRole.equals(ChatService.ROBOT_ROLE, ignoreCase = true) || authorRole == ChatService.SOURCE_ROLE ||
+            author in coordinators
         val created = mutableListOf<String>()
         val toSend = mutableListOf<Pair<String, CoordinatorRecord>>()
         registryMutex.withLock {

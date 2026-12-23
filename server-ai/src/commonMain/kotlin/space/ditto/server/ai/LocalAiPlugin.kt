@@ -22,6 +22,7 @@ fun createLocalAiPlugin(runtime: CoreRuntime, vaultDir: String, origin: String):
         firestore = LocalDocumentStore(aiDir),
         http = runtime.http,
         accessControl = runtime.accessControl,
+        subscriptions = runtime.subscriptions,
         lawbook = LawbookService(accessControl = runtime.accessControl, localFile = "$aiDir/lawbook.md"),
     )
 }

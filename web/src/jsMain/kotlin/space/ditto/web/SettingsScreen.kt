@@ -37,7 +37,6 @@ private val sections get() = listOf(
 ).filter { (id, _) ->
     when (id) {
         "s-devices" -> showDevices
-        "s-apps" -> Features.ai
         else -> true
     }
 }
@@ -135,7 +134,7 @@ fun SettingsScreen() {
             Access(access) { accessTick++ }
             Projects(access) { accessTick++ }
             if (showDevices) Devices()
-            if (Features.ai) Apps()
+            Apps()
             GitHub()
         }
     }
@@ -704,31 +703,40 @@ fun connectApps(device: String? = null, label: String = "your apps") {
 /** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect). */
 @Composable
 private fun Apps() {
-    val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
-    Sec("s-apps", "Apps", {
-        if (!Config.local) E("button", "btn sm tonal", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
-    }) {
-        if (Config.local) E("div", "set") {
-            E("div", "l") { E("b") { T("Add an app") }; E("div") { T("Add this MCP server to the app, then sign in from there.") } }
-            CopyLine(Config.backendOrigin.trimEnd('/') + "/mcp")
-        }
-        val list = (rts as? Load.Ready)?.value
-        if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return@Sec }
-        if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return@Sec }
-        list.forEach { r ->
-            val (tone, label) = useShown(r.state, r.lastSeen)
-            val cloud = r.kind == "claude"
-            E("div", "set") {
-                E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
-                E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
-                E("span", "pill $tone") { T(label) }
-                if (cloud && !Config.local && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
-                if (!Config.local && r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
-            }
-            if (!Config.local) SignInHow(r)
-        }
+    Sec("s-apps", "Apps") {
+        SourcesSettings()
+        if (Features.ai) ConnectedApps()
     }
     WakeSetupDialog { RuntimeRefresh.now() }
+    NewSecretDialog()
+}
+
+@Composable
+private fun ConnectedApps() {
+    val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    E("div", "sechead", "margin-top:20px") {
+        E("div", "lab") { T("Connected apps") }
+        if (!Config.local) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
+    }
+    if (Config.local) E("div", "set") {
+        E("div", "l") { E("b") { T("Add an app") }; E("div") { T("Add this MCP server to the app, then sign in from there.") } }
+        CopyLine(Config.backendOrigin.trimEnd('/') + "/mcp")
+    }
+    val list = (rts as? Load.Ready)?.value
+    if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return }
+    if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return }
+    list.forEach { r ->
+        val (tone, label) = useShown(r.state, r.lastSeen)
+        val cloud = r.kind == "claude"
+        E("div", "set") {
+            E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
+            E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
+            E("span", "pill $tone") { T(label) }
+            if (cloud && !Config.local && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
+            if (!Config.local && r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
+        }
+        if (!Config.local) SignInHow(r)
+    }
 }
 
 /** One copyable command or address. */

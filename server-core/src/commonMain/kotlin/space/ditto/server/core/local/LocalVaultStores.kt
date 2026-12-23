@@ -43,6 +43,8 @@ import space.ditto.server.core.profile.ProfileStore
 import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.wiki.WikiPage
+import space.ditto.server.core.subscriptions.LocalVaultSubscriptionStore
+import space.ditto.server.core.subscriptions.SubscriptionService
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiStore
 import space.ditto.server.core.writeFileBytes
@@ -625,5 +627,12 @@ fun createLocalVaultRuntime(
         accessControl = accessControl,
         imageStore = imageStore,
         phaseTimeRoutes = PhaseTimeRoutes(verifier, backlogService, accessControl),
+        subscriptions = SubscriptionService(
+            store = LocalVaultSubscriptionStore(cleanVault),
+            chat = chatService,
+            accessControl = accessControl,
+            members = membersProvider,
+        ),
+        publicOrigin = "http://127.0.0.1:$port",
     )
 }

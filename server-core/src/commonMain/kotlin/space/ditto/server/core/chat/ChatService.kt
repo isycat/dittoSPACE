@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
+import space.ditto.core.SubscriptionPostDto
 import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
@@ -145,6 +146,7 @@ class ChatService(
     robotTargetResolver: suspend (String) -> Boolean = { false },
 ) {
     private val listeners = SharedList(listeners)
+    private val deletedListeners = SharedList<suspend (String) -> Unit>()
     private val robotTargetResolvers = SharedList(listOf(robotTargetResolver))
 
     /** Changes to one channel (messages, reactions, pins, settings) run one after the other. Reads never wait. */
@@ -174,6 +176,11 @@ class ChatService(
 
     fun addListener(listener: ChatEventListener) {
         listeners += listener
+    }
+
+    /** [listener] runs after a channel is deleted. */
+    fun onChannelDeleted(listener: suspend (channelId: String) -> Unit) {
+        deletedListeners += listener
     }
 
     fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
@@ -378,10 +385,46 @@ class ChatService(
         if (msg.seq > cur.lastReadSeq) {
             store.saveCursor(channelId, author, cur.copy(lastReadSeq = msg.seq))
         }
-        // The message is saved: a listener that fails must not make the author post it again.
+        notifyPosted(updatedCh, msg, listenerRole)
+        return msg
+    }
+
+    /** The message is saved: a listener that fails must not make the author post it again. */
+    private suspend fun notifyPosted(channel: ChannelRecord, msg: ChatMessageDto, role: String) {
         for (listener in listeners) {
-            notifySafely("chat listener") { listener.onMessagePosted(updatedCh, msg, mentions, listenerRole) }
+            notifySafely("chat listener") { listener.onMessagePosted(channel, msg, msg.mentions, role) }
         }
+    }
+
+    /**
+     * Posts what the server says about a subscription. No member wrote it, so nothing is checked against [author];
+     * whoever changed the subscription was checked then. Listeners hear of it only with a [listenerRole].
+     */
+    internal suspend fun postAboutSubscription(
+        channelId: String,
+        author: String,
+        kind: String,
+        text: String,
+        subscription: SubscriptionPostDto,
+        mentions: List<String> = emptyList(),
+        listenerRole: String? = null,
+    ): ChatMessageDto {
+        val (channel, msg) = channelWrites.withLock(channelId) {
+            val before = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            val stored = store.appendMessage(channelId) { seq ->
+                ChatMessageDto(
+                    seq = seq,
+                    author = author,
+                    kind = kind,
+                    text = text,
+                    mentions = mentions,
+                    at = formatEpochMillisIso(nowMillis()),
+                    subscription = subscription,
+                )
+            }
+            before.copy(headSeq = stored.seq) to stored
+        }
+        if (listenerRole != null) notifyPosted(channel, msg, listenerRole)
         return msg
     }
 
@@ -507,7 +550,7 @@ class ChatService(
         requireChannelAccess(ch, actorId, actorRole)
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
-        if (existing.author != actorId) throw ChatException("forbidden", "only the author can edit")
+        if (existing.author != actorId || existing.subscription != null) throw ChatException("forbidden", "only the author can edit")
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
@@ -581,7 +624,9 @@ class ChatService(
         if (store.getChannel(clean) == null) {
             throw ChatException("not_found", "channel $clean not found")
         }
-        return channelWrites.withLock(clean) { store.deleteChannel(clean) }
+        val deleted = channelWrites.withLock(clean) { store.deleteChannel(clean) }
+        for (listener in deletedListeners) notifySafely("channel deleted listener") { listener(clean) }
+        return deleted
     }
 
     suspend fun togglePin(
@@ -611,6 +656,9 @@ class ChatService(
     companion object {
         /** The role of every call a robot makes. */
         const val ROBOT_ROLE = "robot"
+
+        /** What listeners see for a release post: a source outside dittoSPACE caused it, not a member. */
+        const val SOURCE_ROLE = "source"
         private const val ROBOT_DM_TEXT =
             "robots cannot DM each other, and a DM can hold only one robot: post in a channel and @mention the robot instead"
     }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.dom.Datalist
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Option
 import org.jetbrains.compose.web.dom.Select
@@ -27,6 +28,10 @@ object Dlg {
         val key: String, val label: String, val value: String = "", val placeholder: String = "", val hint: String? = null,
         val options: List<Pair<String, String>>? = null, val multi: Boolean = false, val multiline: Boolean = false,
         val required: Boolean = true, val mono: Boolean = false,
+        /** With [options]: toggle chips of which one is picked. */
+        val chips: Boolean = false,
+        /** Values offered while typing; anything else can be typed too. */
+        val suggest: List<String> = emptyList(),
     )
     class Spec(
         val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
@@ -69,7 +74,8 @@ fun DialogLayer() {
         E("div", "imbody col", "gap:16px") {
             s.body?.let { E("p", "mut", "margin:0") { T(it) } }
             s.fields.forEachIndexed { i, f ->
-                E("label", "col", "gap:6px") {
+                // A label would pass a click on its text on to the first chip.
+                E(if (f.chips) "div" else "label", "col", "gap:6px") {
                     E("span", "lab") { T(f.label) }
                     val v = vals[f.key].orEmpty()
                     when {
@@ -81,6 +87,13 @@ fun DialogLayer() {
                                     val next = if (k in picked) picked - k else picked + k
                                     vals = vals + (f.key to next.joinToString(","))
                                 }) { if (k in picked) Icon("check", "s"); T(label) }
+                            }
+                        }
+                        f.options != null && f.chips -> E("div", "row wrap", "gap:6px", attrs = mapOf("role" to "group", "aria-label" to f.label)) {
+                            f.options.forEach { (k, label) ->
+                                E("button", "chip", attrs = mapOf("type" to "button", "aria-pressed" to (k == v).toString()), onClick = {
+                                    vals = vals + (f.key to k); err = null
+                                }) { if (k == v) Icon("check", "s"); T(label) }
                             }
                         }
                         f.options != null -> Select({ classes("inp"); onChange { e -> vals = vals + (f.key to (e.value ?: "")) } }) {
@@ -96,9 +109,11 @@ fun DialogLayer() {
                             if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
                             onInput { vals = vals + (f.key to it.value); err = null }
                             onKeyDown { e -> if (e.key == "Enter") { e.preventDefault(); go() } }
+                            if (f.suggest.isNotEmpty()) attr("list", "dlg-${f.key}")
                             if (i == 0) ref { it.focus(); onDispose { } }
                         }
                     }
+                    if (f.suggest.isNotEmpty()) Datalist({ attr("id", "dlg-${f.key}") }) { f.suggest.forEach { Option(it) } }
                     f.hint?.let { E("span", "small mut") { T(it) } }
                 }
             }

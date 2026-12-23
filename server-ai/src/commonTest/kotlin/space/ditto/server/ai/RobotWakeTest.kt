@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.core.SubscriptionCommand
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.CoreServerConfig
 import space.ditto.server.core.auth.AccessConfig
@@ -40,6 +41,9 @@ import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.subscriptions.InMemorySubscriptionStore
+import space.ditto.server.core.subscriptions.SubscriptionActor
+import space.ditto.server.core.subscriptions.SubscriptionService
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -59,6 +63,13 @@ class RobotWakeTest {
     private val backlog = BacklogService(InMemoryBacklogStore())
     private val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("session_1") })
 
+    private val subscriptions = SubscriptionService(
+        store = InMemorySubscriptionStore(),
+        chat = chat,
+        members = { listOf(Member(id = "erin", role = "owner"), Member(id = "mina", role = "member")) },
+        nowMillis = { now },
+    )
+
     private fun robotTest(batchMs: Long = 0, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
         val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, batchMs = batchMs)
         val plugin = AiServerPlugin(
@@ -69,6 +80,7 @@ class RobotWakeTest {
             backlog = backlog,
             claudeWakeStore = tasks,
             coordinators = robots,
+            subscriptions = subscriptions,
         )
         application { configureCoreServer(CoreServerConfig(version = "robot-wake-test"), listOf(plugin)) }
         startApplication()
@@ -79,6 +91,30 @@ class RobotWakeTest {
             tasks.saveCoordinatorWakeTask(id, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
         }
         block(robots)
+    }
+
+    @Test
+    fun aReleaseWakesOnlyTheRobotsItsSubscriptionMentions() = robotTest {
+        val owner = SubscriptionActor("erin", "owner")
+        subscriptions.addSource(owner, "repo.example", "")
+        assertTrue("follows org.example:toolkit" in call(a, "chat_post", "channel" to "alpha", "text" to "/subscribe repo.example org.example:toolkit"))
+        subscriptions.receive("repo.example", "org.example:toolkit", "1.0.0", "")
+        assertEquals(0, fired.size)
+        assertTrue("mention=@$a" in call(a, "chat_post", "channel" to "alpha", "text" to "/subscribe repo.example org.example:toolkit mention=@$a"))
+        assertEquals(1, subscriptions.receive("repo.example", "org.example:toolkit", "1.1.0", "https://repo.example/1.1.0").posted)
+        assertEquals(1, fired.size)
+        assertTrue("org.example:toolkit 1.1.0 is out (before: 1.0.0)" in fired.single(), fired.single())
+        subscriptions.receive("repo.example", "org.example:toolkit", "1.1.0", "")
+        assertEquals(1, fired.size)
+    }
+
+    @Test
+    fun aMemberWhoMayNotTalkToRobotsDoesNotWakeThemThroughASubscription() = robotTest {
+        subscriptions.addSource(SubscriptionActor("erin", "owner"), "repo.example", "")
+        val wanted = SubscriptionCommand.Subscribe("repo.example", "org.example:toolkit", mention = "all")
+        subscriptions.subscribe(SubscriptionActor("mina", "member"), "alpha", wanted)
+        assertEquals(1, subscriptions.receive("repo.example", "org.example:toolkit", "1.0.0", "").posted)
+        assertEquals(0, fired.size)
     }
 
     private suspend fun ApplicationTestBuilder.call(who: String, tool: String, vararg args: Pair<String, String>): String {

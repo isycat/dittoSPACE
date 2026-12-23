@@ -13,6 +13,7 @@ import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
 import org.jetbrains.compose.web.dom.Button
+import space.ditto.core.SubscriptionCommands
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.openRxPicker
@@ -101,7 +102,7 @@ fun ChatScreen(s: SessionState.Member) {
     }
     val coordIds = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } } else null
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
-    androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands, LocalChannels provides chans.filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
         Rooms(src, chans, if (view == null) ch.id else "")
         if (view == "announcements") AnnounceView(s)
         else if (view != null) InboxView(view, chans) else E("section", "thread") {
@@ -124,7 +125,7 @@ fun ChatScreen(s: SessionState.Member) {
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
             Stream(src, ch, me)
             val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
-            SendBox(ch.id, ph) { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            SendBox(ch.id, ph, onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
             if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
@@ -335,11 +336,12 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         E("div", "msg del") { E("span", "av sys") { Icon("block", "s") }; E("div") { E("div", "tx mut") { E("i") { T("This message was deleted.") } } } }
         return
     }
-    val pinged = MENTION.findAll(m.text).any { it.groupValues[1] == me }
+    val said = m.subscription
+    val pinged = said?.mentions(me, ch.owners.map(CoordDir::canon)) ?: MENTION.findAll(m.text).any { it.groupValues[1] == me }
     val approvers = m.reactions["+1"].orEmpty().filter { !isAgent(it) }
     val cls = when {
         m.kind == "system" -> "msg sys"
-        pinged && m.kind == "coordinator" -> "msg ping"
+        pinged && (m.kind == "coordinator" || m.kind == "app") -> "msg ping"
         !inThread && ChatUi.thread == m.seq && ChatUi.side == "thread" -> "msg open"
         else -> "msg"
     } + (if (cont) " cont" else "") + (m.status?.let { " $it" } ?: "")
@@ -371,10 +373,13 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         }
     }) {
         if (cont) E("time", "gut") { T(hm(m.at)) }
-        else if (m.kind == "system") E("span", "av sys") { Icon("shield", "s") } else Avatar(m.author)
+        else if (m.kind == "system") E("span", "av sys") { Icon(if (said != null) "notifications" else "shield", "s") }
+        else if (m.kind == "app") E("span", "av srcav", title = m.author) { Icon("apps") }
+        else Avatar(m.author)
         E("div") {
             if (!cont) E("div", "hd") {
                 if (m.kind == "system") E("b") { T("dittoSPACE") }
+                else if (m.kind == "app") { E("b", "mono") { T(m.author) }; E("span", "pill apppill") { T("App") } }
                 else E("b", if (isAgent(m.author)) "who bot" else "", attrs = mapOf("data-pid" to m.author)) { T(people[m.author]?.name ?: m.author) }
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
@@ -382,7 +387,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                     Icon("check_circle", fill = true); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
                 }
             }
-            if (ChatUi.editing == "${ch.id}:${m.seq}") EditBox(src, ch, m) else E("div", "tx") {
+            if (ChatUi.editing == "${ch.id}:${m.seq}") EditBox(src, ch, m) else if (said != null) E("div", "tx") { SubscriptionPostBody(said, pinged) } else E("div", "tx") {
                 RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) || it in GROUP_MENTIONS }) { classes("rawtext") }
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
@@ -472,7 +477,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
 }
 
 @Composable
-private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", onSend: (String, Boolean) -> Unit) {
+private fun SendBox(channel: String, ph: String, extra: String = "", target: String = "main", onCommand: () -> Unit = {}, onSend: (String, Boolean) -> Unit) {
     var text by remember { mutableStateOf("") }
     // Pictures attached to the next message: uploaded at once, sent as image lines with the text.
     var pics by remember(channel) { mutableStateOf(listOf<Pair<Int, String?>>()) } // local id -> URL (null while uploading)
@@ -515,6 +520,15 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
         caret = pos; pickIdx = 0
         window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
     }
+    val inChannel = channel in LocalChannels.current
+    var running by remember { mutableStateOf(false) }
+    val commands = if (inChannel) subscriptionSuggestions(channel, text)?.takeIf { !pickOff && caret >= text.length } else null
+    fun take(s: SubscriptionCommands.Suggestion) {
+        text = text.dropLast(commands?.word?.length ?: 0) + s.insert
+        val pos = text.length
+        caret = pos; pickIdx = 0
+        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
+    }
     val ins = ChatUi.insert
     if (ins != null && ins.first == target) {
         text = if (text.isBlank()) ins.second else text.trimEnd() + "\n" + ins.second
@@ -525,6 +539,16 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
         if (pics.any { it.second == null }) { Ui.toast("Wait for the picture to finish uploading"); return }
         val lines = pics.mapNotNull { it.second }.map { ChatImages.markdown(it) }
         val body = (listOf(text.trim()).filter { it.isNotEmpty() } + lines).joinToString("\n")
+        if (inChannel && pics.isEmpty() && SubscriptionCommands.parse(text) != null) {
+            if (running) return
+            running = true
+            picScope.launch {
+                // What was typed stays in the box when the command fails.
+                try { runSubscriptionCommand(channel, text); text = ""; onCommand() }
+                catch (e: Throwable) { Ui.toast(e.message ?: "The server refused") } finally { running = false }
+            }
+            return
+        }
         if (body.isNotBlank()) { onSend(body, false); text = ""; pics = emptyList(); picPreviews = emptyMap() }
     }
     E("div", "send anchor ${extra.ifEmpty { "main" }}") {
@@ -547,6 +571,19 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
             onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
             onClick { e -> caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
             onKeyDown { e ->
+                if (commands != null) {
+                    val n = commands.list.size
+                    val picked = commands.list[pickIdx.coerceIn(0, n - 1)]
+                    when {
+                        e.key == "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % n; return@onKeyDown }
+                        e.key == "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + n) % n; return@onKeyDown }
+                        e.key == "Escape" -> { e.preventDefault(); e.stopPropagation(); pickOff = true; return@onKeyDown }
+                        // Enter sends once the command is whole; until then it completes the word like Tab.
+                        e.key == "Tab" || e.key == "Enter" && !e.shiftKey && picked.insert != commands.word && !SubscriptionCommands.isComplete(text) -> {
+                            e.preventDefault(); take(picked); return@onKeyDown
+                        }
+                    }
+                }
                 if (matches.isNotEmpty()) when (e.key) {
                     "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % matches.size; return@onKeyDown }
                     "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + matches.size) % matches.size; return@onKeyDown }
@@ -554,6 +591,16 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                     "Escape" -> { e.preventDefault(); e.stopPropagation(); pickOff = true; return@onKeyDown }
                 }
                 if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
+            }
+        }
+        if (commands != null) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to commands.heading)) {
+            E("div", "pickh") { T(commands.heading) }
+            val on = pickIdx.coerceIn(0, commands.list.size - 1)
+            commands.list.forEachIndexed { i, s ->
+                E("div", "mi" + if (i == on) " on" else "", attrs = mapOf("role" to "option", "aria-selected" to (i == on).toString()), onClick = { take(s) }) {
+                    E("span", "cmdname") { T(s.name) }
+                    E("span", "small mut cmdnote") { T(s.note) }
+                }
             }
         }
         if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else Features.people().replaceFirstChar { it.uppercase() })) {
@@ -590,7 +637,7 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox(ch.id, "Reply…", "tsend", "thread") { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
+        SendBox(ch.id, "Reply…", "tsend", "thread", onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
     }
 }
 
@@ -604,6 +651,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
         }
         E("div", style = "overflow:auto;padding:4px 16px 16px") {
             if (ch.kind == "channel") {
+                ChannelSubscriptions(ch)
                 E("div", "lab", "margin-bottom:6px") { T("Alerts") }
                 E("p", "small mut", "margin-bottom:16px") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
@@ -680,6 +728,9 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
 
 /** One @mention or #channel suggestion. The id is what goes into the text: the backend wakes on plain @id. */
 data class MentionCand(val sigil: String, val id: String, val label: String, val bot: Boolean = false)
+
+/** Ids of the open channels, without direct messages. */
+private val LocalChannels = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }
 
 val LocalMentionCands = androidx.compose.runtime.compositionLocalOf { emptyList<MentionCand>() }
 

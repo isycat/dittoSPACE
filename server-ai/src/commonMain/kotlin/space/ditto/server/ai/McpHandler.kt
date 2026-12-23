@@ -53,6 +53,8 @@ import space.ditto.server.core.logTimed
 import space.ditto.server.core.notifySafely
 import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.resolveHostIps
+import space.ditto.server.core.subscriptions.SubscriptionActor
+import space.ditto.server.core.subscriptions.SubscriptionService
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiSpaceInfo
@@ -114,6 +116,7 @@ class McpHandler(
     private val accessControl: AccessControl = AccessControl(),
     private val dnsResolver: (String) -> List<String> = ::resolveHostIps,
     private val toolLimit: Duration = 25.seconds,
+    private val subscriptions: SubscriptionService? = null,
 ) {
     private data class ItemClaim(
         val project: String,
@@ -381,6 +384,8 @@ class McpHandler(
             val channel = strArg(args, "channel")
             val text = strArg(args, "text")
             val target = if (channel.startsWith("@")) openDm(coordinatorId, channel) else channel
+            val me = SubscriptionActor(coordinatorId, ChatService.ROBOT_ROLE)
+            subscriptions?.runCommand(me, target, text)?.let { return it }
             val before = coordinators.newestWake()
             val msg = svc.postMessage(target, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
             "posted #$target seq ${msg.seq}" + wakeNote(coordinators.wakesCausedBy(coordinatorId, target, before))
@@ -2072,7 +2077,9 @@ class McpHandler(
                     })
                     put("text", buildJsonObject {
                         put("type", "string")
-                        put("description", "Plain posts wake nobody. @mention a robot to wake it.")
+                        put("description", "Plain posts wake nobody. @mention a robot to wake it. " +
+                                "/subscribe <source> <group:package> [snapshots=true] [mention=@owners] posts a package's new versions here; " +
+                                "/unsubscribe <group:package> stops that; /subscriptions lists them.")
                     })
                     put("thread_of", buildJsonObject { put("type", "integer") })
                 })

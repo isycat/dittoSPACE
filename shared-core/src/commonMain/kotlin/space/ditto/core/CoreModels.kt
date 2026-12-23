@@ -1,5 +1,7 @@
 package space.ditto.core
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -46,11 +48,31 @@ data class ChatChannelDto(
     @SerialName("can_post") val canPost: Boolean = true,
 )
 
+/**
+ * What an "app" or "system" chat message about a subscription says, for clients that lay it out.
+ * The message's text says the same in plain words.
+ */
+@Serializable
+data class SubscriptionPostDto(
+    val event: String, // release | subscribed | unsubscribed
+    val source: String,
+    @SerialName("package") val packageId: String,
+    val version: String = "",
+    val previous: String = "",
+    val link: String = "",
+    val snapshots: Boolean = false,
+    /** `owners`, `all` or a member id; empty mentions nobody. */
+    val mention: String = "",
+    /** Name of the person who changed the subscription. */
+    val by: String = "",
+)
+
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ChatMessageDto(
     val seq: Long,
     val author: String,
-    val kind: String, // member | coordinator | system
+    val kind: String, // member | coordinator | system | app (the author is a source, not a member)
     val text: String = "",
     val mentions: List<String> = emptyList(),
     @SerialName("thread_of") val threadOf: Long = 0,
@@ -62,6 +84,7 @@ data class ChatMessageDto(
     @SerialName("edited_at") val editedAt: String? = null,
     val deleted: Boolean = false,
     val at: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val subscription: SubscriptionPostDto? = null,
 )
 
 @Serializable

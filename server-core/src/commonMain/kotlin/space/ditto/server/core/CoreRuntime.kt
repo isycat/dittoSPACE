@@ -37,6 +37,10 @@ import space.ditto.server.core.images.InMemoryImageStore
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.reports.BugReportRoutes
+import space.ditto.server.core.subscriptions.FirestoreSubscriptionStore
+import space.ditto.server.core.subscriptions.InMemorySubscriptionStore
+import space.ditto.server.core.subscriptions.SubscriptionRoutes
+import space.ditto.server.core.subscriptions.SubscriptionService
 import space.ditto.server.core.wiki.InMemoryWikiStore
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
@@ -68,12 +72,15 @@ class CoreRuntime(
     val accessControl: AccessControl = AccessControl(),
     val imageStore: ImageStore = InMemoryImageStore(),
     val phaseTimeRoutes: PhaseTimeRoutes = PhaseTimeRoutes(verifier, backlog, accessControl),
+    val subscriptions: SubscriptionService,
+    private val publicOrigin: String = "",
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
         accessControl.install(routing, verifier)
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
+        SubscriptionRoutes(verifier, subscriptions, publicOrigin).install(routing)
         BacklogRoutes(verifier, backlog, accessControl).install(routing)
         RoadmapRoutes(verifier, roadmap, backlog, accessControl).install(routing)
         WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
@@ -329,6 +336,14 @@ class CoreRuntime(
                 signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
                 accessControl = accessControl,
                 imageStore = imageStore,
+                subscriptions = SubscriptionService(
+                    store = if (fs != null) FirestoreSubscriptionStore(fs) else InMemorySubscriptionStore(),
+                    chat = chatService,
+                    accessControl = accessControl,
+                    members = membersProvider,
+                    configured = SubscriptionService.parseConfigured(getEnv("DS_EVENT_SOURCES").orEmpty()),
+                ),
+                publicOrigin = publicUrl,
             )
         }
     }

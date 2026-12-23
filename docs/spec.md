@@ -39,6 +39,7 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_IMAGE_BUCKET` | per deployment | env |
 | `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
 | `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` | env, `ai_enabled` in `deploy.yaml` |
+| `DS_EVENT_SOURCES` | `repo.example=<hex SHA-256 of its secret>`, more after `;`. Sources a deploy sets up by itself (§2.11) | env |
 | `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
@@ -285,7 +286,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `items/{id}` | front matter (incl. `reactions`), `body_html` (sanitized), `body_md`, `log[]` (latest 50), `path`, `blob_sha`, `commit_sha` | members | none |
 | `counters/{project}` | `next` | backend | none |
 | `channels/{channel}` | `kind` (channel/dm/group_dm), `name`, `project?`, `members[]` (dm/private), `seq`, `last_at`, `archived_through_seq`, `topic`, `pins[]` | members | none |
-| `channels/{channel}/msgs/{seq}` | `seq`, `author`, `kind` (member/agent/system), `text`, `mentions[]`, `thread_of?`, `reply_count`, `last_reply_at`, `reactions` {emoji: [ids]}, `edited_at?`, `deleted?`, `at` (permanent, §2.11) | members (dm: its members) | none |
+| `channels/{channel}/msgs/{seq}` | `seq`, `author`, `kind` (member/agent/system/app), `text`, `subscription?` (§2.11), `mentions[]`, `thread_of?`, `reply_count`, `last_reply_at`, `reactions` {emoji: [ids]}, `edited_at?`, `deleted?`, `at` (permanent, §2.11) | members (dm: its members) | none |
 | `chat_state/{user}` | per channel: `last_read_seq`, `muted`, `starred` | that user | none |
 | `events/{event_id}` | `type`, `project`, `item`, `origin` (human/github/agent), `depth`, `actor`, `trust` (ok/triage/dismissed), `link`, `title`, `body` (≤ 4 KB, untrusted), `targets[]`, `at`, `expire_at` | members | 30 days |
 | `inbox/{agent}/entries/{event_id}` | `state` (pending/returned/read), `at`, `returned_at`, `read_at`, `wake_id`, `expire_at` | backend | 14 days |
@@ -298,6 +299,8 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `sys/config` | compiled config from git (1 read on cold start) | backend | none |
 | `sys/git` | data repo head sha indexed (the only copy; R28) | backend | none |
 | `sys/auth` | static token hashes, revoked grant ids, encrypted wake-task fire URLs + tokens | backend | none |
+| `event_sources/{name}` | `description`, SHA-256 of the secret, `last_event_at`, `packages` with their last 10 versions (§2.11) | backend | none |
+| `channel_subscriptions/{channel}` | what the channel follows: source, package, `snapshots`, `mention`, who subscribed | backend | none |
 | `announcements/{id}` (+ `receipts`) | see §2.9 | members | 90 days |
 | `sys/people` | people directory derived from members + coordinators (§2.8) | members | none |
 | `sys/usage` | today's Firestore read/write counts kept by the backend (global breaker, R7) | backend | none |
@@ -436,6 +439,17 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 - Threads: a reply has `thread_of: <parent seq>`; the parent shows reply count and last reply; "also send to channel" option like Slack.
 - Mentions (`@user`, wakes coordinators), reactions (§2.7), pins, channel topic, edit and delete own messages (Q30), unread markers and mention badges per user (`chat_state`), mute, star.
 - Files and images through the image pipeline (§8). Links to items (`CAD-142`) render as item chips.
+
+**Subscriptions to outside events**
+- A *source* is anything that can send a web request when it has news, such as a package repository, a build or a script. An owner adds it in Settings › Apps and gets an address and a secret. The secret is shown once and only its SHA-256 is stored; a new secret replaces the old one at once.
+- A deploy can set up a source too, with `DS_EVENT_SOURCES`: its name and the SHA-256 of a secret that was generated straight into a secret store, so nobody has to see or copy it. Such a source is changed only there. Taking it out of the configuration stops its secret; its subscriptions stay.
+- The source sends `POST /events/<name>` with `Authorization: Bearer <secret>` and `{"package": "group:package", "version": "…", "link": "https://…"}`. Other fields are ignored.
+- A channel follows a package with `/subscribe <source> <group:package> snapshots=false mention=false`, or in its details. `mention` is `false`, `@owners`, `@all` or one member. Both options are false unless given. `/unsubscribe <group:package>` and `/subscriptions` complete the set. The commands work the same for people and through `chat_post`.
+- Each new version is posted once per channel, with the version before it and the link. A version the source has already sent posts nothing. Snapshots are posted only where asked for.
+- The text comes from outside, so only a package, a version and an https link in a strict format are taken, never release notes.
+- Only a mention wakes a coordinator. The post counts as one from the member who subscribed the channel, who needs the right to talk to coordinators, and it falls under the limit for wakes that no person caused (§5.6).
+- A source can post at most 60 versions an hour; after that it gets a 429.
+- dittoSPACE never asks a source for news, so nothing runs between events.
 
 **Storage: Firestore live, git archive (keeps the plan's rule that Firestore is rebuildable from git)**
 - Every message is a permanent Firestore doc (`channels/{c}/msgs/{seq}`), no TTL. The web listens only to the last 50 messages of the open channel and to channel docs for the sidebar; older pages load on scroll.
@@ -592,6 +606,8 @@ The companion's query must filter `device == <own>`, with `state in (pending, re
 | React with emoji | ✓ | ✓ | ✓ (never counts as approval) | — | — |
 | Approve / decline with 👍 / 👎 | ✓ | ✓ | — | — | — |
 | Resume a paused coordinator | ✓ | ✓ | — | — | — |
+| Add or remove a source, make its secret | ✓ | — | — | — | — |
+| Subscribe a channel to a package | ✓ | ✓ | ✓ (`chat_post`) | — | — |
 | Read deliveries | ✓ | ✓ | — | own device | — |
 | Ack deliveries, set presence/quiet | — | — | — | own device | — |
 | Create events | — | — | — | — | trusted authors wake; others triage |
@@ -1030,7 +1046,7 @@ From day one (plan).
 ## 11. Backend surface
 
 **Hosting (web deploy, dev c42ce5f):**
-- The web UI is served by Firebase Hosting at `https://my-site.web.app`. Hosting rewrites only `/api/**` and `/companion/**` to the Cloud Run service; everything else is static files.
+- The web UI is served by Firebase Hosting at `https://my-site.web.app`. Hosting rewrites `/api/**`, `/companion/**`, `/events/**` and the other server paths listed in `web/deploy/hosting.mjs` to the Cloud Run service; everything else is static files or the app.
 - **Also needed:** `/img/**` and `/items/**` must be rewritten to Cloud Run too, or moved under `/api/`. Otherwise images and item downloads in the web UI fail, because the `__session` cookie only goes to the web.app origin and the CSP allows images only from `'self'` (§8).
 - MCP clients, OAuth metadata (`DS_PUBLIC_URL`) and GitHub webhooks keep using the Cloud Run `run.app` URL.
 - Hosting's static files are served from Google's global CDN with no region setting. This is the one exception to the `europe-north1` rule (Q13); no data lives there, only the app bundle.
@@ -1053,6 +1069,9 @@ From day one (plan).
 | `/pair`, `/pair/token` | sign-in / one-time code | companion pairing |
 | `/companion/ack`, `/companion/presence`, `/companion/token` | companion ID token | acks, presence, quiet, new static token hash |
 | `/github/webhook` | HMAC | events |
+| `/events/<source>` | the source's secret as bearer | a new version of a package (§2.11) |
+| `/api/sources` | session cookie; owner for changes | sources and their secrets |
+| `/api/chat/channels/<id>/subscriptions` | session cookie | what a channel follows |
 
 Web UI screens (see mockups): sign-in, overview, backlog list, board, item detail, chat, coordinators & runtimes, deliveries, announcements (composer + sent list with receipts), settings. Compose HTML with our own M3 token kit (CSS variables), dark-mode-first, real DOM.
 

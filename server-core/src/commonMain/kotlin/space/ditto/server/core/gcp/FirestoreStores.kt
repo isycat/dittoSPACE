@@ -14,6 +14,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ChatMessageDto
+import space.ditto.core.SubscriptionPostDto
+import space.ditto.server.core.CoreJson
 import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.chat.ChannelRecord
@@ -510,6 +512,9 @@ class FirestoreChatStore(
                 put("edited_at", message.editedAt)
             }
             put("deleted", message.deleted)
+            message.subscription?.let {
+                put("subscription", CoreJson.encodeToJsonElement(SubscriptionPostDto.serializer(), it))
+            }
         }
 
         internal fun decodeMessage(obj: JsonObject): ChatMessageDto? {
@@ -546,6 +551,9 @@ class FirestoreChatStore(
                 editedAt = editedAt,
                 deleted = obj["deleted"]?.jsonPrimitive?.booleanOrNull ?: false,
                 at = normalizeTimestamp(obj["at"]?.jsonPrimitive?.contentOrNull.orEmpty()),
+                subscription = (obj["subscription"] as? JsonObject)?.let {
+                    runCatching { CoreJson.decodeFromJsonElement(SubscriptionPostDto.serializer(), it) }.getOrNull()
+                },
             )
         }
     }

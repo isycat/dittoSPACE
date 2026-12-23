@@ -61,5 +61,7 @@ service cloud.firestore {
     match /oauth_refresh/{id} { allow read: if false; }
     match /oauth_revoked/{id} { allow read: if false; }
     match /oauth_legacy_consumed/{id} { allow read: if false; }
+    match /event_sources/{id} { allow read: if false; }
+    match /channel_subscriptions/{id} { allow read: if false; }
   }
 }

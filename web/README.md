@@ -69,7 +69,7 @@ app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 u
 
 ## Publish
 
-Firebase Hosting serves the bundle. It sends `/api/**`, `/companion/**`, `/img/**` and `/items/**` to the Cloud Run
+Firebase Hosting serves the bundle. It sends `/api/**`, `/companion/**`, `/events/**`, `/img/**` and `/items/**` to the Cloud Run
 service. `/mcp` and OAuth stay on the Cloud Run address, because the OAuth metadata names that address
 (`DS_PUBLIC_URL`). Hosting itself is a global CDN, with no region setting.
 

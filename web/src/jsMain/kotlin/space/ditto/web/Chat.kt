@@ -35,7 +35,7 @@ data class ChatChannel(
 data class ChatMessage(
     val seq: Long,
     val author: String,
-    val kind: String, // member | agent | system
+    val kind: String, // member | agent | system | app
     val text: String,
     val at: String,
     val threadOf: Long = 0,
@@ -50,6 +50,7 @@ data class ChatMessage(
     val error: String? = null,
     /** Client id of an unsaved message, for retry. */
     val local: Int = 0,
+    val subscription: SubscriptionPost? = null,
 )
 
 /**
@@ -87,6 +88,8 @@ interface ChatSource {
     suspend fun createChannel(name: String, topic: String): String
     /** Opens (or finds) the DM with [users] (one person or coordinator, or several for a group); returns its id. */
     suspend fun openDm(users: List<String>): String
+    /** Shows messages the server posted on its own, where no listener brings them. */
+    fun reload(channel: String) {}
     /** Bumped on every change, so screens recompose. */
     val version: Int
 }
