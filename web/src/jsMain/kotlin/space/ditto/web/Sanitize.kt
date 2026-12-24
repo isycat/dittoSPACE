@@ -45,8 +45,39 @@ object Sanitize {
         "H1", "H2", "H3", "H4", "H5", "H6",
         "A", "IMG",
         "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD",
-        "DETAILS", "SUMMARY", "DL", "DT", "DD",
+        "DETAILS", "SUMMARY", "DL", "DT", "DD", "SECTION", "FIGURE", "FIGCAPTION", "CAPTION",
+        "Q", "SAMP", "VAR", "TT", "STRIKE", "RUBY", "RT", "RP", "ABBR", "CITE", "DFN", "TIME", "WBR", "BDO",
     )
+
+    /** Allowed in text, though only what is inside them is kept. */
+    private val TRANSPARENT_TAGS: Set<String> = setOf("PICTURE", "SOURCE")
+
+    fun isKnownTag(tag: String): Boolean = tag in ALLOWED_HTML_TAGS || tag in TRANSPARENT_TAGS
+
+    private val ALIGNED_TAGS = setOf("P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "IMG", "TABLE", "TR", "TH", "TD")
+    private val SAFE_ALIGN = setOf("left", "center", "right")
+    private val SAFE_SIZE_RE = Regex("""^\d{1,4}%?$""")
+
+    /** Layout attributes that GitHub's markdown allows too. */
+    private fun isSafeLayoutAttribute(tag: String, name: String, value: String): Boolean = when (name) {
+        "align" -> tag in ALIGNED_TAGS && value.lowercase() in SAFE_ALIGN
+        "width", "height" -> tag == "IMG" && SAFE_SIZE_RE.matches(value)
+        "reversed" -> tag == "OL"
+        "value" -> tag == "LI" && SAFE_INT_RE.matches(value)
+        else -> false
+    }
+
+    /** The box of a task list item: shown, never clickable. */
+    private fun isCheckbox(el: Element): Boolean =
+        el.tagName.uppercase() == "INPUT" && el.getAttribute("type")?.lowercase() == "checkbox"
+
+    private fun cleanCheckbox(from: Element): Element {
+        val box = document.createElement("input")
+        box.setAttribute("type", "checkbox")
+        box.setAttribute("disabled", "")
+        if (from.hasAttribute("checked")) box.setAttribute("checked", "")
+        return box
+    }
 
     /** Elements whose entire subtree is dropped (never unwrapped into text). */
     private val DROP_SUBTREE_TAGS: Set<String> = setOf(
@@ -227,6 +258,10 @@ object Sanitize {
         }
         val el = node as Element
         val tag = el.tagName.uppercase()
+        if (isCheckbox(el)) {
+            parent.replaceChild(cleanCheckbox(el), el)
+            return
+        }
         if (tag in DROP_SUBTREE_TAGS) {
             parent.removeChild(el)
             return
@@ -269,7 +304,7 @@ object Sanitize {
                 tag == "OL" && name == "start" -> SAFE_INT_RE.matches(value)
                 (tag == "TH" || tag == "TD") && (name == "colspan" || name == "rowspan") -> SAFE_SPAN_INT_RE.matches(value)
                 tag == "DETAILS" && name == "open" -> true
-                else -> false
+                else -> isSafeLayoutAttribute(tag, name, value)
             }
             if (!keep) attrsToRemove += attr.name
         }
@@ -314,6 +349,10 @@ object Sanitize {
                 Node.ELEMENT_NODE -> {
                     val srcEl = child as Element
                     val tag = srcEl.tagName.uppercase()
+                    if (isCheckbox(srcEl)) {
+                        dstParent.appendChild(cleanCheckbox(srcEl))
+                        continue
+                    }
                     if (tag in DROP_SUBTREE_TAGS) {
                         continue
                     }
@@ -331,6 +370,7 @@ object Sanitize {
                         val loading = srcEl.getAttribute("loading")
                         if (loading == "lazy" || loading == "eager") img.setAttribute("loading", loading)
                         img.setAttribute("referrerpolicy", "no-referrer")
+                        copyLayoutAttributes(tag, srcEl, img)
                         dstParent.appendChild(img)
                         continue
                     }
@@ -343,7 +383,15 @@ object Sanitize {
         }
     }
 
+    private fun copyLayoutAttributes(tag: String, src: Element, dst: Element) {
+        for (name in listOf("align", "width", "height", "reversed", "value")) {
+            val value = src.getAttribute(name) ?: continue
+            if (isSafeLayoutAttribute(tag, name, value)) dst.setAttribute(name, value)
+        }
+    }
+
     private fun copySafeAttributes(tag: String, src: Element, dst: Element) {
+        copyLayoutAttributes(tag, src, dst)
         src.getAttribute("class")?.takeIf { SAFE_CLASS_RE.matches(it) }?.let { dst.setAttribute("class", it) }
         src.getAttribute("id")?.takeIf { SAFE_ID_RE.matches(it) }?.let { dst.setAttribute("id", it) }
         src.getAttribute("title")?.let { dst.setAttribute("title", it) }

@@ -55,7 +55,7 @@ RUN --mount=type=cache,id=dittospace-gradle-web,target=/root/.gradle \
     && mkdir -p /out/web \
     && cp -r web/build/dist/js/productionExecutable/* /out/web/ \
     && rm -f /out/web/*.map /out/web/config.js \
-    && gzip -k -9 /out/web/app.js
+    && find /out/web -name '*.js' -exec gzip -k -9 {} +
 
 FROM base-builder AS native-builder
 ARG GRADLE_WORKERS=6

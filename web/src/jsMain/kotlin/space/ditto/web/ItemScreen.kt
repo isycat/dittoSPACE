@@ -38,7 +38,7 @@ import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.Lbl
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
-import space.ditto.web.ui.RawHtml
+import space.ditto.web.ui.Md
 import space.ditto.web.ui.Reactions
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.Who
@@ -324,7 +324,7 @@ private fun Comment(
                 onClick { onEdit() }
             }) { Icon("edit", "s") }
         }
-        Div({ classes("body") }) { RawHtml(html) { classes("rawtext") } }
+        Div({ classes("body") }) { Md(html) }
         Footer { Reactions(rx, me, onToggle = onReact) }
     }
 }

@@ -21,7 +21,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.openMenu
-import space.ditto.web.ui.RawHtml
+import space.ditto.web.ui.Md
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
 
@@ -37,12 +37,11 @@ private const val SHARED = "_shared"
 data class WSpace(val id: String, val name: String, val icon: String, val iconImage: String, val shared: Boolean, val pages: Int)
 data class WEntry(val path: String, val title: String, val kind: String, val folder: Boolean, val children: Int, val updated: String)
 data class WCrumb(val space: String, val path: String, val title: String)
-data class WHeading(val level: Int, val text: String, val id: String)
 data class WItemRef(val project: String, val id: String, val title: String, val state: String)
 data class WPage(
     val space: String, val path: String, val title: String, val sha: String, val exists: Boolean,
     val kind: String, val status: String, val tags: List<String>, val authors: List<String>, val updated: String, val created: String,
-    val movedTo: String, val body: String, val html: String, val toc: List<WHeading>,
+    val movedTo: String, val body: String,
     val children: List<WEntry>, val crumbs: List<WCrumb>, val backlinks: List<WCrumb>, val invalid: String,
     val itemBacklinks: List<WItemRef> = emptyList(),
 )
@@ -76,13 +75,13 @@ private fun parsePage(raw: dynamic): WPage {
         return WPage(
             space = "", path = "", title = "", sha = "", exists = false,
             kind = "", status = "", tags = emptyList(), authors = emptyList(), updated = "", created = "",
-            movedTo = "", body = "", html = "", toc = emptyList(),
+            movedTo = "", body = "",
             children = emptyList(), crumbs = emptyList(), backlinks = emptyList(), invalid = "",
         )
     }
     val f: dynamic = p.front ?: p
     val exists = if (p.exists != null && p.exists != undefined) p.exists == true
-        else (p.body_md != null || p.html != null || p.body != null || p.title != null)
+        else (p.body_md != null || p.body != null || p.title != null)
     return WPage(
         (p.space as? String) ?: (f?.space as? String) ?: "",
         (p.path as? String) ?: (f?.path as? String) ?: "",
@@ -97,8 +96,6 @@ private fun parsePage(raw: dynamic): WPage {
         (f?.created as? String) ?: (p.created as? String) ?: "",
         (f?.moved_to as? String) ?: (p.moved_to as? String) ?: "",
         (p.body_md as? String) ?: (p.body as? String) ?: "",
-        (p.html as? String) ?: "",
-        ((p.toc as? Array<dynamic>) ?: emptyArray()).map { WHeading((it.level as? Number)?.toInt() ?: 2, (it.text as? String) ?: "", (it.id as? String) ?: "") },
         ((p.children as? Array<dynamic>) ?: emptyArray()).map(::parseEntry),
         ((p.breadcrumbs as? Array<dynamic>) ?: emptyArray()).map(::parseCrumb),
         ((p.backlinks as? Array<dynamic>) ?: emptyArray()).map(::parseCrumb),
@@ -405,6 +402,8 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
         }
         return
     }
+    val rendered = Markdown.render(p.body, wiki = Markdown.WikiPage(p.space, p.path))
+    val toc = rendered.headings
     E("div", "wcols") {
         E("article", "wpage") {
             E("div", "row wrap", "gap:8px;align-items:flex-start") {
@@ -434,7 +433,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             }
             if (p.invalid.isNotEmpty()) E("div", "banner warn", "margin:8px 0") { Icon("warning", fill = true); E("span") { T("This file's front matter doesn't parse (${p.invalid}); it is shown as is.") } }
             if (p.body.isBlank()) E("p", "mut", "margin-top:16px") { T("This page is empty.") }
-            else RawHtml(rewriteBaseHtml(p.html)) { classes("wbody") }
+            else Md(rendered.html, "wbody")
             ChildPages(p)
             if (p.backlinks.isNotEmpty() || p.itemBacklinks.isNotEmpty()) {
                 E("h3", "wsub") { T("Linked from") }
@@ -453,9 +452,9 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             }
         }
         if (WikiUi.history) WikiHistory(p)
-        else if (p.toc.size >= 2) E("nav", "wtoc hide-c", attrs = mapOf("aria-label" to "On this page")) {
+        else if (toc.size >= 2) E("nav", "wtoc hide-c", attrs = mapOf("aria-label" to "On this page")) {
             E("div", "lab") { T("On this page") }
-            p.toc.forEach { h -> E("a", "wtoc-l${h.level}", href = "#${h.id}", onClick = {
+            toc.forEach { h -> E("a", "wtoc-l${h.level}", href = "#${h.id}", onClick = {
                 window.asDynamic().event?.preventDefault()
                 kotlinx.browser.document.getElementById(h.id)?.asDynamic()?.scrollIntoView(json("behavior" to "smooth", "block" to "start"))
             }) { T(h.text) } }
@@ -568,7 +567,6 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
     var tags by remember(space, path) { mutableStateOf(page?.tags?.joinToString(" ") ?: "") }
     var body by remember(space, path) { mutableStateOf(page?.body ?: "") }
     var base by remember(space, path) { mutableStateOf(if (page?.exists == true) page.sha else "") }
-    var preview by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("write") }
     var busy by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
@@ -629,10 +627,6 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
         }
     }
 
-    LaunchedEffect(body) {
-        delay(350)
-        preview = try { api("POST", "/api/wiki/preview", json("space" to space, "body_md" to body)).html as String } catch (_: Throwable) { preview }
-    }
     fun save() {
         if (busy) return
         busy = true; err = null
@@ -788,7 +782,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 }
             }
             E("div", "wbody wprev card") {
-                if (body.isBlank()) E("span", "mut") { T("Preview") } else RawHtml(rewriteBaseHtml(preview))
+                if (body.isBlank()) E("span", "mut") { T("Preview") } else Md(Markdown.render(body, wiki = Markdown.WikiPage(space, path)).html)
             }
         }
     }

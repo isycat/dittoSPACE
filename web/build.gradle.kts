@@ -27,6 +27,13 @@ kotlin {
             implementation(libs.kotlinx.serialization.json)
             // Firebase JS SDK, modular build: only auth + firestore are bundled.
             npm("firebase", "13.5.1")
+            // Markdown. The last four load on demand (MarkdownExtras.kt), each as its own file.
+            npm("micromark", "4.0.3")
+            npm("micromark-extension-gfm", "3.0.0")
+            npm("highlight.js", "11.13.0")
+            npm("gemoji", "8.1.0")
+            npm("temml", "0.14.1")
+            npm("mermaid", "13.0.0")
         }
     }
 }

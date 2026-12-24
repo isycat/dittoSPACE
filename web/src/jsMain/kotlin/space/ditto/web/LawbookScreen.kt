@@ -13,7 +13,7 @@ import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
-import space.ditto.web.ui.RawHtml
+import space.ditto.web.ui.Md
 import space.ditto.web.ui.T
 
 /** lawbook.md in the data repo, as GET /api/lawbook serves it (backend/internal/lawbook). */
@@ -127,7 +127,7 @@ fun LawbookScreen() {
         return
     }
     E("section", "card lawbook") {
-        E("div", "md lawbody") { RawHtml(Markdown.toHtml(l.text)) }
+        E("div", "lawbody") { Md(Markdown.toHtml(l.text)) }
         val updAgo = ago(l.updated)
         if (updAgo.isNotEmpty()) E("div", "small faint", "margin-top:16px") {
             T("Updated " + (if (l.updatedBy.isNotEmpty()) "by @${l.updatedBy} " else "") + updAgo)

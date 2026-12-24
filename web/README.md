@@ -14,6 +14,8 @@ What is in the spike:
   `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
 - Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
 - Data goes through `DataSource` (Data.kt): Firestore, or the sample Example CAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
+- Markdown is shown as on GitHub everywhere (Markdown.kt: micromark with GitHub Flavored Markdown, plus notes, footnotes, emoji codes, math and
+  Mermaid diagrams). Code colours, emoji, math and diagrams are separate script files that load when a text uses them (MarkdownExtras.kt).
 - `demo: true` in config.js: no sign-in, sample data (local previews only; the backend never serves it).
 
 ## Run locally (no Firebase project needed)

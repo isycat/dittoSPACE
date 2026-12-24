@@ -11,7 +11,7 @@ val generatedWebDir = layout.buildDirectory.dir("generated/embeddedWeb/kotlin")
 
 val generateEmbeddedWeb by tasks.registering {
     group = "build"
-    description = "Embeds the compiled :web production distribution (gzipped app.js + CSS/HTML/PNG) into the native binary."
+    description = "Embeds the compiled :web production distribution (gzipped scripts + CSS/HTML/PNG) into the native binary."
     mustRunAfter(":web:jsBrowserDistribution")
     val webDistDir = rootProject.layout.projectDirectory.dir("web/build/dist/js/productionExecutable")
     inputs.dir(webDistDir).optional()
@@ -34,10 +34,10 @@ val generateEmbeddedWeb by tasks.registering {
                         return@forEach
                     }
                     val raw = file.readBytes()
-                    if (rel == "app.js") {
+                    if (rel.endsWith(".js")) {
                         val bos = ByteArrayOutputStream()
                         GZIPOutputStream(bos).use { it.write(raw) }
-                        entries["app.js.gz"] = bos.toByteArray()
+                        entries["$rel.gz"] = bos.toByteArray()
                     } else {
                         entries[rel] = raw
                     }

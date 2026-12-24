@@ -1,6 +1,5 @@
 package space.ditto.web
 
-import space.ditto.core.ImageUrls
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -32,134 +31,45 @@ import org.w3c.dom.HTMLTextAreaElement
 import org.w3c.dom.Node
 import org.w3c.dom.Range
 import org.w3c.dom.events.KeyboardEvent
+import org.w3c.dom.parsing.DOMParser
 import space.ditto.web.ui.Icon
-import space.ditto.web.ui.escapeHtml
 
 enum class RichEditorMode { Rich, Markdown }
 
 /**
- * Bidirectional Markdown <-> editable HTML codec for [RichMarkdownEditor].
- * Produces clean, canonical Markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``,
- * `# Heading`, `- item`, `1. item`, `> quote`, `[text](url)`, `![alt](url)`).
+ * Markdown <-> editable HTML for [RichMarkdownEditor]. The text is read by the same parser as the read view and
+ * written back as plain Markdown. [canEditLive] tells whether that round trip keeps a text's meaning: footnotes,
+ * raw HTML or an escaped `*`, for example, only survive in Source mode.
  */
 object RichMarkdownCodec {
-    private val CODE = Regex("`([^`\\n]+)`")
-    private val BOLD = Regex("\\*\\*([^*\\n]+)\\*\\*")
-    private val STRIKE = Regex("~~([^~\\n]+)~~")
-    private val EM = Regex("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])")
-    private val OL = Regex("^\\s*(\\d{1,3})[.)] ")
-    private val UL = Regex("^\\s*[-*] ")
-    private val HEADING = Regex("^(#{1,4})\\s+(.*)$")
-    private val QUOTE = Regex("^>\\s?(.*)$")
-    // Restrict inline markdown images to same-origin uploaded images (matching Markdown.kt read view).
-    private val IMG = Regex("!\\[([^\\]\\n]*)\\]\\(((?:${ImageUrls.GENERAL})|(?:${ImageUrls.CHAT})|(?:/api/images/[^)\\s]+))\\)")
-    private val LINK = Regex("\\[([^\\]\\n]+)\\]\\((https?://[^)\\s]+)\\)")
+    fun markdownToRichHtml(md: String): String =
+        if (md.isBlank()) "" else Markdown.parseToHtml(md, breaks = true)
 
-    fun markdownToRichHtml(md: String): String {
-        if (md.isBlank()) return ""
-        val out = StringBuilder()
-        val lines = md.replace("\r\n", "\n").split('\n')
-        var i = 0
-        val para = mutableListOf<String>()
-
-        fun flushPara() {
-            if (para.isNotEmpty()) {
-                out.append("<p>").append(para.joinToString("<br>") { inlineToHtml(it) }).append("</p>")
-                para.clear()
+    fun canEditLive(md: String): Boolean {
+        if (md.isBlank()) return true
+        return try {
+            val html = markdownToRichHtml(md)
+            // The Live editor would load a picture from another site; the read view shows it as a link. Looked up in a
+            // separate document, because an <img> made in the page starts loading at once.
+            val images = DOMParser().parseFromString(html, "text/html").querySelectorAll("img")
+            val ownImages = (0 until images.length).all { i ->
+                val src = (images.item(i) as Element).getAttribute("src").orEmpty()
+                src.startsWith("/") && !src.startsWith("//")
             }
+            if (!ownImages) return false
+            val host = document.createElement("div") as HTMLElement
+            Sanitize.renderSanitizedHtml(host, html)
+            sameHtml(Markdown.parseToHtml(richDomToMarkdown(host), breaks = true), Markdown.parseToHtml(md, breaks = true))
+        } catch (e: Throwable) {
+            console.error("markdown could not be opened in the Live editor", e)
+            false
         }
-
-        while (i < lines.size) {
-            val l = lines[i]
-            when {
-                l.trimStart().startsWith("```") -> {
-                    flushPara()
-                    val code = mutableListOf<String>()
-                    i++
-                    while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
-                        code += lines[i]
-                        i++
-                    }
-                    out.append("<pre><code>").append(escapeHtml(code.joinToString("\n"))).append("</code></pre>")
-                }
-                HEADING.containsMatchIn(l) -> {
-                    flushPara()
-                    val m = HEADING.find(l)!!
-                    val level = m.groupValues[1].length.coerceIn(1, 4)
-                    out.append("<h$level>").append(inlineToHtml(m.groupValues[2].trim())).append("</h$level>")
-                }
-                QUOTE.containsMatchIn(l) -> {
-                    flushPara()
-                    val qlines = mutableListOf<String>()
-                    while (i < lines.size && QUOTE.containsMatchIn(lines[i])) {
-                        qlines += QUOTE.find(lines[i])!!.groupValues[1]
-                        i++
-                    }
-                    out.append("<blockquote><p>").append(qlines.joinToString("<br>") { inlineToHtml(it) }).append("</p></blockquote>")
-                    continue
-                }
-                UL.containsMatchIn(l) -> {
-                    flushPara()
-                    out.append("<ul>")
-                    while (i < lines.size && UL.containsMatchIn(lines[i])) {
-                        out.append("<li>").append(inlineToHtml(lines[i].replaceFirst(UL, ""))).append("</li>")
-                        i++
-                    }
-                    out.append("</ul>")
-                    continue
-                }
-                OL.containsMatchIn(l) -> {
-                    flushPara()
-                    out.append("<ol>")
-                    while (i < lines.size && OL.containsMatchIn(lines[i])) {
-                        out.append("<li>").append(inlineToHtml(lines[i].replaceFirst(OL, ""))).append("</li>")
-                        i++
-                    }
-                    out.append("</ol>")
-                    continue
-                }
-                l.isBlank() -> flushPara()
-                else -> para += l
-            }
-            i++
-        }
-        flushPara()
-        return out.toString()
     }
 
-    private fun inlineToHtml(s: String): String {
-        val clean = s.replace("\u0000", "").replace("\u0001", "")
-        val codes = mutableListOf<String>()
-        val anchors = mutableListOf<String>()
-        var h = CODE.replace(clean) { m -> codes += m.groupValues[1]; "\u0000${codes.size - 1}\u0000" }
-        h = escapeHtml(h)
-        h = IMG.replace(h) { m ->
-            val alt = m.groupValues[1].ifBlank { "image" }
-            val rawUrl = m.groupValues[2].replace("&amp;", "&")
-            val safeImg = Sanitize.safeImageUrl(if (rawUrl.startsWith("/")) withBasePath(rawUrl) else rawUrl)
-            if (safeImg != null) {
-                anchors += "<img class=\"rme-img\" src=\"${Sanitize.escapeAttr(safeImg)}\" alt=\"$alt\">"
-                "\u0001${anchors.size - 1}\u0001"
-            } else {
-                ""
-            }
-        }
-        h = LINK.replace(h) { m ->
-            val rawHref = m.groupValues[2].replace("&amp;", "&")
-            val safeHref = Sanitize.safeUrl(rawHref, allowRelative = false, allowFragment = false)
-            if (safeHref != null) {
-                anchors += "<a href=\"${Sanitize.escapeAttr(safeHref)}\" target=\"_blank\" rel=\"noopener noreferrer\">${m.groupValues[1]}</a>"
-                "\u0001${anchors.size - 1}\u0001"
-            } else {
-                m.groupValues[1]
-            }
-        }
-        h = BOLD.replace(h) { m -> "<strong>${m.groupValues[1]}</strong>" }
-        h = STRIKE.replace(h) { m -> "<del>${m.groupValues[1]}</del>" }
-        h = EM.replace(h) { m -> "<em>${m.groupValues[1]}</em>" }
-        h = Regex("\u0001(\\d+)\u0001").replace(h) { m -> anchors.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: "" }
-        return Regex("\u0000(\\d+)\u0000").replace(h) { m -> "<code>${escapeHtml(codes.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: "")}</code>" }
-    }
+    private val BETWEEN_TAGS = Regex("\\s*\\n\\s*")
+
+    private fun sameHtml(a: String, b: String): Boolean =
+        a.replace("<br />", "<br>").replace(BETWEEN_TAGS, "\n").trim() == b.replace("<br />", "<br>").replace(BETWEEN_TAGS, "\n").trim()
 
     private data class BlockPiece(val text: String, val softDiv: Boolean = false, val blank: Boolean = false)
 
@@ -190,7 +100,7 @@ object RichMarkdownCodec {
         return sb.toString().replace("\u00A0", " ").trimEnd('\n', ' ', '\t')
     }
 
-    private val BLOCK_TAGS = setOf("P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "BLOCKQUOTE", "PRE", "HR")
+    private val BLOCK_TAGS = setOf("P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "BLOCKQUOTE", "PRE", "HR", "TABLE")
 
     private fun collectBlocks(container: Node): List<BlockPiece> {
         val out = mutableListOf<BlockPiece>()
@@ -206,7 +116,9 @@ object RichMarkdownCodec {
         for (idx in 0 until children.length) {
             val child = children.item(idx) ?: continue
             if (child.nodeType == Node.TEXT_NODE) {
-                val txt = (child.nodeValue ?: "").replace('\u00A0', ' ')
+                val raw = child.nodeValue ?: ""
+                if (raw.isBlank() && '\n' in raw) continue // the line between two blocks
+                val txt = inlineText(raw, afterBreak = inlineBuf.endsWith("\n"))
                 if (txt.isNotEmpty()) inlineBuf.append(txt)
             } else if (child.nodeType == Node.ELEMENT_NODE) {
                 val el = child as Element
@@ -215,13 +127,16 @@ object RichMarkdownCodec {
                     flushInline()
                     when (tag) {
                         "H1", "H2", "H3", "H4", "H5", "H6" -> {
-                            val lvl = tag.substring(1).toInt().coerceIn(1, 4)
+                            val lvl = tag.substring(1).toInt()
                             val content = serializeInlineChildren(el).trim()
                             if (content.isNotEmpty()) out += BlockPiece("${"#".repeat(lvl)} $content")
                         }
                         "PRE" -> {
                             val codeText = (el.textContent ?: "").replace('\u00A0', ' ').trimEnd('\n')
-                            out += BlockPiece("```\n$codeText\n```")
+                            val lang = el.querySelector("code")?.className.orEmpty().split(' ').firstOrNull { it.startsWith("language-") }.orEmpty().removePrefix("language-")
+                            var fence = "```"
+                            while (fence in codeText) fence += "`"
+                            out += BlockPiece("$fence$lang\n$codeText\n$fence")
                         }
                         "UL" -> {
                             val items = serializeList(el, ordered = false)
@@ -239,6 +154,10 @@ object RichMarkdownCodec {
                                 }
                                 out += BlockPiece(quoted)
                             }
+                        }
+                        "TABLE" -> {
+                            val table = serializeTable(el)
+                            if (table.isNotEmpty()) out += BlockPiece(table)
                         }
                         "HR" -> out += BlockPiece("---")
                         "P", "DIV" -> {
@@ -272,21 +191,49 @@ object RichMarkdownCodec {
         return false
     }
 
+    private fun Element.childElements(): List<Element> =
+        (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
+
     private fun serializeList(listEl: Element, ordered: Boolean): String {
-        val lines = mutableListOf<String>()
-        var num = 1
-        val children = listEl.childNodes
-        for (i in 0 until children.length) {
-            val n = children.item(i) ?: continue
-            if (n.nodeType == Node.ELEMENT_NODE && (n as Element).tagName.uppercase() == "LI") {
-                val content = serializeInlineChildren(n).trim()
-                if (content.isNotEmpty()) {
-                    val prefix = if (ordered) "${num++}. " else "- "
-                    lines += prefix + content.replace("\n", "\n  ")
-                }
-            }
+        val items = listEl.childElements()
+        val gap = if (items.any { li -> li.childElements().any { it.tagName == "P" } }) "\n\n" else "\n"
+        val out = StringBuilder()
+        var num = if (ordered) listEl.getAttribute("start")?.toIntOrNull() ?: 1 else 1
+        var marker = "- "
+        fun add(prefix: String, content: String, indent: Int) {
+            if (content.isBlank()) return
+            if (out.isNotEmpty()) out.append(if (prefix.isBlank()) "\n" else gap)
+            out.append(prefix).append(content.split('\n').mapIndexed { i, line -> if (i == 0 || line.isEmpty()) line else " ".repeat(indent) + line }.joinToString("\n"))
         }
-        return lines.joinToString("\n")
+        for (item in items) when (item.tagName.uppercase()) {
+            "LI" -> {
+                marker = if (ordered) "$num. " else "- "
+                val content = collectBlocks(item).filter { !it.blank }.joinToString(gap) { it.text }.trim()
+                if (content.isNotEmpty()) num++
+                add(marker, content, marker.length)
+            }
+            // Browsers put a list that was indented in the editor next to its item instead of inside it.
+            "UL", "OL" -> add(" ".repeat(marker.length), serializeList(item, item.tagName.uppercase() == "OL"), marker.length)
+        }
+        return out.toString()
+    }
+
+    private fun serializeTable(table: Element): String {
+        val found = table.querySelectorAll("tr")
+        val rows = (0 until found.length).map { r -> (found.item(r) as Element).childElements() }.filter { it.isNotEmpty() }
+        val head = rows.firstOrNull() ?: return ""
+        fun line(cells: List<String>) = cells.joinToString(" | ", "| ", " |")
+        fun text(cell: Element) = serializeInlineChildren(cell).trim().replace("\n", " ").replace("|", "\\|")
+        val rule = head.map { cell ->
+            when (cell.getAttribute("align")) { "left" -> ":--"; "center" -> ":-:"; "right" -> "--:"; else -> "---" }
+        }
+        return (listOf(line(head.map(::text)), line(rule)) + rows.drop(1).map { line(it.map(::text)) }).joinToString("\n")
+    }
+
+    /** Text as the editor shows it: a line end inside it is only a space, or nothing right after a `<br>`. */
+    private fun inlineText(raw: String, afterBreak: Boolean): String {
+        val text = raw.replace('\u00A0', ' ')
+        return (if (afterBreak) text.removePrefix("\n") else text).replace('\n', ' ')
     }
 
     private fun serializeInlineChildren(el: Node): String {
@@ -299,7 +246,7 @@ object RichMarkdownCodec {
             if (i == len - 1 && child.nodeType == Node.ELEMENT_NODE && (child as Element).tagName.uppercase() == "BR") {
                 continue
             }
-            sb.append(serializeInlineNode(child))
+            sb.append(if (child.nodeType == Node.TEXT_NODE) inlineText(child.nodeValue ?: "", afterBreak = sb.endsWith("\n")) else serializeInlineNode(child))
         }
         return sb.toString()
     }
@@ -312,6 +259,7 @@ object RichMarkdownCodec {
         val el = node as Element
         return when (el.tagName.uppercase()) {
             "BR" -> "\n"
+            "INPUT" -> if (el.hasAttribute("checked")) "[x]" else "[ ]"
             "STRONG", "B" -> wrapInline(serializeInlineChildren(el), "**")
             "EM", "I" -> wrapInline(serializeInlineChildren(el), "*")
             "DEL", "S", "STRIKE" -> wrapInline(serializeInlineChildren(el), "~~")
@@ -325,11 +273,12 @@ object RichMarkdownCodec {
                 when {
                     href.isEmpty() -> label
                     label.isEmpty() -> "[$href]($href)"
+                    label == href && href.startsWith("http") -> href
                     else -> "[$label]($href)"
                 }
             }
             "IMG" -> {
-                val src = Sanitize.safeImageUrl(el.getAttribute("src")).orEmpty()
+                val src = stripBasePath(Sanitize.safeImageUrl(el.getAttribute("src")).orEmpty())
                 if (src.isEmpty()) "" else {
                     val alt = el.getAttribute("alt").orEmpty().ifBlank { "image" }
                     "![$alt]($src)"
@@ -396,7 +345,7 @@ fun RichMarkdownEditor(
     onSubmit: (() -> Unit)? = null,
     onEscape: (() -> Unit)? = null,
 ) {
-    var mode by remember { mutableStateOf(RichEditorMode.Rich) }
+    var mode by remember { mutableStateOf(if (RichMarkdownCodec.canEditLive(value)) RichEditorMode.Rich else RichEditorMode.Markdown) }
     var lockedHeight by remember { mutableStateOf<String?>(null) }
     var rootEl by remember { mutableStateOf<HTMLDivElement?>(null) }
     var bodyHost by remember { mutableStateOf<HTMLElement?>(null) }
@@ -436,7 +385,9 @@ fun RichMarkdownEditor(
     DisposableEffect(value, mode, richEl) {
         if (mode == RichEditorMode.Rich) {
             val el = richEl
-            if (el != null && value != syncState.lastMd) {
+            if (el != null && value != syncState.lastMd && !RichMarkdownCodec.canEditLive(value)) {
+                mode = RichEditorMode.Markdown
+            } else if (el != null && value != syncState.lastMd) {
                 Sanitize.renderSanitizedHtml(el, RichMarkdownCodec.markdownToRichHtml(value))
                 syncState.lastMd = value
             }
@@ -1055,7 +1006,9 @@ fun RichMarkdownEditor(
                     attr("aria-pressed", (mode == RichEditorMode.Rich).toString())
                     onMouseDown { e -> e.preventDefault() }
                     onClick {
-                        if (mode != RichEditorMode.Rich) {
+                        if (mode != RichEditorMode.Rich && !RichMarkdownCodec.canEditLive(syncState.currentValue)) {
+                            Ui.toast("This text has formatting that only Source can edit without losing it.")
+                        } else if (mode != RichEditorMode.Rich) {
                             val wasFocused = focused
                             val h = bodyHost?.offsetHeight ?: 0
                             if (h > 0) lockedHeight = "${h}px"

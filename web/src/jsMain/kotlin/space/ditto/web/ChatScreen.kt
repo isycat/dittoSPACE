@@ -21,7 +21,7 @@ import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
-import space.ditto.web.ui.RawHtml
+import space.ditto.web.ui.Md
 import space.ditto.web.ui.Reactions
 import space.ditto.web.ui.T
 import space.ditto.web.ui.escapeHtml
@@ -298,33 +298,7 @@ private fun hm(iso: String): String {
     return "${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}"
 }
 
-private val ITEM_REF = Regex("(?<![\\w/#-])([A-Z][A-Z0-9]{1,5}-\\d+)\\b")
-private val REPO_REF = Regex("\\b([A-Za-z0-9]+#\\d+|[a-z]+@[0-9a-f]{4,})\\b")
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
-
-/** Plain text (markdown subset later) to safe HTML: #refs (channel priority over item), item refs, repo refs mono, @mentions chips. */
-private fun render(text: String, me: String, agents: (String) -> Boolean, channels: Set<String> = emptySet(), known: (String) -> Boolean = { true }): String {
-    var h = escapeHtml(text)
-    // Pictures (only our own image URLs, never an outside address): shown in the message, click opens full size.
-    h = ChatImages.LINE.replace(h) { m ->
-        val safe = Sanitize.safeImageUrl(withBasePath(m.groupValues[1]))
-        if (safe != null) {
-            val u = Sanitize.escapeAttr(safe)
-            "<a class=\"chatimg\" href=\"$u\" target=\"_blank\" rel=\"noopener noreferrer\"><img src=\"$u\" alt=\"Picture\" loading=\"lazy\"></a>"
-        } else {
-            m.value
-        }
-    }
-    h = Markdown.linkHashRefs(h, channels)
-    h = MENTION.replace(h) { m ->
-        val id = m.groupValues[1]
-        val cls = if (id == me) "at me" else "at"
-        "<span class=\"$cls\"${if (known(id)) " data-pid=\"$id\"" else ""}>@${if (agents(id)) "🤖 " else ""}$id</span>"
-    }
-    h = ITEM_REF.replace(h) { m -> "<a class=\"ref\" href=\"${Sanitize.escapeAttr(Route.Item(m.groupValues[1]).path)}\">${m.groupValues[1]}</a>" }
-    h = REPO_REF.replace(h) { m -> "<span class=\"mono\">${m.groupValues[1]}</span>" }
-    return h
-}
 
 @Composable
 private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
@@ -388,7 +362,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 }
             }
             if (ChatUi.editing == "${ch.id}:${m.seq}") EditBox(src, ch, m) else if (said != null) E("div", "tx") { SubscriptionPostBody(said, pinged) } else E("div", "tx") {
-                RawHtml(render(m.text, me, isAgent, src.channels().filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { it == me || people.containsKey(it) || isAgent(it) || it in GROUP_MENTIONS }) { classes("rawtext") }
+                Md(Markdown.toHtml(m.text))
                 if (m.edited) E("span", "edited") { T(" (edited)") }
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
@@ -760,4 +734,4 @@ private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: Li
 internal fun projectName(id: String): String = Projects.list.firstOrNull { it.id == id }?.name ?: id
 
 /** \@owners, \@all, \@all-coordinators (alias \@all-agents) and \@all-runtimes. */
-private val GROUP_MENTIONS = setOf("owners", "all", "all-coordinators", "all-agents", "all-runtimes")
+internal val GROUP_MENTIONS = setOf("owners", "all", "all-coordinators", "all-agents", "all-runtimes")

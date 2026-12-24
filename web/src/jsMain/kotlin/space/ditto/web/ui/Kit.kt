@@ -11,12 +11,19 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
 import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.HTMLElement
+import space.ditto.web.CoordDir
+import space.ditto.web.GROUP_MENTIONS
 import space.ditto.web.KIND_ICON
+import space.ditto.web.MarkdownExtras
 import space.ditto.web.PRIO_ICON
 import space.ditto.web.PRIO_NAME
 import space.ditto.web.Person
+import space.ditto.web.Profile
 import space.ditto.web.REACTIONS
 import space.ditto.web.Sanitize
+import space.ditto.web.Session
+import space.ditto.web.SessionState
+import space.ditto.web.Ui
 import space.ditto.web.stateInfo
 
 /*
@@ -54,6 +61,25 @@ fun RawHtml(html: String, attrs: (AttrsScope<HTMLElement>.() -> Unit)? = null) {
                 scopeElement.innerHTML = html
             } else {
                 Sanitize.renderSanitizedHtml(scopeElement, html)
+            }
+            onDispose { }
+        }
+    }
+}
+
+/** Rendered markdown ([space.ditto.web.Markdown]): sanitized like [RawHtml], then people, code colours, math and diagrams are filled in. */
+@Composable
+fun Md(html: String, cls: String = "") {
+    val people = LocalPeople.current
+    val me = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
+    val names = if (MarkdownExtras.needsPeople(html)) people to CoordDir.kinds else null
+    val theme = if (MarkdownExtras.needsTheme(html)) Ui.theme else null
+    Span({ classes("raw", "mdx"); if (cls.isNotEmpty()) classes(cls) }) {
+        DisposableEffect(html, names, me, theme) {
+            Sanitize.renderSanitizedHtml(scopeElement, html)
+            MarkdownExtras.enhance(scopeElement, me) { id ->
+                val agent = isCoordinator(id, people)
+                people[id] ?: if (agent || id == me || id in GROUP_MENTIONS) Person(id, id, agent, "") else null
             }
             onDispose { }
         }

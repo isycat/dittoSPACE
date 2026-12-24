@@ -41,14 +41,6 @@ fun withBasePath(path: String): String {
     return prefixed + suffix
 }
 
-private val ROOT_ATTR_URL = Regex("""(\b(?:href|src)=")(/(?!/)[^"]*)(")""")
-
-/** Rewrite root-relative `href` / `src` attributes in server-rendered HTML when running under [basePath]. */
-fun rewriteBaseHtml(html: String): String {
-    if (basePath.isEmpty() || html.isEmpty()) return html
-    return ROOT_ATTR_URL.replace(html) { m -> "${m.groupValues[1]}${withBasePath(m.groupValues[2])}${m.groupValues[3]}" }
-}
-
 sealed interface Route {
     /** Clean app path (History API), prefixed with [basePath] when hosted under `/space`. */
     val path: String
@@ -201,6 +193,7 @@ object Ui {
             val a = (e.target as? org.w3c.dom.Element)?.closest("a[href]") as? org.w3c.dom.HTMLAnchorElement ?: return@addEventListener
             if (a.target.isNotEmpty() || a.hasAttribute("download") || a.origin != window.location.origin) return@addEventListener
             val raw = a.getAttribute("href") ?: return@addEventListener
+            if (raw.startsWith("#") && !raw.startsWith("#/") && Markdown.followFragment(a)) { e.preventDefault(); return@addEventListener }
             val p = if (raw.startsWith("#/")) raw else a.pathname
             if (!raw.startsWith("#/") && !isAppPath(p)) return@addEventListener
             e.preventDefault()
