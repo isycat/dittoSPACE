@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
+import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.Input
@@ -27,6 +28,8 @@ data class MeInfo(
     val providerPhoto: String?, val hasUpload: Boolean, val uploads: Boolean,
     /** Each linked account's own photo: google.com (sign-in picture), github.com (the GitHub account's avatar). */
     val photos: Map<String, String> = emptyMap(),
+    /** On your own local vault. Elsewhere, handles are set by whoever runs the server. */
+    val canChangeHandle: Boolean = false,
 ) {
     /** The avatar picture to show, or null for the initial. */
     val pictureUrl: String? get() = avatarUrl.takeIf { avatarKind != "initial" }?.let { Sanitize.safeImageUrl(it) }
@@ -38,6 +41,7 @@ private fun parseMe(m: dynamic) = MeInfo(
     providers = (m.providers as Array<dynamic>?)?.map { it.id as String } ?: emptyList(),
     providerPhoto = (m.provider_photo as String?)?.ifBlank { null }, hasUpload = m.has_upload == true, uploads = m.uploads == true,
     photos = strMap(m.provider_photos),
+    canChangeHandle = (m.editable as Array<String>?)?.contains("handle") == true,
 )
 
 object Profile {
@@ -52,10 +56,15 @@ object Profile {
         try { set(parseMe(api("GET", "/api/me"))) } catch (_: Throwable) { loaded = false }
     }
 
-    /** [avatar] is initial | upload | google.com | github.com (a provider photo, by whose). */
-    suspend fun save(name: String, status: String, avatar: String) {
-        val body = if (avatar.contains('.')) json("name" to name, "status" to status, "avatar" to "provider", "provider" to avatar)
-        else json("name" to name, "status" to status, "avatar" to avatar)
+    /**
+     * [avatar] is initial | upload | google.com | github.com (a provider photo, by whose). [name] and [handle] are
+     * null when they stay as they are.
+     */
+    suspend fun save(name: String?, status: String, avatar: String, handle: String? = null) {
+        val body = if (avatar.contains('.')) json("status" to status, "avatar" to "provider", "provider" to avatar)
+        else json("status" to status, "avatar" to avatar)
+        if (name != null) body["name"] = name
+        if (handle != null) body["handle"] = handle
         set(parseMe(api("PATCH", "/api/me", body)))
     }
 
@@ -93,7 +102,7 @@ fun myName(s: SessionState.Member): String {
 
 private fun providerName(id: String) = when (id) { "google.com", "google" -> "Google"; "github.com", "github" -> "GitHub"; else -> id }
 
-/** Edit profile), for any member: name, handle (read-only), avatar, status, linked sign-ins. */
+/** Edit profile), for any member: name, handle (where the server allows it), avatar, status, linked sign-ins. */
 @Composable
 fun ProfileDialog(s: SessionState.Member) {
     if (!Profile.open) return
@@ -101,6 +110,7 @@ fun ProfileDialog(s: SessionState.Member) {
     val shown = myName(s)
     val p = Profile.me
     val handle = p?.handle?.ifBlank { null } ?: me(s) ?: ""
+    var newHandle by remember(handle) { mutableStateOf(handle) }
     var name by remember { mutableStateOf(shown) }
     var status by remember { mutableStateOf(p?.status ?: "") }
     // initial | upload | google.com | github.com
@@ -165,13 +175,21 @@ fun ProfileDialog(s: SessionState.Member) {
             }
             E("label", "col", "gap:6px") {
                 E("span", "lab") { T("Handle") }
-                Input(InputType.Text) { classes("inp", "mono"); value("@$handle"); attr("readonly", ""); attr("title", "Handles can't be changed") }
+                Input(InputType.Text) { classes("inp", "mono"); 
+                    if (p?.canChangeHandle == true) {
+                        value("@$newHandle"); attr("maxlength", "41"); attr("autocapitalize", "none"); attr("spellcheck", "false")
+                        onInput { newHandle = it.value.trim().removePrefix("@").lowercase() }
+                    } else {
+                        value("@$handle"); attr("readonly", ""); attr("title", "Only whoever runs this server can change handles")
+                    }
+                }
+                if (newHandle != handle) E("span", "small mut") { T("What you've written here moves to the new handle.") }
             }
             E("label", "col", "gap:6px") {
                 E("span", "lab") { T("Status") }
                 Input(InputType.Text) { classes("inp"); value(status); attr("placeholder", "What are you up to?"); attr("maxlength", "80"); onInput { status = it.value } }
             }
-            E("div", "col", "gap:8px") {
+            if (!Config.local) E("div", "col", "gap:8px") {
                 E("span", "lab") { T("Sign-in methods") }
                 listOf("Google", "GitHub").forEach { pv ->
                     E("div", "row", "gap:10px") {
@@ -188,7 +206,12 @@ fun ProfileDialog(s: SessionState.Member) {
                     if (!busy) {
                         busy = true
                         scope.launch {
-                            try { Profile.save(name.trim(), status.trim(), avatar); Ui.toast("Profile saved"); Profile.open = false }
+                            try {
+                                Profile.save(name.trim().takeIf { it != shown }, status.trim(), avatar, newHandle.takeIf { it != handle })
+                                // The handle is the member's id, which every open screen holds on to.
+                                if (newHandle != handle) window.location.reload()
+                                else { Ui.toast("Profile saved"); Profile.open = false }
+                            }
                             catch (e: Throwable) { Ui.toast("Not saved: ${e.message}") }
                             busy = false
                         }

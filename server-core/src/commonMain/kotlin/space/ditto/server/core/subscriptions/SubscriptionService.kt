@@ -99,6 +99,27 @@ class SubscriptionService(
         return sources.values.sortedBy { it.name }
     }
 
+    suspend fun hasSource(name: String): Boolean {
+        ensureLoaded()
+        return name in sources
+    }
+
+    /** Puts [to] wherever a source or subscription names the member [from]. */
+    suspend fun renameMember(from: String, to: String) = change {
+        for (source in sources.values) {
+            if (source.createdBy != from) continue
+            val renamed = source.copy(createdBy = to)
+            store.saveSource(renamed)
+            sources[source.name] = renamed
+        }
+        for ((channel, list) in channels.entries) {
+            val renamed = list.map {
+                it.copy(by = if (it.by == from) to else it.by, mention = if (it.mention == from) to else it.mention)
+            }
+            if (renamed != list) keep(channel, renamed)
+        }
+    }
+
     fun channelsFollowing(source: String): Int = channels.values.count { list -> list.any { it.source == source } }
 
     /** Returns the new source's secret. It is not stored and cannot be shown again. */

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
 import kotlinx.browser.window
@@ -33,7 +34,7 @@ fun connectThisPc() {
 private val sections get() = listOf(
     "s-people" to ("group" to "People"), "s-access" to ("shield" to "Access"), "s-projects" to ("folder" to "Projects"),
     "s-devices" to ("computer" to "Devices"), "s-apps" to ("apps" to "Apps"),
-    "s-github" to ("hub" to "GitHub"),
+    if (Config.local) "s-files" to ("folder" to "Files") else "s-github" to ("hub" to "GitHub"),
 ).filter { (id, _) ->
     when (id) {
         "s-devices" -> showDevices
@@ -135,7 +136,7 @@ fun SettingsScreen() {
             Projects(access) { accessTick++ }
             if (showDevices) Devices()
             Apps()
-            GitHub()
+            if (Config.local) VaultFiles() else GitHub()
         }
     }
 }
@@ -152,7 +153,7 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 private fun People() {
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    Sec("s-people", "People", { if (owner) E("button", "btn sm tonal", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
+    Sec("s-people", "People", { if (owner && !Config.local) E("button", "btn sm tonal", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
         E("div", "rows", "margin:0 -12px -8px") {
             people.forEach { p ->
                 E("div", "hov") {
@@ -583,6 +584,32 @@ private fun parseGhStatus(d: dynamic): GhStatus {
         lastEventSummary = (d.last_event_summary as? String)?.ifBlank { null },
         lastResyncAt = (d.last_resync_at as? String)?.ifBlank { null },
     )
+}
+
+/** A local vault has no GitHub apps or webhooks. Its files can be changed by other programs, though. */
+@Composable
+private fun VaultFiles() {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    Sec("s-files", "Files", {
+        E("button", "btn sm tonal", onClick = {
+            if (busy) return@E
+            busy = true
+            scope.launch {
+                try {
+                    api("POST", "/api/github/resync", json())
+                    Projects.reload()
+                    Ui.toast("Projects and items reloaded")
+                } catch (e: Throwable) {
+                    Ui.toast("Not reloaded: ${e.message}")
+                } finally {
+                    busy = false
+                }
+            }
+        }) { Icon("sync"); T(if (busy) "Reloading…" else "Reload") }
+    }) {
+        E("p", "small mut") { T("Your projects and items are files in your vault. Reload after you change them in another program.") }
+    }
 }
 
 @Composable

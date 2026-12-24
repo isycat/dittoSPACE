@@ -98,12 +98,12 @@ class ChatExtensions(
             val perm = if (isRobotTarget(target)) Permission.CHAT_DM_ROBOT else Permission.CHAT_DM_HUMAN
             accessControl.require(actorId, actorRole, perm)
         }
-        val id = "dm-" + participants.joinToString("-")
+        val id = dmId(participants)
         store.getChannel(id)?.let { return it }
         val kind = if (participants.size == 2) "dm" else "group_dm"
         val rec = ChannelRecord(
             id = id,
-            name = participants.joinToString(", "),
+            name = dmName(participants),
             kind = kind,
             owners = participants,
             public = false,
@@ -237,5 +237,9 @@ class ChatExtensions(
     companion object {
         const val MAX_ANNOUNCEMENT_RECIPIENTS = 100
         const val MAX_ANNOUNCEMENTS = 500
+
+        /** The channel id and name of a direct conversation between [participants], which are sorted. */
+        fun dmId(participants: List<String>): String = "dm-" + participants.joinToString("-")
+        fun dmName(participants: List<String>): String = participants.joinToString(", ")
     }
 }

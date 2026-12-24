@@ -25,6 +25,13 @@ import space.ditto.web.ui.openMenu
 @Composable
 fun NewItemDialog(s: SessionState.Member) {
     if (!Ui.newItem) return
+    if (Projects.loaded && Projects.list.none { !it.hidden } && Config.project.isEmpty()) {
+        LaunchedEffect(Unit) {
+            Ui.newItem = false
+            newProjectDialog("Create your first project") { Ui.newItem = true }
+        }
+        return
+    }
     val data = LocalData.current
     val me = me(s) ?: s.user.uid
     val scope = rememberCoroutineScope()

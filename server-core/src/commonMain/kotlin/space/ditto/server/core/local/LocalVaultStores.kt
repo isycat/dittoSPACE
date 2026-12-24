@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import space.ditto.core.ChatMentions
 import space.ditto.core.ChatMessageDto
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.ClientConfig
@@ -18,7 +19,6 @@ import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SignInInfo
 import space.ditto.server.core.auth.UnauthenticatedSessionVerifier
-import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
@@ -55,14 +55,10 @@ import kotlin.concurrent.Volatile
  * (`127.0.0.1`) vault server. Never installed on network-facing deployments.
  */
 class LocalNoAuthSessionVerifier(
-    private val localMember: Member = Member(
-        id = "local",
-        name = "Local",
-        role = "owner",
-    ),
+    private val owner: suspend () -> Member,
 ) : UnauthenticatedSessionVerifier {
     override suspend fun verify(cookieValue: String): MemberPrincipal = MemberPrincipal(
-        member = localMember,
+        member = owner(),
         signIn = SignInInfo(),
     )
 }
@@ -263,6 +259,32 @@ class LocalVaultBacklogStore(
         return bytes to mime
     }
 
+    /** Puts [to] wherever an item names the member [from]. */
+    suspend fun renameMember(from: String, to: String) {
+        ensureLoaded()
+        mutex.withLock {
+            for ((key, item) in items.entries) {
+                val renamed = item.withMemberRenamed(from, to)
+                if (renamed == item) continue
+                val rendered = GitHubBacklogStore.renderItemMarkdown(renamed)
+                val path = itemPath(item.project, item.id)
+                check(writeFileBytes(path, rendered.encodeToByteArray())) { "could not write $path" }
+                items[key] = renamed.copy(sha = "local-${rendered.hashCode()}")
+            }
+        }
+    }
+
+    private fun ItemRecord.withMemberRenamed(from: String, to: String): ItemRecord = copy(
+        assignees = assignees.renamed(from, to),
+        createdBy = if (createdBy == from) to else createdBy,
+        phaseHistory = phaseHistory.map { if (it.endsWith("|$from")) it.removeSuffix(from) + to else it },
+        bodyMd = ChatMentions.rename(bodyMd, from, to),
+        comments = comments.map {
+            it.copy(author = if (it.author == from) to else it.author, textMd = ChatMentions.rename(it.textMd, from, to))
+        },
+        reactions = reactions.mapValues { (_, byEmoji) -> byEmoji.mapValues { (_, who) -> who.renamed(from, to) } },
+    )
+
     suspend fun reload(): ResyncReport {
         ensureLoaded(forceReload = true)
         return ResyncReport(projectsSynced = projects.size, itemsSynced = items.size)
@@ -344,6 +366,10 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
     }
 }
 
+/** This list of member ids with [to] in place of [from]. */
+private fun List<String>.renamed(from: String, to: String): List<String> =
+    if (from in this) map { if (it == from) to else it }.distinct() else this
+
 @Serializable
 private data class LocalChatSnapshot(
     val channels: List<ChannelRecord> = emptyList(),
@@ -351,8 +377,14 @@ private data class LocalChatSnapshot(
     val cursors: Map<String, ReadCursorRecord> = emptyMap(),
 )
 
-/** Local JSON-persisted [ChatStore] under `<vaultDir>/.dittospace-local/chat.json`. */
-class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
+/**
+ * Local JSON-persisted [ChatStore] under `<vaultDir>/.dittospace-local/chat.json`. Each of [projects] has a channel
+ * with its id.
+ */
+class LocalVaultChatStore(
+    rawVaultDir: String,
+    private val projects: suspend () -> List<ProjectDto> = { emptyList() },
+) : ChatStore {
     private val stateFile: String = "${rawVaultDir.trimEnd('/', '\\')}/.dittospace-local/chat.json"
     private val mutex = Mutex()
     private val channels = SharedMap<String, ChannelRecord>()
@@ -391,22 +423,74 @@ class LocalVaultChatStore(rawVaultDir: String) : ChatStore {
         }
     }
 
-    private fun persistLocked() {
+    /** Puts [to] wherever a channel or message names the member [from]. Direct messages get the id their new names give. */
+    suspend fun renameMember(from: String, to: String) {
+        ensureLoaded()
+        mutex.withLock {
+            for (old in channels.values) {
+                messages.update(old.id) { list -> list?.map { it.withMemberRenamed(from, to) } }
+                val renamed = old.withMemberRenamed(from, to)
+                val channel = if (renamed.id in channels) renamed.copy(id = old.id) else renamed
+                if (channel.id != old.id) {
+                    channels.remove(old.id)
+                    messages.remove(old.id)?.let { messages[channel.id] = it }
+                    for ((key, cursor) in cursors.entries) {
+                        if (key.first != old.id) continue
+                        cursors.remove(key)
+                        cursors[channel.id to key.second] = cursor
+                    }
+                }
+                channels[channel.id] = channel
+            }
+            for ((key, cursor) in cursors.entries) {
+                if (key.second != from) continue
+                cursors.remove(key)
+                cursors[key.first to to] = cursor
+            }
+            check(persistLocked()) { "could not write $stateFile" }
+        }
+    }
+
+    private fun ChannelRecord.withMemberRenamed(from: String, to: String): ChannelRecord {
+        if (from !in owners) return this
+        val next = owners.renamed(from, to).let { if (isDm) it.sorted() else it }
+        if (!isDm) return copy(owners = next)
+        return copy(
+            id = if (id == ChatExtensions.dmId(owners)) ChatExtensions.dmId(next) else id,
+            name = if (name == ChatExtensions.dmName(owners)) ChatExtensions.dmName(next) else name,
+            owners = next,
+        )
+    }
+
+    private fun ChatMessageDto.withMemberRenamed(from: String, to: String): ChatMessageDto = copy(
+        author = if (author == from && kind == "member") to else author,
+        text = ChatMentions.rename(text, from, to),
+        mentions = mentions.renamed(from, to),
+        reactions = reactions.mapValues { (_, who) -> who.renamed(from, to) },
+        subscription = subscription?.let { if (it.mention == from) it.copy(mention = to) else it },
+    )
+
+    private fun persistLocked(): Boolean {
         val snap = LocalChatSnapshot(
             channels = channels.values,
             messages = messages.toMap(),
             cursors = cursors.entries.associate { (k, v) -> "${k.first}|${k.second}" to v },
         )
-        writeFileBytes(stateFile, CoreJson.encodeToString(snap).encodeToByteArray())
+        return writeFileBytes(stateFile, CoreJson.encodeToString(snap).encodeToByteArray())
+    }
+
+    private suspend fun ensureProjectChannels() {
+        ensureLoaded()
+        for (p in projects()) channels.putIfAbsent(p.id, ChannelRecord(id = p.id, name = p.id, project = p.id))
     }
 
     override suspend fun listChannels(): List<ChannelRecord> {
-        ensureLoaded()
+        ensureProjectChannels()
         return channels.values
     }
 
     override suspend fun getChannel(id: String): ChannelRecord? {
-        ensureLoaded()
+        ensureProjectChannels()
         return channels[id]
     }
 
@@ -484,7 +568,18 @@ class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
 
     override suspend fun getProfile(memberId: String): MemberProfile {
         ensureLoaded()
-        return profiles[memberId] ?: MemberProfile(name = if (memberId == "local") "Local" else memberId)
+        return profiles[memberId] ?: MemberProfile()
+    }
+
+    /** Gives the profile of [from] to [to], unless [to] has one. */
+    suspend fun renameMember(from: String, to: String) {
+        ensureLoaded()
+        mutex.withLock {
+            val profile = profiles[from] ?: return
+            profiles.putIfAbsent(to, profile)
+            profiles.remove(from)
+            check(writeFileBytes(stateFile, CoreJson.encodeToString(profiles.toMap()).encodeToByteArray())) { "could not write $stateFile" }
+        }
     }
 
     override suspend fun saveProfile(memberId: String, profile: MemberProfile) {
@@ -534,16 +629,6 @@ fun createLocalVaultRuntime(
     ensureDir(cleanVault)
     val http = createHttpClient()
 
-    val localOwner = Member(id = "local", name = "Local", role = "owner")
-    val membersProvider: suspend () -> List<Member> = {
-        val fromVault = readFileBytes("$cleanVault/config/members.yaml")
-            ?.decodeToString()
-            ?.let(::parseMembersYaml)
-            .orEmpty()
-        if (fromVault.any { it.id == localOwner.id }) fromVault else listOf(localOwner) + fromVault
-    }
-
-    val verifier = LocalNoAuthSessionVerifier(localOwner)
     val accessControl = AccessControl()
     val roadmapService = RoadmapService(localVaultDir = cleanVault)
     val backlogStore = LocalVaultBacklogStore(cleanVault)
@@ -552,8 +637,28 @@ fun createLocalVaultRuntime(
         accessControl = accessControl,
         roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
     )
-    val chatStore = LocalVaultChatStore(cleanVault)
+    val chatStore = LocalVaultChatStore(cleanVault, projects = backlogStore::listProjects)
     val chatService = ChatService(chatStore, accessControl = accessControl)
+    val profileStore = LocalVaultProfileStore(cleanVault)
+    lateinit var subscriptionService: SubscriptionService
+    val owner = LocalOwner(
+        cleanVault,
+        isTaken = { chatService.isRobot(it) || subscriptionService.hasSource(it) },
+        move = { from, to ->
+            backlogStore.renameMember(from, to)
+            chatStore.renameMember(from, to)
+            subscriptionService.renameMember(from, to)
+            profileStore.renameMember(from, to)
+        },
+    )
+    val membersProvider: suspend () -> List<Member> = { owner.members() }
+    subscriptionService = SubscriptionService(
+        store = LocalVaultSubscriptionStore(cleanVault),
+        chat = chatService,
+        accessControl = accessControl,
+        members = membersProvider,
+    )
+    val verifier = LocalNoAuthSessionVerifier { owner.member() }
     val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
         addGroupResolver { g ->
             when (g.lowercase()) {
@@ -563,7 +668,6 @@ fun createLocalVaultRuntime(
         }
     }
     val wikiStore = LocalVaultWikiStore(cleanVault)
-    val profileStore = LocalVaultProfileStore(cleanVault)
     val imageStore = LocalVaultImageStore(cleanVault)
 
     val initialProjects = readFileBytes("$cleanVault/config/projects.yaml")
@@ -579,8 +683,8 @@ fun createLocalVaultRuntime(
         version = version,
         webDir = webDir,
         clientConfig = ClientConfig(
-            board = defaultProj?.id ?: "local",
-            boardName = defaultProj?.name ?: serverName,
+            board = defaultProj?.id.orEmpty(),
+            boardName = defaultProj?.name.orEmpty(),
             local = true,
         ),
         localhostOnly = true,
@@ -590,10 +694,10 @@ fun createLocalVaultRuntime(
     return CoreRuntime(
         config = cfg,
         http = http,
-        members = listOf(localOwner),
+        members = emptyList(),
         verifier = verifier,
         sessionHandler = null,
-        profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore, uploadsEnabled = true),
+        profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore, images = LocalVaultImageStore(cleanVault), handles = owner),
         chat = chatService,
         chatExtensions = chatExtensions,
         backlog = backlogService,
@@ -627,12 +731,7 @@ fun createLocalVaultRuntime(
         accessControl = accessControl,
         imageStore = imageStore,
         phaseTimeRoutes = PhaseTimeRoutes(verifier, backlogService, accessControl),
-        subscriptions = SubscriptionService(
-            store = LocalVaultSubscriptionStore(cleanVault),
-            chat = chatService,
-            accessControl = accessControl,
-            members = membersProvider,
-        ),
+        subscriptions = subscriptionService,
         publicOrigin = "http://127.0.0.1:$port",
     )
 }

@@ -23,8 +23,26 @@ object ChatMentions {
         c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' || c == '.'
 
     fun parse(text: String, resolve: (String) -> String?): List<String> {
-        val out = mutableListOf<String>()
-        val seen = mutableSetOf<String>()
+        val out = linkedSetOf<String>()
+        forEachMention(text) { _, word -> resolve(word)?.let { out += it } }
+        return out.toList()
+    }
+
+    /** [text] with every mention of [from] turned into one of [to]. Code is left as it is. */
+    fun rename(text: String, from: String, to: String): String {
+        val out = StringBuilder()
+        var copied = 0
+        forEachMention(text) { at, word ->
+            if (word.equals(from, ignoreCase = true)) {
+                out.append(text, copied, at).append(to)
+                copied = at + word.length
+            }
+        }
+        return if (copied == 0) text else out.append(text, copied, text.length).toString()
+    }
+
+    /** Calls [action] with the position and the name of each mention, without its `@`. */
+    private inline fun forEachMention(text: String, action: (at: Int, word: String) -> Unit) {
         var i = 0
         while (i < text.length) {
             if (text[i] == '`') {
@@ -62,15 +80,9 @@ object ChatMentions {
             var j = i + 1
             while (j < text.length && isIdChar(text[j])) j++
             val word = text.substring(i + 1, j).trimEnd('.', '-', '_')
-            if (word.isNotEmpty()) {
-                val id = resolve(word)
-                if (id != null && seen.add(id)) {
-                    out += id
-                }
-            }
+            if (word.isNotEmpty()) action(i + 1, word)
             i = j
         }
-        return out
     }
 
     fun parseGroups(text: String): List<String> = parse(text) { w -> groupWords[w.lowercase()] }

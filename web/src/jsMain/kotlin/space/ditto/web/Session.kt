@@ -54,7 +54,7 @@ object Config {
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
     val backendOrigin: String = (c.backendOrigin as String?) ?: (kotlinx.browser.window.location.origin + basePath)
     /** The open project: starts from config, then follows /p/{project}/ in the URL and the project switcher. */
-    var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?) ?: kotlinx.browser.localStorage.getItem("ds-project").orEmpty())
+    var project: String by androidx.compose.runtime.mutableStateOf((c.project as String?)?.ifBlank { null } ?: kotlinx.browser.localStorage.getItem("ds-project").orEmpty())
     var projectName: String by androidx.compose.runtime.mutableStateOf((c.projectName as String?) ?: "")
 }
 
@@ -118,11 +118,13 @@ object Session {
     }
 
     private fun startLocal() {
-        val u: dynamic = js("({})")
-        u.uid = "local"; u.displayName = "Local"; u.email = null; u.providerData = arrayOf<dynamic>()
         scope.launch {
             Features.load()
-            state = SessionState.Member(u.unsafeCast<User>(), "owner", "local")
+            Profile.load()
+            val id = Profile.me?.id ?: "local"
+            val u: dynamic = js("({})")
+            u.uid = id; u.displayName = id; u.email = null; u.providerData = arrayOf<dynamic>()
+            state = SessionState.Member(u.unsafeCast<User>(), "owner", id)
         }
     }
 

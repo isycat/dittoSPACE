@@ -180,7 +180,10 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
             val needsProject = route == Route.Backlog || route == Route.Board || route == Route.Roadmap ||
                 route is Route.Item || (route is Route.Wiki && route.space == null)
-            if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("No project open yet.") } }
+            if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) {
+                Span({ classes("mut") }) { Text(if (Projects.loaded) "There are no projects yet." else "No project open yet.") }
+                if (Projects.loaded) Button({ classes("btn", "tonal"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
+            }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
                 Route.Roadmap -> RoadmapScreen(Config.project)

@@ -23,7 +23,7 @@ suspend fun api(method: String, path: String, body: Any? = null): dynamic {
     val data: dynamic = if (text.isEmpty()) null else try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
     if (!res.ok) {
         val err: dynamic = data?.error
-        val msg = (data?.message as? String) ?: (err as? String) ?: (err?.code as? String) ?: (err?.message as? String) ?: "HTTP ${res.status}"
+        val msg = (data?.message as? String) ?: (err as? String) ?: (err?.message as? String) ?: (err?.code as? String) ?: "HTTP ${res.status}"
         throw ApiError(res.status.toInt(), msg)
     }
     return data

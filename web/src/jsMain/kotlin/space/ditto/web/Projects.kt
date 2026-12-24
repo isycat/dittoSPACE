@@ -47,6 +47,10 @@ fun projectStatusTone(raw: String): String = when (raw.trim().lowercase()) {
 object Projects {
     var list: List<ProjectInfo> by mutableStateOf(emptyList())
         private set
+
+    /** The server has answered, so an empty [list] means that there are no projects. */
+    var loaded: Boolean by mutableStateOf(false)
+        private set
     private var started = false
 
     fun start() {
@@ -92,7 +96,8 @@ object Projects {
             }.filter { it.id.isNotEmpty() }
             val current = list.firstOrNull { it.id == Config.project }
             if (current != null) Config.projectName = current.name
-            else if (Config.project.isEmpty()) list.firstOrNull { !it.hidden }?.let { select(it.id) }
+            else open(list.firstOrNull { !it.hidden })
+            loaded = true
         } catch (_: Throwable) {
             if (list.isEmpty() && Config.project.isNotEmpty()) list = listOf(ProjectInfo(Config.project, Config.projectName))
         }
@@ -108,15 +113,19 @@ object Projects {
     fun select(id: String) {
         val norm = id.trim().lowercase()
         if (norm.isBlank() || norm == Config.project) return
-        Config.project = norm
-        Config.projectName = list.firstOrNull { it.id == norm }?.name ?: id
-        kotlinx.browser.localStorage.setItem("ds-project", norm)
+        open(list.firstOrNull { it.id == norm } ?: ProjectInfo(norm, id))
+    }
+
+    private fun open(project: ProjectInfo?) {
+        Config.project = project?.id.orEmpty()
+        Config.projectName = project?.name.orEmpty()
+        kotlinx.browser.localStorage.setItem("ds-project", Config.project)
         Ui.focus = -1
     }
 }
 
 /** POST /api/projects (owner): adds a project to config/projects.yaml and ensures its #project channel. */
-fun newProjectDialog(onCreated: () -> Unit = {}) = Dlg.form("New project", listOf(
+fun newProjectDialog(title: String = "New project", onCreated: () -> Unit = {}) = Dlg.form(title, listOf(
     Dlg.Field("name", "Name", placeholder = "e.g. Example CAD", hint = "Its slug becomes the project id and #channel name."),
     Dlg.Field("key", "Item prefix (optional)", placeholder = "e.g. CAD", hint = "Uppercase letters/digits (auto-picked from the name if blank).", required = false, mono = true),
     Dlg.Field("repos", "GitHub repos (optional)", placeholder = "owner/repo, owner/repo2", hint = "Comma-separated repositories for code permalinks and GitHub events.", required = false, mono = true),
