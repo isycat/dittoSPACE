@@ -466,7 +466,7 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 **Growth and cost**
 - ~300 messages/day × ~0.5 KB ≈ 55 MB per year in Firestore (1 GiB free [V review]) and in git. A storage alert fires at 500 MB; at that point older messages can be dropped from Firestore (still in git, loaded on demand) without losing history.
 - Scrolling back costs 50 reads per page; a channel with 10,000 messages is never read in full.
-- Coordinators: 60 chat posts per hour each (§5.6), message cap 4,000 characters. Plain messages never wake; mentions and DMs to a coordinator wake it (a DM counts as a mention).
+- Coordinators: 60 chat posts per hour each (§5.6), message cap 4,000 characters. Plain messages never wake; mentions and DMs to a coordinator wake it (a DM counts as a mention). Robots may use `@owners` and `@all` like people: `@owners` reaches the robots set as the channel's owners, else those of its project (or, in a channel named after an app, those on that app). When a group mention reaches no other robot, the answer to `chat_post` says so and why.
 
 ### 2.12 Tags: enum tags and general tags
 

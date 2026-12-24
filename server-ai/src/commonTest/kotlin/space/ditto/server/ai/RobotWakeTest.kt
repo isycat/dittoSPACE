@@ -149,6 +149,44 @@ class RobotWakeTest {
     }
 
     @Test
+    fun aRobotsOwnersMentionWakesTheOtherRobotsOfTheProject() = robotTest { robots ->
+        val d = "alpha-codex-2"
+        robots.register(CoordinatorRecord(id = d, project = "alpha", runtime = "claude-2"))
+        tasks.saveCoordinatorWakeTask(d, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
+        assertTrue(say(a, "@owners please look").endsWith("; woke $d"))
+        assertEquals("sent", robots.pendingFor(d).single().state)
+        assertTrue(say(b, "@owners one more").endsWith("; woke $a, $d"))
+        // A person as the channel's owner does not shut the project's robots out.
+        chat.patchChannel("alpha", "erin", owners = listOf("erin"), actorRole = "owner")
+        assertTrue(say(b, "@owners and again").endsWith("; woke $a, $d"))
+        // A robot that posts as its app, without naming its coordinator.
+        assertTrue(say("claude-2", "@owners from the app").endsWith("; woke $a, $d"))
+    }
+
+    @Test
+    fun aGroupMentionThatReachesNobodySaysWhy() = robotTest { robots ->
+        val answer = say(a, "@owners anyone?")
+        assertTrue("WOKE NOBODY: you may use @owners" in answer, answer)
+        assertTrue(robots.listDeliveries().isEmpty())
+    }
+
+    @Test
+    fun aGroupMentionInAnAppsChannelWakesOnlyThatAppsRobots() = robotTest { robots ->
+        robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local"))
+        chat.createChannel("claude")
+        for (group in listOf("@owners", "@all")) {
+            assertTrue(call(a, "chat_post", "channel" to "claude", "text" to "$group news").endsWith("; woke $b, $c"))
+        }
+        assertTrue(robots.pendingFor("alpha-codex").isEmpty())
+    }
+
+    @Test
+    fun textTheServerPostsForGitHubStillWakesNobody() = robotTest { robots ->
+        chat.postMessage("alpha", "github", "@owners @$b look", listenerRole = "robot")
+        assertTrue(robots.listDeliveries().isEmpty())
+    }
+
+    @Test
     fun aPlainPostWakesNobody() = robotTest { robots ->
         assertEquals("posted #alpha seq 1", say(a, "done with the build"))
         assertTrue(robots.listDeliveries().isEmpty())

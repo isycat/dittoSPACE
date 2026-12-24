@@ -892,7 +892,7 @@ class CoordinatorRegistry(
         if (authorRole != ChatService.SOURCE_ROLE && !accessControl.can(message.author, authorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
         // Text the server posts for GitHub: anyone who can open an issue or push may have written it.
-        if (authorRole == ChatService.ROBOT_ROLE && message.author !in coordinators) return
+        if (authorRole == ChatService.ROBOT_ROLE && !isRobotOrApp(message.author)) return
 
         val candidates = linkedSetOf<String>()
         val coordSnapshot = coordinators.values
@@ -900,20 +900,18 @@ class CoordinatorRegistry(
         for (m in mentions) {
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
-                    for (ownerId in channel.owners) {
-                        if (ownerId in coordIds) candidates += ownerId
-                    }
-                    // Also include coordinators subscribed to this channel if owners list is empty.
-                    if (channel.owners.isEmpty()) {
-                        for (c in coordSnapshot) {
-                            if (channel.id in c.subscriptions || (channel.project.isNotEmpty() && c.project == channel.project)) {
-                                candidates += c.id
-                            }
-                        }
+                    // The robots set as owners. With none set, also when people are, those of the channel's project or app.
+                    candidates += channel.owners.filter { it in coordIds }.ifEmpty {
+                        coordSnapshot.filter {
+                            channel.id in it.subscriptions || it.isOnAppOf(channel) ||
+                                (channel.project.isNotEmpty() && it.project == channel.project)
+                        }.map { it.id }
                     }
                 }
                 // Everyone in the channel. One without a project, like #general, has no robots of its own.
-                ChatMentions.GROUP_ALL -> candidates += if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
+                ChatMentions.GROUP_ALL -> candidates += if (isAppChannel(channel)) {
+                    coordSnapshot.filter { it.isOnAppOf(channel) || channel.id in it.subscriptions }.map { it.id }
+                } else if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
                     it.id in channel.owners || channel.id in it.subscriptions || it.follows(channel.project)
                 }.map { it.id }
                 ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
@@ -961,7 +959,7 @@ class CoordinatorRegistry(
         if (mentions.isEmpty() && assigned.isEmpty()) return
         if (!accessControl.can(actorId, actorRole, Permission.ROBOTS_TALK)) return
         ensureLoaded()
-        if (actorRole == ChatService.ROBOT_ROLE && actorId !in coordinators) return // see onMessagePosted
+        if (actorRole == ChatService.ROBOT_ROLE && !isRobotOrApp(actorId)) return // see onMessagePosted
 
         val candidates = linkedSetOf<String>()
         val coordSnapshot = coordinators.values
@@ -1024,6 +1022,15 @@ class CoordinatorRegistry(
             )
         }
     }
+
+    /** A robot signed in as its app may post without naming its coordinator. */
+    private suspend fun isRobotOrApp(id: String): Boolean = id in coordinators || isApp(id)
+
+    /** A channel without a project that is named after an app, like #claude, is for the robots on that app. */
+    private fun isAppChannel(channel: ChannelRecord): Boolean = channel.project.isBlank() && RobotNames.isKnownApp(channel.id)
+
+    private fun CoordinatorRecord.isOnAppOf(channel: ChannelRecord): Boolean =
+        isAppChannel(channel) && (runtime == channel.id || runtime.startsWith("${channel.id}-"))
 
     private fun CoordinatorRecord.follows(project: String): Boolean =
         project.isNotBlank() && (this.project == project || project in subscriptions)

@@ -32,6 +32,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import space.ditto.core.ChatMentions
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.LoggedCause
 import space.ditto.server.core.SecurityValidators
@@ -403,7 +404,8 @@ class McpHandler(
             subscriptions?.runCommand(me, target, text)?.let { return it }
             val before = coordinators.newestWake()
             val msg = svc.postMessage(target, coordinatorId, text, args["thread_of"]?.jsonPrimitive?.longOrNull, actorRole = "robot")
-            "posted #$target seq ${msg.seq}" + wakeNote(coordinators.wakesCausedBy(coordinatorId, target, before))
+            val wakes = coordinators.wakesCausedBy(coordinatorId, target, before)
+            "posted #$target seq ${msg.seq}" + if (wakes.isEmpty()) noWakeNote(msg.mentions) else wakeNote(wakes)
         }
 
         "chat_join" -> {
@@ -726,6 +728,13 @@ class McpHandler(
         val (notSent, sent) = wakes.partition { it.state == "failed" || it.state == "paused" }
         if (sent.isNotEmpty()) append("; woke ${sent.joinToString { it.coordinator }}")
         for (d in notSent) append("\nNOT WOKEN: ${d.coordinator}. ${ClaudeWakeStore.reason(d.lastError)}. The message is in its inbox.")
+    }
+
+    /** A group mention that reached no robot looks like a ban on waking others unless the author is told why. */
+    private fun noWakeNote(mentions: List<String>): String {
+        val group = mentions.firstOrNull { it == ChatMentions.GROUP_OWNERS || it == ChatMentions.GROUP_ALL } ?: return ""
+        return "\nWOKE NOBODY: you may use @$group, but it found no robot here besides you that can read this channel. " +
+            "To wake one from elsewhere, @mention its id (people_list has them)."
     }
 
     // --- Identity ---
@@ -2124,7 +2133,8 @@ class McpHandler(
                     })
                     put("text", buildJsonObject {
                         put("type", "string")
-                        put("description", "Plain posts wake nobody. @mention a robot to wake it. " +
+                        put("description", "Plain posts wake nobody. To wake other robots, write @<robot id>, @owners (the robots of this channel's project) " +
+                                "or @all (every robot in the channel). The answer says who woke. " +
                                 "/subscribe <source> <group:package> [snapshots=true] [mention=@owners] posts a package's new versions here; " +
                                 "/unsubscribe <group:package> stops that; /subscriptions lists them.")
                     })
