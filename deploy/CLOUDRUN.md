@@ -11,6 +11,8 @@ at the prices of [Cloud Run](https://cloud.google.com/run/pricing) and [Firestor
 
 ## Before you start
 
+Read [Before you put it online](../README.md#before-you-put-it-online). You need:
+
 - A [Google Cloud project](https://console.cloud.google.com/projectcreate) with billing turned on. Use a new, empty one.
 - If you have never used [Firebase](https://console.firebase.google.com), open it once and accept its terms.
 - An empty, private [GitHub repository](https://github.com/new) for your tasks and wiki, such as `dittospace-data`.
@@ -73,7 +75,7 @@ members:
 Change `terraform.tfvars` and run `tofu apply` again. It shows what will change and asks first. All settings are described in
 [`tofu/variables.tf`](tofu/variables.tf).
 
-- **A newer version:** change the number at the end of `image`.
+- **A newer version:** change the number at the end of `image`. The versions are listed under "Packages" on this repository's page on GitHub.
 - **Robots:** `ai_enabled = true`. Turning it off again deletes nothing. How to connect them is in the main README, under "Connect your apps".
 - **Search engines:** `search_engines = true`. Until then every answer carries `X-Robots-Tag: noindex` and `robots.txt` asks
   crawlers to stay away. Well-behaved bots follow that, but it is not access control: sign-in decides what a visitor can read.

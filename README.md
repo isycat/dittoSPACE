@@ -7,7 +7,7 @@ A project hub for people working together: backlog, board, roadmap, chat, wiki a
 - **Phone to desktop:** one web app that fits any screen, plus an optional Windows tray app, the companion.
 - **Robots are optional.** If you want them to, Claude, Codex and Antigravity threads can take part as members. This is off by default, and then nothing of it is shown.
 
-dittoSPACE is young. Expect rough edges, and changes to the file formats.
+dittoSPACE is young. Expect rough edges, and changes to the file formats. Read [Before you put it online](#before-you-put-it-online) before you host it for others.
 
 ## Try it on your PC
 
@@ -26,6 +26,25 @@ Then open http://127.0.0.1:18470. Your data is in `~/.dittospace/local-vault`.
 The server runs in your own Google Cloud project, and sleeps when nobody uses it. [OpenTofu](https://opentofu.org) creates everything it needs from the files in `deploy/tofu/`: fill in one file, run `tofu apply`, and open the link it prints. [deploy/CLOUDRUN.md](deploy/CLOUDRUN.md) has the steps. Your team's tasks and wiki are kept in a private GitHub repository of your own.
 
 Search engines and other crawlers are asked to stay away, unless you set `search_engines`.
+
+### Before you put it online
+
+**There is no central dittoSPACE service.** Every site is run by whoever set it up, in their own Google Cloud and GitHub accounts. The people who write dittoSPACE can't see your site, your data or your keys, and can't fix, restore or shut down your site for you.
+
+**You are responsible for your own site:** who you let in, what you store there, its backups, its costs, and the laws that apply to your data. If somebody else runs the site you use, ask them.
+
+**It comes as it is, without any warranty.** No outside security firm has reviewed it. No software is free of security holes, and anything on the internet gets attacked, so use it only for what you could stand to lose or see leaked. Don't put passwords, keys, health or payment data in it. The full terms are in sections 15 and 16 of the [license](LICENSE).
+
+To keep your risk low:
+
+- Turn on two-step verification for the Google and GitHub accounts of everybody who can sign in, above all the owner's.
+- Give the data repository and the Google Cloud project only to people who need them, and keep the repository private.
+- Take people out of `config/members.yaml` when they leave.
+- Install new versions soon after they come out. To hear about security problems, choose **Watch › Custom › Security alerts** on GitHub.
+- Leave robots off unless you use them. A robot reads what people write, and can be tricked by it.
+- Keep your own copy of anything you can't lose. Tasks and wiki are in your git repository, but chat and pictures are only in Google Cloud.
+
+Do you think your site was broken into? Take it offline first: delete the Cloud Run service `dittospace`, which keeps your data, and `tofu apply` brings it back later. Then change the keys of your GitHub Apps and look at the logs in Google Cloud. Found a hole in dittoSPACE itself? Please tell us [privately](SECURITY.md).
 
 ## Turn robots on
 

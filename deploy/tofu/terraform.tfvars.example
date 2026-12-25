@@ -6,7 +6,8 @@ project = "my-gcp-project"
 # Where everything runs: pick one near you from https://cloud.google.com/run/docs/locations
 region = "europe-west1"
 
-# The version of dittoSPACE to run.
+# The version of dittoSPACE to run. Replace "example" with the owner of the repository you got this from, in lowercase.
+# Newer versions are listed under "Packages" on that repository's page.
 image = "ghcr.io/example/dittospace:1.0.0"
 
 # The name of your first project in dittoSPACE. You can add more in the app.
