@@ -1,23 +1,17 @@
 // Publishes the built bundle to Firebase Hosting (Hosting REST API).
 //   ./gradlew jsBrowserDistribution
-//   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml]
+//   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml] [bundle directory]
 // Project, region, site and database come from deploy.yaml (deploy/deploy.example.yaml; default
 // ~/.dittospace/deploy.yaml). The Firebase web config is read from the project's web app.
 // The access token is read from stdin and never stored.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { loadSettings } from "../../deploy/common.mjs";
 
-const settingsFile = process.argv[2] ?? process.env.DS_DEPLOY_FILE ?? join(homedir(), ".dittospace", "deploy.yaml");
-const settings = Object.fromEntries(readFileSync(settingsFile, "utf8").split(/\r?\n/)
-  .map((l) => l.match(/^(\w+):\s*"?([^"#]*?)"?\s*(?:#.*)?$/)).filter(Boolean).map((m) => [m[1], m[2]]));
-function need(key) {
-  if (!settings[key]) throw new Error(`${key} is not set in ${settingsFile}`);
-  return settings[key];
-}
+const { path: settingsFile, values: settings, need } = loadSettings(process.argv[2]);
 // Search engines and other crawlers are kept away unless deploy.yaml says search_engines: true (server: DS_SEARCH_ENGINES).
 const searchEngines = (settings.search_engines || "false").toLowerCase();
 if (!["true", "false"].includes(searchEngines)) throw new Error(`search_engines must be true or false in ${settingsFile}`);
@@ -25,7 +19,7 @@ const hidden = searchEngines === "false";
 const PROJECT = need("gcp_project"), SITE = need("hosting_site");
 const RUN = { serviceId: "dittospace", region: need("region") };
 const token = readFileSync(0, "utf8").trim();
-const dir = fileURLToPath(new URL("../build/dist/js/productionExecutable/", import.meta.url));
+const dir = process.argv[3] ? join(process.argv[3], "/") : fileURLToPath(new URL("../build/dist/js/productionExecutable/", import.meta.url));
 
 async function call(method, url, body, type = "application/json") {
   const r = await fetch(url.startsWith("https:") ? url : "https://firebasehosting.googleapis.com/v1beta1/" + url, {
