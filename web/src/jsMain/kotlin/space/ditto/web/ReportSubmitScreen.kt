@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
+import kotlinx.browser.window
+import kotlinx.coroutines.await
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
@@ -19,8 +22,6 @@ import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Pre
 import org.jetbrains.compose.web.dom.Section
-import org.jetbrains.compose.web.dom.Select
-import org.jetbrains.compose.web.dom.Option
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.TextArea
@@ -29,15 +30,20 @@ import space.ditto.core.FeedbackVibe
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LOGO_SVG
+import space.ditto.web.ui.MeAvatar
+import space.ditto.web.ui.PickField
 import space.ditto.web.ui.RawHtml
 import space.ditto.web.ui.Wordmark
 import space.ditto.web.ui.openRxPicker
+import org.w3c.dom.HTMLInputElement
+import org.w3c.fetch.RequestInit
 import kotlin.js.json
+import kotlin.math.roundToInt
 
 private data class StagedProjectOption(val id: String, val name: String, val key: String)
 
 /** [text] is what the item will get of a text file, null for other files. [cut] means the end of it was left out. */
-private data class StagedAttachmentInfo(val name: String, val contentType: String, val size: Int, val text: String?, val cut: Boolean)
+private data class StagedAttachmentInfo(val id: String, val name: String, val contentType: String, val size: Double, val text: String?, val cut: Boolean)
 
 private data class SubmittedResult(
     val id: String,
@@ -72,6 +78,8 @@ private data class StagedReportView(
     val preApproved: Boolean,
     val canReadBacklog: Boolean,
     val projects: List<StagedProjectOption>,
+    /** The most bytes one file can have. */
+    val maxFileBytes: Double,
     val submitted: SubmittedResult?,
 )
 
@@ -97,9 +105,10 @@ private fun parseSubmittedResult(d: dynamic): SubmittedResult? {
 private fun parseStagedReport(d: dynamic): StagedReportView {
     val attachments = (d.attachments as? Array<dynamic>)?.map { a ->
         StagedAttachmentInfo(
+            id = (a.id as? String).orEmpty(),
             name = (a.name as? String).orEmpty(),
             contentType = (a.content_type as? String).orEmpty(),
-            size = (a.size as? Number)?.toInt() ?: 0,
+            size = (a.size as? Number)?.toDouble() ?: 0.0,
             text = a.text as? String,
             cut = a.cut == true,
         )
@@ -134,31 +143,95 @@ private fun parseStagedReport(d: dynamic): StagedReportView {
         preApproved = d.pre_approved == true,
         canReadBacklog = d.can_read_backlog == true,
         projects = projects,
+        maxFileBytes = (d.limits?.file_bytes as? Number)?.toDouble() ?: Double.POSITIVE_INFINITY,
         submitted = parseSubmittedResult(d.submitted_item),
     )
 }
 
-/** One attached text file, closed until someone opens it. The text comes from outside, so it is only ever a text node. */
+/** A file someone added on this page: on its way, or refused with [problem]. Once it has arrived the server lists it. */
+private data class AddedFile(val key: Int, val name: String, val size: Double, val problem: String? = null)
+
+/** Sends one file as it is, in a request of its own, so a big one never sits in the page or the server as text. */
+private suspend fun sendReportFile(token: String, file: dynamic): StagedAttachmentInfo {
+    val name = file.name as String
+    val init = RequestInit(
+        method = "POST",
+        headers = json("Content-Type" to (file.type as String).ifEmpty { "application/octet-stream" }, "Accept" to "application/json"),
+        body = file,
+        credentials = "same-origin".asDynamic(),
+    )
+    val res = window.fetch(withBasePath("/api/reports/stage/$token/files?name=" + js("encodeURIComponent")(name)), init).await()
+    val data: dynamic = try { JSON.parse<dynamic>(res.text().await()) } catch (_: Throwable) { null }
+    if (!res.ok) throw Exception((data?.message as? String) ?: "Not sent (${res.status})")
+    return StagedAttachmentInfo(data.id as String, data.name as String, data.content_type as String, (data.size as Number).toDouble(), text = null, cut = false)
+}
+
+/** Tells added files apart; their names can repeat. */
+private var nextKey = 0
+
+private fun fileSize(bytes: Double): String = when {
+    bytes < 1000 -> "${bytes.toInt()} B"
+    bytes < 1_000_000 -> "${(bytes / 1000).roundToInt()} kB"
+    else -> "${(bytes / 100_000).roundToInt() / 10.0} MB"
+}
+
 @Composable
-private fun TextFilePreview(file: StagedAttachmentInfo) {
-    E("details", "howto textfile") {
-        E("summary") { Span({ classes("mono") }) { Text(file.name) } }
-        if (file.cut) P({ classes("mut", "small") }) { Text("This file is too long. Only the part below is sent.") }
-        Pre({
-            classes("ex")
-            attr("tabindex", "0") // scrolls with the keyboard
-            attr("role", "region")
-            attr("aria-label", "Text of ${file.name}")
-        }) { Text(file.text.orEmpty()) }
+private fun FileRow(name: String, note: String, removeLabel: String?, bad: Boolean = false, opened: Boolean? = null, onOpen: () -> Unit = {}, onRemove: () -> Unit = {}) {
+    Div({ classes("filerow"); if (bad) classes("bad"); if (bad) attr("role", "alert") }) {
+        Icon(if (bad) "error" else "attach_file", "s")
+        if (opened == null) Span({ classes("grow", "ell"); attr("title", name) }) { Text(name) }
+        else Button({
+            classes("grow", "filename"); attr("type", "button"); attr("aria-expanded", opened.toString()); attr("title", "Show the text of $name")
+            onClick { onOpen() }
+        }) { Span({ classes("ell") }) { Text(name) }; Icon(if (opened) "expand_less" else "expand_more", "s") }
+        Span({ classes("filenote") }) { Text(note) }
+        if (removeLabel != null) Button({
+            classes("ib", "s"); attr("type", "button"); attr("title", "Remove"); attr("aria-label", removeLabel)
+            onClick { onRemove() }
+        }) { Icon("close", "s") }
     }
 }
 
-private val TYPE_ICON = mapOf(
-    FeedbackType.BUG to "bug_report",
-    FeedbackType.FEATURE to "star",
-    FeedbackType.QUESTION to "forum",
-    FeedbackType.GENERAL to "campaign",
-)
+/** The files that go with the feedback. The text of a text file can be read here; it comes from outside, so it is only ever a text node. */
+@Composable
+private fun ReportFiles(files: List<StagedAttachmentInfo>, added: List<AddedFile>, onAdd: (List<dynamic>) -> Unit, onRemove: (StagedAttachmentInfo) -> Unit, onForget: (AddedFile) -> Unit) {
+    var open by remember { mutableStateOf<String?>(null) }
+    var picker: HTMLInputElement? by remember { mutableStateOf(null) }
+    Div({ classes("col"); style { property("gap", "6px") } }) {
+        Div({ classes("row") }) {
+            Span({ classes("lab", "grow") }) { Text("Files") }
+            Input(InputType.File) {
+                attr("multiple", ""); attr("hidden", ""); attr("aria-hidden", "true"); attr("tabindex", "-1")
+                ref { picker = it; onDispose { picker = null } }
+                onChange {
+                    val input = it.target.asDynamic()
+                    onAdd((js("Array").from(input.files) as Array<dynamic>).toList())
+                    input.value = ""
+                }
+            }
+            Button({ classes("btn", "txt"); attr("type", "button"); onClick { picker?.click() } }) { Icon("attach_file"); Text("Attach files") }
+        }
+        if (files.isNotEmpty() || added.isNotEmpty()) Div({ classes("filelist") }) {
+            for (file in files) {
+                val isOpen = open == file.id
+                FileRow(file.name, fileSize(file.size), "Remove ${file.name}", opened = file.text?.let { isOpen }, onOpen = { open = if (isOpen) null else file.id }) { onRemove(file) }
+                if (isOpen && file.text != null) Div({ classes("filetext") }) {
+                    if (file.cut) P({ classes("mut", "small") }) { Text("This file is too long. Only the part below is sent.") }
+                    Pre({
+                        classes("ex")
+                        attr("tabindex", "0") // scrolls with the keyboard
+                        attr("role", "region")
+                        attr("aria-label", "Text of ${file.name}")
+                    }) { Text(file.text) }
+                }
+            }
+            for (file in added) key(file.key) {
+                if (file.problem == null) FileRow(file.name, "Sending…", null)
+                else FileRow(file.name, file.problem, "Remove ${file.name}", bad = true) { onForget(file) }
+            }
+        }
+    }
+}
 
 private fun descriptionHint(type: FeedbackType?): String = when (type) {
     FeedbackType.BUG -> "What went wrong, and what did you expect?"
@@ -170,19 +243,15 @@ private fun descriptionHint(type: FeedbackType?): String = when (type) {
 /** Must be chosen before the feedback can be submitted. */
 @Composable
 private fun TypePicker(selected: FeedbackType?, onSelect: (FeedbackType) -> Unit) {
-    Div({ classes("col"); style { property("gap", "6px") } }) {
+    Div({ classes("reportpick") }) {
         Span({ classes("lab") }) { Text("Type (required)") }
-        Div({ classes("row", "wrap"); style { property("gap", "8px") }; attr("role", "group"); attr("aria-label", "Type of feedback, required") }) {
+        Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Type of feedback, required") }) {
             for (type in FeedbackType.entries) {
                 Button({
-                    classes("chip")
                     attr("type", "button")
                     attr("aria-pressed", (type == selected).toString())
                     onClick { onSelect(type) }
-                }) {
-                    Icon(TYPE_ICON.getValue(type), "s")
-                    Text(type.label)
-                }
+                }) { Text(type.label) }
             }
         }
     }
@@ -191,7 +260,7 @@ private fun TypePicker(selected: FeedbackType?, onSelect: (FeedbackType) -> Unit
 /** Optional. One of the faces or any other emoji. Pressing the selected one again clears it. */
 @Composable
 private fun VibePicker(selected: FeedbackVibe?, onSelect: (FeedbackVibe?) -> Unit) {
-    Div({ classes("col"); style { property("gap", "6px") } }) {
+    Div({ classes("reportpick") }) {
         Span({ classes("lab") }) { Text("Vibe (optional)") }
         Div({ classes("vibes"); attr("role", "group"); attr("aria-label", "Vibe, optional") }) {
             val custom = selected?.takeIf { it !in FeedbackVibe.FACES }
@@ -244,6 +313,10 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
     var submitting by remember(token) { mutableStateOf(false) }
     var submitError by remember(token) { mutableStateOf<String?>(null) }
     var submitted by remember(token) { mutableStateOf<SubmittedResult?>(null) }
+    var files by remember(token) { mutableStateOf<List<StagedAttachmentInfo>>(emptyList()) }
+    var added by remember(token) { mutableStateOf<List<AddedFile>>(emptyList()) }
+    var dropping by remember(token) { mutableStateOf(false) }
+    val sending = added.any { it.problem == null }
 
     val sessionKey = when (sessionState) {
         SessionState.Loading -> "loading"
@@ -273,6 +346,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                 editedTitle = parsed.title
                 editedDesc = parsed.description
                 editedProject = parsed.project
+                files = parsed.attachments
                 initializedFields = true
             }
             if (parsed.submitted != null) {
@@ -285,10 +359,39 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
         }
     }
 
+    /** A file that can't go says why. The others go all the same. */
+    fun addFiles(picked: List<dynamic>) {
+        val max = report?.maxFileBytes ?: return
+        val new = picked.map { file ->
+            val size = (file.size as Number).toDouble()
+            AddedFile(nextKey++, file.name as String, size, if (size > max) "Too big to send" else null) to file
+        }
+        added = added + new.map { it.first }
+        scope.launch {
+            for ((entry, file) in new) {
+                if (entry.problem != null) continue
+                try {
+                    val arrived = sendReportFile(token, file)
+                    files = files + arrived
+                    added = added.filter { it.key != entry.key }
+                } catch (e: Throwable) {
+                    added = added.map { if (it.key == entry.key) it.copy(problem = e.message ?: "Not sent") else it }
+                }
+            }
+        }
+    }
+
+    fun removeFile(file: StagedAttachmentInfo) {
+        scope.launch {
+            try { api("DELETE", "/api/reports/stage/$token/files/${file.id}"); files = files.filter { it.id != file.id } }
+            catch (e: Throwable) { submitError = "${file.name} was not removed: ${e.message ?: "the server didn't answer"}" }
+        }
+    }
+
     fun submitNow() {
         val current = report ?: return
         val type = chosenType ?: return
-        if (submitting || editedTitle.isBlank() || !current.canSubmit) return
+        if (submitting || sending || editedTitle.isBlank() || !current.canSubmit) return
         submitting = true
         submitError = null
         scope.launch {
@@ -321,11 +424,19 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
         }
     }) {
         Section({
-            classes("card")
-            style {
-                property("width", "100%")
-                property("max-width", "760px")
-                property("padding", "28px")
+            classes("card", "report")
+            if (dropping) classes("dropping")
+            val open = report != null && submitted == null
+            onDragOver { e ->
+                if (open && (e.dataTransfer?.types?.any { it == "Files" } == true)) { e.preventDefault(); dropping = true }
+            }
+            onDragLeave { e -> if ((e.currentTarget as? org.w3c.dom.Node)?.contains(e.nativeEvent.asDynamic().relatedTarget as? org.w3c.dom.Node) != true) dropping = false }
+            onDrop { e ->
+                dropping = false
+                val dropped = e.dataTransfer?.files?.asDynamic() ?: return@onDrop
+                if (!open || dropped.length == 0) return@onDrop
+                e.preventDefault()
+                addFiles((js("Array").from(dropped) as Array<dynamic>).toList())
             }
         }) {
             Div({ classes("row"); style { property("gap", "12px"); property("margin-bottom", "20px"); property("align-items", "center") } }) {
@@ -354,7 +465,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                     Div({ classes("col"); style { property("gap", "16px") } }) {
                         Div({ classes("row"); style { property("gap", "10px"); property("align-items", "center") } }) {
                             Icon("check_circle", "l", fill = true)
-                            H1({ style { property("margin", "0"); property("font-size", "22px") } }) {
+                            H1({ style { property("margin", "0") } }) {
                                 Text("Feedback submitted")
                             }
                         }
@@ -395,7 +506,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                     val r = report!!
                     Div({ classes("col"); style { property("gap", "16px") } }) {
                         Div {
-                            H1({ style { property("margin", "0 0 6px"); property("font-size", "22px") } }) {
+                            H1({ style { property("margin", "0 0 6px") } }) {
                                 Text("Review and submit feedback")
                             }
                             P({ classes("mut", "small"); style { property("margin", "0") } }) {
@@ -416,7 +527,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             }
                         }) {
                             if (r.signedIn) {
-                                Icon(if (r.preApproved) "shield" else "person")
+                                MeAvatar(r.actor, r.actorName, "s")
                                 Span({ classes("grow", "small") }) {
                                     Text("Submitting as ")
                                     Span({ classes("mono") }) { Text("@${r.actor}") }
@@ -434,14 +545,14 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                     val busy = Session.busy
                                     if ("google" in Config.providers) {
                                         Button({
-                                            classes("btn", "sm", "out")
+                                            classes("btn", "out")
                                             if (busy != null) attr("disabled", "")
                                             onClick { Session.signIn("google") }
                                         }) { Text(if (busy == "google") "Signing in…" else "Sign in with Google") }
                                     }
                                     if ("github" in Config.providers) {
                                         Button({
-                                            classes("btn", "sm", "out")
+                                            classes("btn", "out")
                                             if (busy != null) attr("disabled", "")
                                             onClick { Session.signIn("github") }
                                         }) { Text(if (busy == "github") "Signing in…" else "Sign in with GitHub") }
@@ -459,34 +570,27 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             }
                         }
 
-                        TypePicker(chosenType) { chosenType = it }
-                        VibePicker(chosenVibe) { chosenVibe = it }
-
-                        // Project & Title
-                        Div({ classes("col"); style { property("gap", "6px") } }) {
-                            Span({ classes("lab") }) { Text("Title") }
-                            Input(InputType.Text) {
-                                classes("inp")
-                                placeholder("Short summary")
-                                attr("aria-label", "Feedback title")
-                                value(editedTitle)
-                                onInput { editedTitle = it.value }
-                            }
+                        Div({ classes("reportpicks") }) {
+                            TypePicker(chosenType) { chosenType = it }
+                            VibePicker(chosenVibe) { chosenVibe = it }
                         }
 
-                        if (r.projects.size > 1) {
-                            Div({ classes("col"); style { property("gap", "6px") } }) {
-                                Span({ classes("lab") }) { Text("Project") }
-                                Select({
+                        Div({ classes("reportline") }) {
+                            Div({ classes("col", "grow"); style { property("gap", "6px") } }) {
+                                Span({ classes("lab") }) { Text("Title") }
+                                Input(InputType.Text) {
                                     classes("inp")
-                                    attr("aria-label", "Project")
-                                    onChange { e -> editedProject = e.value.orEmpty() }
-                                }) {
-                                    for (p in r.projects) {
-                                        Option(p.id, { if (p.id == editedProject) attr("selected", "") }) {
-                                            Text("${p.name} (${p.key})")
-                                        }
-                                    }
+                                    placeholder("Short summary")
+                                    attr("aria-label", "Feedback title")
+                                    value(editedTitle)
+                                    onInput { editedTitle = it.value }
+                                }
+                            }
+
+                            if (r.projects.size > 1) {
+                                Div({ classes("col"); style { property("gap", "6px") } }) {
+                                    Span({ classes("lab") }) { Text("Project") }
+                                    PickField(editedProject, r.projects.map { it.id to "${it.name} (${it.key})" }, "Project") { editedProject = it }
                                 }
                             }
                         }
@@ -513,43 +617,19 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                 Span({ classes("lab") }) { Text("Screenshot") }
                                 Img(src = withBasePath(safeShotUrl), alt = "Feedback screenshot") {
                                     attr("referrerpolicy", "no-referrer")
-                                    style {
-                                        property("max-width", "100%")
-                                        property("max-height", "360px")
-                                        property("object-fit", "contain")
-                                        property("border-radius", "8px")
-                                        property("border", "1px solid var(--line)")
-                                        property("background", "#0d0f12")
-                                    }
+                                    classes("reportshot")
                                 }
                             }
                         }
 
-                        // Attachments / Diagnostics summary
-                        val (textFiles, otherFiles) = r.attachments.partition { it.text != null }
-                        if (otherFiles.isNotEmpty() || r.windowSize.isNotBlank() || r.cropArea.isNotBlank()) {
+                        if (r.windowSize.isNotBlank() || r.cropArea.isNotBlank()) {
                             Div({ classes("row", "wrap"); style { property("gap", "6px") } }) {
-                                if (r.windowSize.isNotBlank()) {
-                                    Span({ classes("chip", "mono") }) { Text("Window ${r.windowSize}") }
-                                }
-                                if (r.cropArea.isNotBlank()) {
-                                    Span({ classes("chip", "mono") }) { Text("Crop ${r.cropArea}") }
-                                }
-                                for (att in otherFiles) {
-                                    Span({ classes("chip", "mono") }) {
-                                        Icon("attach_file", "s")
-                                        Text(att.name)
-                                    }
-                                }
+                                if (r.windowSize.isNotBlank()) Span({ classes("pill") }) { Text("Window ${r.windowSize}") }
+                                if (r.cropArea.isNotBlank()) Span({ classes("pill") }) { Text("Crop ${r.cropArea}") }
                             }
                         }
 
-                        if (textFiles.isNotEmpty()) {
-                            Div({ classes("col"); style { property("gap", "6px") } }) {
-                                Span({ classes("lab") }) { Text("Text files") }
-                                for (file in textFiles) TextFilePreview(file)
-                            }
-                        }
+                        ReportFiles(files, added, ::addFiles, ::removeFile) { gone -> added = added.filter { it.key != gone.key } }
 
                         if (submitError != null) {
                             Div({ classes("banner", "err"); attr("role", "alert") }) {
@@ -563,9 +643,9 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             if (chosenType == null && r.canSubmit) {
                                 Span({ classes("mut", "small") }) { Text("Choose a type to submit.") }
                             }
-                            val blocked = submitting || chosenType == null || editedTitle.isBlank() || !r.canSubmit
+                            val blocked = submitting || sending || chosenType == null || editedTitle.isBlank() || !r.canSubmit
                             Button({
-                                classes("btn", "lg")
+                                classes("btn")
                                 if (blocked) { classes("dis"); attr("disabled", "") }
                                 onClick { submitNow() }
                             }) {
@@ -573,6 +653,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                 Text(
                                     when {
                                         submitting -> "Submitting…"
+                                        sending -> "Sending files…"
                                         r.signedIn -> "Submit as @${r.actor}"
                                         else -> "Submit anonymously"
                                     },

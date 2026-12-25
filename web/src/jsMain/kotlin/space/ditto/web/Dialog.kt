@@ -11,10 +11,10 @@ import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.Datalist
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Option
-import org.jetbrains.compose.web.dom.Select
 import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.PickField
 import space.ditto.web.ui.T
 
 /**
@@ -69,13 +69,16 @@ fun DialogLayer() {
         }
     }
     E("div", "itemscrim", onClick = { if (!busy) Dlg.cur = null })
-    E("div", "itemmodal dsdlg", "max-height:88dvh;overflow-y:auto", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
-        E("div", "imbar") { E("h3") { T(s.title) } }
+    E("div", "itemmodal dsdlg", "max-height:88dvh", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
+        E("div", "imbar") {
+            E("h3") { T(s.title) }
+            E("button", "ib end", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
+        }
         E("div", "imbody col", "gap:16px") {
             s.body?.let { E("p", "mut", "margin:0") { T(it) } }
             s.fields.forEachIndexed { i, f ->
                 // A label would pass a click on its text on to the first chip.
-                E(if (f.chips) "div" else "label", "col", "gap:6px") {
+                E(if (f.chips || f.options != null) "div" else "label", "col", "gap:4px") {
                     E("span", "lab") { T(f.label) }
                     val v = vals[f.key].orEmpty()
                     when {
@@ -96,9 +99,7 @@ fun DialogLayer() {
                                 }) { if (k == v) Icon("check", "s"); T(label) }
                             }
                         }
-                        f.options != null -> Select({ classes("inp"); onChange { e -> vals = vals + (f.key to (e.value ?: "")) } }) {
-                            f.options.forEach { (k, label) -> Option(k, { if (k == v) attr("selected", "") }) { T(label) } }
-                        }
+                        f.options != null -> PickField(v, f.options, f.label, autofocus = i == 0) { vals = vals + (f.key to it); err = null }
                         f.multiline -> TextArea(v) {
                             classes("inp"); attr("rows", "4"); if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
                             onInput { vals = vals + (f.key to it.value); err = null }
@@ -118,12 +119,12 @@ fun DialogLayer() {
                 }
             }
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(it) } } }
-            E("div", "row", "justify-content:flex-end;gap:8px") {
-                E("button", "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
-                E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
-                    attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
-                    s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
-                }
+        }
+        E("div", "dlgfoot") {
+            E("button", "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
+            E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
+                attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
+                s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
             }
         }
     }

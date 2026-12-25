@@ -13,6 +13,8 @@ import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
+import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
 
@@ -89,6 +91,16 @@ private fun Coord.toRow(): AgentRow {
     )
 }
 
+/** Coordinators or the lawbook, beside the page's title. */
+@Composable
+private fun RobotTabs(tab: String, onPick: (String) -> Unit) {
+    E("div", "seg", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
+        listOf(Triple("coordinators", "smart_toy", "Coordinators"), Triple("lawbook", "gavel", "Lawbook")).forEach { (id, icon, label) ->
+            E("button", attrs = mapOf("role" to "tab", "aria-pressed" to (id == tab).toString()), onClick = { onPick(id) }) { Icon(icon, "s"); T(label) }
+        }
+    }
+}
+
 /**
  * Coordinators (mockup "agents"): project, then its coordinators (one for Claude),
  * then the worker threads each one runs. Grouped by project, with status, runtime and budgets, then runtimes,
@@ -98,13 +110,7 @@ private fun Coord.toRow(): AgentRow {
 fun CoordinatorsScreen(initialTab: String = "coordinators") {
     var tab by remember(initialTab) { mutableStateOf(initialTab) }
     if (tab == "lawbook") {
-        E("div", "row", "margin:4px 4px 12px") {
-            E("div", "seg sm", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
-                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "false"), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
-                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "true"), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
-            }
-        }
-        LawbookScreen()
+        LawbookScreen { RobotTabs(tab) { tab = it } }
         return
     }
     var reload by remember { mutableStateOf(0) }
@@ -177,12 +183,9 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     E("div", "pagehead") {
         E("div", "row wrap", "gap:12px;margin-right:auto") {
             E("h1", style = "margin-right:0") { T("Coordinators") }
-            E("div", "seg sm", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
-                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "true"), onClick = { tab = "coordinators" }) { Icon("smart_toy", "s"); T("Coordinators") }
-                E("button", "", attrs = mapOf("role" to "tab", "aria-pressed" to "false"), onClick = { tab = "lawbook" }) { Icon("gavel", "s"); T("Lawbook") }
-            }
+            RobotTabs(tab) { tab = it }
         }
-        E("a", "btn tonal hide-c", href = "/chat/announcements", title = "Send an announcement to coordinators or people") { Icon("campaign"); T("Announce") }
+        E("a", "btn hide-c", href = "/chat/announcements", title = "Send an announcement to coordinators or people") { Icon("campaign"); T("Announce") }
         E("button", "btn tonal", title = "Add a coordinator to a project", onClick = { newOpen = !newOpen }) { Icon("add"); T("New coordinator") }
         E("button", "btn out", onClick = {
             val todo = rowsAll.filter { !it.paused }
@@ -234,7 +237,13 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
 
 @Composable
 private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}, onShow: () -> Unit = {}) {
-    E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect) {
+    fun rowActions() = listOfNotNull(
+        if (r.claude) MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
+        if (owner && r.action == "Resend") MenuItem("close", "Dismiss alert") { onDismiss() } else null,
+        MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
+        if (owner) MenuItem("delete", "Deregister…", danger = true) { onRemove() } else null,
+    )
+    E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect, menu = if (r.live) ::rowActions else null) {
         E("div", "row", "gap:12px;min-width:0") {
             E("span", "avwrap") { Avatar(r.id); E("i", "st ${r.tone}") }
             E("div", style = "min-width:0;overflow:hidden") {
@@ -266,15 +275,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
             }) {
                 Icon(r.actionIcon ?: "send", fill = r.action == "Resume"); T(r.action)
             } else E("button", "ib s", title = "Pause", onClick = { onAction() }) { Icon("pause") }
-            if (r.live) org.jetbrains.compose.web.dom.Button({
-                classes("ib", "s"); attr("title", "More actions"); attr("aria-label", "More actions for ${r.id}"); attr("aria-haspopup", "menu")
-                onClick { e -> e.stopPropagation(); space.ditto.web.ui.openMenu(e.nativeEvent, listOfNotNull(
-                    if (r.claude) space.ditto.web.ui.MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
-                    if (owner && r.action == "Resend") space.ditto.web.ui.MenuItem("close", "Dismiss alert") { onDismiss() } else null,
-                    space.ditto.web.ui.MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
-                    if (owner) space.ditto.web.ui.MenuItem("delete", "Deregister…", danger = true) { onRemove() } else null,
-                )) }
-            }) { Icon("more_vert") }
+            if (r.live) RowMenuButton("More actions for ${r.id}", ::rowActions)
         }
     }
 }
@@ -338,18 +339,17 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
         E("div", "ch", "margin:0;padding:0 4px") { E("h3") { T("Runtimes") } }
         E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:12px") {
             rts.forEach { r ->
-                E("div", "card r20 col rtcard", "gap:10px") {
+                fun cardActions() = listOfNotNull(
+                    if (r.cloud) MenuItem("refresh", "Reconnect") { signIn(r) } else null,
+                    if (!r.cloud) MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
+                    if (owner) MenuItem("edit", "Edit…") { editRuntime(r) } else null,
+                    if (owner) MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
+                )
+                E("div", "card r20 col rtcard", "gap:10px", menu = ::cardActions) {
                     E("div", "row") {
                         E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${r.link.first}") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
-                        org.jetbrains.compose.web.dom.Button({ classes("ib", "s"); attr("title", "More actions"); attr("aria-haspopup", "menu"); onClick { ev ->
-                            space.ditto.web.ui.openMenu(ev.nativeEvent, listOfNotNull(
-                                if (r.cloud) space.ditto.web.ui.MenuItem("refresh", "Reconnect") { signIn(r) } else null,
-                                if (!r.cloud) space.ditto.web.ui.MenuItem("link", "Connect again") { connectApps(label = r.name) } else null,
-                                if (owner) space.ditto.web.ui.MenuItem("edit", "Edit…") { editRuntime(r) } else null,
-                                if (owner) space.ditto.web.ui.MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
-                            ))
-                        } }) { Icon("more_vert") }
+                        RowMenuButton("More actions for ${r.name}", ::cardActions)
                     }
                     E("div", "row wrap small", "gap:6px") {
                         val (tone, label) = r.link

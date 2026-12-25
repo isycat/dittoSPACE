@@ -117,35 +117,41 @@ fun rememberReview(live: Item): Review {
     return review
 }
 
-/** The end of a waiting report: all text a robot would get, with nothing hidden, then the buttons. */
+/** At the top of a waiting item: that it waits, who sent it and, for those who may decide, the two buttons. */
 @Composable
-fun ReviewCard(review: Review) {
-    val copy = review.copy
+fun WaitingNotice(item: Item, review: Review?) {
+    E("div", "notice warn", attrs = mapOf("role" to "status")) {
+        Icon("schedule")
+        E("span", "grow") { T(if (item.reporter.isBlank()) "Waiting for approval." else "Waiting for approval, sent by ${item.reporter}.") }
+        if (review != null) E("div", "row acts") {
+            DismissButton(review.project, review.live.id)
+            val ready = review.copy != null && !review.busy
+            E("button", "btn", attrs = if (ready) emptyMap() else mapOf("disabled" to ""), onClick = { review.approve() }) {
+                T(if (review.busy) "Approving…" else "Approve this version")
+            }
+        }
+    }
+    if (review?.changed == true) E("div", "notice warn", attrs = mapOf("role" to "alert")) {
+        Icon("warning")
+        E("span", "grow") { T("The report changed after you opened it, so it was not approved. This is the new version. Read it again.") }
+    }
+    review?.error?.let { E("div", "notice err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span", "grow") { T(it) } } }
+}
+
+/** What approval hands to robots: all the text in [fields], with nothing hidden. Drawn by the AI module only. */
+@Composable
+fun RobotsWillGet(fields: List<Pair<String, String>>) {
     E("section", "card") {
-        E("div", "ch") { E("h3") { T(if (Features.ai) "What robots will get" else "The whole report") } }
+        E("h3", style = "margin-bottom:4px") { T("What robots will get") }
         E("p", "mut", "margin:0 0 12px") {
             T("The complete text, unformatted. Invisible characters are marked ")
             HiddenMark("like this")
-            T(".")
         }
-        if (review.changed) E("div", "banner warn", "margin-bottom:12px") {
-            Icon("warning", fill = true)
-            E("span") { T("The report changed after you opened it, so it was not approved. This is the new version. Read it again.") }
-        }
-        review.error?.let { E("div", "banner err") { Icon("error", fill = true); E("span") { T(it) } } }
-        if (copy == null) {
-            if (review.error == null) E("p", "mut") { T("Loading…") }
-            return@E
-        }
-        copy.fields.forEach { (name, value) ->
+        fields.forEach { (name, value) ->
             E("div", "", "margin-bottom:10px") {
-                E("div", "sub mono") { Revealed(name) }
-                E("div", "mono", "white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.5;font-variant-ligatures:none") { Revealed(value) }
+                E("div", "small mut mono") { Revealed(name) }
+                E("div", "mono", "white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:20px;font-variant-ligatures:none") { Revealed(value) }
             }
-        }
-        E("div", "row acts", "gap:8px;margin-top:16px;flex-wrap:wrap") {
-            E("button", "btn", onClick = { review.approve() }) { T(if (review.busy) "Approving…" else "Approve this version") }
-            DismissButton(review.project, review.live.id)
         }
     }
 }
@@ -162,7 +168,7 @@ fun DismissButton(project: String, id: String, onDone: () -> Unit = {}) {
     val data = LocalData.current
     val scope = rememberCoroutineScope()
     var busy by remember(project, id) { mutableStateOf(false) }
-    E("button", "btn sm txt", onClick = {
+    E("button", "btn txt", onClick = {
         if (!busy) {
             busy = true
             scope.launch {
@@ -180,7 +186,7 @@ fun DismissButton(project: String, id: String, onDone: () -> Unit = {}) {
     }) { T("Dismiss") }
 }
 
-/** One waiting report in a list. It has no Approve: that is only at the end of the report ([ReviewCard]). */
+/** One waiting report in a list. It has no Approve: that is only on the item itself, where the report can be read ([WaitingNotice]). */
 @Composable
 fun WaitingRow(project: String, id: String, kind: String, title: String, reporter: String, updated: String, projectName: String? = null, onDone: () -> Unit = {}) {
     E("div", "hov", "align-items:flex-start;flex-wrap:wrap") {
@@ -193,8 +199,8 @@ fun WaitingRow(project: String, id: String, kind: String, title: String, reporte
             }
         }
         if (canReview(project)) E("div", "row acts", "gap:4px") {
-            E("a", "btn sm tonal", href = "/p/$project/items/$id") { T("Read") }
             DismissButton(project, id, onDone)
+            E("a", "btn tonal", href = "/p/$project/items/$id") { T("Read") }
         }
     }
 }
@@ -205,10 +211,8 @@ fun WaitingCard(project: String, rows: List<BoardRow>) {
     if (rows.isEmpty()) return
     E("section", "card", "margin-bottom:16px") {
         E("div", "ch") {
-            E("div", "row", "gap:8px") {
-                E("h3") { T("Waiting for approval") }
-                E("span", "bdg") { T("${rows.size}") }
-            }
+            Icon("schedule", "warnt")
+            E("h3") { T("Waiting for approval"); E("span", "bdg warn") { T("${rows.size}") } }
         }
         E("div", "rows", "margin:0 -12px -8px") {
             rows.forEach { WaitingRow(project, it.id, it.kind, it.title, it.reporter, it.updated) }

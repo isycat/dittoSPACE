@@ -29,12 +29,14 @@ import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
+import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
+import space.ditto.web.ui.openMenu
 
 /** Sort order inside each state group or lane. Kept per browser with the filter (spec §2.12 "filters kept per user"). */
 enum class Sort(val key: String, val label: String) { Priority("priority", "Priority"), Changed("changed", "Last changed") }
@@ -181,39 +183,13 @@ private fun FilterInput() {
 
 @Composable
 private fun SortMenu() {
-    var open by remember { mutableStateOf(false) }
-    var alignLeft by remember { mutableStateOf(false) }
-    Div({ classes("anchor") }) {
-        Button({
-            classes("chip"); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString()); attr("title", "Sort")
-            onClick { e ->
-                if (!open) {
-                    val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
-                    alignLeft = rect != null && rect.right < 228.0 && rect.left + 228.0 <= window.innerWidth
-                }
-                open = !open
-            }
-        }) {
-            Icon("filter_list"); Span({ classes("hide-c") }) { Text(BacklogPrefs.sort.label) }; Icon("expand_more")
+    Button({
+        classes("chip"); attr("aria-haspopup", "menu"); attr("title", "Sort")
+        onClick { e ->
+            openMenu(e.nativeEvent, Sort.entries.map { o -> MenuItem("", o.label, checked = o == BacklogPrefs.sort) { BacklogPrefs.setSort(o) } })
         }
-        if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({
-                classes("pop", "sheet", "sortmenu"); if (alignLeft) classes("align-start")
-                attr("role", "menu")
-            }) {
-                Div({ classes("mh") }) { Text("Sort") }
-                Sort.entries.forEach { o ->
-                    Div({
-                        classes("mi"); if (o == BacklogPrefs.sort) classes("on"); attr("role", "menuitemradio"); attr("aria-checked", (o == BacklogPrefs.sort).toString())
-                        onClick { BacklogPrefs.setSort(o); open = false }
-                    }) {
-                        Span({ classes("grow") }) { Text(o.label) }
-                        Span({ classes("mchk") }) { if (o == BacklogPrefs.sort) Icon("check") }
-                    }
-                }
-            }
-        }
+    }) {
+        Icon("filter_list"); Span({ classes("hide-c") }) { Text(BacklogPrefs.sort.label) }; Icon("expand_more")
     }
 }
 
@@ -294,9 +270,9 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
                         classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", f.has(term).toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
+                        Span({ classes("mchk") }) { if (f.has(term)) Icon("check") }
                         Span({ classes("grow") }) { Text(if (people) names[v]?.name ?: v else v) }
                         Span({ classes("small", "mut", "num") }) { Text(n.toString()) }
-                        Span({ classes("mchk") }) { if (f.has(term)) Icon("check") }
                     }
                 }
                 if (active > 0) {
@@ -1009,9 +985,9 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
                         classes("mi"); if (selected) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", selected.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
+                        Span({ classes("mchk") }) { if (selected) Icon("check") }
                         Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
                         Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
-                        Span({ classes("mchk") }) { if (selected) Icon("check") }
                     }
                 }
                 if (on.isNotEmpty()) {

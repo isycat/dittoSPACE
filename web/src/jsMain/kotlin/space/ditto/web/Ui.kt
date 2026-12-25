@@ -152,6 +152,7 @@ object Ui {
     /** Open emoji picker, drawn in the top-level overlay layer so no pane clips it. */
     var rxPick: space.ditto.web.ui.RxPick? by mutableStateOf(null)
     var popMenu: space.ditto.web.ui.PopMenu? by mutableStateOf(null)
+    var datePick: space.ditto.web.ui.DateRequest? by mutableStateOf(null)
     /** Item shown in the quick-view modal (?item= on the current URL). */
     var modalItem: String? by mutableStateOf(itemParam())
         private set
@@ -275,14 +276,17 @@ object Ui {
     }
 
     fun closeOverlays(): Boolean {
+        // A menu or the date picker lies over the dialog that opened it, so it goes first.
+        if (popMenu != null) { popMenu = null; return true }
+        if (datePick != null) { datePick = null; return true }
         if (Dlg.close()) return true
         if (space.ditto.web.ui.PersonPop.at != null) { space.ditto.web.ui.PersonPop.at = null; return true }
         if (space.ditto.web.ui.AssignPick.req != null) { space.ditto.web.ui.AssignPick.req = null; return true }
         if (WakeSetup.path != null) { WakeSetup.path = null; return true }
-        val any = palette || keys || menu || drawer || newItem || rxPick != null || popMenu != null
+        val any = palette || keys || menu || drawer || newItem || rxPick != null
         if (!any && Profile.open) { Profile.open = false; return true }
         if (!any && modalItem != null) { closeItem(); return true }
-        rxPick = null; popMenu = null
+        rxPick = null
         if (!any && ChatUi.side != null) { ChatUi.side = null; return true }
         palette = false; keys = false; menu = false; drawer = false; newItem = false
         return any

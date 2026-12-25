@@ -28,7 +28,7 @@ import space.ditto.web.stateInfo
 
 /*
  * dittoSPACE component kit: plain DOM elements styled by css/tokens.css (Material 3 roles, own palette)
- * and css/app.css (components). Class names match the static mockups in docs/mockups, so the two stay in step.
+ * and css/app.css and css/parts.css (components). Class names match the static mockups in docs/mockups, so the two stay in step.
  * No third-party Material wrappers (plan.md, Web UI).
  */
 
@@ -131,7 +131,10 @@ fun Kbd(vararg keys: String) {
 fun isCoordinator(id: String, people: Map<String, space.ditto.web.Person>): Boolean =
     people[id]?.agent == true || id in space.ditto.web.CoordDir.kinds || (people[id] == null && space.ditto.web.CoordDir.looksLikeCoordinator(id))
 
-/** Coordinators: their runtime's brand mark with our 🤖 badge on top; people: their initial. */
+/** The background of a robot's avatar: always the same one for the same id. */
+private fun robotTone(id: String): String = "t" + (id.fold(7) { h, c -> (h * 31 + c.code) and 0xffff } % 5)
+
+/** Robots: a robot in a coloured circle, or their runtime's brand mark with a small robot on it. People: their initial. */
 @Composable
 fun Avatar(id: String, size: String = "") {
     val p = LocalPeople.current[id]
@@ -139,12 +142,12 @@ fun Avatar(id: String, size: String = "") {
     val name = p?.name ?: id
     val logo = if (agent) space.ditto.web.CoordDir.kinds[id]?.let { BRAND_SVG[it] } else null
     Span({
-        classes("av"); if (size.isNotEmpty()) classes(size); if (agent) classes("bot"); if (logo != null) classes("brand")
+        classes("av"); if (size.isNotEmpty()) classes(size); if (agent) classes("bot", robotTone(id)); if (logo != null) classes("brand")
         attr("title", if (agent) "$name (coordinator)" else name); attr("data-pid", id)
     }) {
         when {
-            logo != null -> { RawHtml(logo); Span({ classes("botbadge"); attr("aria-hidden", "true") }) { Text("🤖") } }
-            agent -> Text("🤖")
+            logo != null -> { RawHtml(logo); Span({ classes("botbadge"); attr("aria-hidden", "true") }) { Icon("smart_toy") } }
+            agent -> Icon("smart_toy")
             else -> space.ditto.web.MemberAvatars.urls[id]?.let { AvImg(it) } ?: Text(space.ditto.web.initialOf(name))
         }
     }

@@ -118,7 +118,6 @@ fun SettingsScreen() {
     var current by remember { mutableStateOf("s-people") }
     var accessTick by remember { mutableStateOf(0) }
     val access = useApi("/api/access", accessTick, ::parseAccessPolicy)
-    PageHead("Settings")
     E("div", "settings") {
         E("nav", "snav") {
             sections.forEach { (id, v) ->
@@ -153,7 +152,7 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 private fun People() {
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    Sec("s-people", "People", { if (owner && !Config.local) E("button", "btn sm tonal", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
+    Sec("s-people", "People", { if (owner && !Config.local) E("button", "btn", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
         E("div", "rows", "margin:0 -12px -8px") {
             people.forEach { p ->
                 E("div", "hov") {
@@ -163,7 +162,7 @@ private fun People() {
                         E("div", "sub") { T(if (p.agent) p.role else p.role.replaceFirstChar { it.uppercase() }) }
                     }
                     when {
-                        p.agent || p.role.equals("robot", ignoreCase = true) -> E("span", "pill ter") { T("🤖 Coordinator") }
+                        p.agent || p.role.equals("robot", ignoreCase = true) -> E("span", "pill ter") { T("Coordinator") }
                         p.role.equals("owner", ignoreCase = true) -> E("span", "pill pri") { T("Owner") }
                         p.role.equals("default", ignoreCase = true) -> E("span", "pill line") { T("Default") }
                         p.role.equals("member", ignoreCase = true) || p.role.isBlank() -> E("span", "pill") { T("Member") }
@@ -371,7 +370,7 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
     var togglingProject by remember { mutableStateOf<String?>(null) }
     val policy = (access as? Load.Ready)?.value
 
-    Sec("s-projects", "Projects", { if (owner) E("button", "btn sm tonal", onClick = { newProjectDialog() }) { Icon("add"); T("New project") } }) {
+    Sec("s-projects", "Projects", { if (owner) E("button", "btn", onClick = { newProjectDialog() }) { Icon("add"); T("New project") } }) {
         val list = Projects.list.filter { !it.hidden }
         if (list.isEmpty()) { E("p", "mut small") { T(if (owner) "No projects yet. Use New project above to create one." else "No projects yet.") }; return@Sec }
         E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px") {
@@ -512,7 +511,7 @@ private fun Devices() {
     var reload by remember { mutableStateOf(0) }
     val devs = useApi("/api/devices", reload) { (it.devices as Array<dynamic>).map { d -> (d.id as String) to ((d.name as String?) ?: (d.id as String)) } }
     Sec("s-devices", "Devices", {
-        E("button", "btn sm tonal", title = "Pair the dittoSPACE companion on this computer", onClick = { connectThisPc() }) { Icon("computer"); T("Connect this PC") }
+        E("button", "btn", title = "Pair the dittoSPACE companion on this computer", onClick = { connectThisPc() }) { Icon("computer"); T("Connect this PC") }
     }) {
         Loaded(devs, "devices") { list ->
             if (list.isEmpty()) E("p", "mut small") { T("No PC is paired yet. Use Connect this PC on the computer that runs your apps.") }

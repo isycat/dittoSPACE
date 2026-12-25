@@ -2,15 +2,23 @@ package space.ditto.web.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
 import kotlinx.browser.window
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.attributes.AttrsScope
+import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
 import org.w3c.dom.Element
+import org.w3c.dom.HTMLElement
+import org.w3c.dom.asList
 import org.w3c.dom.events.Event
+import org.w3c.dom.events.MouseEvent
 import space.ditto.web.REACTIONS
 import space.ditto.web.Ui
 
@@ -83,7 +91,7 @@ fun RxPicker() {
                 classes("inp")
                 placeholder("Search emoji…")
                 attr("aria-label", "Search emoji")
-                style { property("min-height", "36px"); property("padding", "0 12px"); property("font-size", "14px"); property("margin-bottom", "8px") }
+                style { property("margin-bottom", "8px") }
                 value(query)
                 onInput { query = it.value }
                 ref { it.focus(); onDispose { } }
@@ -107,58 +115,151 @@ class MenuItem(
     val lead: (@Composable () -> Unit)? = null,
     /** Drawn instead of [label] text when set (e.g. a styled wordmark). */
     val labelContent: (@Composable () -> Unit)? = null,
-    /** A trailing check mark: the current choice. */
+    /** Greyed text at the right end, such as a shortcut. */
+    val hint: String? = null,
+    /** The current choice: filled, with a check mark in front. */
     val checked: Boolean = false,
     /** Renders a subtle horizontal divider right above this menu item. */
     val dividerBefore: Boolean = false,
     val action: () -> Unit,
 )
 
-/** A small action menu drawn in the overlay layer, anchored at a button. */
-class PopMenu(val left: Double, val top: Double, val bottom: Double, val right: Double, val items: List<MenuItem>)
+/** A small action menu drawn in the overlay layer: under the button it belongs to, or at the pointer after a right click. */
+class PopMenu(val left: Double, val top: Double, val bottom: Double, val right: Double, val items: List<MenuItem>, val wide: Boolean = false)
 
-fun openMenu(e: Event, items: List<MenuItem>) {
+fun openMenu(e: Event, items: List<MenuItem>, wide: Boolean = false) {
     val el = (e.target as? Element)?.closest("button") ?: return
     val r = el.getBoundingClientRect()
-    Ui.popMenu = PopMenu(r.left, r.top, r.bottom, r.right, items)
+    Ui.popMenu = PopMenu(r.left, r.top, r.bottom, r.right, items, wide)
 }
 
-private const val MENU_W = 220
+/** The same menu at the pointer. Used for right clicks, long presses and the keyboard's menu key. */
+fun openMenuAt(e: MouseEvent, items: List<MenuItem>) {
+    if (items.isEmpty()) return
+    e.preventDefault()
+    e.stopPropagation()
+    val x = e.clientX.toDouble()
+    val y = e.clientY.toDouble()
+    Ui.popMenu = PopMenu(x, y, y, x, items)
+}
+
+/** Gives a row or card its menu on right click. Shift keeps the browser's own menu within reach. */
+fun AttrsScope<Element>.rowMenu(items: () -> List<MenuItem>) {
+    addEventListener("contextmenu") { ev ->
+        val e = ev.nativeEvent as MouseEvent
+        if (!e.shiftKey) openMenuAt(e, items())
+    }
+}
+
+/**
+ * The visible way into a row's menu where there is no right click. Hidden for a mouse, where the row itself opens the
+ * same menu, but still reached with Tab.
+ */
+@Composable
+fun RowMenuButton(label: String, items: () -> List<MenuItem>) {
+    Button({
+        classes("ib", "dots"); attr("type", "button"); attr("title", label); attr("aria-label", label); attr("aria-haspopup", "menu")
+        onClick { e -> e.preventDefault(); e.stopPropagation(); openMenu(e.nativeEvent, items()) }
+    }) { Icon("more_vert") }
+}
+
+/** A field that opens our own list instead of the browser's. [options] are value and label. */
+@Composable
+fun PickField(value: String, options: List<Pair<String, String>>, label: String, autofocus: Boolean = false, onPick: (String) -> Unit) {
+    Button({
+        classes("inp", "pick"); attr("type", "button"); attr("aria-haspopup", "menu"); attr("aria-label", label)
+        onClick { e ->
+            e.preventDefault(); e.stopPropagation()
+            openMenu(e.nativeEvent, options.map { (k, text) -> MenuItem("", text, checked = k == value) { onPick(k) } }, wide = true)
+        }
+        if (autofocus) ref { it.focus(); onDispose { } }
+    }) {
+        E("span", "grow ell") { T(options.firstOrNull { it.first == value }?.second ?: value) }
+        E("span", "end") { Icon("expand_more", "s") }
+    }
+}
+
+private const val EDGE = 8.0
+
+/** Places the menu once its real size is known: under its anchor or, without room, above it, always inside the window. */
+private fun placeMenu(el: HTMLElement, p: PopMenu) {
+    val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
+    val point = p.left == p.right
+    if (p.wide) el.style.minWidth = "${p.right - p.left}px"
+    val gap = if (point) 0.0 else 4.0
+    val roomBelow = vh - p.bottom - gap - EDGE
+    val roomAbove = p.top - gap - EDGE
+    val w = el.offsetWidth.toDouble()
+    val h = el.offsetHeight.toDouble()
+    val below = h <= roomBelow || roomBelow >= roomAbove
+    val height = minOf(h, if (below) roomBelow else roomAbove).coerceAtLeast(minOf(h, 120.0))
+    val fromRight = !point && !p.wide && p.left > vw / 2
+    val left = (if (fromRight) p.right - w else p.left).coerceIn(EDGE, (vw - w - EDGE).coerceAtLeast(EDGE))
+    val top = (if (below) p.bottom + gap else p.top - gap - height).coerceIn(EDGE, (vh - height - EDGE).coerceAtLeast(EDGE))
+    el.style.left = "${left}px"
+    el.style.top = "${top}px"
+    el.style.maxHeight = "${height}px"
+    el.style.setProperty("transform-origin", (if (below) "top" else "bottom") + (if (fromRight) " right" else " left"))
+}
+
+/** Moves the keyboard focus inside a menu; [step] 0 jumps to the first entry and null to the last. */
+private fun moveIn(menu: HTMLElement, step: Int?) {
+    val rows = menu.querySelectorAll("[role^=menuitem]").asList().map { it as HTMLElement }
+    if (rows.isEmpty()) return
+    val at = rows.indexOf(document.activeElement)
+    val next = when {
+        step == null -> rows.lastIndex
+        step == 0 -> 0
+        at < 0 -> if (step > 0) 0 else rows.lastIndex
+        else -> (at + step + rows.size) % rows.size
+    }
+    rows[next].focus()
+}
 
 @Composable
 fun MenuLayer() {
     val p = Ui.popMenu ?: return
-    val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
-    val coarse = window.matchMedia("(pointer: coarse)").matches
-    val rowH = if (coarse) 48.0 else 44.0
-    val h = p.items.size * rowH + 16.0
-    val w = minOf(MENU_W.toDouble(), (vw - 16.0).coerceAtLeast(160.0))
-    val left = (p.right - w).coerceIn(8.0, (vw - w - 8.0).coerceAtLeast(8.0))
-    val spaceBelow = (vh - p.bottom - 14.0).coerceAtLeast(120.0)
-    val spaceAbove = (p.top - 14.0).coerceAtLeast(120.0)
-    val below = spaceBelow >= h || spaceBelow >= spaceAbove
-    val availH = minOf(if (below) spaceBelow else spaceAbove, (vh - 16.0).coerceAtLeast(120.0))
-    val actualH = minOf(h, availH)
-    val top = if (below) {
-        (p.bottom + 6.0).coerceAtMost((vh - actualH - 8.0).coerceAtLeast(8.0))
-    } else {
-        (p.top - 6.0 - actualH).coerceAtLeast(8.0)
-    }
+    val choice = p.items.any { it.checked }
     E("div", "pickscrim", onClick = { Ui.popMenu = null })
-    E(
-        "div",
-        "pop popmenu",
-        "left:${left}px;top:${top}px;width:${w}px;max-height:${availH.toInt()}px;transform-origin:${if (below) "top" else "bottom"}",
-        attrs = mapOf("role" to "menu"),
-    ) {
-        p.items.forEach { it ->
-            if (it.dividerBefore) E("div", "mdiv", attrs = mapOf("role" to "separator"))
-            E("div", "mi" + (if (it.checked) " on" else "") + (if (it.danger) " danger" else ""), attrs = mapOf("role" to "menuitem"), onClick = { Ui.popMenu = null; it.action() }) {
-                val lead = it.lead
-                if (lead != null) lead() else Icon(it.icon)
-                val labelContent = it.labelContent
-                if (labelContent != null) labelContent() else T(it.label)
-                if (it.checked) E("span", "mchk", "margin-left:auto") { Icon("check") }
+    key(p) {
+        Div({
+            classes("pop", "popmenu"); attr("role", "menu"); attr("tabindex", "-1")
+            onKeyDown { e ->
+                val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                when (e.key) {
+                    "ArrowDown" -> { e.preventDefault(); moveIn(menu, 1) }
+                    "ArrowUp" -> { e.preventDefault(); moveIn(menu, -1) }
+                    "Home" -> { e.preventDefault(); moveIn(menu, 0) }
+                    "End" -> { e.preventDefault(); moveIn(menu, null) }
+                    "Tab" -> { e.preventDefault(); Ui.popMenu = null }
+                    "Enter", " " -> (document.activeElement as? HTMLElement)?.takeIf { it !== menu }?.let { e.preventDefault(); it.click() }
+                }
+                if (e.key != "Escape") e.stopPropagation()
+            }
+            ref { el ->
+                val before = document.activeElement as? HTMLElement
+                placeMenu(el, p)
+                el.focus()
+                (el.querySelector(".mi.on") as? HTMLElement)?.focus()
+                onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+            }
+            addEventListener("contextmenu") { it.preventDefault() }
+        }) {
+            p.items.forEach { item ->
+                if (item.dividerBefore) E("div", "mdiv", attrs = mapOf("role" to "separator"))
+                E(
+                    "div", "mi" + (if (item.checked) " on" else "") + (if (item.danger) " danger" else ""),
+                    attrs = mapOf("role" to if (choice) "menuitemradio" else "menuitem", "tabindex" to "-1") +
+                        if (choice) mapOf("aria-checked" to item.checked.toString()) else emptyMap(),
+                    onClick = { Ui.popMenu = null; item.action() },
+                ) {
+                    if (choice) E("span", "mchk") { if (item.checked) Icon("check") }
+                    val lead = item.lead
+                    if (lead != null) lead() else if (item.icon.isNotEmpty()) Icon(item.icon)
+                    val labelContent = item.labelContent
+                    if (labelContent != null) labelContent() else E("span", "grow") { T(item.label) }
+                    item.hint?.let { E("span", "end") { T(it) } }
+                }
             }
         }
     }

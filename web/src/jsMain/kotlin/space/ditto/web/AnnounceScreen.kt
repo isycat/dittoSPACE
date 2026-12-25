@@ -10,11 +10,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.ButtonType
-import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.attributes.type
 import org.jetbrains.compose.web.dom.Button
-import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
@@ -215,7 +213,7 @@ fun AnnounceView(s: SessionState.Member) {
                                     E("button", "chip" + if (on) " in" else "", attrs = mapOf("aria-pressed" to on.toString()), onClick = {
                                         selGroups = if (on) selGroups - g else selGroups + g
                                     }) {
-                                        if (g == "all-agents") T("🤖 ")
+                                        if (g == "all-agents") Icon("smart_toy", "s")
                                         T(groupLabel(g))
                                     }
                                 }
@@ -231,15 +229,11 @@ fun AnnounceView(s: SessionState.Member) {
                                     p.agent -> p.role
                                     else -> p.role.replaceFirstChar { it.uppercase() }
                                 }
-                                E("div", "mi", onClick = { selUsers = if (on) selUsers - p.id else selUsers + p.id }) {
+                                E("div", "mi" + if (on) " on" else "", attrs = mapOf("role" to "menuitemcheckbox", "aria-checked" to on.toString()), onClick = { selUsers = if (on) selUsers - p.id else selUsers + p.id }) {
+                                    E("span", "mchk") { if (on) Icon("check") }
                                     Avatar(p.id, "s")
                                     E("span", "grow" + if (p.agent) " who bot" else "", "font-weight:500") { T(p.name) }
                                     E("span", "end small mut hide-c") { T(sub) }
-                                    Input(InputType.Checkbox) {
-                                        classes("cb"); checked(on)
-                                        onClick { it.stopPropagation() }
-                                        onChange { selUsers = if (it.value) selUsers + p.id else selUsers - p.id }
-                                    }
                                 }
                             }
                         }
@@ -248,7 +242,7 @@ fun AnnounceView(s: SessionState.Member) {
             }
 
             E("div", "lab", "margin-top:4px") { T("Kind") }
-            E("div", "seg sm", attrs = mapOf("role" to "group", "aria-label" to "Announcement kind")) {
+            E("div", "seg", "align-self:flex-start", attrs = mapOf("role" to "group", "aria-label" to "Announcement kind")) {
                 E("button", attrs = mapOf("aria-pressed" to (kind == "message").toString()), onClick = { kind = "message" }) {
                     Icon("forum", "s"); T("Message")
                 }

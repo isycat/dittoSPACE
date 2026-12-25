@@ -10,7 +10,6 @@ import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.await
 import org.jetbrains.compose.web.attributes.AttrsScope
-import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
@@ -25,6 +24,7 @@ import org.w3c.dom.events.MouseEvent
 import org.w3c.fetch.RequestInit
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Avatars
+import space.ditto.web.ui.DateShortcut
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
@@ -33,7 +33,13 @@ import space.ditto.web.ui.Prio
 import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
+import space.ditto.web.ui.addDaysIso
+import space.ditto.web.ui.formatPeriodLabel
+import space.ditto.web.ui.isoFromParts
 import space.ditto.web.ui.openMenu
+import space.ditto.web.ui.openPeriodPicker
+import space.ditto.web.ui.parseIsoParts
+import space.ditto.web.ui.todayIso
 import kotlin.js.Date
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -72,67 +78,6 @@ private fun SvgEl(
         },
     )
 }
-
-// ---------------------------------------------------------------- Date helpers (ISO YYYY-MM-DD)
-
-private val MONTH_SHORT = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-private val MONTH_FULL = listOf(
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
-)
-private val WEEKDAY_SHORT = listOf("M", "T", "W", "T", "F", "S", "S")
-
-private fun pad2(v: Int): String = if (v < 10) "0$v" else v.toString()
-
-private fun isoFromParts(year: Int, month1: Int, day: Int): String =
-    "$year-${pad2(month1)}-${pad2(day)}"
-
-private fun todayIso(): String {
-    val d = Date()
-    return isoFromParts(d.getFullYear(), d.getMonth() + 1, d.getDate())
-}
-
-private fun parseIsoParts(iso: String): Triple<Int, Int, Int>? {
-    val p = iso.trim().split('-')
-    if (p.size != 3) return null
-    val y = p[0].toIntOrNull() ?: return null
-    val m = p[1].toIntOrNull()?.takeIf { it in 1..12 } ?: return null
-    val d = p[2].toIntOrNull()?.takeIf { it in 1..31 } ?: return null
-    return Triple(y, m, d)
-}
-
-private fun addDaysIso(iso: String, deltaDays: Int): String {
-    val (y, m, d) = parseIsoParts(iso) ?: return iso
-    val dt = Date(Date.UTC(y, m - 1, d + deltaDays))
-    return isoFromParts(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
-}
-
-private fun monthDaysCount(year: Int, month1: Int): Int {
-    val dt = Date(Date.UTC(year, month1, 0))
-    return dt.getUTCDate()
-}
-
-/** 0 = Monday .. 6 = Sunday for the 1st of [year]-[month1]. */
-private fun firstWeekdayMon0(year: Int, month1: Int): Int {
-    val dt = Date(Date.UTC(year, month1 - 1, 1))
-    return (dt.getUTCDay() + 6) % 7
-}
-
-private fun formatPeriodLabel(fromIso: String, toIso: String): String {
-    val a = parseIsoParts(fromIso) ?: return "$fromIso – $toIso"
-    val b = parseIsoParts(toIso) ?: return "$fromIso – $toIso"
-    val nowYear = Date().getFullYear()
-    val showYear = a.first != b.first || b.first != nowYear
-    if (fromIso == toIso) {
-        return if (showYear) "${a.third} ${MONTH_SHORT[a.second - 1]} ${a.first}" else "${a.third} ${MONTH_SHORT[a.second - 1]}"
-    }
-    val left = if (showYear && a.first != b.first) "${a.third} ${MONTH_SHORT[a.second - 1]} ${a.first}" else "${a.third} ${MONTH_SHORT[a.second - 1]}"
-    val right = if (showYear) "${b.third} ${MONTH_SHORT[b.second - 1]} ${b.first}" else "${b.third} ${MONTH_SHORT[b.second - 1]}"
-    return "$left – $right"
-}
-
-private fun normalizeDateRange(a: String, b: String): Pair<String, String> =
-    if (a <= b) a to b else b to a
 
 // ---------------------------------------------------------------- Local ActivityWatch plugin client
 
@@ -402,6 +347,18 @@ private fun seriesColor(key: String, idx: Int): SeriesColor {
     return SeriesColor("var($token)", "var($token-container)")
 }
 
+private fun periodShortcuts(): List<DateShortcut> {
+    val today = todayIso()
+    val (year, month, _) = parseIsoParts(today)!!
+    return listOf(
+        DateShortcut("7d", addDaysIso(today, -6), today),
+        DateShortcut("30d", addDaysIso(today, -29), today),
+        DateShortcut("This month", isoFromParts(year, month, 1), today),
+        DateShortcut("90d", addDaysIso(today, -89), today),
+        DateShortcut("YTD", isoFromParts(year, 1, 1), today),
+    )
+}
+
 /**
  * Global Activity screen (`/activity`, aliased from `/flow`).
  * - Frameless Material 3 filter chips directly on the page surface (no labels, no card wrapper)
@@ -419,7 +376,6 @@ fun FlowScreen() {
     var assigneeFilter by remember { mutableStateOf("") }
     var fromDate by remember { mutableStateOf(defaultFrom) }
     var toDate by remember { mutableStateOf(defaultTo) }
-    var dateAnchor by remember { mutableStateOf<Pair<Double, Double>?>(null) }
 
     // Local ActivityWatch plugin state (null when this server does not have it on)
     var localActivity by remember { mutableStateOf<LocalActData?>(null) }
@@ -470,7 +426,7 @@ fun FlowScreen() {
         // 1. Project filter chip
         val selectedProject = visibleProjects.firstOrNull { it.id.equals(projectFilter, ignoreCase = true) }
         Button({
-            classes("act-chip", "row")
+            classes("chip")
             if (projectFilter.isNotEmpty()) classes("on")
             attr("type", "button")
             attr("aria-haspopup", "menu")
@@ -532,7 +488,7 @@ fun FlowScreen() {
             people[id]?.name?.takeIf { it.isNotBlank() && it != id }?.let { "$it (@$id)" } ?: "@$id"
 
         Button({
-            classes("act-chip", "row")
+            classes("chip")
             if (assigneeFilter.isNotEmpty()) classes("on")
             attr("type", "button")
             attr("aria-haspopup", "menu")
@@ -574,48 +530,18 @@ fun FlowScreen() {
             Icon("expand_more", "s")
         }
 
-        // 3. Date period selector chip + viewport-clamped Material 3 Date Range Picker (bottom sheet on mobile)
-        val isCustomPeriod = fromDate != defaultFrom || toDate != defaultTo
-        val datePickerOpen = dateAnchor != null
-        Div({ classes("anchor") }) {
-            Button({
-                classes("act-chip", "row")
-                if (isCustomPeriod || datePickerOpen) classes("on")
-                attr("type", "button")
-                attr("aria-haspopup", "dialog")
-                attr("aria-expanded", datePickerOpen.toString())
-                attr("aria-label", "Select date period")
-                onClick { e ->
-                    e.stopPropagation()
-                    if (dateAnchor != null) {
-                        dateAnchor = null
-                    } else {
-                        val el = (e.nativeEvent.target as? Element)?.closest("button")
-                        val r = el?.getBoundingClientRect()
-                        dateAnchor = if (r != null) r.left to r.bottom else 16.0 to 120.0
-                    }
-                }
-            }) {
-                Icon("schedule", "s")
-                E("span", "ell") { T(formatPeriodLabel(fromDate, toDate)) }
-                Icon("expand_more", "s")
-            }
-
-            dateAnchor?.let { (anchorLeft, anchorBottom) ->
-                DatePeriodPickerPopover(
-                    anchorLeft = anchorLeft,
-                    anchorBottom = anchorBottom,
-                    fromDate = fromDate,
-                    toDate = toDate,
-                    onApply = { newFrom, newTo ->
-                        val (a, b) = normalizeDateRange(newFrom, newTo)
-                        fromDate = a
-                        toDate = b
-                        dateAnchor = null
-                    },
-                    onDismiss = { dateAnchor = null },
-                )
-            }
+        // 3. The period
+        Button({
+            classes("chip")
+            if (fromDate != defaultFrom || toDate != defaultTo) classes("on")
+            attr("type", "button")
+            attr("aria-haspopup", "dialog")
+            attr("aria-label", "Select date period")
+            onClick { e -> openPeriodPicker(e.nativeEvent, fromDate, toDate, periodShortcuts()) { a, b -> fromDate = a; toDate = b } }
+        }) {
+            Icon("schedule", "s")
+            E("span", "ell") { T(formatPeriodLabel(fromDate, toDate)) }
+            Icon("expand_more", "s")
         }
 
         if (projectFilter.isNotEmpty() || assigneeFilter.isNotEmpty()) {
@@ -742,202 +668,6 @@ fun FlowScreen() {
                     }
                 }
             }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- Material 3 Date Period Picker
-
-@Composable
-private fun DatePeriodPickerPopover(
-    anchorLeft: Double,
-    anchorBottom: Double,
-    fromDate: String,
-    toDate: String,
-    onApply: (String, String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val today = remember { todayIso() }
-    val initParts = parseIsoParts(toDate) ?: parseIsoParts(today) ?: Triple(2026, 12, 21)
-    var viewYear by remember { mutableStateOf(initParts.first) }
-    var viewMonth by remember { mutableStateOf(initParts.second) }
-
-    var draftStart by remember(fromDate, toDate) { mutableStateOf(fromDate) }
-    var draftEnd by remember(fromDate, toDate) { mutableStateOf<String?>(toDate) }
-    var hoverDay by remember { mutableStateOf<String?>(null) }
-
-    fun shiftMonth(delta: Int) {
-        var m = viewMonth + delta
-        var y = viewYear
-        while (m < 1) { m += 12; y-- }
-        while (m > 12) { m -= 12; y++ }
-        viewYear = y
-        viewMonth = m
-    }
-
-    val previewPair: Pair<String, String> = when {
-        draftEnd != null -> normalizeDateRange(draftStart, draftEnd!!)
-        hoverDay != null -> normalizeDateRange(draftStart, hoverDay!!)
-        else -> draftStart to draftStart
-    }
-
-    val daysCount = monthDaysCount(viewYear, viewMonth)
-    val leadBlanks = firstWeekdayMon0(viewYear, viewMonth)
-
-    val vw = window.innerWidth.toDouble()
-    val vh = window.innerHeight.toDouble()
-    val popW = 316.0
-    val popH = 420.0
-    val clampedLeft = anchorLeft.coerceIn(8.0, (vw - popW - 8.0).coerceAtLeast(8.0))
-    val clampedTop = if (anchorBottom + 6.0 + popH <= vh - 8.0) {
-        anchorBottom + 6.0
-    } else {
-        (vh - popH - 8.0).coerceAtLeast(8.0)
-    }
-
-    Div({ classes("pickscrim", "act-date-scrim"); onClick { onDismiss() } })
-    Div({
-        classes("pop", "act-date-pop")
-        attr("role", "dialog")
-        attr("aria-label", "Choose date period")
-        style {
-            property("--date-left", "${clampedLeft}px")
-            property("--date-top", "${clampedTop}px")
-        }
-        onClick { it.stopPropagation() }
-    }) {
-        // Month navigation header
-        Div({ classes("act-cal-head", "row", "sp") }) {
-            Button({
-                classes("ib", "s")
-                attr("type", "button")
-                attr("title", "Previous month")
-                attr("aria-label", "Previous month")
-                onClick { shiftMonth(-1) }
-            }) { Icon("chevron_left", "s") }
-            Span({ classes("act-cal-month") }) {
-                Text("${MONTH_FULL[viewMonth - 1]} $viewYear")
-            }
-            Button({
-                classes("ib", "s")
-                attr("type", "button")
-                attr("title", "Next month")
-                attr("aria-label", "Next month")
-                onClick { shiftMonth(1) }
-            }) { Icon("chevron_right", "s") }
-        }
-
-        // Weekday labels
-        Div({ classes("act-cal-grid", "act-cal-dow") }) {
-            WEEKDAY_SHORT.forEach { dow ->
-                Span({ classes("act-cal-w") }) { Text(dow) }
-            }
-        }
-
-        // Calendar day cells
-        Div({
-            classes("act-cal-grid")
-            onMouseLeave { hoverDay = null }
-        }) {
-            repeat(leadBlanks) {
-                Span({ classes("act-cal-pad") })
-            }
-            for (day in 1..daysCount) {
-                val iso = isoFromParts(viewYear, viewMonth, day)
-                val isStart = iso == previewPair.first
-                val isEnd = iso == previewPair.second
-                val inRange = iso > previewPair.first && iso < previewPair.second
-                val isToday = iso == today
-                Button({
-                    classes("act-cal-day")
-                    if (isStart && isEnd) classes("sel-single")
-                    else if (isStart) classes("sel-start")
-                    else if (isEnd) classes("sel-end")
-                    else if (inRange) classes("in-range")
-                    if (isToday) classes("today")
-                    attr("type", "button")
-                    attr("aria-label", iso)
-                    onMouseEnter { if (draftEnd == null) hoverDay = iso }
-                    onClick {
-                        if (draftEnd != null) {
-                            draftStart = iso
-                            draftEnd = null
-                            hoverDay = iso
-                        } else {
-                            val (a, b) = normalizeDateRange(draftStart, iso)
-                            draftStart = a
-                            draftEnd = b
-                            onApply(a, b)
-                        }
-                    }
-                }) {
-                    Text(day.toString())
-                }
-            }
-        }
-
-        // Explicit start / end date inputs (supports jumping to any year/date)
-        Div({ classes("act-cal-inputs") }) {
-            Div({ classes("act-cal-in-wrap") }) {
-                Span({ classes("act-cal-in-lbl") }) { Text("Start") }
-                Input(InputType.Date) {
-                    classes("due-date-in")
-                    attr("aria-label", "Start date")
-                    value(draftStart)
-                    onInput {
-                        val v = it.value.trim()
-                        if (parseIsoParts(v) != null) {
-                            draftStart = v
-                            if (draftEnd == null) draftEnd = toDate
-                            val p = parseIsoParts(v)!!
-                            viewYear = p.first; viewMonth = p.second
-                        }
-                    }
-                }
-            }
-            Div({ classes("act-cal-in-wrap") }) {
-                Span({ classes("act-cal-in-lbl") }) { Text("End") }
-                Input(InputType.Date) {
-                    classes("due-date-in")
-                    attr("aria-label", "End date")
-                    value(draftEnd ?: draftStart)
-                    onInput {
-                        val v = it.value.trim()
-                        if (parseIsoParts(v) != null) {
-                            draftEnd = v
-                            val p = parseIsoParts(v)!!
-                            viewYear = p.first; viewMonth = p.second
-                        }
-                    }
-                }
-            }
-        }
-
-        // Quick-jump helpers inside the popover + Apply action
-        val todayParts = parseIsoParts(today) ?: Triple(2026, 12, 21)
-        val monthStart = isoFromParts(todayParts.first, todayParts.second, 1)
-        val yearStart = isoFromParts(todayParts.first, 1, 1)
-        Div({ classes("act-cal-foot", "row", "sp", "wrap") }) {
-            Div({ classes("row", "wrap"); style { property("gap", "4px") } }) {
-                @Composable
-                fun quickJump(label: String, f: String, t: String) {
-                    Button({
-                        classes("act-cal-qj")
-                        attr("type", "button")
-                        onClick { onApply(f, t) }
-                    }) { Text(label) }
-                }
-                quickJump("7d", addDaysIso(today, -6), today)
-                quickJump("30d", addDaysIso(today, -29), today)
-                quickJump("This month", monthStart, today)
-                quickJump("90d", addDaysIso(today, -89), today)
-                quickJump("YTD", yearStart, today)
-            }
-            Button({
-                classes("btn", "sm", "pri")
-                attr("type", "button")
-                onClick { onApply(draftStart, draftEnd ?: draftStart) }
-            }) { Text("Apply") }
         }
     }
 }

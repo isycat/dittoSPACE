@@ -1,7 +1,7 @@
 # dittoSPACE web (Compose HTML spike, spec §12 proof 7)
 
 Kotlin/JS with JetBrains Compose HTML: real DOM, no canvas. Styling is our own Material 3 token kit:
-`css/tokens.css`, `css/app.css`, and `css/web.css`, with `ui/Kit.kt` rendering the component classes.
+`css/tokens.css`, `css/app.css`, `css/web.css` and `css/parts.css` (the controls every screen shares), with `ui/Kit.kt` rendering the component classes.
 
 What is in the spike:
 - Sign-in with Google or GitHub (Firebase Auth popup), then `POST /api/session` for the allow-list check and

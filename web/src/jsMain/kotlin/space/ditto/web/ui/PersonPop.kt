@@ -69,7 +69,7 @@ fun PersonPopLayer() {
             }
         }
         E("div", "row wrap small", "gap:6px;margin-top:10px") {
-            if (agent) E("span", "pill ter") { T("🤖 Coordinator") } else E("span", "pill" + if (p?.role == "owner") " pri" else "") { T(if (p?.role == "owner") "Owner" else "Member") }
+            if (agent) E("span", "pill ter") { T("Coordinator") } else E("span", "pill" + if (p?.role == "owner") " pri" else "") { T(if (p?.role == "owner") "Owner" else "Member") }
             if (c != null) { val (tone, label) = c.statusShown(); E("span", "pill $tone") { T(label) } }
         }
         if (agent) E("dl", "pp-dl small") {

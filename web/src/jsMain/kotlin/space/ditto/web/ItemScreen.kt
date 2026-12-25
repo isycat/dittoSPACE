@@ -29,10 +29,12 @@ import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Section
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import space.ditto.web.core.LocalWebPlugins
 import space.ditto.web.ui.ENUM_ORDER
 import space.ditto.web.ui.EnumTag
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.Avatar
+import space.ditto.web.ui.DateField
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.Lbl
@@ -165,7 +167,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                 }
             }
         } else {
-            Div({ classes("row"); style { property("gap", "10px"); property("align-items", "center"); property("margin-bottom", "12px") } }) {
+            Div({ classes("row", "itemtop") }) {
                 Button({
                     classes("ib", "s")
                     style { property("padding", "0"); property("border-radius", "12px") }
@@ -182,9 +184,9 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                 H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
                 Button({
                     classes("btn", "sm", "tonal")
-                    attr("title", "Edit title and description")
+                    attr("title", "Edit title and description"); attr("aria-label", "Edit")
                     onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
-                }) { Icon("edit", "s"); Text("Edit") }
+                }) { Icon("edit", "s"); Span({ classes("hide-c") }) { Text("Edit") } }
                 Button({
                     classes("ib", "s")
                     attr("title", "More actions")
@@ -223,13 +225,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
             }
         }
     }
-    if (item.state == WAITING_STATE) Div({ classes("banner", "warn"); style { property("flex-wrap", "wrap"); property("margin-bottom", "16px") } }) {
-        Icon("schedule", fill = true)
-        Span({ classes("grow") }) {
-            Text(if (item.reporter.isBlank()) "Waiting for approval." else "Waiting for approval, sent by ${item.reporter}.")
-            if (review != null) Text(" Approve is at the end of the report.")
-        }
-    }
+    if (item.state == WAITING_STATE) WaitingNotice(item, review)
     Div({ classes("detail") }) {
         Div({ classes("col"); style { property("gap", "14px") } }) {
             Div({ classes("tl") }) {
@@ -251,7 +247,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
                     else Event(e)
                 }
-                if (review != null) ReviewCard(review)
+                review?.copy?.let { copy -> LocalWebPlugins.current.plugins.forEach { it.RenderReviewSection(copy.fields) } }
                 Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
             }
         }
@@ -453,28 +449,8 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 }
                 DTerm { Text("Deadline") }
                 DDescription({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
-                    Div({ classes("due-field") }) {
-                        Icon("schedule", "s")
-                        Input(InputType.Date) {
-                            classes("due-date-in")
-                            attr("aria-label", "Deadline")
-                            value(item.deadline)
-                            onChange { e ->
-                                val next = e.value.trim()
-                                if (next != item.deadline) {
-                                    patchField("Deadline", json("deadline" to next))
-                                }
-                            }
-                        }
-                        if (item.deadline.isNotBlank()) {
-                            Button({
-                                classes("ftag-x")
-                                attr("type", "button")
-                                attr("title", "Clear deadline")
-                                attr("aria-label", "Clear deadline")
-                                onClick { patchField("Deadline", json("deadline" to "")) }
-                            }) { Icon("close", "s") }
-                        }
+                    DateField(item.deadline, "Deadline") { next ->
+                        if (next != item.deadline) patchField("Deadline", json("deadline" to next))
                     }
                     if (item.deadline.isNotBlank()) {
                         val (dLabel, dTone) = deadlineDisplay(item.deadline)

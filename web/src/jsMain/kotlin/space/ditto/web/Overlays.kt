@@ -17,6 +17,8 @@ import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.StateIcon
+import org.jetbrains.compose.web.dom.TagElement
+import org.w3c.dom.HTMLElement
 
 private data class Cmd(val group: String, val icon: String?, val label: String, val sub: String = "", val keys: List<String> = emptyList(), val itemState: String? = null, val itemId: String? = null, val run: () -> Unit)
 
@@ -106,7 +108,7 @@ fun Palette(board: BoardState) {
                     }
                     ref { el -> el.focus(); onDispose { } }
                 }
-                Kbd("Esc")
+                Span({ classes("hide-c") }) { Kbd("Esc") }
                 Button({ classes("ib", "only-c"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
             }
             Div({ classes("cmdk-list"); id("cmdk-list"); attr("role", "listbox") }) {
@@ -120,9 +122,12 @@ fun Palette(board: BoardState) {
                     }) {
                         Span({ classes("pi") }) { if (c.itemState != null) StateIcon(c.itemState) else Icon(c.icon ?: "bolt") }
                         if (c.itemId != null) Span({ classes("key") }) { Text(c.itemId) }
-                        Span({ classes("pl") }) { Text(c.label) }
+                        Span({ classes("pl") }) { Marked(c.label, needle) }
                         if (c.sub.isNotEmpty()) Span({ classes("ps") }) { Text(c.sub) }
-                        if (c.keys.isNotEmpty()) Span({ classes("ph") }) { Kbd(*c.keys.toTypedArray()) }
+                        Span({ classes("ph") }) {
+                            if (c.keys.isNotEmpty()) Kbd(*c.keys.toTypedArray())
+                            KIND_OF_GROUP[c.group]?.let { Span({ classes("pk") }) { Text(it) } }
+                        }
                     }
                 }
                 if (shown.isEmpty()) Div({ classes("cmdk-none") }) { Icon("search", "l"); Span { Text("Nothing found") } }
@@ -135,6 +140,30 @@ fun Palette(board: BoardState) {
                 Span({ classes("end") }) { Kbd("Ctrl", "Space") }
             }
         }
+    }
+}
+
+/** What a hit is, at the end of its row. The group above says it too, but that can be scrolled away. */
+private val KIND_OF_GROUP = mapOf("Actions" to "Action", "Go to" to "Page", "Items" to "Item", "Wiki" to "Wiki")
+
+/** [text] with the typed words in it marked. */
+@Composable
+private fun Marked(text: String, query: String) {
+    val words = query.lowercase().split(' ').filter { it.isNotEmpty() }
+    val low = text.lowercase()
+    val on = BooleanArray(text.length)
+    // A few letters change length in lower case. Such a text is shown without marks.
+    if (low.length == text.length) words.forEach { w ->
+        var i = low.indexOf(w)
+        while (i >= 0) { for (k in i until i + w.length) on[k] = true; i = low.indexOf(w, i + w.length) }
+    }
+    var from = 0
+    while (from < text.length) {
+        var to = from
+        while (to < text.length && on[to] == on[from]) to++
+        val part = text.substring(from, to)
+        if (on[from]) TagElement<HTMLElement>("mark", null) { Text(part) } else Text(part)
+        from = to
     }
 }
 

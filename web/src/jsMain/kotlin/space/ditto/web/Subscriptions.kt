@@ -14,8 +14,8 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.T
-import space.ditto.web.ui.openMenu
 import kotlin.js.json
 
 private fun str(v: dynamic): String = if (v == null || v == undefined) "" else v.toString()
@@ -137,7 +137,7 @@ fun SourcesSettings() {
     else if (list.isEmpty()) E("p", "mut small") { T("No sources yet.") }
     list?.forEach { s ->
         val seen = s.lastEventAt.isNotEmpty()
-        E("div", "set") {
+        E("div", "set", menu = if (owner && !s.configured) ({ sourceMenu(s) }) else null) {
             E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
             E("div", "l") {
                 E("b", "mono srcname") { T(s.name) }
@@ -145,7 +145,7 @@ fun SourcesSettings() {
                 E("div") { T(listOf(s.description, used).filter { it.isNotEmpty() }.joinToString(" · ")) }
             }
             E("span", if (seen) "pill" else "pill warn") { T(if (seen) "Last event ${ago(s.lastEventAt)}" else "Waiting for the first event") }
-            if (owner && !s.configured) Button({ classes("ib"); attr("title", "Source options"); attr("aria-label", "Options for ${s.name}"); onClick { sourceMenu(it.nativeEvent, s) } }) { Icon("more_horiz") }
+            if (owner && !s.configured) RowMenuButton("Options for ${s.name}") { sourceMenu(s) }
         }
     }
 }
@@ -159,14 +159,14 @@ private fun addSource() = Dlg.form(
     "Add source", okIcon = "add",
 ) { v -> Subscriptions.addSource(v["name"]!!, v["description"].orEmpty()) }
 
-private fun sourceMenu(e: org.w3c.dom.events.Event, s: EventSource) = openMenu(e, listOf(
+private fun sourceMenu(s: EventSource) = listOf(
     MenuItem("key", "Make a new secret…") {
         Dlg.form("Make a new secret for ${s.name}?", emptyList(), "Make a new secret", body = "The old one stops working at once.", okIcon = "key") { Subscriptions.renewSecret(s.name) }
     },
     MenuItem("delete", "Remove source…", danger = true) {
         Dlg.confirm("Remove ${s.name}?", "Its subscriptions are removed too. Earlier posts stay.", "Remove") { Subscriptions.removeSource(s.name) }
     },
-))
+)
 
 /** Shows a new secret once; closing it drops the secret. */
 @Composable

@@ -23,6 +23,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Md
 import space.ditto.web.ui.Reactions
+import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.T
 import space.ditto.web.ui.escapeHtml
 import kotlin.js.Date
@@ -96,10 +97,7 @@ fun ChatScreen(s: SessionState.Member) {
     DisposableEffect(ch.id, shown, view) { src.viewing(if (shown && view == null) ch.id else null); onDispose { src.viewing(null) } }
     androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown, view) { if (shown && view == null) src.markRead(ch.id) }
 
-    E("div", "pagehead chathead") {
-        E("h1", "hide-c") { T("Chat") }
-        src.note?.let { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } }
-    }
+    src.note?.let { E("div", "pagehead chathead") { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } } }
     val coordIds = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } } else null
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
     androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands, LocalChannels provides chans.filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
@@ -175,24 +173,11 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             Ui.toast("Deleted #${c.name}")
         }
     }
-    fun channelMenu(e: org.w3c.dom.events.Event, c: ChatChannel) {
-        e.preventDefault(); e.stopPropagation()
-        val items = buildList {
-            add(space.ditto.web.ui.MenuItem("tune", "Channel settings") {
-                open(c.id); ChatUi.side = "details"
-            })
-            if (owner && c.id != "general") {
-                add(space.ditto.web.ui.MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
-            }
-        }
-        space.ditto.web.ui.openMenu(e, items)
+    fun channelMenu(c: ChatChannel) = buildList {
+        add(MenuItem("tune", "Channel settings") { open(c.id); ChatUi.side = "details" })
+        if (owner && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
     }
-    fun dmMenu(e: org.w3c.dom.events.Event, c: ChatChannel) {
-        e.preventDefault(); e.stopPropagation()
-        space.ditto.web.ui.openMenu(e, listOf(
-            space.ditto.web.ui.MenuItem("close", "Hide conversation") { hideDm(c.id) },
-        ))
-    }
+    fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
     E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
@@ -201,13 +186,10 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         // #general always sits at the top; nobody is subscribed to #general so it only badges on @mentions/@all.
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             val badge = if (c.id == "general") c.mentions else c.unread
-            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
                 Icon("tag"); E("span", if (badge > 0) "unr grow ell" else "grow ell") { T(c.name) }
                 if (badge > 0) E("span", "bdg") { T(badge.toString()) }
-                org.jetbrains.compose.web.dom.Button({
-                    classes("ib", "s", "rmore"); attr("title", "Channel options"); attr("aria-label", "Channel options for ${c.name}"); attr("aria-haspopup", "menu")
-                    onClick { e -> channelMenu(e.nativeEvent, c) }
-                }) { Icon("more_horiz", "s") }
+                RowMenuButton("Channel options for ${c.name}") { channelMenu(c) }
             }
         }
         // Each project's main channel, under the project's own tile and name.
@@ -215,13 +197,10 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         if (projChans.isNotEmpty()) {
             E("div", "h") { T("Projects") }
             projChans.map { it to projectName(it.project) }.sortedBy { it.second.lowercase() }.forEach { (c, pname) ->
-                E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+                E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
                     ProjectMark(pname, "xs", c.project); E("span", if (c.unread > 0) "unr grow ell" else "grow ell") { T(pname) }
                     if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
-                    org.jetbrains.compose.web.dom.Button({
-                        classes("ib", "s", "rmore"); attr("title", "Channel options"); attr("aria-label", "Channel options for $pname"); attr("aria-haspopup", "menu")
-                        onClick { e -> channelMenu(e.nativeEvent, c) }
-                    }) { Icon("more_horiz", "s") }
+                    RowMenuButton("Channel options for $pname") { channelMenu(c) }
                 }
             }
         }
@@ -230,15 +209,12 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         chans.filter { it.kind != "channel" && (it.id !in hiddenDms || it.id == current || it.unread > 0) }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
             val others = c.members.filter { it != myId }.map(CoordDir::canon).distinct()
-            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
+            E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { dmMenu(c) }) {
                 if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: CoordDir.looksLikeCoordinator(others[0]))
                 E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null, "grow", "ell").joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
                 if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
-                org.jetbrains.compose.web.dom.Button({
-                    classes("ib", "s", "rmore"); attr("title", "Conversation options"); attr("aria-label", "Conversation options"); attr("aria-haspopup", "menu")
-                    onClick { e -> dmMenu(e.nativeEvent, c) }
-                }) { Icon("more_horiz", "s") }
+                RowMenuButton("Conversation options") { dmMenu(c) }
             }
         }
     }

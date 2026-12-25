@@ -1000,7 +1000,7 @@ fun RichMarkdownEditor(
                     Span({ classes("small", "mut", "rme-up") }) { Text("Uploading…") }
                 }
             }
-            Div({ classes("seg", "sm", "rme-mode"); attr("role", "group"); attr("aria-label", "Editor mode") }) {
+            Div({ classes("tabs", "rme-mode"); attr("role", "group"); attr("aria-label", "Editor mode") }) {
                 Button({
                     type(ButtonType.Button)
                     attr("aria-pressed", (mode == RichEditorMode.Rich).toString())

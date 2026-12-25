@@ -2,8 +2,8 @@
 :root {
   --md-sys-color-primary: #bcb1f1;
   --md-sys-color-on-primary: #1f1650;
-  --md-sys-color-primary-container: #322e63;
-  --md-sys-color-on-primary-container: #e3ddff;
+  --md-sys-color-primary-container: #37364b;
+  --md-sys-color-on-primary-container: #e4ddff;
   --md-sys-color-secondary-container: #37364b;
   --md-sys-color-on-secondary-container: #e4ddff;
   --md-sys-color-tertiary: #9fd0e0;
@@ -15,12 +15,13 @@
   --md-sys-color-on-error-container: #ffd9de;
   --md-sys-color-warn: #f2c14e;
   --md-sys-color-warn-container: #4a3b12;
-  --md-sys-color-ok: #a8dab5;
+  --md-sys-color-on-warn-container: #ffe3a3;
+  --md-sys-color-ok: #9fd9a8;
   --md-sys-color-ok-container: #1f3d2b;
 
   /* Chart series: outline and its container fill, on the M3 tones for custom colours (dark 80/30, light 40/90) */
   --md-sys-color-series-1: var(--md-sys-color-primary);
-  --md-sys-color-series-1-container: var(--md-sys-color-primary-container);
+  --md-sys-color-series-1-container: #453f70;
   --md-sys-color-series-2: #5cd9d7;
   --md-sys-color-series-2-container: #004b4a;
   --md-sys-color-series-3: #edbe86;
@@ -49,22 +50,38 @@
   --md-sys-color-surface-bright: #313040;
   --md-sys-color-on-surface: #ecebf5;
   --md-sys-color-on-surface-variant: #a9a7c1;
-  --md-sys-color-outline: #76748d;
+  --md-sys-color-outline: #7e7c96;
   --md-sys-color-outline-variant: #363545;
   --md-sys-color-inverse-surface: #ecebf5;
   --md-sys-color-inverse-on-surface: #1d1c28;
   --md-sys-color-scrim: #000;
 
+  /* Grounds that let the page show through, and the marks drawn on them */
+  --md-sys-color-card: rgba(29, 28, 40, .78);
+  --md-sys-color-field: rgba(0, 0, 0, .3);
+  --md-sys-color-raised: rgba(117, 109, 157, .12);
+  --md-sys-color-hover: rgba(150, 140, 215, .11);
+  --md-sys-color-pressed: rgba(150, 140, 215, .18);
+  --md-sys-color-popup: rgba(21, 21, 29, .9);
+  --md-sys-color-popup-line: rgba(73, 71, 94, .72);
+  --md-sys-color-dialog: rgba(21, 21, 29, .8);
+  --md-sys-color-veil: rgba(8, 8, 12, .56);
+  --md-sys-color-accent-text: #d3caf5;
+  --md-sys-color-person: #7a4df0;
+
   /* accents for project tiles */
   --tile-violet: #9085e9;
   --tile-neutral: #22212b;
 
-  /* Code syntax highlighting (dark theme: readable pastels on --sc-lo) */
-  --syn-kw: #c59bff;
-  --syn-fn: #8ab4ff;
-  --syn-ty: #6fd0c5;
-  --syn-cm: #9198a8;
-  --syn-st: #a8d88a;
+  /* Code syntax highlighting (dark theme: violets, functions among them) */
+  --syn-kw: #9a74b1;
+  --syn-fn: #c0a5dc;
+  --syn-ty: #4d9dc1;
+  --syn-cm: #8a87be;
+  --syn-st: #9b8dc6;
+  --syn-nu: #af9bd2;
+  --syn-fd: #dfd1fa;
+  --syn-an: #a9a0e2;
 
   --md-sys-shape-xs: 8px;
   --md-sys-shape-sm: 12px;
@@ -79,6 +96,14 @@
 
   --md-sys-motion-spring: cubic-bezier(.34, 1.56, .64, 1);
   --md-sys-motion-std: cubic-bezier(.2, 0, 0, 1);
+  /* Control sizes. A finger gets the larger set, see the end of this file. */
+  --ctl: 32px;
+  --ctl-pad: 14px;
+  --ctl-s: 28px;
+  --field: 28px;
+  --menu-row: 32px;
+  --list-row: 36px;
+
   --md-sys-elevation-1: 0 1px 3px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.18);
   --md-sys-elevation-2: 0 2px 6px rgba(0,0,0,.25), 0 8px 24px rgba(0,0,0,.25);
   --md-sys-elevation-3: 0 6px 16px rgba(0,0,0,.35), 0 18px 48px rgba(0,0,0,.35);
@@ -87,8 +112,8 @@
 [data-theme="light"] {
   --md-sys-color-primary: #5d50a8;
   --md-sys-color-on-primary: #fff;
-  --md-sys-color-primary-container: #e5deff;
-  --md-sys-color-on-primary-container: #1f1650;
+  --md-sys-color-primary-container: #e4def6;
+  --md-sys-color-on-primary-container: #1d1a33;
   --md-sys-color-secondary-container: #e4def6;
   --md-sys-color-on-secondary-container: #1d1a33;
   --md-sys-color-tertiary: #2e6574;
@@ -99,11 +124,12 @@
   --md-sys-color-on-error-container: #410002;
   --md-sys-color-warn: #7a5900;
   --md-sys-color-warn-container: #ffdf9e;
+  --md-sys-color-on-warn-container: #261a00;
   --md-sys-color-ok: #1f6c3b;
   --md-sys-color-ok-container: #c8efd3;
 
   --md-sys-color-series-1: var(--md-sys-color-primary);
-  --md-sys-color-series-1-container: var(--md-sys-color-primary-container);
+  --md-sys-color-series-1-container: #e5deff;
   --md-sys-color-series-2: #006a69;
   --md-sys-color-series-2-container: #b7edeb;
   --md-sys-color-series-3: #805613;
@@ -139,10 +165,35 @@
   --tile-neutral: #ebe6f1;
 
   /* Code syntax highlighting (light theme: >=4.5:1 WCAG AA contrast on --sc-lo and --sc) */
-  --syn-kw: #6b2fb3;
-  --syn-fn: #1a56b0;
-  --syn-ty: #0e6b66;
-  --syn-cm: #5c6270;
-  --syn-st: #266b2e;
+  --syn-kw: #6d3f8a;
+  --syn-fn: #6a3fa0;
+  --syn-ty: #1f6787;
+  --syn-cm: #6360a0;
+  --syn-st: #5f4fa0;
+  --syn-nu: #66509a;
+  --syn-fd: #4b3a86;
+  --syn-an: #5a4f9c;
+
+  --md-sys-color-card: rgba(240, 236, 246, .78);
+  --md-sys-color-field: rgba(28, 27, 34, .06);
+  --md-sys-color-raised: rgba(28, 27, 34, .09);
+  --md-sys-color-hover: rgba(93, 80, 168, .09);
+  --md-sys-color-pressed: rgba(93, 80, 168, .16);
+  --md-sys-color-popup: rgba(246, 242, 252, .9);
+  --md-sys-color-popup-line: rgba(185, 178, 204, .72);
+  --md-sys-color-dialog: rgba(246, 242, 252, .8);
+  --md-sys-color-veil: rgba(28, 27, 34, .4);
+  --md-sys-color-accent-text: #4b3f94;
   color-scheme: light;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --ctl: 40px;
+    --ctl-pad: 18px;
+    --ctl-s: 40px;
+    --field: 48px;
+    --menu-row: 48px;
+    --list-row: 48px;
+  }
 }

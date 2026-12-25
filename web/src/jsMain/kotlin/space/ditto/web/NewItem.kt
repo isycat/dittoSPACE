@@ -13,6 +13,7 @@ import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
+import space.ditto.web.ui.DateField
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
@@ -166,20 +167,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     Prio(prio)
                     Icon("expand_more", "s")
                 }
-                E("label", "chip due-pick", title = "Optional deadline (YYYY-MM-DD)") {
-                    Icon("schedule", "s")
-                    Input(InputType.Date) {
-                        classes("due-date-in")
-                        attr("aria-label", "Deadline")
-                        value(deadline)
-                        onInput { deadline = it.value }
-                    }
-                    if (deadline.isNotBlank()) {
-                        E("button", "ftag-x", title = "Clear deadline", attrs = mapOf("type" to "button", "aria-label" to "Clear deadline"), onClick = { deadline = "" }) {
-                            Icon("close", "s")
-                        }
-                    }
-                }
+                DateField(deadline, "Deadline", cls = "chip", empty = "Deadline") { deadline = it }
                 E("div", "row end", "gap:6px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
                     E("button", "btn", attrs = if (title.isBlank() || busy) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }

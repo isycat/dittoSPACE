@@ -17,8 +17,12 @@ import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Section
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import space.ditto.web.ui.Drop
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.StateIcon
+import space.ditto.web.ui.rowMenu
+import space.ditto.web.ui.sortByDragging
 import kotlin.js.json
 
 /**
@@ -34,7 +38,9 @@ class RoadmapEntry(
     val sha: String, val progress: RoadmapProgress, val items: List<RoadmapItem>, val invalid: String?,
     val doneLinks: List<RoadmapLink> = emptyList(),
     val subPrefix: String = "",
-)
+) {
+    fun inSection(name: String) = RoadmapEntry(slug, title, name, state, target, doneAt, sha, progress, items, invalid, doneLinks, subPrefix)
+}
 class RoadmapData(val project: String, val sections: List<String>, val entries: List<RoadmapEntry>, val unlinked: Map<String, Int>, val noEntry: Int)
 
 private fun str(v: dynamic): String = (v as? String) ?: ""
@@ -127,6 +133,16 @@ object Roadmaps {
         refresh(p)
     }
 
+    /** Shows a dropped entry in its new place at once, before the server has answered. */
+    fun place(entry: RoadmapEntry, drop: Drop) {
+        val d = open ?: return
+        val rest = d.entries.filter { it.slug != entry.slug }.toMutableList()
+        val at = rest.indexOfFirst { it.slug == drop.beside }
+        if (at < 0) return
+        rest.add(if (drop.before) at else at + 1, entry.inSection(drop.group))
+        open = RoadmapData(d.project, d.sections, rest, d.unlinked, d.noEntry)
+    }
+
     fun run(what: String, f: suspend () -> Unit) {
         scope.launch {
             try { f() } catch (e: Throwable) { Ui.toast("$what failed: ${e.message ?: "server refused"}") }
@@ -149,7 +165,7 @@ fun RoadmapScreen(project: String) {
                 }
             }
             Span({ classes("grow") })
-            Button({ classes("btn", "tonal"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
     }
     val data = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
@@ -178,9 +194,9 @@ fun ProjectViews(current: Route) {
 private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
     if (!doneView && (d.unlinked.isNotEmpty())) {
         val n = d.unlinked.values.sum()
-        Div({ classes("banner", "quiet", "rmnote") }) {
+        Div({ classes("notice", "rmnote") }) {
             Icon("link")
-            Span({ classes("grow", "small") }) {
+            Span({ classes("grow") }) {
                 Text(if (n == 1) "1 open item names a roadmap line that is not an entry here: " else "$n open items name roadmap lines that are not entries here: ")
                 Text(d.unlinked.entries.sortedByDescending { it.value }.take(6).joinToString { "“${it.key}” (${it.value})" })
                 if (d.unlinked.size > 6) Text(" …")
@@ -197,7 +213,7 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
                     else -> "${Config.projectName} has no roadmap entries yet."
                 })
             }
-            if (!doneView) Button({ classes("btn", "tonal"); style { property("margin-top", "14px") }; onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            if (!doneView) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
         return
     }
@@ -205,7 +221,7 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
         Div({ classes("rmlist") }) { d.entries.forEach { EntryCard(it, true, d) } }
         return
     }
-    Div({ classes("rmlist") }) {
+    Div({ classes("rmlist"); ref { el -> val end = sortByDragging(el, ::dropEntry); onDispose { end() } } }) {
         d.sections.forEach { sec ->
             val es = d.entries.filter { it.section == sec }
             if (es.isEmpty()) return@forEach
@@ -224,7 +240,10 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
 private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
     val open = e.slug in Roadmaps.expanded
     val p = e.progress
-    Div({ classes("card", "r20", "rmentry"); if (open) classes("open"); attr("data-slug", e.slug) }) {
+    Div({ classes("card", "r20", "rmentry"); if (open) classes("open"); attr("data-slug", e.slug)
+        if (!doneView) { attr("data-drag", e.slug); attr("data-group", e.section) }
+        rowMenu { entryMenu(e) }
+    }) {
         Div({ classes("rmtop") }) {
             Button({
                 classes("rmhead"); attr("aria-expanded", open.toString()); attr("title", if (open) "Hide items" else "Show items")
@@ -245,7 +264,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             }
                 if (e.invalid != null) Span({ classes("pill", "err"); attr("title", e.invalid) }) { Text("Can't read") }
             }
-            Button({ classes("ib"); attr("title", "Entry actions"); attr("aria-haspopup", "menu"); onClick { ev -> entryMenu(ev.nativeEvent, e, d) } }) { Icon("more_vert") }
+            RowMenuButton("Entry actions") { entryMenu(e) }
         }
         ProgressBar(p)
         Div({ classes("small", "mut", "rmcount") }) {
@@ -349,7 +368,19 @@ private fun editEntry(e: RoadmapEntry, d: RoadmapData) {
     }
 }
 
-private fun entryMenu(ev: org.w3c.dom.events.Event, e: RoadmapEntry, d: RoadmapData) {
+/** Saves a drag. A place in another section moves the entry to that section. */
+private fun dropEntry(drop: Drop) {
+    val entry = Roadmaps.open?.entries?.firstOrNull { it.slug == drop.moved } ?: return
+    val body = json((if (drop.before) "rank_before" else "rank_after") to drop.beside)
+    if (drop.group != entry.section) body["section"] = drop.group
+    Roadmaps.place(entry, drop)
+    Roadmaps.run("Move") {
+        try { Roadmaps.patch(entry, body) } catch (e: Throwable) { Roadmaps.refresh(); throw e }
+    }
+}
+
+private fun entryMenu(e: RoadmapEntry): List<space.ditto.web.ui.MenuItem> {
+    val d = (if (e.state == "done" || e.state == "dropped") Roadmaps.done else Roadmaps.open) ?: return emptyList()
     val items = mutableListOf(space.ditto.web.ui.MenuItem("edit", "Edit") { editEntry(e, d) })
     fun state(icon: String, label: String, st: String) = space.ditto.web.ui.MenuItem(icon, label) {
         Roadmaps.run(label) { Roadmaps.patch(e, json("state" to st)); Ui.toast("${e.title}: $label") }
@@ -360,21 +391,12 @@ private fun entryMenu(ev: org.w3c.dom.events.Event, e: RoadmapEntry, d: RoadmapD
         else -> items += state("refresh", "Reopen", "planned")
     }
     if (e.state != "done") items += state("check_circle", "Mark done", "done")
-    // Same-section neighbours for moving up and down.
-    val sib = d.entries.filter { it.section == e.section }
-    val i = sib.indexOfFirst { it.slug == e.slug }
-    if (i > 0) items += space.ditto.web.ui.MenuItem("keyboard_arrow_up", "Move up") {
-        Roadmaps.run("Move") { Roadmaps.patch(e, json("rank_before" to sib[i - 1].slug)) }
-    }
-    if (i >= 0 && i < sib.size - 1) items += space.ditto.web.ui.MenuItem("keyboard_arrow_down", "Move down") {
-        Roadmaps.run("Move") { Roadmaps.patch(e, json("rank_after" to sib[i + 1].slug)) }
-    }
     if (e.state != "dropped") items += space.ditto.web.ui.MenuItem("cancel", "Drop", danger = true) {
         Dlg.confirm("Drop “${e.title}”?", "It leaves the roadmap. Its items stay as they are.", "Drop") {
             Roadmaps.patch(e, json("state" to "dropped"))
         }
     }
-    space.ditto.web.ui.openMenu(ev, items)
+    return items
 }
 
 /** Item detail: the Roadmap field as a picker of this project's entries. */
@@ -399,7 +421,7 @@ fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
 private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
     val es = (if (Roadmaps.project == Config.project) Roadmaps.choices() else emptyList()).filter { it.state != "dropped" }
     if (es.isEmpty()) {
-        Dlg.confirm("No roadmap entries", "${Config.projectName} has no roadmap entries yet. Open the Roadmap to add one.", "Open Roadmap", danger = false) {
+        Dlg.confirm("No roadmap entries", "${Config.projectName} has no roadmap entries yet. Open the roadmap to add one.", "Open roadmap", danger = false) {
             Ui.go(Route.Roadmap)
         }
         return

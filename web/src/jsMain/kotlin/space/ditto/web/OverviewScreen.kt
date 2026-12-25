@@ -19,11 +19,13 @@ import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.Bold
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.LOGO_SVG
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.RawHtml
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
+import space.ditto.web.ui.sortByDragging
 
 /**
  * Per-user Overview column visibility and ordering preferences persisted in localStorage.
@@ -494,8 +496,6 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     val pluginCols = LocalWebPlugins.current.overviewProjectColumns
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var colsOpen by remember { mutableStateOf(false) }
-    var dragColKey by remember { mutableStateOf<String?>(null) }
-    var dropTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     // Default sorted by Priority (highest priority / nearest deadline first).
     // Clicking any column header cycles: natural (1) -> reversed (-1) -> neutral (null, no sort).
@@ -713,71 +713,37 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                 if (colsOpen) {
                     Div({
                         classes("scrim-clear")
-                        onClick { colsOpen = false; dragColKey = null; dropTarget = null }
+                        onClick { colsOpen = false }
                     })
                     Div({
                         classes("pop", "sheet", "ov-cols-pop")
                         attr("role", "menu")
                         onClick { it.stopPropagation() }
                     }) {
-                        orderedCols.forEach { col ->
-                            val isVis = OverviewPrefs.isColVisible(col.key, col.defaultVisible)
-                            val isDragging = dragColKey == col.key
-                            val dropHere = dropTarget?.takeIf { it.first == col.key }
-                            Div({
-                                classes("ov-col-opt")
-                                if (isVis) classes("on")
-                                if (isDragging) classes("dragging")
-                                if (dropHere != null) classes(if (dropHere.second) "drop-bot" else "drop-top")
-                                attr("draggable", "true")
-                                attr("role", "menuitemcheckbox")
-                                attr("aria-checked", isVis.toString())
-                                onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
-                                onDragStart { ev ->
-                                    dragColKey = col.key
-                                    ev.dataTransfer?.effectAllowed = "move"
-                                    runCatching { ev.dataTransfer?.setData("text/plain", col.key) }
+                        Div({
+                            ref { el ->
+                                val end = sortByDragging(el) { d -> OverviewPrefs.moveCol(d.moved, d.beside, defaultKeyOrder, insertAfter = !d.before) }
+                                onDispose { end() }
+                            }
+                        }) {
+                            orderedCols.forEach { col ->
+                                val isVis = OverviewPrefs.isColVisible(col.key, col.defaultVisible)
+                                Div({
+                                    classes("mi")
+                                    attr("data-drag", col.key); attr("data-group", "")
+                                    attr("role", "menuitemcheckbox"); attr("aria-checked", isVis.toString()); attr("title", "Drag to change the order")
+                                    onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
+                                }) {
+                                    E("span", "mchk") { if (isVis) Icon("check", "s") }
+                                    E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s", fill = col.iconFill) }
+                                    E("span", "grow ell") { T(col.label) }
                                 }
-                                onDragOver { ev ->
-                                    if (dragColKey == null || dragColKey == col.key) return@onDragOver
-                                    ev.preventDefault()
-                                    val el = ev.currentTarget as? org.w3c.dom.HTMLElement
-                                    val after = if (el != null) {
-                                        val rect = el.getBoundingClientRect()
-                                        ev.clientY > rect.top + rect.height / 2.0
-                                    } else false
-                                    if (dropTarget?.first != col.key || dropTarget?.second != after) {
-                                        dropTarget = col.key to after
-                                    }
-                                }
-                                onDragLeave {
-                                    if (dropTarget?.first == col.key) dropTarget = null
-                                }
-                                onDrop { ev ->
-                                    ev.preventDefault()
-                                    val from = dragColKey
-                                    val after = dropTarget?.takeIf { it.first == col.key }?.second ?: false
-                                    dragColKey = null
-                                    dropTarget = null
-                                    if (from != null && from != col.key) {
-                                        OverviewPrefs.moveCol(from, col.key, defaultKeyOrder, insertAfter = after)
-                                    }
-                                }
-                                onDragEnd {
-                                    dragColKey = null
-                                    dropTarget = null
-                                }
-                            }) {
-                                E("span", "ov-col-grip", title = "Drag to reorder") { Icon("drag_handle", "s") }
-                                E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s", fill = col.iconFill) }
-                                E("span", "grow ell") { T(col.label) }
-                                if (isVis) E("span", "ov-col-chk") { Icon("check", "s") }
                             }
                         }
                         if (owner) {
-                            E("div", "ov-col-div") {}
+                            E("div", "mdiv", attrs = mapOf("role" to "separator"))
                             Button({
-                                classes("ov-col-opt", "ov-col-act")
+                                classes("mi")
                                 attr("type", "button")
                                 onClick {
                                     colsOpen = false
@@ -877,7 +843,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                             title = if (isExp) "Hide priority items" else "Show top ${topItems.size} priority items",
                                             attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString(), "aria-label" to "Toggle priority items"),
                                             onClick = { toggleRow() },
-                                        ) { Icon("more_horiz", "s") }
+                                        ) { Icon(if (isExp) "expand_less" else "expand_more", "s") }
                                     }
                                 }
                             }
@@ -1029,13 +995,14 @@ private fun LiveComingUp(items: List<OverviewItem>) {
                 val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
                 val projName = Projects.byId(item.project)?.name ?: item.project
                 E("a", "ov-due-row", href = "/p/${item.project}/items/${item.id}") {
-                    Prio(item.priority, label = false)
+                    KindBadge(item.kind)
                     E("div", "grow", "min-width:0") {
                         E("div", "t ell") { T(item.title) }
-                        E("div", "sub row wrap", "gap:6px") {
+                        E("div", "sub row", "gap:6px;white-space:nowrap;overflow:hidden") {
                             E("span", "key") { T(item.id) }
+                            Prio(item.priority)
                             E("span") { T(projName) }
-                            E("span") { T("· ${stateInfo(item.state).label}") }
+                            E("span", "ell") { T("· ${stateInfo(item.state).label}") }
                         }
                     }
                     E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule", "s"); T(dLbl) }
@@ -1061,7 +1028,7 @@ private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
                 val projName = Projects.byId(item.project)?.name ?: item.project
                 val doneWhen = ago(item.completedAt.ifBlank { item.updatedAt })
                 E("a", "ov-done-row", href = "/p/${item.project}/items/${item.id}") {
-                    E("span", "ov-done-ic") { Icon("check_circle", "s", fill = true) }
+                    KindBadge(item.kind)
                     E("div", "grow", "min-width:0") {
                         E("div", "t ell") { T(item.title) }
                         E("div", "sub row wrap", "gap:6px") {

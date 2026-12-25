@@ -224,7 +224,7 @@ private fun SpaceMark(s: WSpace?, size: String = "sm") {
 
 @Composable
 private fun WikiSearchBox(q: String, space: WSpace?, compact: Boolean = false, onQ: (String) -> Unit) {
-    E("label", "wsearch", if (compact) "margin:0;height:40px" else null) {
+    E("label", "inp wsearch", if (compact) "margin:0" else null) {
         Icon("search")
         Input(InputType.Search) {
             classes("grow"); value(q); attr("autocomplete", "off")
@@ -284,6 +284,18 @@ private fun WikiSpaceView(space: String, path: String) {
     }
     LaunchedEffect(space, path) { WikiUi.history = false }
 
+    E("div", "row wtools", "gap:8px") {
+        E("button", "ib wnarrow", title = "Pages", onClick = { treeOpen = true }) { Icon("account_tree") }
+        E("a", "row wcrumbs", href = "/wiki") { Icon("menu_book", "s"); E("span", "hide-c") { T("Wiki") } }
+        E("span", "faint") { T("/") }
+        E("a", "row wcrumbs", href = wikiUrl(space)) { SpaceMark(sp, "xs"); E("span") { SpaceName(sp, space) } }
+        (load as? PageLoad.Ready)?.page?.crumbs?.forEach { c ->
+            E("span", "faint") { T("/") }
+            E("a", "wcrumbs ell", href = wikiUrl(space, c.path)) { T(c.title) }
+        }
+        E("span", "grow")
+        E("div", "hide-c", "width:260px") { WikiSearchBox(q, sp, compact = true) { q = it } }
+    }
     E("div", "wiki" + if (treeOpen) " tree-on" else "") {
         E("aside", "wside") {
             E("div", "row wnarrow", "justify-content:flex-end;padding:0 0 6px") {
@@ -297,22 +309,10 @@ private fun WikiSpaceView(space: String, path: String) {
                 is Load.Failed -> E("div", "small", "padding:8px 12px;color:var(--err)") { T(tree.message) }
                 is Load.Ready -> WikiTree(space, tree.value, path) { treeOpen = false }
             }
-            E("button", "btn tonal wnew", onClick = { newPage(space, path, (tree as? Load.Ready)?.value.orEmpty()) }) { Icon("add"); T("New page") }
+            E("button", "btn wnew", onClick = { newPage(space, path, (tree as? Load.Ready)?.value.orEmpty()) }) { Icon("add"); T("New page") }
         }
         E("div", "scrim wscrim", onClick = { treeOpen = false })
         E("div", "wmain") {
-            E("div", "row wtools", "gap:8px") {
-                E("button", "ib wnarrow", title = "Pages", onClick = { treeOpen = true }) { Icon("account_tree") }
-                E("a", "row wcrumbs", href = "/wiki") { Icon("menu_book", "s"); E("span", "hide-c") { T("Wiki") } }
-                E("span", "faint") { T("/") }
-                E("a", "row wcrumbs", href = wikiUrl(space)) { SpaceMark(sp, "xs"); E("span") { SpaceName(sp, space) } }
-                (load as? PageLoad.Ready)?.page?.crumbs?.forEach { c ->
-                    E("span", "faint") { T("/") }
-                    E("a", "wcrumbs ell", href = wikiUrl(space, c.path)) { T(c.title) }
-                }
-                E("span", "grow")
-                E("div", "hide-c", "width:260px") { WikiSearchBox(q, sp, compact = true) { q = it } }
-            }
             E("div", "only-c", "margin-bottom:10px") { WikiSearchBox(q, sp, compact = true) { q = it } }
             if (q.isNotBlank()) { WikiSearchResults(q, space); return@E }
             val treeList = (tree as? Load.Ready)?.value.orEmpty()
@@ -353,6 +353,7 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, onPi
                         attrs = mapOf("aria-expanded" to isOpen.toString()),
                         onClick = { open = if (isOpen) open - e.path else open + e.path }) { Icon("chevron_right", "s") }
                 } else E("span", "wtw none")
+                Icon(if (e.children > 0) "folder" else "description", "s")
                 E("a", "grow ell", href = wikiUrl(space, e.path), onClick = onPick) { T(e.title) }
             }
         }
@@ -383,7 +384,7 @@ private fun MissingPage(space: String, path: String) {
     E("div", "card empty") {
         E("span", "kind spec big-kind") { Icon("note_add", "l") }
         E("p", "mut") { T(if (path.isEmpty()) "This space has no home page yet." else "There's no page at $path yet.") }
-        E("button", "btn tonal", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
+        E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
     }
 }
 
@@ -396,7 +397,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             E("h1", "wtitle") { if (p.path.isEmpty()) SpaceName(sp, p.space) else T(p.title) }
             E("div", "card empty", "margin-top:12px") {
                 E("p", "mut") { T(if (p.path.isEmpty()) "This space has no home page yet." else "This page only holds child pages so far.") }
-                E("button", "btn tonal", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (p.path.isEmpty()) "Write the home page" else "Write this page") }
+                E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (p.path.isEmpty()) "Write the home page" else "Write this page") }
             }
             ChildPages(p)
         }
@@ -657,12 +658,6 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
         E("div", "row wrap", "gap:8px;margin-bottom:12px") {
             Input(InputType.Text) {
                 classes("inp", "wtitle-in", "grow"); value(title); attr("placeholder", "Page title"); attr("aria-label", "Title")
-                style {
-                    property("min-height", "40px")
-                    property("height", "40px")
-                    property("font-size", "18px")
-                    property("border-radius", "14px")
-                }
                 onInput { title = it.value }
             }
             E("button", "btn txt", onClick = { WikiUi.editing = false; WikiUi.draftTitle = null }) { T("Cancel") }
@@ -671,23 +666,16 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
         E("div", "row wrap", "gap:8px;margin-bottom:12px") {
             E("div", "seg sm", attrs = mapOf("role" to "radiogroup", "aria-label" to "Kind")) {
                 KIND_LABEL.forEach { (k, label) ->
-                    E("button", "", "min-height:40px", attrs = mapOf("role" to "radio", "aria-pressed" to (k == kind).toString()), onClick = { kind = k }) { Icon(KIND_ICON_W[k] ?: "article", "s"); E("span", "hide-c") { T(label) } }
+                    E("button", "", attrs = mapOf("role" to "radio", "aria-pressed" to (k == kind).toString()), onClick = { kind = k }) { Icon(KIND_ICON_W[k] ?: "article", "s"); E("span", "hide-c") { T(label) } }
                 }
             }
             if (kind == "decision") E("div", "seg sm", attrs = mapOf("role" to "radiogroup", "aria-label" to "Status")) {
                 listOf("proposed", "accepted", "superseded").forEach { s ->
-                    E("button", "", "min-height:40px", attrs = mapOf("role" to "radio", "aria-pressed" to (s == status).toString()), onClick = { status = s }) { T(s.replaceFirstChar { it.uppercase() }) }
+                    E("button", "", attrs = mapOf("role" to "radio", "aria-pressed" to (s == status).toString()), onClick = { status = s }) { T(s.replaceFirstChar { it.uppercase() }) }
                 }
             }
             Input(InputType.Text) {
-                classes("inp", "grow"); value(tags); attr("placeholder", "Tags, separated by spaces"); attr("aria-label", "Tags")
-                style {
-                    property("min-width", "160px")
-                    property("min-height", "40px")
-                    property("height", "40px")
-                    property("font-size", "14px")
-                    property("border-radius", "14px")
-                }
+                classes("inp", "wtags-in"); value(tags); attr("placeholder", "Tags, separated by spaces"); attr("aria-label", "Tags")
                 onInput { tags = it.value }
             }
             Input(InputType.File) {
@@ -721,7 +709,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
             E("div", "col anchor", "min-width:0") {
                 TextArea(body) {
                     classes("inp", "mono", "wsrc"); attr("aria-label", "Page text (markdown)"); attr("spellcheck", "true")
-                    attr("placeholder", "Write in markdown. Type [[ to link a page, CAD-142 an item, @id a person${if (Features.ai) " or coordinator" else ""}, or paste/drop an image.")
+                    attr("placeholder", "Write in markdown. Type [[ to link a page, WEB-142 an item, @id a person${if (Features.ai) " or coordinator" else ""}, or paste/drop an image.")
                     ref { el -> taEl = el; onDispose { taEl = null } }
                     onInput {
                         body = it.value

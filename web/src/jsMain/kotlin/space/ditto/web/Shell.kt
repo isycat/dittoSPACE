@@ -90,6 +90,7 @@ fun Workspace(s: SessionState.Member) {
         Palette(board)
         KeysSheet()
         space.ditto.web.ui.RxPicker()
+        space.ditto.web.ui.DatePickerLayer()
         space.ditto.web.ui.MenuLayer()
         space.ditto.web.ui.AssignLayer()
         space.ditto.web.ui.PersonPopLayer()
@@ -159,7 +160,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Span({ classes("kbds") }) { Kbd("Ctrl", "Space") }
             }
             Button({
-                classes("btn", "tonal", "hide-c")
+                classes("btn", "hide-c")
                 attr("title", "New item  C")
                 attr("aria-label", "New item")
                 onClick { newItem() }
@@ -182,7 +183,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 route is Route.Item || (route is Route.Wiki && route.space == null)
             if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) {
                 Span({ classes("mut") }) { Text(if (Projects.loaded) "There are no projects yet." else "No project open yet.") }
-                if (Projects.loaded) Button({ classes("btn", "tonal"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
+                if (Projects.loaded) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
             }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)

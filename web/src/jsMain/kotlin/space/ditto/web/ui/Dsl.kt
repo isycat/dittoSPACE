@@ -18,9 +18,12 @@ fun E(
     href: String? = null,
     attrs: Map<String, String> = emptyMap(),
     onClick: (() -> Unit)? = null,
+    /** The menu a right click on it opens. Pair it with a [RowMenuButton] inside, for phones. */
+    menu: (() -> List<MenuItem>)? = null,
     content: @Composable () -> Unit = {},
 ) {
     TagElement<HTMLElement>(tag, {
+        menu?.let { rowMenu(it) }
         cls.split(' ').filter { it.isNotEmpty() }.let { if (it.isNotEmpty()) classes(*it.toTypedArray()) }
         style?.let { attr("style", it) }
         title?.let { attr("title", it) }

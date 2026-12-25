@@ -32,6 +32,7 @@ fun App() {
     if (reportRoute != null) {
         ReportSubmitScreen(reportRoute.token, Session.state)
         space.ditto.web.ui.RxPicker()
+        space.ditto.web.ui.MenuLayer()
         return
     }
     when (val s = Session.state) {
@@ -46,6 +47,7 @@ fun App() {
                         renderCoordinators = { tab -> CoordinatorsScreen(initialTab = tab) },
                         renderDeliveries = { DeliveriesScreen() },
                         renderOverviewRobotsCell = { pid -> OverviewRobotsCell(pid) },
+                        renderReviewSection = { fields -> RobotsWillGet(fields) },
                     ),
                 ),
             )

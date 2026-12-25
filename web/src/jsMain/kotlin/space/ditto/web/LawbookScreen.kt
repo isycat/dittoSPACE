@@ -33,7 +33,7 @@ private const val MAX_BYTES = 16 * 1024
  * from the server when it connects and with every wake, so a save here reaches them all.
  */
 @Composable
-fun LawbookScreen() {
+fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var reload by remember { mutableStateOf(0) }
     var laws by remember { mutableStateOf<Laws?>(null) }
@@ -67,7 +67,8 @@ fun LawbookScreen() {
         }
     }
 
-    PageHead("Lawbook") {
+    E("div", "pagehead") {
+        E("div", "row wrap", "gap:12px;margin-right:auto") { E("h1", style = "margin-right:0") { T("Lawbook") }; tabs() }
         if (l != null && l.canEdit && !editing) {
             E("button", "btn tonal", onClick = { startEdit() }) { Icon("edit"); T(if (l.text.isBlank()) "Write laws" else "Edit laws") }
         }
@@ -90,7 +91,7 @@ fun LawbookScreen() {
         val bytes = js("new TextEncoder()").encode(draft).length as Int
         E("section", "card lawbook edit") {
             TextArea(draft) {
-                classes("area", "lawtext"); attr("aria-label", "Laws"); attr("spellcheck", "true")
+                classes("inp", "lawtext"); attr("aria-label", "Laws"); attr("spellcheck", "true")
                 placeholder("1. The first law.\n2. The second law.")
                 onInput { draft = it.value }
                 onKeyDown { e ->
@@ -122,7 +123,7 @@ fun LawbookScreen() {
         E("section", "card empty lawbook") {
             E("span", "kind spec big-kind") { Icon("gavel", "l") }
             E("p", "mut") { T(if (l.canEdit) "No laws yet. Write the rules every robot must obey." else "No laws yet. Only the owner can write them.") }
-            if (l.canEdit) E("button", "btn tonal", onClick = { startEdit() }) { Icon("edit"); T("Write laws") }
+            if (l.canEdit) E("button", "btn", onClick = { startEdit() }) { Icon("edit"); T("Write laws") }
         }
         return
     }
