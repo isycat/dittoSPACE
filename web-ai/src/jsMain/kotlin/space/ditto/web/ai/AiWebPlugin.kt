@@ -15,6 +15,7 @@ class AiWebPlugin(
     private val renderCoordinators: @Composable (initialTab: String) -> Unit = {},
     private val renderDeliveries: @Composable () -> Unit = {},
     private val renderOverviewRobotsCell: (@Composable (projectId: String) -> Unit)? = null,
+    private val renderReviewSection: @Composable (fields: List<Pair<String, String>>) -> Unit = {},
 ) : WebPlugin {
     override val name: String = "ai"
 
@@ -42,6 +43,9 @@ class AiWebPlugin(
         } else {
             emptyList()
         }
+
+    @Composable
+    override fun RenderReviewSection(fields: List<Pair<String, String>>) = renderReviewSection(fields)
 
     override fun matchesRoute(routeId: String): Boolean =
         routeId == "coordinators" || routeId == "lawbook" || routeId == "deliveries"

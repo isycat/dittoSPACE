@@ -44,6 +44,13 @@ interface WebPlugin {
     val itemEnumTags: List<EnumTagSpec> get() = emptyList()
     val overviewProjectColumns: List<OverviewProjectColumn> get() = emptyList()
 
+    /**
+     * Optional section of a waiting item's page, after the report and before the comment box. [fields] is everything in
+     * the version that is up for approval, as name and value.
+     */
+    @Composable
+    fun RenderReviewSection(fields: List<Pair<String, String>>) {}
+
     /** Returns true if this plugin owns [routeId] (e.g. "coordinators", "lawbook", "deliveries"). */
     fun matchesRoute(routeId: String): Boolean = navItems.any { it.id == routeId }
 
