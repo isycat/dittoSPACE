@@ -204,16 +204,16 @@ class BugReportRoutesTest {
             setBody(CoreJson.encodeToString(stagePayload.copy(project = "examplecad", app = "examplecad", description = "Erin's CAD bug")))
         }
         val token4 = CoreJson.parseToJsonElement(stage4.bodyAsText()).jsonObject["token"]!!.jsonPrimitive.content
-        val ellaCadSubmit = client.post("/api/reports/stage/$token4/submit") {
+        val erinCadSubmit = client.post("/api/reports/stage/$token4/submit") {
             cookie("__session", "erin")
             contentType(ContentType.Application.Json)
             setBody("""{"type":"bug"}""")
         }
-        assertEquals(HttpStatusCode.Created, ellaCadSubmit.status)
-        val ellaCadItem = CoreJson.parseToJsonElement(ellaCadSubmit.bodyAsText()).jsonObject
-        assertEquals("erin", ellaCadItem["created_by"]?.jsonPrimitive?.content)
-        assertEquals(true, ellaCadItem["approved"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("backlog", ellaCadItem["state"]?.jsonPrimitive?.content)
+        assertEquals(HttpStatusCode.Created, erinCadSubmit.status)
+        val erinCadItem = CoreJson.parseToJsonElement(erinCadSubmit.bodyAsText()).jsonObject
+        assertEquals("erin", erinCadItem["created_by"]?.jsonPrimitive?.content)
+        assertEquals(true, erinCadItem["approved"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("backlog", erinCadItem["state"]?.jsonPrimitive?.content)
     }
 
     @Test
