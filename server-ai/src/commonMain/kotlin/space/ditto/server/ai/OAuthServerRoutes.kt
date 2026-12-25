@@ -33,7 +33,6 @@ import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
-import space.ditto.server.core.auth.Es256Verifier
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
@@ -50,7 +49,6 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 private const val MAX_OAUTH_BODY_BYTES = 16 * 1024
 private const val MAX_OAUTH_CLIENTS_CACHE = 500
 private const val MAX_OAUTH_CODES = 500
-private const val MAX_JWT_CACHE = 1000
 private const val MAX_REDIRECT_URIS_PER_CLIENT = 10
 
 @Serializable
@@ -101,7 +99,6 @@ private data class IssuedToken(
 class OAuthServer(
     private val sessionVerifier: SessionVerifier,
     private val firestore: DocumentStore? = null,
-    signingKeyPem: String = "",
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val accessControl: AccessControl = AccessControl(),
@@ -110,12 +107,7 @@ class OAuthServer(
 ) : McpAuthenticator {
     private val origin = publicOrigin.trimEnd('/')
     private val cimdCache = linkedMapOf<String, Pair<OAuthClient, Long>>()
-    private val es256PublicKey: Es256Verifier.P256PublicKey? =
-        signingKeyPem.takeIf { it.isNotBlank() }?.let(Es256Verifier::parseKeyPem)
     private val mutex = Mutex()
-    private val verifiedJwtCache = linkedMapOf<String, Es256Verifier.Es256JwtClaims>()
-    // Keyed by SHA-256(jwt) -> expiryEpochSec; bounded and persisted to Firestore.
-    private val revokedJwtHashes = linkedMapOf<String, Long>()
     private val clients = linkedMapOf<String, OAuthClient>()
     private val codes = linkedMapOf<String, AuthCodeGrant>()
     // In-memory maps keyed by SHA-256(token) so raw bearer/refresh tokens are never stored as Firestore doc IDs.
@@ -129,45 +121,6 @@ class OAuthServer(
 
     override suspend fun authenticate(bearerToken: String): String? {
         if (bearerToken.isBlank() || bearerToken.length > 16_384) return null
-        val pubKey = es256PublicKey
-        if (pubKey != null && bearerToken.indexOf('.') >= 0) {
-            val jwtHash = sha256Hex(bearerToken)
-            val nowSec = nowMillis() / 1000L
-            val revokedLocally = mutex.withLock {
-                revokedJwtHashes.entries.removeAll { it.value <= nowSec }
-                jwtHash in revokedJwtHashes
-            }
-            if (revokedLocally) return null
-            val cachedClaim = mutex.withLock {
-                val c = verifiedJwtCache[jwtHash]
-                if (c != null && nowSec >= c.exp) {
-                    verifiedJwtCache.remove(jwtHash)
-                    null
-                } else {
-                    c
-                }
-            }
-            if (cachedClaim != null) return cachedClaim.sub
-            val claims = Es256Verifier.verifyJwt(
-                token = bearerToken,
-                key = pubKey,
-                nowEpochSeconds = nowSec,
-            )
-            if (claims != null) {
-                if (isJwtRevokedPersisted(jwtHash, claims.exp)) return null
-                mutex.withLock {
-                    if (verifiedJwtCache.size >= MAX_JWT_CACHE) {
-                        verifiedJwtCache.entries.removeAll { it.value.exp <= nowSec }
-                        while (verifiedJwtCache.size >= MAX_JWT_CACHE) {
-                            val oldest = verifiedJwtCache.keys.firstOrNull() ?: break
-                            verifiedJwtCache.remove(oldest)
-                        }
-                    }
-                    verifiedJwtCache[jwtHash] = claims
-                }
-                return claims.sub
-            }
-        }
         val tok = loadTokenByAccess(bearerToken) ?: return null
         if (nowMillis() > tok.expiresAtMillis) {
             removeToken(tok)
@@ -515,20 +468,6 @@ class OAuthServer(
             val params = raw.parseUrlEncodedParameters()
             val tok = params["token"].orEmpty()
             if (tok.isNotBlank() && tok.length <= 16_384) {
-                val pubKey = es256PublicKey
-                if (pubKey != null && tok.indexOf('.') >= 0) {
-                    val nowSec = nowMillis() / 1000L
-                    // Only record revocations for cryptographically valid, unexpired ES256 JWTs (prevents unauthenticated OOM DoS).
-                    val claims = Es256Verifier.verifyJwt(tok, pubKey, nowEpochSeconds = nowSec)
-                    if (claims != null) {
-                        val jwtHash = sha256Hex(tok)
-                        mutex.withLock {
-                            verifiedJwtCache.remove(jwtHash)
-                            recordRevokedJwtLocked(jwtHash, claims.exp, nowSec)
-                        }
-                        persistRevokedJwt(jwtHash, claims.exp)
-                    }
-                }
                 val byAccess = loadTokenByAccess(tok)
                 if (byAccess != null) {
                     removeToken(byAccess)
@@ -948,33 +887,6 @@ class OAuthServer(
         return grant
     }
 
-    private suspend fun isJwtRevokedPersisted(jwtHash: String, expSec: Long): Boolean {
-        val fs = firestore ?: return false
-        val doc = runCatching { fs.getDocument("$COLLECTION_REVOKED_JWTS/$jwtHash") }.getOrNull() ?: return false
-        val nowSec = nowMillis() / 1000L
-        mutex.withLock { recordRevokedJwtLocked(jwtHash, expSec, nowSec) }
-        return doc.id.isNotBlank()
-    }
-
-    private suspend fun persistRevokedJwt(jwtHash: String, expSec: Long) {
-        val fs = firestore ?: return
-        runCatching {
-            fs.patchDocument(
-                "$COLLECTION_REVOKED_JWTS/$jwtHash",
-                buildJsonObject { put("exp", expSec) },
-            )
-        }
-    }
-
-    private fun recordRevokedJwtLocked(jwtHash: String, expSec: Long, nowSec: Long) {
-        revokedJwtHashes.entries.removeAll { it.value <= nowSec }
-        while (revokedJwtHashes.size >= MAX_REVOKED_JWTS) {
-            val oldest = revokedJwtHashes.keys.firstOrNull() ?: break
-            revokedJwtHashes.remove(oldest)
-        }
-        revokedJwtHashes[jwtHash] = expSec
-    }
-
     private fun recordConsumedLegacyLocked(hash: String) {
         while (consumedLegacyHashes.size >= MAX_CONSUMED_LEGACY) {
             val oldest = consumedLegacyHashes.firstOrNull() ?: break
@@ -1224,10 +1136,8 @@ class OAuthServer(
         const val COLLECTION_CODES = "oauth_codes"
         const val COLLECTION_TOKENS = "oauth_tokens"
         const val COLLECTION_REFRESH_INDEX = "oauth_refresh"
-        const val COLLECTION_REVOKED_JWTS = "oauth_revoked"
         const val COLLECTION_LEGACY_CONSUMED = "oauth_legacy_consumed"
         private const val MAX_CACHED_TOKENS = 2_000
-        private const val MAX_REVOKED_JWTS = 4_000
         private const val MAX_CONSUMED_LEGACY = 2_000
         private const val LEGACY_STATE_TTL_MS = 60_000L
         private const val REGISTER_WINDOW_MS = 60_000L

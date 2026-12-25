@@ -39,15 +39,14 @@ gcloud iam service-accounts create dittospace-run --display-name "dittoSPACE bac
 gcloud storage buckets create gs://$B --location=$R --uniform-bucket-level-access --public-access-prevention
 gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$SA --role=roles/storage.objectUser
 
-# 4. One YAML secret: owner key + signing key. Never written to a file (owner rule:
+# 4. One YAML secret: the owner key. Never written to a file (owner rule:
 #    no credentials in flat files). The owner key lives only in Secret Manager; read it
 #    when needed with the owner's gcloud sign-in:
 #    gcloud secrets versions access latest --secret dittospace-secrets | grep owner_key
 OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
-KEY=$(openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt | tr -d '\r')
-{ echo "owner_key: \"$OK\""; echo "signing_key_pem: |"; echo "$KEY" | sed 's/^/  /'; } \
+echo "owner_key: \"$OK\"" \
   | gcloud secrets create dittospace-secrets --replication-policy=user-managed --locations=$R --data-file=-
-unset OK KEY
+unset OK
 gcloud secrets add-iam-policy-binding dittospace-secrets --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 
 # 4b. Firebase: Firestore database $DB, web app, Google

@@ -46,7 +46,6 @@ class AiServerPlugin(
     private val github: GitHubClient? = null,
     private val firestore: DocumentStore? = null,
     private val http: HttpClient? = null,
-    private val signingKeyPem: String = "",
     private val legacyStateLoader: (suspend () -> String?)? = null,
     private val wakeSecretResource: String = "",
     private val gcpTokenProvider: TokenProvider? = null,
@@ -127,7 +126,6 @@ class AiServerPlugin(
             OAuthServer(
                 sessionVerifier = verifier,
                 firestore = firestore,
-                signingKeyPem = signingKeyPem,
                 legacyStateLoader = legacyStateLoader,
                 accessControl = accessControl,
                 publicOrigin = publicOrigin,

@@ -437,40 +437,19 @@ class AiPersistenceTest {
     }
 
     @Test
-    fun mcpEndpointAcceptsEs256JwtAndEmitsWwwAuthenticateOn401() = testApplication {
-        // Made for this test, used nowhere else.
-        val pem = """
-            -----BEGIN PRIVATE KEY-----
-            MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKk6qNS+RwtkGqWpB
-            0brfuvbjBmb8tlErf57DdxNewmyhRANCAASu1VGZvW+XxJGHZ/8Isd4+LJ5r0hFL
-            aZpGa2NWAVChroBtvfCTM7sUeEYiCs6XHeltgybDFzleaP8huUhy3mn9
-            -----END PRIVATE KEY-----
-        """.trimIndent()
-        val validJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vZGl0dG9zcGFjZS5leGFtcGxlLmNvbS9tY3AiXSwiZXhwIjo0MTAyNDQ0ODAwfQ.y7KKmxQ0K3z5yUw9nq5LLjyzqv0UpV4VuJHuOHcO6aFxBpMLNm41qVRSzxggIiN-42t07SLmw9f9aRoEQ5rBsQ"
-        val expiredJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiZXhwIjoxMDAwMDAwMDAwfQ.vJH0ZjC0nScSsmgpe3c3IEVuVRSmOPILkKL9XDOttZ3u4huzZG1QeCzb1EBWvZRNIz1zqL1DfXyq45D5v2FwEw"
-
+    fun mcpEndpointRefusesTokensItNeverIssuedAndSaysWhereToSignIn() = testApplication {
         val verifier = SessionVerifier { null }
         val plugin = AiServerPlugin(
             verifier = verifier,
             publicOrigin = "https://dittospace.example.com",
-            signingKeyPem = pem,
         )
         application {
-            configureCoreServer(CoreServerConfig(version = "es256-test"), listOf(plugin))
+            configureCoreServer(CoreServerConfig(version = "unknown-token-test"), listOf(plugin))
         }
 
-        // Valid ES256 JWT authenticates POST /mcp/antigravity and returns sub="antigravity"
-        val ok = client.post("/mcp/antigravity") {
-            header(HttpHeaders.Authorization, "Bearer $validJwt")
-            contentType(ContentType.Application.Json)
-            setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{}}}""")
-        }
-        assertEquals(HttpStatusCode.OK, ok.status)
-        assertTrue(ok.bodyAsText().contains("antigravity"))
-
-        // Expired ES256 JWT returns 401 with WWW-Authenticate resource_metadata for /mcp/antigravity
+        // A token that looks signed but was never issued returns 401 with WWW-Authenticate resource_metadata for /mcp/antigravity
         val unauth = client.post("/mcp/antigravity") {
-            header(HttpHeaders.Authorization, "Bearer $expiredJwt")
+            header(HttpHeaders.Authorization, "Bearer header.payload.signature")
             contentType(ContentType.Application.Json)
             setBody("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
         }

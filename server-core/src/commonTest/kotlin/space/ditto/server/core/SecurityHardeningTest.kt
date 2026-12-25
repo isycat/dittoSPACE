@@ -386,7 +386,7 @@ class SecurityHardeningTest {
         }
         assertEquals(HttpStatusCode.OK, patched.status)
         val meObj = CoreJson.parseToJsonElement(patched.bodyAsText()).jsonObject
-        assertEquals("EllaEvil", meObj["name"]?.jsonPrimitive?.content)
+        assertEquals("ErinEvil", meObj["name"]?.jsonPrimitive?.content)
         assertEquals("okSet-Cookie: a=1", meObj["status"]?.jsonPrimitive?.content)
         assertEquals("", meObj["provider_photo"]?.jsonPrimitive?.content)
         assertFalse(meObj["provider_photos"]!!.jsonObject.containsKey("google.com"))
@@ -741,13 +741,6 @@ class SecurityHardeningTest {
         // 7. HSTS emitted on X-Forwarded-Proto: https
         val httpsHealth = client.get("/api/health") { header("X-Forwarded-Proto", "https") }
         assertNotNull(httpsHealth.headers["Strict-Transport-Security"])
-
-        // 8. Es256Verifier.verifyJwt never throws on non-primitive alg JSON array
-        val badHeader = Base64.UrlSafe.encode("""{"alg":["ES256"]}""".encodeToByteArray()).trimEnd('=')
-        val dummyPayload = Base64.UrlSafe.encode("""{"sub":"a","exp":9999999999}""".encodeToByteArray()).trimEnd('=')
-        val dummySig = Base64.UrlSafe.encode(ByteArray(64)).trimEnd('=')
-        val dummyKey = Es256Verifier.P256PublicKey(ByteArray(32), ByteArray(32))
-        assertNull(Es256Verifier.verifyJwt("$badHeader.$dummyPayload.$dummySig", dummyKey, 1000L))
     }
 
     @Test

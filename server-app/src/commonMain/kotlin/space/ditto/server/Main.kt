@@ -83,7 +83,6 @@ fun main() {
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,
         http = runtime.http,
-        signingKeyPem = runtime.signingKeyPem,
         legacyStateLoader = legacyStateLoader,
         wakeSecretResource = wakeSecretResource,
         gcpTokenProvider = gcpTok,

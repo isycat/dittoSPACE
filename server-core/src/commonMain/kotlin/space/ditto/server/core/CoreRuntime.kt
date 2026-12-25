@@ -68,7 +68,6 @@ class CoreRuntime(
     val firestoreClient: FirestoreClient? = null,
     val gcpTokenProvider: GcpTokenProvider? = null,
     val githubClient: GitHubClient? = null,
-    val signingKeyPem: String = "",
     val accessControl: AccessControl = AccessControl(),
     val imageStore: ImageStore = InMemoryImageStore(),
     val phaseTimeRoutes: PhaseTimeRoutes = PhaseTimeRoutes(verifier, backlog, accessControl),
@@ -333,7 +332,6 @@ class CoreRuntime(
                 firestoreClient = fs,
                 gcpTokenProvider = tokenProvider,
                 githubClient = ghClient,
-                signingKeyPem = coreSecrets?.signingKeyPem.orEmpty(),
                 accessControl = accessControl,
                 imageStore = imageStore,
                 subscriptions = SubscriptionService(

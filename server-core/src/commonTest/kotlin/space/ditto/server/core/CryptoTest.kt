@@ -7,8 +7,8 @@ import space.ditto.server.core.git.GitHubAppTokenProvider
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -105,39 +105,24 @@ class CryptoTest {
         }
     }
 
+    /** The public example of RFC 6979, appendix A.2.5: P-256 with SHA-256, message "sample". */
     @Test
-    fun es256VerifiesRealP256JwtAndRejectsExpiredOrTampered() {
-        // Made for this test, used nowhere else.
-        val pem = """
-            -----BEGIN PRIVATE KEY-----
-            MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKk6qNS+RwtkGqWpB
-            0brfuvbjBmb8tlErf57DdxNewmyhRANCAASu1VGZvW+XxJGHZ/8Isd4+LJ5r0hFL
-            aZpGa2NWAVChroBtvfCTM7sUeEYiCs6XHeltgybDFzleaP8huUhy3mn9
-            -----END PRIVATE KEY-----
-        """.trimIndent()
-        val validJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vZGl0dG9zcGFjZS5leGFtcGxlLmNvbS9tY3AiXSwiZXhwIjo0MTAyNDQ0ODAwfQ.y7KKmxQ0K3z5yUw9nq5LLjyzqv0UpV4VuJHuOHcO6aFxBpMLNm41qVRSzxggIiN-42t07SLmw9f9aRoEQ5rBsQ"
-        val expiredJwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbnRpZ3Jhdml0eSIsImdpZCI6ImdfMTIzIiwiaXNzIjoiaHR0cHM6Ly9kaXR0b3NwYWNlLmV4YW1wbGUuY29tIiwiZXhwIjoxMDAwMDAwMDAwfQ.vJH0ZjC0nScSsmgpe3c3IEVuVRSmOPILkKL9XDOttZ3u4huzZG1QeCzb1EBWvZRNIz1zqL1DfXyq45D5v2FwEw"
+    fun es256AcceptsTheRfc6979SignatureAndNothingElse() {
+        val key = Es256Verifier.P256PublicKey(
+            "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6".hexToByteArray(),
+            "7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299".hexToByteArray(),
+        )
+        val signature = (
+            "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716" +
+                "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"
+            ).hexToByteArray()
+        val message = "sample".encodeToByteArray()
+        assertTrue(Es256Verifier.verify(message, signature, key))
 
-        val pubKey = Es256Verifier.parseKeyPem(pem)
-        assertNotNull(pubKey)
-
-        // Valid JWT succeeds
-        val claims = Es256Verifier.verifyJwt(validJwt, pubKey, nowEpochSeconds = 1_750_000_000L)
-        assertNotNull(claims)
-        assertEquals("antigravity", claims.sub)
-        assertEquals("g_123", claims.gid)
-        assertEquals("https://dittospace.example.com", claims.iss)
-
-        // Expired JWT rejected
-        assertNull(Es256Verifier.verifyJwt(expiredJwt, pubKey, nowEpochSeconds = 1_750_000_000L))
-
-        // Tampered payload rejected
-        val parts = validJwt.split('.')
-        val tamperedPayload = parts[1].dropLast(1) + if (parts[1].endsWith('A')) 'B' else 'A'
-        assertNull(Es256Verifier.verifyJwt("${parts[0]}.$tamperedPayload.${parts[2]}", pubKey, nowEpochSeconds = 1_750_000_000L))
-
-        // Tampered signature rejected
-        val tamperedSig = parts[2].dropLast(1) + if (parts[2].endsWith('A')) 'B' else 'A'
-        assertNull(Es256Verifier.verifyJwt("${parts[0]}.${parts[1]}.$tamperedSig", pubKey, nowEpochSeconds = 1_750_000_000L))
+        assertFalse(Es256Verifier.verify("Sample".encodeToByteArray(), signature, key))
+        val tampered = signature.copyOf().also { it[63] = (it[63] + 1).toByte() }
+        assertFalse(Es256Verifier.verify(message, tampered, key))
+        assertFalse(Es256Verifier.verify(message, ByteArray(64), key))
+        assertFalse(Es256Verifier.verify(message, signature, Es256Verifier.P256PublicKey(ByteArray(32), ByteArray(32))))
     }
 }

@@ -1,27 +1,11 @@
 package space.ditto.server.core.auth
 
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
-import space.ditto.server.core.CoreJson
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
-
 /**
- * Pure Kotlin/Native NIST P-256 (secp256r1) ECDSA + ES256 JWT verifier.
+ * Pure Kotlin/Native NIST P-256 (secp256r1) ECDSA (ES256) signature verifier.
  * Zero external C/OpenSSL dependencies; runs identically on linuxX64 and mingwX64.
  */
-@OptIn(ExperimentalEncodingApi::class)
 object Es256Verifier {
     data class P256PublicKey(val x: ByteArray, val y: ByteArray)
-
-    data class Es256JwtClaims(
-        val sub: String,
-        val gid: String = "",
-        val iss: String = "",
-        val exp: Long = 0L,
-    )
 
     // NIST P-256 / secp256r1 domain parameters
     private val P = fromHex("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF")
@@ -134,62 +118,6 @@ object Es256Verifier {
     }
 
     /**
-     * Derives the P-256 public key `(x, y)` from a 32-byte private scalar `d`.
-     */
-    fun publicKeyFromPrivateScalar(dBytes: ByteArray): P256PublicKey? {
-        val d = UnsignedBigInt.fromBytes(dBytes)
-        if (d == UnsignedBigInt.ZERO || d >= N) return null
-        val (x, y) = toAffine(scalarMul(d, G)) ?: return null
-        return P256PublicKey(x.toFixedBytes(32), y.toFixedBytes(32))
-    }
-
-    /**
-     * Extracts the P-256 public key from a PKCS#8 private key PEM (`BEGIN PRIVATE KEY`),
-     * SEC1 EC private key PEM (`BEGIN EC PRIVATE KEY`), or SPKI public key PEM (`BEGIN PUBLIC KEY`).
-     */
-    fun parseKeyPem(pem: String): P256PublicKey? {
-        val b64 = pem.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("-----") }
-            .joinToString("")
-        if (b64.isEmpty()) return null
-        val der = runCatching { Base64.decode(b64) }.getOrNull() ?: return null
-
-        // 1. Fast path: look for an uncompressed P-256 point BIT STRING: 03 42 00 04 <x:32> <y:32>
-        for (i in 0..(der.size - 68)) {
-            if (der[i] == 0x03.toByte() &&
-                der[i + 1] == 0x42.toByte() &&
-                der[i + 2] == 0x00.toByte() &&
-                der[i + 3] == 0x04.toByte()
-            ) {
-                val xBytes = der.copyOfRange(i + 4, i + 36)
-                val yBytes = der.copyOfRange(i + 36, i + 68)
-                val x = UnsignedBigInt.fromBytes(xBytes)
-                val y = UnsignedBigInt.fromBytes(yBytes)
-                if (isOnCurve(x, y)) {
-                    return P256PublicKey(xBytes, yBytes)
-                }
-            }
-        }
-
-        // 2. Fallback: extract RFC 5915 ECPrivateKey privateKey scalar d (INTEGER 1, OCTET STRING 32 bytes)
-        // Pattern inside ECPrivateKey SEQUENCE: 02 01 01 04 20 <d:32>
-        for (i in 0..(der.size - 37)) {
-            if (der[i] == 0x02.toByte() &&
-                der[i + 1] == 0x01.toByte() &&
-                der[i + 2] == 0x01.toByte() &&
-                der[i + 3] == 0x04.toByte() &&
-                der[i + 4] == 0x20.toByte()
-            ) {
-                val dBytes = der.copyOfRange(i + 5, i + 37)
-                publicKeyFromPrivateScalar(dBytes)?.let { return it }
-            }
-        }
-
-        return null
-    }
-
-    /**
      * Verifies a raw 64-byte JWS ES256 signature (`r[32] || s[32]`) over [signingInput].
      */
     fun verify(signingInput: ByteArray, rawSignature64: ByteArray, key: P256PublicKey): Boolean {
@@ -211,56 +139,6 @@ object Es256Verifier {
         val sum = pointAdd(scalarMul(u1, G), scalarMul(u2, q))
         val (px, _) = toAffine(sum) ?: return false
         return (px % N) == r
-    }
-
-    /**
-     * Verifies an ES256 JWT (`header.payload.signature`), checking algorithm, signature,
-     * `exp` (required), optional `nbf`, and non-blank `sub`.
-     */
-    fun verifyJwt(token: String, key: P256PublicKey, nowEpochSeconds: Long): Es256JwtClaims? {
-        if (token.length > 16_384) return null
-        val parts = token.split('.')
-        if (parts.size != 3) return null
-
-        val headerBytes = decodeBase64Url(parts[0]) ?: return null
-        val headerObj = runCatching {
-            CoreJson.parseToJsonElement(headerBytes.decodeToString()).jsonObject
-        }.getOrNull() ?: return null
-        if ((headerObj["alg"] as? JsonPrimitive)?.contentOrNull != "ES256") return null
-
-        val sigBytes = decodeBase64Url(parts[2]) ?: return null
-        if (sigBytes.size != 64) return null
-        val signingInput = "${parts[0]}.${parts[1]}".encodeToByteArray()
-        if (!verify(signingInput, sigBytes, key)) return null
-
-        val payloadBytes = decodeBase64Url(parts[1]) ?: return null
-        val payloadObj = runCatching {
-            CoreJson.parseToJsonElement(payloadBytes.decodeToString()).jsonObject
-        }.getOrNull() ?: return null
-
-        val exp = (payloadObj["exp"] as? JsonPrimitive)?.longOrNull ?: return null
-        if (nowEpochSeconds >= exp) return null
-        val nbfEl = payloadObj["nbf"]
-        if (nbfEl != null) {
-            val nbf = (nbfEl as? JsonPrimitive)?.longOrNull ?: return null
-            if (nowEpochSeconds < nbf) return null
-        }
-
-        val sub = (payloadObj["sub"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        if (sub.isEmpty()) return null
-
-        return Es256JwtClaims(
-            sub = sub,
-            gid = (payloadObj["gid"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            iss = (payloadObj["iss"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            exp = exp,
-        )
-    }
-
-    private fun decodeBase64Url(s: String): ByteArray? {
-        val pad = (4 - (s.length % 4)) % 4
-        val padded = if (pad == 0) s else s + "=".repeat(pad)
-        return runCatching { Base64.UrlSafe.decode(padded) }.getOrNull()
     }
 
     private fun fromHex(hex: String): UnsignedBigInt {
