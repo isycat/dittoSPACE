@@ -32,19 +32,17 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | Setting | Example | Where |
 |---|---|---|
 | `DS_PUBLIC_URL` | the Cloud Run `run.app` URL | env |
-| `DS_WEB_URL` | `https://my-site.web.app` | env |
-| `DS_GCP_PROJECT`, `DS_REGION` | `my-gcp-project`, `europe-west1` | env |
+| `DS_FIREBASE_PROJECT_ID`, `DS_FIRESTORE_PROJECT` | `my-gcp-project` | env |
 | `DS_FIRESTORE_DB` | `dittospace` | env |
 | `DS_DATA_REPO` | `your-org/dittospace-data` (branch `main`) | env |
-| `DS_IMAGE_BUCKET` | per deployment | env |
-| `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
+| `DS_IMAGES_BUCKET` | per deployment | env |
+| `DS_FIREBASE_API_KEY`, `DS_AUTH_PROVIDERS` | the Firebase web app's public key; `google,github` | env, served to the web app in `/config.js` |
 | `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` | env, `ai_enabled` in `deploy.yaml` |
 | `DS_EVENT_SOURCES` | `repo.example=<hex SHA-256 of its secret>`, more after `;`. Sources a deploy sets up by itself (§2.11) | env |
-| `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
+| First owner | your entry in `config/members.yaml`, written before the first sign-in (`deploy/CLOUDRUN.md`, step 3) | data repo |
 | `DS_SEARCH_ENGINES` | `false`. Search engines and other crawlers are asked to stay away unless this is `true` | env, `search_engines` in `deploy.yaml` |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
-| Session cookie secret | generated at first deploy | Secret Manager |
 
 **Runtime settings** (data repo `config/*.yaml`, edited in Settings or by hand; §2.4): members and their Google/GitHub identities, projects and their repos, `runtime_projects`, runtime instances (accounts), coordinators (routes, Claude wake tasks, Antigravity conversations, budgets), tags, limits, groups.
 
