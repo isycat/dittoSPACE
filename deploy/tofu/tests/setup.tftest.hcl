@@ -71,6 +71,19 @@ run "own_address_and_ai" {
   }
 }
 
+run "image_in_artifact_registry" {
+  command = apply
+
+  variables {
+    image = "europe-west1-docker.pkg.dev/my-gcp-project/images/dittospace:1.0.0"
+  }
+
+  assert {
+    condition     = google_cloud_run_v2_service.server.template[0].containers[0].image == var.image && length(google_artifact_registry_repository.ghcr) == 0
+    error_message = "the image must be used as it is"
+  }
+}
+
 run "bad_handle" {
   command         = plan
   expect_failures = [var.owner]

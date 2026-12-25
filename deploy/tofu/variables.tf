@@ -10,10 +10,10 @@ variable "region" {
 
 variable "image" {
   type        = string
-  description = "The server's image on GitHub's registry, such as ghcr.io/example/dittospace:1.0.0."
+  description = "The server's image: a public one on GitHub's registry, such as ghcr.io/example/dittospace:1.0.0, or one in an Artifact Registry that this project can read."
   validation {
-    condition     = startswith(var.image, "ghcr.io/")
-    error_message = "The image must start with ghcr.io/."
+    condition     = startswith(var.image, "ghcr.io/") || can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/", var.image))
+    error_message = "The image must start with ghcr.io/ or <region>-docker.pkg.dev/."
   }
 }
 

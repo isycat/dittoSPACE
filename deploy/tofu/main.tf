@@ -6,7 +6,8 @@ locals {
   team_slug = trim(replace(lower(var.team_name), "/[^a-z0-9]+/", "-"), "-")
   run_url   = "https://dittospace-${data.google_project.this.number}.${var.region}.run.app"
   url       = var.public_url != "" ? trimsuffix(var.public_url, "/") : local.run_url
-  image     = "${google_artifact_registry_repository.ghcr.registry_uri}/${trimprefix(var.image, "ghcr.io/")}"
+  from_ghcr = startswith(var.image, "ghcr.io/")
+  image     = local.from_ghcr ? "${google_artifact_registry_repository.ghcr[0].registry_uri}/${trimprefix(var.image, "ghcr.io/")}" : var.image
   indexes   = jsondecode(file("${path.module}/../firestore.indexes.json")).indexes
 
   # Secrets that the server fills in by itself. Terraform only makes the empty containers.
@@ -177,9 +178,10 @@ resource "google_identity_platform_config" "this" {
   ])
 }
 
-# The server. Its image comes from GitHub's registry through Artifact Registry.
+# The server. An image on GitHub's registry comes in through Artifact Registry, because Cloud Run can't fetch it directly.
 
 resource "google_artifact_registry_repository" "ghcr" {
+  count         = local.from_ghcr ? 1 : 0
   repository_id = "dittospace-ghcr"
   location      = var.region
   format        = "DOCKER"
