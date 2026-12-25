@@ -10,12 +10,14 @@ One skill, four commands, plus reference notes. The dittospace MCP server gives 
 
 The user writes `/dittospace <command> [<project>]` (Antigravity, Claude), `$dittospace <command> [<project>]` (Codex), or plain `dittospace <command> [<project>]`. For `own`, `join` and `leave`, the project is the text after the command, exactly as written (any case); if the command or project is missing, ask and stop. `deregister` needs no project.
 
-### own <project>: make this thread the project's coordinator
+### own <project>: make this chat or thread the project's coordinator
+
+In a Claude project only the main chat registers, itself and at once: don't start a thread for the command. If you are a thread there, pass the command to the main chat with `message_coordinator`, write nothing about it, and stop.
 
 Call `register` once:
 
 - `project`: that text, unchanged
-- no `coordinator` id: the server picks it (this thread's existing coordinator of that project, or a new `<project>-<runtime>`)
+- no `coordinator` id: the server picks it (the existing coordinator of that project, or a new `<project>-<runtime>`)
 - `where` and `address` for this app:
 
 | App | where | address |
@@ -24,7 +26,7 @@ Call `register` once:
 | Codex | `local` | `{kind: "codex_thread", id: <this thread's id>}` |
 | Antigravity | `local` | `{kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}` |
 
-For Claude: call `register`, then do what `wake_setup` in its answer says, and call `register` again after each step until it says Ready. Leave `trigger` out of the address until `wake_setup` has given you a wake task. If it gives you a message for your owner (two links), send that word for word as your whole reply and stop. The first wake arrives by itself once your owner has saved the token: confirm it with `inbox_read` and tell your owner in one line that wakes work.
+For Claude: call `register`, then do what `wake_setup` in its answer says, and call `register` again after each step until it says Ready. Leave `trigger` out of the address until `wake_setup` has given you a wake task. If a step needs a thread, neither you nor the thread writes to your owner about it. The message for your owner (two links) is the first and only thing they see: send it word for word as your whole reply and stop. The first wake arrives by itself once your owner has saved the token: confirm it with `inbox_read` and tell your owner in one line that wakes work.
 
 Otherwise reply in one line: the coordinator id and project that `register` returned, or its exact error. If `register` says the project already has a Claude coordinator in another session, tell the user its name and ask whether to move it here; only on a yes, call `register` again with `move: true`.
 

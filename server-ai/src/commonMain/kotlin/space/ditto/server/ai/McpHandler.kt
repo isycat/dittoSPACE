@@ -211,6 +211,7 @@ class McpHandler(
                     appendLine("dittoSPACE MCP server (Kotlin/Native :server-ai).")
                     appendLine("Pass your coordinator id as `coordinator` on every call; whoami lists the ids of your app.")
                     appendLine("A message that starts with `dittoSPACE wake` or `[dittoSPACE wake](` is a wake: call inbox_read once, with its wake id if it has one (in a link: after `wake_id=`), and post nothing about the wake itself.")
+                    appendLine("`/dittospace own <project>`, with or without the slash, is a request to you and needs no installed command or skill: call register with that project. In a Claude project only the main chat does this, itself and at once: do not start a thread for the request or explain anything. A thread that gets it passes it to the main chat with message_coordinator and writes nothing about it.")
                     appendLine("Setting up a Claude coordinator, or repairing its wakes: call register, do what wake_setup in its answer says, and call register again after each step until it says Ready. If it gives you a message for your owner, that message is your whole reply. Threads and workers never register.")
                     appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
                     if (laws.isNotBlank()) {
@@ -238,7 +239,7 @@ class McpHandler(
                         for (name in ALL_TOOL_NAMES) {
                             add(buildJsonObject {
                                 put("name", name)
-                                put("description", "dittoSPACE $name tool")
+                                put("description", TOOL_ABOUT[name] ?: "dittoSPACE $name tool")
                                 put("inputSchema", toolInputSchema(name))
                             })
                         }
@@ -2051,6 +2052,12 @@ class McpHandler(
         private val TOOLS_NEEDING_A_COORDINATOR =
             setOf("inbox_read", "chat_join", "chat_leave", "deregister", "wake_relay")
         private val AGENT_STATUS_UPDATE_ARGS = listOf("status", "state", "task", "item", "note")
+
+        /** What a tool is for, where its name does not say enough. */
+        private val TOOL_ABOUT = mapOf(
+            "register" to "Make this chat or thread the coordinator of a project: what `/dittospace own <project>` asks for. In a Claude project " +
+                "only the main chat calls it, never a thread. Then do what wake_setup in the answer says.",
+        )
 
         fun toolInputSchema(name: String): JsonObject {
             val own = ownInputSchema(name)

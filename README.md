@@ -102,13 +102,13 @@ A coordinator is one primary thread in a project: a Claude session, a Codex thre
 
    | App | Type |
    |---|---|
-   | **Claude cloud session** (where Claude coordinators run) | `/mcp__claude_ai_dittospace__own myproject`, or type `/own` and pick **claude.ai dittospace:own (MCP)** |
+   | **Claude cloud session** (where Claude coordinators run) | `/dittospace own myproject`, in the Claude project's main chat. Nothing has to be installed |
    | Claude Code on a PC | `/dittospace:dittospace own myproject` |
    | Codex | `$dittospace own myproject` (starts with $) |
    | Antigravity | `/dittospace own myproject` |
 
    Type the project the way you like (MyProject, myproject): case doesn't matter, and nothing else is needed. In any app, writing "dittospace own myproject" also works.
-4. It registers and replies in one line with its coordinator id (by default `<project>-<runtime>`, e.g. `myproject-claude-2`). It does nothing else: no inbox reading, no work, no polling. It appears on the **Coordinators** page right away, saved to your data repo.
+4. In a Claude project, the reply is two links: one to make the wake token, one to save it. Any other app registers and replies in one line with its coordinator id (by default `<project>-<runtime>`, e.g. `myproject-claude-2`). It does nothing else: no inbox reading, no work, no polling. It appears on the **Coordinators** page right away, saved to your data repo.
 
 If the project already has a Claude coordinator in another session, it tells you which one and asks whether to move it to this session. Codex and Antigravity threads each get their own coordinator (`<project>-<runtime>-2` and so on). A project name dittoSPACE doesn't know yet creates that project.
 

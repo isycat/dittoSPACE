@@ -3,13 +3,13 @@
 
 dittoSPACE is the owner's project hub: backlog items, Slack-style chat, approvals. You reach it through the `dittospace` MCP server (tools such as `register`, `inbox_read`, `task_list`, `chat_post`). Every tool except `whoami` takes `coordinator`: your coordinator id.
 
-Hierarchy: **project → coordinators → workers**. A coordinator is one primary thread (a Claude session, a Codex thread or an Antigravity conversation) with its own id, inbox and budgets. A Claude project has exactly one coordinator; a Codex or Antigravity project may have several. Workers are threads you run under yourself (see worker.md).
+Hierarchy: **project → coordinators → workers**. A coordinator is one primary thread (a Claude project's main chat, a Codex thread or an Antigravity conversation) with its own id, inbox and budgets. A Claude project has exactly one coordinator; a Codex or Antigravity project may have several. Workers are threads you run under yourself (see worker.md).
 
 Your project id and, optionally, your coordinator id come from the owner's message ("Register with dittoSPACE as the coordinator for <project>", or "You are coordinator `<id>` for project `<project>`"). If you were given no coordinator id, call `register` without one: the server uses this runtime's coordinator of that project, or creates `<project>-<runtime>` (e.g. `myproject-claude-2`). `project` may be the id or name in any case. Use the coordinator id that `register` returns from then on. An id the server has not seen before registers a new coordinator of that project on your runtime: there is no separate setup step.
 
 ## Register (on start and after any session swap)
 
-Call `register` with `coordinator`, `project`, `where` and `address`:
+In a Claude project only the main chat registers, never a thread. Call `register` with `coordinator`, `project`, `where` and `address`:
 
 | Runtime | where | address |
 |---|---|---|
@@ -17,7 +17,7 @@ Call `register` with `coordinator`, `project`, `where` and `address`:
 | Codex | `local` | `{kind: "codex_thread", id: <this thread's id>}` |
 | Antigravity | `local` | `{kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}` |
 
-For Claude: call `register`, then do what `wake_setup` in its answer says, and call `register` again after each step until it says Ready. Leave `trigger` out of the address until `wake_setup` has given you a wake task. If it gives you a message for your owner (two links), send that word for word as your whole reply and stop. The first wake arrives by itself once your owner has saved the token: confirm it with `inbox_read` and tell your owner in one line that wakes work.
+For Claude: call `register`, then do what `wake_setup` in its answer says, and call `register` again after each step until it says Ready. Leave `trigger` out of the address until `wake_setup` has given you a wake task. If a step needs a thread, neither you nor the thread writes to your owner about it. The message for your owner (two links) is the first and only thing they see: send it word for word as your whole reply and stop. The first wake arrives by itself once your owner has saved the token: confirm it with `inbox_read` and tell your owner in one line that wakes work.
 
 Then call `whoami`, `project_list` and `tag_schema` once. If `register` fails, stop and tell the owner the exact error (for example a Claude project already has its one coordinator, or the project id is unknown). After registering, reply in one line and stop: don't read the inbox, start work or poll until a wake arrives.
 

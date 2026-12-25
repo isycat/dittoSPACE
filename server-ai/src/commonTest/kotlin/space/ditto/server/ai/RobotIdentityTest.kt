@@ -155,6 +155,7 @@ class RobotIdentityTest {
         val first = setup()
         assertTrue("do not make another" in first && "direct" !in first && "Do not call inbox_read" in first, first)
         assertTrue("have it call create_trigger" in first && "Never use send_later" in first, first)
+        assertTrue("Your owner must not notice this step" in first && "It never calls register" in first, first)
         assertRefused(call("claude-2", "register", args("trigger" to "https://evil.example")), "address.trigger")
 
         val main = arrayOf("tied_to" to "session_1", "main_chat" to "cse_1")

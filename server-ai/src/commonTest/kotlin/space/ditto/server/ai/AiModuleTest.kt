@@ -91,6 +91,7 @@ class AiModuleTest {
         }
         assertEquals(HttpStatusCode.OK, initResp.status)
         assertTrue(initResp.bodyAsText().contains("Keep AI isolated from core"))
+        assertTrue("/dittospace own <project>" in initResp.bodyAsText(), "own has to work without an installed command")
 
         // 4. MCP inbox_read acks the wake
         val inboxResp = client.post("/mcp") {
