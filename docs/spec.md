@@ -808,6 +808,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - What happens on each rule:
   - Wake limit: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
   - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it.
+  - A Claude coordinator with a working wake task gets one wake when it is paused (the only one that goes out during a pause) and one when it is resumed, together with the held messages. The answer of `inbox_read` then suggests a card in the project's main chat that turns the project's icon red, or back to its normal color. The member confirms each card. Claude shows a coordinator neither the present color nor a way to change it alone, so it asks once for the normal color and keeps it in project memory. The text says that it is dittoSPACE's suggestion, so a coordinator may leave it out unless its owner asked for it. Other apps have no such card and get no such wake.
   - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all coordinators paused the same way.
 

@@ -88,9 +88,10 @@ class PromptRollOutTest {
         robots.askForCurrentPrompts()
         assertTrue(fired.toList().isEmpty(), woken().toString())
         robots.resume("beta-claude-2")
-        withTimeout(20.seconds) { while (fired.size == 0) delay(10.milliseconds) }
+        withTimeout(20.seconds) { while (fired.size < 2) delay(10.milliseconds) }
         robots.askForCurrentPrompts()
-        assertEquals(listOf("beta"), woken())
+        assertEquals(listOf("beta", "beta"), woken())
+        assertEquals(1, fired.toList().count { "prompt for wake tasks has changed" in it.second }, "the other says that it was resumed")
     }
 
     @Test

@@ -288,14 +288,55 @@ class WakeDeliveryTest {
         val old = post("erin", "owner", "old")
         now += 25 * 3_600_000L
         robots.resume(robot)
-        assertTrue(fired.isEmpty(), "$fired")
+        assertEquals(2, fired.size, "only the news of the pause and of the resume: $fired")
+        assertTrue("is no longer paused" in fired.last() && "more" !in fired.last(), fired.last())
         robots.pause(robot, "testing")
         post("erin", "owner", "new")
         robots.resume(robot)
-        assertTrue("\"new\"" in fired.single() && "more" !in fired.single(), fired.single())
+        assertEquals(4, fired.size, "$fired")
+        assertTrue(fired.last().endsWith("\"new\" and 1 more"), fired.last())
         assertEquals("failed", robots.findDelivery(old.id)!!.state)
         val read = call("inbox_read")
         assertTrue("old" in read && "new" in read, read)
+    }
+
+    @Test
+    fun pausingAndResumingOffersTheMatchingIconColor() = wakeTest {
+        robots.pause(robot, "testing")
+        robots.pause(robot, "still testing")
+        assertTrue(fired.single().endsWith("/coordinators?wake_id=w_1): dittoSPACE in pause: \"$robot is paused.\""), fired.single())
+        val paused = call("inbox_read", "wake_id" to "w_1")
+        assertTrue("PAUSED:" in paused && "color \"red\"" in paused && "not your owner's words" in paused, paused)
+
+        post("erin", "owner", "hello")
+        assertEquals(1, fired.size, "nothing else is sent during a pause: $fired")
+        robots.resume(robot)
+        robots.resume(robot)
+        assertEquals(2, fired.size, "$fired")
+        val resumed = call("inbox_read", "wake_id" to fired.last().substringAfter("wake_id=").substringBefore(')'))
+        assertTrue("RESUMED:" in resumed && "PAUSED:" !in resumed && "hello" in resumed, resumed)
+        assertTrue(robots.pendingFor(robot).isEmpty())
+        post("erin", "owner", "bye")
+        assertFalse("RESUMED:" in call("inbox_read"))
+    }
+
+    @Test
+    fun newsOfAPauseThatIsOverIsNotLeftInTheInbox() = wakeTest {
+        robots.pause(robot, "testing")
+        robots.resume(robot)
+        assertEquals("$robot is no longer paused.", robots.pendingFor(robot).single().text)
+        // The first wake is still in the chat: it leads to what is so now.
+        assertTrue("RESUMED:" in call("inbox_read", "wake_id" to "w_1"))
+    }
+
+    @Test
+    fun onlyAClaudeRobotThatCanBeWokenHearsOfItsPause() = wakeTest(hasTask = false) {
+        for (id in listOf(robot, "alpha-codex")) {
+            robots.pause(id, "testing")
+            robots.resume(id)
+            assertTrue(robots.listDeliveries(id).isEmpty(), id)
+        }
+        assertTrue(fired.isEmpty())
     }
 
     @Test

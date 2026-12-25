@@ -308,11 +308,11 @@ class RobotWakeTest {
         robots.pause(b, "testing")
         assertTrue("NOT WOKEN: $b. $b is paused" in say(a, "@$b one"))
         chat.postMessage("alpha", "erin", "@$b two", actorRole = "owner")
-        assertTrue(fired.isEmpty())
-        assertEquals(2, robots.pendingFor(b).size)
+        assertTrue("$b is paused" in fired.single(), "only the news of the pause: $fired")
+        assertEquals(3, robots.pendingFor(b).size)
         robots.resume(b)
-        assertEquals(1, fired.size)
-        assertTrue(fired.single().endsWith("): erin in #alpha: \"two\" and 1 more"), fired.single())
+        assertEquals(2, fired.size)
+        assertTrue(fired.last().endsWith("): erin in #alpha: \"two\" and 2 more"), fired.last())
     }
 
     @Test

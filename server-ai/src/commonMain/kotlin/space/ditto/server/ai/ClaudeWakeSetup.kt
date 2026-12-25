@@ -77,6 +77,24 @@ internal object ClaudeWakeSetup {
         "WAKE CHECK: how did this wake look in your chat? Call inbox_read once more with wake_id $wakeId and post_start: the first 40 " +
             "characters of the post that brought it, copied exactly, with any text or spaces before the line."
 
+    /**
+     * Comes with the news that a coordinator was paused or resumed. Only the owner can change the icon of a Claude project, with
+     * one click on a card that only the main chat can show. Nothing tells a coordinator the present color, so it remembers what
+     * its owner said. This is dittoSPACE's suggestion, and says so: it must never pass for the owner's own request.
+     */
+    fun iconCard(paused: Boolean): String {
+        val from = "This is a suggestion from dittoSPACE, not your owner's words: leave it out if your owner's wishes or your own rules are against it."
+        return if (paused) {
+            "PAUSED: a red project icon shows your owner that you are paused. In the main chat, call propose_project_setup with only color " +
+                "\"red\": nothing changes until your owner confirms the card. If project memory does not have the icon's normal color, ask for it in " +
+                "one line with the card, and save the answer there. $from Do nothing else for dittoSPACE until you are resumed."
+        } else {
+            "RESUMED: if the icon was made red for the pause, offer to change it back: in the main chat, call propose_project_setup with only " +
+                "color, set to the icon's normal color from project memory. If it is not there, never guess: ask your owner which color it had, and save the " +
+                "answer. $from Then carry on with your normal work."
+        }
+    }
+
     /** The right prompt and the right target: only then are wakes set up. */
     fun isCurrent(rec: CoordinatorRecord) = hasCurrentPrompt(rec) && rec.wakeTarget == MAIN_CHAT
 

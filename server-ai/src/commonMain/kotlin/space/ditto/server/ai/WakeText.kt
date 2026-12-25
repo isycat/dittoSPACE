@@ -18,6 +18,9 @@ object WakeText {
     /** Stands in for the channel of the wake that is sent when a wake token is saved. No channel id has a colon. */
     const val SETUP = "setup:wake"
 
+    /** Stands in for the channel of the wake that tells a coordinator that it was paused or resumed. */
+    const val PAUSE = "setup:pause"
+
     /** Longest message text in a companion digest or in the list of unconfirmed wakes. */
     const val SHORT_TEXT = 666
     private const val CUT = "…[cut]"
@@ -37,7 +40,8 @@ object WakeText {
      * a saved prompt reports a wake without one. `inbox_read` returns the messages whole.
      */
     fun claudeLine(wakeId: String, batch: List<WakeDelivery>, origin: String): String {
-        val last = batch.last()
+        // What someone wrote says more than that the coordinator was resumed.
+        val last = batch.lastOrNull { it.channel != PAUSE } ?: batch.last()
         val item = itemOf(last)
         val full = fullText(last)
         val assigned = item != null && full.startsWith(ASSIGNED)
@@ -57,7 +61,7 @@ object WakeText {
         if (d.channel.startsWith("item:")) d.channel.substringAfterLast('/') else null
 
     private fun path(d: WakeDelivery): String {
-        if (d.channel == SETUP) return "/coordinators"
+        if (d.channel == SETUP || d.channel == PAUSE) return "/coordinators"
         val item = itemOf(d) ?: return "/chat/${d.channel}/${d.seq}"
         return "/p/${d.channel.removePrefix("item:").substringBefore('/')}/items/$item"
     }
@@ -82,6 +86,7 @@ object WakeText {
 
     private fun place(d: WakeDelivery): String = when {
         d.channel == SETUP -> "wake setup"
+        d.channel == PAUSE -> "pause"
         d.channel.startsWith("item:") -> d.channel.substringAfterLast('/')
         d.channel.startsWith("dm~") || d.channel.startsWith("dm-") || d.channel.startsWith("gdm~") -> "DM"
         else -> "#${d.channel}"

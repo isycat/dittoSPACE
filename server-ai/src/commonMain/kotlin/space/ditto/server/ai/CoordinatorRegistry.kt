@@ -380,18 +380,60 @@ class CoordinatorRegistry(
 
     suspend fun pause(id: String, reason: String): CoordinatorRecord? {
         ensureLoaded()
-        val updated = coordinators.update(id) { it?.copy(paused = true, pauseReason = reason.trim()) } ?: return null
+        var changed = false
+        val updated = coordinators.update(id) {
+            changed = it?.paused == false
+            it?.copy(paused = true, pauseReason = reason.trim())
+        } ?: return null
         persistCoordinator(id)
+        if (changed) tellPauseChanged(updated)
         return updated
     }
 
     suspend fun resume(id: String): CoordinatorRecord? {
         ensureLoaded()
-        val updated = coordinators.update(id) { it?.copy(paused = false, pauseReason = "") } ?: return null
+        var changed = false
+        val updated = coordinators.update(id) {
+            changed = it?.paused == true
+            it?.copy(paused = false, pauseReason = "")
+        } ?: return null
         persistCoordinator(id)
+        if (changed) tellPauseChanged(updated)
         sendPaused(updated)
         rollOutPrompt()
         return updated
+    }
+
+    /**
+     * Tells a Claude coordinator that it was paused or resumed, so that it can offer its owner the matching icon color
+     * ([ClaudeWakeSetup.iconCard]). Other apps have no such card. The news of a pause is the one wake that goes out while
+     * [coord] is paused. That of a resume waits with the held messages, and [sendPaused] sends them as one wake.
+     */
+    private suspend fun tellPauseChanged(coord: CoordinatorRecord) {
+        // An unread one says what is no longer so.
+        for (d in pendingFor(coord.id)) if (d.channel == WakeText.PAUSE) changeDelivery(d.id) { if (it.state == "acked") it else it.copy(state = "skipped") }
+        if (!coord.enabled || RobotNames.route(coord.runtime) != "claude-wake-task") return
+        val task = wakeTaskOf(coord)
+        if (!task.hasToken || task.refused) return
+        val text = if (coord.paused) "${coord.id} is paused." else "${coord.id} is no longer paused."
+        val id = registryMutex.withLock {
+            wakeSeq++
+            deliveries += WakeDelivery(
+                id = "w_$wakeSeq",
+                coordinator = coord.id,
+                channel = WakeText.PAUSE,
+                seq = 0,
+                author = "dittoSPACE",
+                preview = text,
+                state = if (coord.paused) "queued" else "paused",
+                createdAt = formatEpochMillisIso(nowMillis()),
+                text = text,
+            )
+            while (deliveries.size > MAX_DELIVERIES) deliveries.removeAt(0)
+            "w_$wakeSeq"
+        }
+        persistDelivery(id)
+        if (coord.paused) send(listOf(id to coord))
     }
 
     /** Its message is too old to go out as a new wake. It stays in the inbox. */
@@ -1123,7 +1165,8 @@ class CoordinatorRegistry(
         }
         // Paused, read or dismissed while it waited.
         val now = coordinators[coord.id]
-        if (now == null || now.paused || !now.enabled) {
+        val saysPaused = batch.any { it.id == wakeId && it.channel == WakeText.PAUSE }
+        if (now == null || now.paused && !saysPaused || !now.enabled) {
             for (d in batch) {
                 changeDelivery(d.id) { if (it.state == "queued") it.copy(state = "paused", lastError = "${coord.id} was paused before this was sent") else it }
             }

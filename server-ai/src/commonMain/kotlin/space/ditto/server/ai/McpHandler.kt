@@ -327,6 +327,8 @@ class McpHandler(
                         appendLine(WakeText.fenced(fence, messages.map { WakeText.row(it, fence) }))
                         if (acked == null) appendLine("confirmed: ${messages.joinToString(" ") { it.id }}")
                     }
+                    // From what is so now: the news may be old by the time it is read.
+                    if (self != null && messages.any { it.channel == WakeText.PAUSE }) appendLine(ClaudeWakeSetup.iconCard(self.paused))
                     if (read.isNotEmpty()) {
                         if (pending.isNotEmpty()) appendLine("+${pending.size} more: call inbox_read again")
                     } else if (pending.isNotEmpty()) {
