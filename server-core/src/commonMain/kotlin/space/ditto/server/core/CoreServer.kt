@@ -26,7 +26,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /** Exact SHA-256 hash of the single-line static boot script in `web/src/jsMain/resources/index.html`. */
-const val BOOT_SCRIPT_CSP_HASH = "'sha256-EQhCTbVWnUtcXDeFqY/Q1DlyzeCzhlMTyunSFJDcWQE='"
+const val BOOT_SCRIPT_CSP_HASH = "'sha256-H9U273QfjKN0HNapUiIkkdfqab8iFRtLLshDipkiY8Q='"
 
 const val HTML_CONTENT_SECURITY_POLICY =
     "default-src 'self'; " +
@@ -177,7 +177,7 @@ val LocalhostOnlyPlugin = createApplicationPlugin(name = "LocalhostOnly") {
  */
 private val REQUEST_LIMIT = 30.seconds
 private val LONG_REQUEST_LIMIT = 50.seconds
-private val LONG_REQUEST_PATHS = listOf("/api/github/resync", "/api/images", "/api/reports", "/companion/update/files/")
+private val LONG_REQUEST_PATHS = listOf("/api/github/resync", "/api/images", "/api/reports", "/api/files/", "/companion/update/files/")
 private val CHAT_IMAGES_PATH = Regex("^/api/chat/channels/[^/?]+/images")
 
 internal fun requestLimit(uri: String): Duration =

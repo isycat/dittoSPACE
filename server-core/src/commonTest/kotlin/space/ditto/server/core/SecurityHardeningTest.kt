@@ -374,7 +374,7 @@ class SecurityHardeningTest {
         application {
             routing {
                 ProfileRoutes(verifier, { listOf(erin) }, profileStore).install(this)
-                BugReportRoutes(verifier, backlog, images).install(this)
+                BugReportRoutes(verifier, backlog, images, reportGapMillis = 0).install(this)
             }
         }
 
@@ -775,7 +775,7 @@ class SecurityHardeningTest {
 
         application {
             routing {
-                BugReportRoutes(verifier, backlog, images, accessControl = ac, publicOrigin = "https://dittospace.example").install(this)
+                BugReportRoutes(verifier, backlog, images, accessControl = ac, publicOrigin = "https://dittospace.example", reportGapMillis = 0).install(this)
                 ChatRoutes(verifier, chat, chatExt, ac).install(this)
                 ImagesRoutes(verifier, images, accessControl = ac, chat = chat).install(this)
             }

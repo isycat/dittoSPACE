@@ -91,6 +91,7 @@ class BugReportRoutesTest {
                     imageStore = images,
                     accessControl = ac,
                     publicOrigin = "https://dittospace.example",
+                    reportGapMillis = 0,
                 ).install(this)
             }
         }
@@ -258,6 +259,7 @@ class BugReportRoutesTest {
                     imageStore = images,
                     accessControl = ac,
                     publicOrigin = "https://dittospace.example",
+                    reportGapMillis = 0,
                 ).install(this)
             }
         }
@@ -330,7 +332,7 @@ class BugReportRoutesTest {
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Example", "EX")
         application {
-            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac).install(this) }
+            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac, reportGapMillis = 0).install(this) }
         }
         suspend fun stage(attachments: List<StagedAttachment>): String {
             val resp = client.post("/api/reports/stage") {
@@ -374,7 +376,7 @@ class BugReportRoutesTest {
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Example", "EX")
         application {
-            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac).install(this) }
+            routing { BugReportRoutes(SessionVerifier { null }, backlog, InMemoryImageStore(), ac, reportGapMillis = 0).install(this) }
         }
         block(backlog)
     }

@@ -78,6 +78,8 @@ private data class PatchRoadmapReq(
     val target: String? = null,
     @SerialName("sub_prefix") val subPrefix: String? = null,
     val rank: Int? = null,
+    @SerialName("rank_before") val rankBefore: String? = null,
+    @SerialName("rank_after") val rankAfter: String? = null,
     @SerialName("body_md") val bodyMd: String? = null,
     val note: String? = null,
 )
@@ -283,6 +285,8 @@ class RoadmapService(
         bodyMd: String?,
         note: String?,
         subPrefix: String? = null,
+        rankBefore: String? = null,
+        rankAfter: String? = null,
     ): RoadmapEntry = projectWrites.withLock(project) {
         val cur = get(project, slug)
         if (!baseSha.isNullOrBlank() && baseSha != cur.sha) {
@@ -292,6 +296,7 @@ class RoadmapService(
             throw BacklogException("bad_enum", "invalid roadmap state: $state")
         }
         val nextSubPrefix = if (subPrefix != null) validateSubPrefix(subPrefix) else cur.subPrefix
+        val nextRank = rank ?: placeBeside(cur, rankBefore, rankAfter, actorId) ?: cur.rank
         val now = formatEpochMillisIso(nowMillis())
         val nextState = state ?: cur.state
         val nextDoneAt = if (nextState == "done" && cur.doneAt.isBlank()) now else cur.doneAt
@@ -302,25 +307,77 @@ class RoadmapService(
             state = nextState,
             target = target?.trim() ?: cur.target,
             subPrefix = nextSubPrefix,
-            rank = rank ?: cur.rank,
+            rank = nextRank,
             bodyMd = bodyMd ?: cur.bodyMd,
             doneAt = nextDoneAt,
             sha = "rm-$now-${cur.log.size + 1}",
             updated = now,
             log = (cur.log + logEntry).takeLast(50),
         )
-        localVaultDir?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() }?.let { vault ->
-            val relPath = knownPaths[project to slug] ?: "roadmap/$project/$slug.md"
-            writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(next).encodeToByteArray())
-            knownPaths[project to slug] = relPath
-        }
-        entries[project to slug] = next
+        store(next)
         push(next, "update")
+    }
+
+    private fun store(entry: RoadmapEntry) {
+        val key = entry.project to entry.slug
+        localVaultDir?.trimEnd('/', '\\')?.takeIf { it.isNotBlank() }?.let { vault ->
+            val relPath = knownPaths[key] ?: "roadmap/${entry.project}/${entry.slug}.md"
+            writeFileBytes("$vault/$relPath", renderRoadmapMarkdown(entry).encodeToByteArray())
+            knownPaths[key] = relPath
+        }
+        entries[key] = entry
+    }
+
+    /**
+     * The rank that puts [moved] right before entry [before], or right after entry [after]. Entries further down move
+     * on only when there is no free rank in between. Null when neither is given.
+     */
+    private suspend fun placeBeside(moved: RoadmapEntry, before: String?, after: String?, actorId: String): Int? {
+        val anchor = before?.takeIf { it.isNotBlank() } ?: after?.takeIf { it.isNotBlank() } ?: return null
+        if (anchor == moved.slug) return null
+        val open = list(moved.project)
+        val now = formatEpochMillisIso(nowMillis())
+        suspend fun shift(e: RoadmapEntry, rank: Int) {
+            val shifted = e.copy(
+                rank = rank,
+                sha = "rm-$now-${e.log.size + 1}",
+                updated = now,
+                log = (e.log + "$now $actorId moved").takeLast(50),
+            )
+            store(shifted)
+            push(shifted, "move")
+        }
+        // Sections stand in the order of their first entries. When the first one leaves, the next one takes its place,
+        // so that the section stays where it is.
+        val section = open.filter { it.section == moved.section }
+        val heir = section.getOrNull(1)
+        if (heir != null && section.first().slug == moved.slug && open.indexOfFirst { it.slug == heir.slug } > open.indexOfFirst { it.slug == moved.slug } + 1) {
+            shift(heir, moved.rank)
+        }
+        val others = list(moved.project).filter { it.slug != moved.slug }
+        val at = others.indexOfFirst { it.slug == anchor }
+        if (at < 0) throw BacklogException("not_found", "roadmap entry ${moved.project}/$anchor not found")
+        val index = if (before.isNullOrBlank()) at + 1 else at
+        val above = others.getOrNull(index - 1)?.rank
+        val below = others.getOrNull(index)?.rank
+        if (above == null) return below!! - RANK_STEP
+        if (below == null) return above + RANK_STEP
+        if (below - above > 1) return above + (below - above) / 2
+        var last = above + RANK_STEP
+        for (e in others.drop(index)) {
+            if (e.rank > last) break
+            last += RANK_STEP
+            shift(e, last)
+        }
+        return above + RANK_STEP
     }
 
     companion object {
         /** How long a roadmap change waits for its commit before it answers without the new sha. */
         private val PUSH_WAIT = 10.seconds
+
+        /** Free ranks left between two entries, so that a later move rarely has to touch other entries. */
+        private const val RANK_STEP = 10
 
         private val SUB_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,7}$")
 
@@ -619,6 +676,8 @@ class RoadmapRoutes(
                         state = req.state,
                         target = req.target,
                         rank = req.rank,
+                        rankBefore = req.rankBefore,
+                        rankAfter = req.rankAfter,
                         bodyMd = req.bodyMd,
                         note = req.note,
                         subPrefix = req.subPrefix,

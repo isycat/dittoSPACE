@@ -36,6 +36,7 @@ import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.ResyncReport
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.images.StoredObject
 import space.ditto.server.core.listFilesRecursive
 import space.ditto.server.core.profile.MemberProfile
 import space.ditto.server.core.profile.ProfileRoutes
@@ -611,6 +612,22 @@ class LocalVaultImageStore(rawVaultDir: String) : ImageStore {
             ?: "application/octet-stream"
         return ct to bytes
     }
+
+    override suspend fun delete(objectPath: String) {
+        val clean = safeKey(objectPath)
+        deleteFile("$rootDir/$clean")
+        deleteFile("$rootDir/$clean.ct")
+    }
+
+    override suspend fun copy(from: String, to: String) {
+        val (type, data) = get(from) ?: error("no object $from")
+        put(to, type, data)
+    }
+
+    override suspend fun list(prefix: String): List<StoredObject> =
+        listFilesRecursive(rootDir).map { it.replace('\\', '/') }
+            .filter { it.startsWith(prefix) && !it.endsWith(".ct") }
+            .map { StoredObject(it, created = null) }
 }
 
 /**

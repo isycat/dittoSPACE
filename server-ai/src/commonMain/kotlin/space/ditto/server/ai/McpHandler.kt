@@ -1036,11 +1036,7 @@ class McpHandler(
             ?: args["order"]?.jsonPrimitive?.intOrNull
         val rankBefore = optStrArg(args, "rank_before")
         val rankAfter = optStrArg(args, "rank_after")
-        val computedRank = explicitRank ?: when {
-            !rankBefore.isNullOrBlank() -> runCatching { svc.get(project, rankBefore).rank - 1 }.getOrNull()
-            !rankAfter.isNullOrBlank() -> runCatching { svc.get(project, rankAfter).rank + 1 }.getOrNull()
-            else -> null
-        }
+        val placed = explicitRank != null || !rankBefore.isNullOrBlank() || !rankAfter.isNullOrBlank()
 
         val exists = slug.isNotEmpty() && (
             !baseSha.isNullOrBlank() || runCatching { svc.get(project, slug) }.isSuccess
@@ -1055,7 +1051,9 @@ class McpHandler(
                 section = section,
                 state = state,
                 target = target,
-                rank = computedRank,
+                rank = explicitRank,
+                rankBefore = rankBefore,
+                rankAfter = rankAfter,
                 bodyMd = bodyMd,
                 note = note,
                 subPrefix = subPrefix,
@@ -1071,7 +1069,7 @@ class McpHandler(
                 actorId = coordinatorId,
                 subPrefix = subPrefix.orEmpty(),
             )
-            if ((state != null && state != created.state) || computedRank != null) {
+            if ((state != null && state != created.state) || placed) {
                 svc.update(
                     project = project,
                     slug = created.slug,
@@ -1081,7 +1079,9 @@ class McpHandler(
                     section = null,
                     state = state,
                     target = null,
-                    rank = computedRank,
+                    rank = explicitRank,
+                    rankBefore = rankBefore,
+                    rankAfter = rankAfter,
                     bodyMd = null,
                     note = note,
                 )

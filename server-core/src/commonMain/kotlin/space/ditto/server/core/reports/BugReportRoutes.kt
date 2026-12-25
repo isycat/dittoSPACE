@@ -5,12 +5,19 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -35,8 +42,10 @@ import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
+import space.ditto.server.core.images.respondStored
 import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.secureRandomBytes
 import kotlin.io.encoding.Base64
@@ -46,7 +55,21 @@ private const val MAX_STAGE_BODY_BYTES = 16 * 1024 * 1024
 private const val MAX_SUBMIT_BODY_BYTES = 256 * 1024
 private const val MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024
 private const val MAX_TOTAL_STAGED_BYTES = 32L * 1024L * 1024L
-private const val MAX_ATTACHMENTS = 10
+
+/** One attached file, the picture included. */
+internal const val MAX_FILE_BYTES = 25L * 1024L * 1024L
+
+/** All files of one report together, the picture included. */
+internal const val MAX_REPORT_BYTES = 50L * 1024L * 1024L
+internal const val MAX_REPORT_FILES = 10
+
+/** One report per person, or per address for people who are not signed in. */
+private const val REPORT_GAP_MILLIS = 30_000L
+
+/** Files of feedback that nobody has submitted yet. They move to [FILES_PREFIX] when it is submitted. */
+private const val STAGED_PREFIX = "feedback/"
+private const val FILES_PREFIX = "files/"
+private const val SWEEP_EVERY_MILLIS = 60L * 60L * 1000L
 private const val MAX_ATTACHMENT_TEXT_CHARS = 128 * 1024
 
 /** All attachments of a report together. An item has to fit in a Firestore document, which holds 1 MiB. */
@@ -62,6 +85,8 @@ private const val MAX_CONTEXT_VAL_CHARS = 500
 private const val MAX_MARKS = 100
 private const val MAX_MARK_TEXT_CHARS = 500
 private const val MAX_ATTACHMENT_NAME_CHARS = 120
+private val FILE_ID_RE = Regex("^[0-9a-f]{32}$")
+private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._-]+")
 private val TOKEN_RE = Regex("^[0-9a-f]{32}$")
 private val SAFE_MARK_KIND_RE = Regex("^[a-z0-9_-]{1,32}$")
 
@@ -124,6 +149,12 @@ private data class SubmittedItemSummary(
     val url: String,
 )
 
+/** A text file. The item gets its text. */
+private class StagedText(val id: String, val content: StagedAttachment)
+
+/** Any other file. It is in the store from the moment it arrives; the item gets a link to it. */
+private class StagedFile(val id: String, val name: String, val contentType: String, val size: Long, val path: String)
+
 private data class StagedReport(
     val token: String,
     val createdAtMillis: Long,
@@ -137,15 +168,30 @@ private data class StagedReport(
     val title: String,
     val description: String,
     var screenshotBytes: ByteArray?,
-    val screenshotMime: String?,
-    val screenshotExt: String?,
+    var screenshotMime: String?,
+    var screenshotExt: String?,
     val windowSize: String,
     val cropArea: String,
     val context: Map<String, String>,
     val marks: List<StagedMark>,
-    val attachments: List<StagedAttachment>,
+    var texts: List<StagedText>,
+    var files: List<StagedFile> = emptyList(),
+    /** A picture that came by itself is in the store, not in [screenshotBytes]. */
+    var screenshotFile: StagedFile? = null,
     var submitted: SubmittedItemSummary? = null,
-)
+) {
+    /** One file at a time, so the limits of the whole report hold. */
+    val filesMutex = Mutex()
+
+    val attachments: List<StagedAttachment> get() = texts.map { it.content }
+    val storedPaths: List<String> get() = (files + listOfNotNull(screenshotFile)).map { it.path }
+    val hasScreenshot: Boolean get() = screenshotBytes != null || screenshotFile != null
+    val fileCount: Int get() = texts.size + files.size + (if (hasScreenshot) 1 else 0)
+    val fileBytes: Long get() = texts.sumOf { it.content.byteSize() } + files.sumOf { it.size } +
+        (screenshotFile?.size ?: (screenshotBytes?.size ?: 0).toLong())
+}
+
+private fun StagedAttachment.byteSize(): Long = text?.encodeToByteArray()?.size?.toLong() ?: 0L
 
 /**
  * Browser-mediated feedback intake (bugs, feature requests, questions, anything else) for desktop apps (any project's app).
@@ -156,7 +202,9 @@ private data class StagedReport(
  *    cookies and Firebase Auth state apply naturally), fetches `GET /api/reports/stage/{token}` to
  *    preview the report and show whether it will be submitted as the signed-in user (pre-approved
  *    if they hold `ITEMS_CREATE_APPROVED` for that project) or anonymously (pending approval).
- * 3. Clicking Submit calls same-origin `POST /api/reports/stage/{token}/submit`, which checks
+ * 3. Files too big for the bundle go one by one, as plain bytes, to `POST /api/reports/stage/{token}/files?name=...`, and
+ *    a picture to `POST /api/reports/stage/{token}/screenshot`. The app and the review page both use these.
+ * 4. Clicking Submit calls same-origin `POST /api/reports/stage/{token}/submit`, which checks
  *    [AccessControl] for the caller + target project, uploads the screenshot to [ImageStore], and
  *    creates the item in [BacklogService].
  */
@@ -168,8 +216,17 @@ class BugReportRoutes(
     private val publicOrigin: String = "",
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    reportGapMillis: Long = REPORT_GAP_MILLIS,
 ) {
     private val staged = linkedMapOf<String, StagedReport>()
+
+    // Handing feedback in and submitting it are two steps of one report, so each has its own count.
+    private val stageGate = ReportGate(reportGapMillis, nowMillis)
+    private val submitGate = ReportGate(reportGapMillis, nowMillis)
+
+    /** A few uploads at a time: each holds a chunk or two in memory. */
+    private val uploads = Semaphore(4)
+    private var lastSweepMillis = 0L
     private val stagedMutex = Mutex()
 
     @OptIn(ExperimentalEncodingApi::class)
@@ -215,15 +272,23 @@ class BugReportRoutes(
                 screenshotBytes = decoded
             }
 
+            if (req.attachments.size + (if (screenshotBytes != null) 1 else 0) > MAX_REPORT_FILES) {
+                call.respondRefusal(Refusal.TOO_MANY)
+                return@post
+            }
+            val binaries = mutableListOf<Triple<String, String, ByteArray>>()
             val sanitizedAttachments = req.attachments
-                .take(MAX_ATTACHMENTS)
                 .mapNotNull { att ->
                     val name = sanitizeSingleLine(att.name, MAX_ATTACHMENT_NAME_CHARS)
                     if (name.isEmpty()) return@mapNotNull null
                     val text = att.text?.let { sanitizeMultiLine(it, MAX_ATTACHMENT_TEXT_CHARS) }
-                    val b64 = if (text == null) att.base64?.take(MAX_ATTACHMENT_TEXT_CHARS) else null
                     val ct = sanitizeSingleLine(att.contentType, 80).ifBlank { "text/plain" }
-                    StagedAttachment(name = name, contentType = ct, text = text, base64 = b64)
+                    if (text == null) {
+                        val bytes = att.base64?.let { b64 -> runCatching { Base64.decode(b64.trim()) }.getOrNull() }
+                        if (bytes != null) binaries += Triple(name, ct, bytes)
+                        return@mapNotNull null
+                    }
+                    StagedText(newId(), StagedAttachment(name = name, contentType = ct, text = text))
                 }
 
             val sanitizedContext = linkedMapOf<String, String>()
@@ -249,6 +314,12 @@ class BugReportRoutes(
             }
 
             val now = nowMillis()
+            val address = clientAddress(call)
+            stageGate.enter(address)?.let { left ->
+                call.respondTooSoon(left)
+                return@post
+            }
+            sweepStaged(now)
             val token = newToken(now)
             val cleanProject = sanitizeSingleLine(req.project, 64).ifEmpty { sanitizeSingleLine(req.app, 64) }.lowercase()
             val cleanApp = sanitizeSingleLine(req.app, 64).ifEmpty { cleanProject }
@@ -271,25 +342,37 @@ class BugReportRoutes(
                 cropArea = sanitizeSingleLine(req.cropArea, 120),
                 context = sanitizedContext,
                 marks = sanitizedMarks,
-                attachments = sanitizedAttachments,
+                texts = sanitizedAttachments,
             )
+            try {
+                report.files = binaries.map { (name, type, bytes) -> storeStaged(token, name, type, ByteReadChannel(bytes), MAX_FILE_BYTES)!! }
+            } catch (e: Throwable) {
+                stageGate.leave(address)
+                throw e
+            }
             val incomingBytes = reportMemoryBytes(report)
-            stagedMutex.withLock {
-                evictExpiredLocked(now)
+            val dropped = stagedMutex.withLock {
+                val dropped = evictExpiredLocked(now).toMutableList()
                 while (staged.size >= MAX_STAGED_REPORTS ||
                     (staged.isNotEmpty() && totalStagedBytesLocked() + incomingBytes > MAX_TOTAL_STAGED_BYTES)
                 ) {
                     val oldest = staged.keys.firstOrNull() ?: break
-                    staged.remove(oldest)
+                    staged.remove(oldest)?.let { dropped += it }
                 }
                 staged[token] = report
+                dropped
             }
+            dropFiles(dropped)
 
             val reviewUrl = reviewUrlFor(call, token)
             val resp = buildJsonObject {
                 put("token", token)
                 put("url", reviewUrl)
                 put("expires_in_seconds", (ttlMillis / 1000L).toInt())
+                // Where an app sends its files, one request each, as plain bytes.
+                put("files_url", "/api/reports/stage/$token/files")
+                put("screenshot_url", "/api/reports/stage/$token/screenshot")
+                put("limits", limitsJson())
             }
             call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(resp))
         }
@@ -329,8 +412,8 @@ class BugReportRoutes(
                 put("system", report.system)
                 put("title", report.title)
                 put("description", report.description)
-                put("has_screenshot", report.screenshotBytes != null)
-                if (report.screenshotBytes != null) {
+                put("has_screenshot", report.hasScreenshot)
+                if (report.hasScreenshot) {
                     put("screenshot_url", "/api/reports/stage/${report.token}/screenshot")
                 }
                 put("window_size", report.windowSize)
@@ -352,11 +435,13 @@ class BugReportRoutes(
                 })
                 put("attachments", buildJsonArray {
                     val texts = filedTexts(report.attachments)
-                    for ((i, att) in report.attachments.withIndex()) {
+                    for ((i, entry) in report.texts.withIndex()) {
+                        val att = entry.content
                         add(buildJsonObject {
+                            put("id", entry.id)
                             put("name", att.name)
                             put("content_type", att.contentType)
-                            put("size", att.text?.length ?: att.base64?.length ?: 0)
+                            put("size", att.byteSize())
                             // The text the item will get, so people can read what they send. Shown as plain text only.
                             texts[i]?.let { text ->
                                 put("text", text)
@@ -364,7 +449,9 @@ class BugReportRoutes(
                             }
                         })
                     }
+                    for (file in report.files) add(fileJson(file))
                 })
+                put("limits", limitsJson())
                 put("signed_in", principal != null)
                 put("actor", actorId)
                 put("actor_name", actorName)
@@ -392,8 +479,10 @@ class BugReportRoutes(
             val token = call.parameters["token"].orEmpty().trim()
             val report = findReport(token)
             val bytes = report?.screenshotBytes
+            val stored = report?.screenshotFile
+            val first = stored?.let { imageStore.getChunk(it.path, 0L) }
             val mime = report?.screenshotMime
-            if (bytes == null || mime == null || !SecurityValidators.isAllowedImageMime(mime)) {
+            if ((bytes == null && first == null) || mime == null || !SecurityValidators.isAllowedImageMime(mime)) {
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 return@get
             }
@@ -403,7 +492,82 @@ class BugReportRoutes(
             call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
             call.response.header("X-Frame-Options", "DENY")
             call.response.header(HttpHeaders.ContentDisposition, "inline; filename=\"screenshot.$ext\"")
-            call.respondBytes(bytes, ContentType.parse(mime), HttpStatusCode.OK)
+            if (stored != null && first != null) call.respondStored(imageStore, stored.path, first, ContentType.parse(mime))
+            else call.respondBytes(bytes!!, ContentType.parse(mime), HttpStatusCode.OK)
+        }
+
+        routing.post("/api/reports/stage/{token}/screenshot") {
+            val report = call.openReport() ?: return@post
+            report.filesMutex.withLock {
+                if (report.hasScreenshot) {
+                    call.respondJson(HttpStatusCode.Conflict, """{"error":"conflict","message":"This report has a picture already."}""")
+                    return@post
+                }
+                val file = call.receiveFile(report, "screenshot") ?: return@post
+                val sniffed = imageStore.getChunk(file.path, 0L, 64)?.let { ImagesRoutes.sniffImage(it.bytes) }
+                if (sniffed == null) {
+                    drop(file.path)
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"unsupported screenshot format"}""")
+                    return@post
+                }
+                report.screenshotExt = sniffed.first
+                report.screenshotMime = sniffed.second
+                report.screenshotFile = file
+                call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(fileJson(file)))
+            }
+        }
+
+        routing.post("/api/reports/stage/{token}/files") {
+            val report = call.openReport() ?: return@post
+            val name = sanitizeSingleLine(call.request.queryParameters["name"].orEmpty(), MAX_ATTACHMENT_NAME_CHARS)
+            if (name.isEmpty()) {
+                call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"name is required"}""")
+                return@post
+            }
+            report.filesMutex.withLock {
+                val file = call.receiveFile(report, name) ?: return@post
+                report.files += file
+                call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(fileJson(file)))
+            }
+        }
+
+        routing.delete("/api/reports/stage/{token}/files/{id}") {
+            val report = call.openReport() ?: return@delete
+            val id = call.parameters["id"].orEmpty()
+            report.filesMutex.withLock {
+                val file = report.files.firstOrNull { it.id == id }
+                if (file == null && report.texts.none { it.id == id }) {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                    return@delete
+                }
+                report.files = report.files.filter { it.id != id }
+                report.texts = report.texts.filter { it.id != id }
+                file?.let { drop(it.path) }
+            }
+            call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
+        }
+
+        // A file that came with feedback, for signed-in people. Always a download: it comes from outside.
+        routing.get("/api/files/{id}/{name}") {
+            if (call.resolveMember(verifier) == null) {
+                call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
+                return@get
+            }
+            val id = call.parameters["id"].orEmpty()
+            val name = SecurityValidators.safePathSegment(call.parameters["name"].orEmpty())
+            val path = "$FILES_PREFIX$id/$name"
+            val first = if (name != null && FILE_ID_RE.matches(id)) imageStore.getChunk(path, 0L) else null
+            if (first == null) {
+                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                return@get
+            }
+            call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
+            call.response.header("X-Frame-Options", "DENY")
+            call.response.header("Referrer-Policy", "no-referrer")
+            call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"$name\"")
+            call.respondStored(imageStore, path, first, ContentType.Application.OctetStream)
         }
 
         routing.post("/api/reports/stage/{token}/submit") {
@@ -478,8 +642,23 @@ class BugReportRoutes(
                 return@post
             }
 
+            val sender = principal?.let { "person:$actorId" } ?: "address:${clientAddress(call)}"
+            val kept = mutableListOf<String>()
+            var filed = false
+            var counted = false
+            // No file comes or goes while the report is being filed.
+            report.filesMutex.lock()
             try {
+                report.submitted?.let { already ->
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeSubmitted(already)))
+                    return@post
+                }
                 accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = targetProject)
+                submitGate.enter(sender)?.let { left ->
+                    call.respondTooSoon(left)
+                    return@post
+                }
+                counted = true
                 val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = targetProject)
 
                 val screenshotUrl = report.screenshotBytes?.let { bytes ->
@@ -493,9 +672,21 @@ class BugReportRoutes(
                     val imgId = "2026-$hashHex.$ext"
                     imageStore.put("img/$imgId", imgMime, bytes)
                     "/img/$imgId"
+                } ?: report.screenshotFile?.let { file ->
+                    val imgId = "2026-${file.id}.${report.screenshotExt ?: "png"}"
+                    imageStore.copy(file.path, "img/$imgId")
+                    kept += "img/$imgId"
+                    "/img/$imgId"
+                }
+                val links = report.files.map { file ->
+                    val safeName = safeFileName(file.name)
+                    val path = "$FILES_PREFIX${file.id}/$safeName"
+                    imageStore.copy(file.path, path)
+                    kept += path
+                    "- [${linkText(file.name)}](/api/files/${file.id}/$safeName) (${sizeText(file.size)})"
                 }
 
-                val bodyMd = buildItemMarkdown(report, type, vibe, finalDesc, screenshotUrl, actorId, principal != null)
+                val bodyMd = buildItemMarkdown(report, type, vibe, finalDesc, screenshotUrl, links, actorId, principal != null)
                 val initialState = if (preApproved) "backlog" else "triage"
                 val item = backlog.createItem(
                     project = targetProject,
@@ -519,7 +710,11 @@ class BugReportRoutes(
                     url = "/p/${item.project}/items/${item.id}",
                 )
                 report.submitted = summary
+                filed = true
                 report.screenshotBytes = null
+                dropFiles(listOf(report))
+                report.files = emptyList()
+                report.screenshotFile = null
                 call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(encodeSubmitted(summary)))
             } catch (e: AccessDeniedException) {
                 val err = buildJsonObject {
@@ -539,7 +734,104 @@ class BugReportRoutes(
                     put("message", e.message)
                 }
                 call.respondJson(status, CoreJson.encodeToString(err))
+            } finally {
+                report.filesMutex.unlock()
+                if (!filed) withContext(NonCancellable) {
+                    if (counted) submitGate.leave(sender)
+                    kept.forEach { drop(it) }
+                }
             }
+        }
+    }
+
+    /** What a report was refused for. [limit] tells an app which one, [message] is for people. */
+    private enum class Refusal(val limit: String, val message: String) {
+        FILE("file", "This file is too big. One file can be up to 25 MB."),
+        REPORT("report", "These files are too big together. One report can have up to 50 MB of files."),
+        TOO_MANY("files", "One report can have up to 10 files, the picture included."),
+    }
+
+    private suspend fun ApplicationCall.respondRefusal(why: Refusal) {
+        val out = buildJsonObject { put("error", "too_large"); put("limit", why.limit); put("message", why.message) }
+        respondJson(HttpStatusCode.PayloadTooLarge, CoreJson.encodeToString(out))
+    }
+
+    private suspend fun ApplicationCall.respondTooSoon(leftMillis: Long) {
+        val seconds = (leftMillis + 999L) / 1000L
+        response.header(HttpHeaders.RetryAfter, seconds.toString())
+        val out = buildJsonObject {
+            put("error", "too_soon")
+            put("retry_after_seconds", seconds)
+            put("message", "One report every 30 seconds. Try again in $seconds s.")
+        }
+        respondJson(HttpStatusCode.TooManyRequests, CoreJson.encodeToString(out))
+    }
+
+    private fun limitsJson() = buildJsonObject {
+        put("file_bytes", MAX_FILE_BYTES)
+        put("report_bytes", MAX_REPORT_BYTES)
+        put("files", MAX_REPORT_FILES)
+    }
+
+    private fun fileJson(file: StagedFile) = buildJsonObject {
+        put("id", file.id)
+        put("name", file.name)
+        put("content_type", file.contentType)
+        put("size", file.size)
+    }
+
+    /** The staged report this call names, while it can still change. Answers the call itself otherwise. */
+    private suspend fun ApplicationCall.openReport(): StagedReport? {
+        val report = findReport(parameters["token"].orEmpty().trim())
+        if (report == null) respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"staged feedback not found or expired"}""")
+        else if (report.submitted != null) respondJson(HttpStatusCode.Conflict, """{"error":"conflict","message":"This feedback was submitted already."}""")
+        else return report
+        return null
+    }
+
+    /** Streams the call's body into the store, within the limits. Answers the call itself when it is refused. */
+    private suspend fun ApplicationCall.receiveFile(report: StagedReport, name: String): StagedFile? {
+        val room = MAX_REPORT_BYTES - report.fileBytes
+        val declared = request.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull() ?: 0L
+        val why = when {
+            report.submitted != null -> null
+            report.fileCount >= MAX_REPORT_FILES -> Refusal.TOO_MANY
+            declared > MAX_FILE_BYTES -> Refusal.FILE
+            declared > room -> Refusal.REPORT
+            else -> {
+                val type = request.headers[HttpHeaders.ContentType]?.let { sanitizeSingleLine(it, 80) }.orEmpty()
+                val file = uploads.withPermit { storeStaged(report.token, name, type, receiveChannel(), minOf(MAX_FILE_BYTES, room)) }
+                if (file != null) return file
+                if (room < MAX_FILE_BYTES) Refusal.REPORT else Refusal.FILE
+            }
+        }
+        if (why == null) respondJson(HttpStatusCode.Conflict, """{"error":"conflict","message":"This feedback was submitted already."}""")
+        else respondRefusal(why)
+        return null
+    }
+
+    private suspend fun storeStaged(token: String, name: String, type: String, body: ByteReadChannel, max: Long): StagedFile? {
+        val id = newId()
+        val path = "$STAGED_PREFIX$token/$id"
+        val safeType = runCatching { ContentType.parse(type).toString() }.getOrNull() ?: "application/octet-stream"
+        val size = imageStore.putStream(path, safeType, max, body) ?: return null
+        return StagedFile(id, name, safeType, size, path)
+    }
+
+    private suspend fun drop(path: String) { runCatching { imageStore.delete(path) } }
+
+    private suspend fun dropFiles(reports: List<StagedReport>) = reports.forEach { r -> r.storedPaths.forEach { drop(it) } }
+
+    /** Staged reports live in memory, so files of ones from before a restart belong to nobody. They go after an hour. */
+    private suspend fun sweepStaged(now: Long) {
+        if (now - lastSweepMillis < SWEEP_EVERY_MILLIS) return
+        lastSweepMillis = now
+        val before = formatEpochMillisIso(now - maxOf(ttlMillis, SWEEP_EVERY_MILLIS)).take(19)
+        val known = stagedMutex.withLock { staged.values.flatMapTo(HashSet()) { it.storedPaths } }
+        runCatching {
+            imageStore.list(STAGED_PREFIX)
+                .filter { it.path !in known && (it.created == null || it.created.take(19) < before) }
+                .forEach { drop(it.path) }
         }
     }
 
@@ -549,28 +841,27 @@ class BugReportRoutes(
     private suspend fun findReport(token: String): StagedReport? {
         val safeToken = SecurityValidators.safePathSegment(token) ?: return null
         if (!TOKEN_RE.matches(safeToken)) return null
-        return stagedMutex.withLock {
-            evictExpiredLocked(nowMillis())
-            staged[safeToken]
-        }
+        val (dropped, report) = stagedMutex.withLock { evictExpiredLocked(nowMillis()) to staged[safeToken] }
+        dropFiles(dropped)
+        return report
     }
 
-    private fun evictExpiredLocked(now: Long) {
-        val expired = staged.entries.filter { (_, v) -> now - v.createdAtMillis > ttlMillis }.map { it.key }
-        for (k in expired) staged.remove(k)
-    }
+    private fun evictExpiredLocked(now: Long): List<StagedReport> =
+        staged.entries.filter { (_, v) -> now - v.createdAtMillis > ttlMillis }.mapNotNull { staged.remove(it.key) }
 
     private fun reportMemoryBytes(r: StagedReport): Long {
         var total = (r.screenshotBytes?.size ?: 0).toLong()
         total += r.title.length.toLong() + r.description.length.toLong()
         for (a in r.attachments) {
-            total += a.name.length.toLong() + (a.text?.length ?: 0).toLong() + (a.base64?.length ?: 0).toLong()
+            total += a.name.length.toLong() + (a.text?.length ?: 0).toLong()
         }
         return total
     }
 
     private fun totalStagedBytesLocked(): Long =
         staged.values.sumOf(::reportMemoryBytes)
+
+    private fun newId(): String = secureRandomBytes(16).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }
 
     private fun newToken(now: Long): String {
         val seed = secureRandomBytes(32)
@@ -619,6 +910,7 @@ class BugReportRoutes(
         vibe: FeedbackVibe?,
         description: String,
         screenshotUrl: String?,
+        fileLinks: List<String>,
         actorId: String,
         signedIn: Boolean,
     ): String = buildString {
@@ -654,6 +946,12 @@ class BugReportRoutes(
                 "${safeInlineMeta(m.kind)} ${m.width}x${m.height} at (${m.x}, ${m.y})$textPart"
             }
             appendLine("- **Annotations:** ${inlineCode(summary)}")
+        }
+        if (fileLinks.isNotEmpty()) {
+            appendLine()
+            appendLine("### Files")
+            appendLine()
+            fileLinks.forEach { appendLine(it) }
         }
         val texts = filedTexts(report.attachments)
         for ((i, att) in report.attachments.withIndex()) {
@@ -697,6 +995,19 @@ class BugReportRoutes(
             var end = max.coerceAtLeast(0)
             while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end-- // not inside a character
             return bytes.decodeToString(0, end)
+        }
+
+        /** The name a file is stored and downloaded under. */
+        internal fun safeFileName(name: String): String =
+            name.replace(UNSAFE_NAME_CHARS, "_").replace("..", "_").trim('.', '_').takeLast(100).ifEmpty { "file" }
+
+        /** [name] as the text of a Markdown link, without anything Markdown would act on. */
+        internal fun linkText(name: String): String = name.filter { it !in "[]()<>`*_~|\\!#&" }.trim().ifEmpty { "File" }
+
+        internal fun sizeText(bytes: Long): String = when {
+            bytes < 1000 -> "$bytes B"
+            bytes < 1_000_000 -> "${(bytes + 500) / 1000} kB"
+            else -> "${(bytes + 50_000) / 1_000_000}.${(bytes + 50_000) / 100_000 % 10} MB"
         }
 
         private fun isBidiOrUnsafeControl(ch: Char): Boolean {

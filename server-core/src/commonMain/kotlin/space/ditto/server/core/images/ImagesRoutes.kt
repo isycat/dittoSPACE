@@ -1,19 +1,9 @@
 package space.ditto.server.core.images
 
-import io.ktor.client.HttpClient
-import io.ktor.client.request.get
-import io.ktor.client.request.header
-import io.ktor.client.request.parameter
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
-import io.ktor.http.encodeURLPathPart
 import io.ktor.server.response.header
-import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -22,7 +12,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
-import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
@@ -32,7 +21,6 @@ import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
-import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.receiveBoundedBytes
 
 private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
@@ -44,54 +32,6 @@ data class ImageMeta(
     @SerialName("content_type") val contentType: String,
     val bytes: Int,
 )
-
-interface ImageStore {
-    suspend fun put(objectPath: String, contentType: String, data: ByteArray)
-    suspend fun get(objectPath: String): Pair<String, ByteArray>?
-}
-
-class InMemoryImageStore : ImageStore {
-    private val map = SharedMap<String, Pair<String, ByteArray>>()
-    override suspend fun put(objectPath: String, contentType: String, data: ByteArray) {
-        map[objectPath] = contentType to data
-    }
-    override suspend fun get(objectPath: String): Pair<String, ByteArray>? = map[objectPath]
-}
-
-/**
- * Private Google Cloud Storage JSON API image store (zero JVM deps).
- */
-class GcsImageStore(
-    private val http: HttpClient,
-    private val bucket: String,
-    private val tokenProvider: TokenProvider,
-) : ImageStore {
-    override suspend fun put(objectPath: String, contentType: String, data: ByteArray) {
-        val tok = tokenProvider.accessToken()
-        val resp = http.post("https://storage.googleapis.com/upload/storage/v1/b/$bucket/o") {
-            header(HttpHeaders.Authorization, "Bearer $tok")
-            parameter("uploadType", "media")
-            parameter("name", objectPath)
-            contentType(ContentType.parse(contentType))
-            setBody(data)
-        }
-        if (resp.status != HttpStatusCode.OK && resp.status != HttpStatusCode.Created) {
-            error("GCS put($objectPath) failed: HTTP ${resp.status.value}")
-        }
-    }
-
-    override suspend fun get(objectPath: String): Pair<String, ByteArray>? {
-        val tok = tokenProvider.accessToken()
-        val encoded = objectPath.encodeURLPathPart()
-        val resp = http.get("https://storage.googleapis.com/storage/v1/b/$bucket/o/$encoded?alt=media") {
-            header(HttpHeaders.Authorization, "Bearer $tok")
-        }
-        if (resp.status == HttpStatusCode.NotFound) return null
-        if (resp.status != HttpStatusCode.OK) error("GCS get($objectPath) failed: HTTP ${resp.status.value}")
-        val ct = resp.headers[HttpHeaders.ContentType] ?: "application/octet-stream"
-        return ct to resp.readRawBytes()
-    }
-}
 
 /**
  * Private image upload & serving (`POST /api/images`, `GET /img/{id}`, `GET /img/{year}/{name}`,
@@ -283,16 +223,17 @@ class ImagesRoutes(
         call: io.ktor.server.application.ApplicationCall,
         candidates: List<String>,
     ) {
-        val found = candidates.firstNotNullOfOrNull { path -> store.get(path) }
+        val found = candidates.firstNotNullOfOrNull { path -> store.getChunk(path, 0L)?.let { path to it } }
         if (found == null) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
             return
         }
-        val (rawMime, data) = found
+        val (path, first) = found
+        val rawMime = first.contentType
         val safeMime = if (SecurityValidators.isAllowedImageMime(rawMime)) {
             rawMime.substringBefore(';').trim().lowercase()
         } else {
-            sniffImage(data)?.second
+            sniffImage(first.bytes)?.second
         }
         if (safeMime == null || !SecurityValidators.isAllowedImageMime(safeMime)) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
@@ -303,7 +244,7 @@ class ImagesRoutes(
         call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
         call.response.header("X-Frame-Options", "DENY")
         call.response.header("Referrer-Policy", "no-referrer")
-        call.respondBytes(data, ContentType.parse(safeMime), HttpStatusCode.OK)
+        call.respondStored(store, path, first, ContentType.parse(safeMime))
     }
 
     companion object {
