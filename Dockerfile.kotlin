@@ -97,6 +97,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=native-builder /out/dittospace-server /app/dittospace-server
 COPY --from=web-builder /out/web /app/web
+COPY LICENSE /app/LICENSE
 
 USER dittospace
 
