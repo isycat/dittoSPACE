@@ -20,7 +20,7 @@ import space.ditto.server.core.currentEpochMillis
  * - `GET /companion/update/latest.json`
  * - `GET /companion/update/files/{build}/{platform}`
  *
- * No sign-in: the files hold no secrets. Downloads are capped per hour, because every one costs outgoing traffic.
+ * No sign-in: the files hold no secrets, and the companion trusts only the signature in the manifest. Downloads are capped per hour, because every one costs outgoing traffic.
  */
 class CompanionUpdateRoutes(
     /** Reads an object below the release prefix, or returns null when it does not exist. */

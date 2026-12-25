@@ -151,12 +151,28 @@ wakes and lawbook are there again when it is turned back on.
 
 ## Companion self-update
 
-Clicking Restart in the companion asks the server for a newer build, checks its hash, installs it and starts it.
-There is no timer, no sign-in and no signing key: whoever can write to the bucket or change the
-server can ship a build.
+Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and
+starts it. There is no timer and no sign-in. The public half of the release key is built into the companion, and the
+server, its domain and its bucket never hold the private half, so none of them can ship a build of their own (owner,
+2026-12-25). A build without a release key never updates itself.
 
-One-time setup:
+One-time setup of the server:
 `gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/`
 
-Publish `origin/dev`: `companion/scripts/release.ps1 -Bucket <bucket>/companion-releases/`.
+**Passing on releases that somebody else signed** needs no key. Put the two files of a GitHub release in the bucket, the
+exe first. `<build>` is the `build` number in `latest.json`:
+```bash
+gcloud storage cp dittospace-companion.exe gs://$B/companion-releases/<build>/dittospace-companion.exe
+gcloud storage cp latest.json gs://$B/companion-releases/latest.json
+```
+
+**Publishing your own builds** needs your own key. `companion/scripts/release-key.ps1` makes it, saves it in Windows
+Credential Manager and copies it to Secret Manager or a password manager; its first lines list the commands.
+Then
+`companion/scripts/release.ps1 -Bucket <bucket>/companion-releases/` builds and signs `origin/dev` on this PC and
+uploads it.
+
+Companions that are already installed accept only the key they were built with. After a change of key, everyone installs
+the next build by hand.
+
 Check: `curl -s $URL/companion/update/latest.json`.

@@ -35,10 +35,10 @@ class SelfUpdateTest {
         writeFileBytes(exe, old)
         try {
             val url = "http://127.0.0.1:${server.engine.resolvedConnectors().first().port}"
-            SelfUpdate.installNewer(url, exe, build = 200)
+            SelfUpdate.installNewer(url, exe, build = 200, publicKey = DummyRelease.KEY)
             assertContentEquals(old, readFileBytes(exe))
 
-            SelfUpdate.installNewer(url, exe, build = 199)
+            SelfUpdate.installNewer(url, exe, build = 199, publicKey = DummyRelease.KEY)
             assertContentEquals(DummyRelease.exe, readFileBytes(exe))
             assertContentEquals(old, readFileBytes("$exe.prev"))
             assertFalse(fileExists("$exe.new"))

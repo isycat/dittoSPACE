@@ -95,18 +95,29 @@ val generateEmbeddedWeb by tasks.registering {
 
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/buildInfo/kotlin")
 
-/** The commit time is the build number, so a companion can tell a newer release from an older one. */
+/**
+ * The commit time is the build number, so a companion can tell a newer release from an older one.
+ * `-PreleasePublicKey=<hex>` is the public half of the key that signs this build's updates. Without it, updates are off.
+ */
 val generateBuildInfo by tasks.registering {
     val commitTime = providers.exec {
         commandLine("git", "log", "-1", "--format=%ct")
         isIgnoreExitValue = true
     }.standardOutput.asText.map { it.trim().toLongOrNull() ?: 0L }
+    val releaseKey = providers.gradleProperty("releasePublicKey").map { it.trim().lowercase() }.orElse("")
     inputs.property("commitTime", commitTime)
+    inputs.property("releaseKey", releaseKey)
     outputs.dir(generatedBuildInfoDir)
     doLast {
+        val key = releaseKey.get()
+        if (key.isNotEmpty() && !Regex("[0-9a-f]{128}").matches(key)) throw GradleException("releasePublicKey is not a P-256 key in hex")
         val file = generatedBuildInfoDir.get().file("space/ditto/companion/BuildInfo.kt").asFile
         file.parentFile.mkdirs()
-        file.writeText("package space.ditto.companion\n\nconst val COMPANION_BUILD = ${commitTime.get()}L\n")
+        file.writeText(
+            "package space.ditto.companion\n\n" +
+                "const val COMPANION_BUILD = ${commitTime.get()}L\n" +
+                "const val RELEASE_PUBLIC_KEY = \"$key\"\n",
+        )
     }
 }
 
