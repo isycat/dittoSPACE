@@ -163,6 +163,17 @@ class UiRenderTest {
                 val colours = render(name, dw, dh, dpi) { ServerEditorDialog.drawPreview(it, dw, dh, profile) }
                 assertTrue(colours > 2, "$name drew only $colours colours")
             }
+            for ((name, kind, waiting) in listOf(
+                Triple("first-run-local", ServerKind.LOCAL, false),
+                Triple("first-run-remote", ServerKind.REMOTE, false),
+                Triple("first-run-waiting", ServerKind.LOCAL, true),
+            )) {
+                val profile = if (kind == ServerKind.LOCAL) vault else config.servers.first()
+                val dw = (ServerEditorDialog.WIDTH_DP * dpi / 96f).roundToInt()
+                val dh = (ServerEditorDialog.heightDp(kind, firstRun = true) * dpi / 96f).roundToInt()
+                val colours = render(name, dw, dh, dpi) { ServerEditorDialog.drawPreview(it, dw, dh, profile, firstRun = true, waiting = waiting) }
+                assertTrue(colours > 2, "$name drew only $colours colours")
+            }
             val question = "Remove server 'Local Vault' from companion settings? Local vault files on disk are never deleted."
             val qw = (ConfirmDialog.WIDTH_DP * dpi / 96f).roundToInt()
             val qh = ConfirmDialog.heightPx(question, dpi)

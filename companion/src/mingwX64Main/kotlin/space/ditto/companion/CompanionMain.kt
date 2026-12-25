@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
+import platform.windows.AllowSetForegroundWindow
 import platform.windows.CloseHandle
 import platform.windows.CreateMutexW
 import platform.windows.CreateWindowExW
@@ -26,6 +27,7 @@ import platform.windows.DestroyIcon
 import platform.windows.DestroyWindow
 import platform.windows.DispatchMessageW
 import platform.windows.ERROR_ALREADY_EXISTS
+import platform.windows.FindWindowW
 import platform.windows.GetLastError
 import platform.windows.GetMessageW
 import platform.windows.GetModuleHandleW
@@ -77,6 +79,13 @@ import space.ditto.server.core.writeFileBytes
 private const val WM_TRAY_ICON = WM_APP + 101
 private const val QUIET_END_TIMER: ULong = 1u
 private const val WM_RESTART = WM_APP + 102
+
+/** Sent by a second start of the exe, which then ends. */
+private const val WM_STARTED_AGAIN = WM_APP + 103
+
+/** The first local vault's server answered (lParam 1) or did not (0). wParam is the attempt. */
+private const val WM_FIRST_SERVER = WM_APP + 104
+private const val FIRST_SERVER_WAIT_MILLIS = 20_000L
 private const val TRAY_UID = 1u
 private const val RESTART_WAIT_MILLIS = 15_000u
 private const val WAIT_OBJECT_0 = 0u
@@ -92,6 +101,10 @@ object CompanionApp : PreferencesCallbacks {
     private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
     private var restarting = false
+
+    /** The local vault that the first-run dialog waits for. It is saved once its server answers. */
+    private var firstVault: ServerProfile? = null
+    private var firstVaultAttempt = 0uL
     private val restartScope = CoroutineScope(Dispatchers.IO)
     private val wakes = WakeService(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -156,7 +169,11 @@ object CompanionApp : PreferencesCallbacks {
             val tookOver = "--restarted" in args &&
                 WaitForSingleObject(mutex, RESTART_WAIT_MILLIS) in setOf(WAIT_OBJECT_0, WAIT_ABANDONED)
             if (!tookOver) {
-                // Already running: if launched with --open-preferences we still just exit cleanly.
+                // Already running. With no servers yet, the running one shows the first-run dialog again.
+                FindWindowW(TRAY_CLASS, null)?.let {
+                    AllowSetForegroundWindow(UInt.MAX_VALUE) // ASFW_ANY
+                    PostMessageW(it, WM_STARTED_AGAIN.toUInt(), 0u, 0)
+                }
                 if (mutex != null) CloseHandle(mutex)
                 return
             }
@@ -188,6 +205,8 @@ object CompanionApp : PreferencesCallbacks {
 
             if ("--open-preferences" in args) {
                 PreferencesWindow.show(this, PrefsPage.GENERAL, iconApp)
+            } else {
+                showFirstRun()
             }
 
             memScoped {
@@ -207,6 +226,60 @@ object CompanionApp : PreferencesCallbacks {
             stateIcons.values.forEach { icon -> icon?.let { DestroyIcon(it) } }
             if (mutex != null) CloseHandle(mutex)
         }
+    }
+
+    /** Asks for the first server whenever there is none, then opens it in the browser. */
+    private fun showFirstRun() {
+        if (config.servers.isNotEmpty()) return
+        ServerEditorDialog.open(
+            owner = null,
+            initial = ServerProfile(
+                id = "",
+                name = "Local Vault",
+                kind = ServerKind.LOCAL,
+                vaultDir = CompanionPaths.defaultVaultDir(),
+                port = DEFAULT_LOCAL_PORT,
+            ),
+            isNew = true,
+            firstRun = true,
+            onCancel = {
+                firstVault = null
+                localServer.syncWith(config.activeServer())
+            },
+        ) { saved ->
+            val entry = saved.copy(id = CompanionConfigStore.slugifyServerId(saved.name, config.servers))
+            if (entry.kind == ServerKind.REMOTE) addAndOpen(entry) else startFirstVault(entry)
+        }
+    }
+
+    private fun startFirstVault(vault: ServerProfile) {
+        firstVault = vault
+        val attempt = ++firstVaultAttempt
+        localServer.syncWith(vault)
+        val url = localServer.activeUrl() ?: return firstVaultAnswered(false)
+        val hwnd = trayHwnd
+        restartScope.launch {
+            val up = waitUntilUp(url, FIRST_SERVER_WAIT_MILLIS)
+            PostMessageW(hwnd, WM_FIRST_SERVER.toUInt(), attempt, if (up) 1 else 0)
+        }
+    }
+
+    private fun firstVaultAnswered(up: Boolean) {
+        val vault = firstVault ?: return
+        firstVault = null
+        if (up) {
+            ServerEditorDialog.finish()
+            addAndOpen(vault)
+        } else {
+            CompanionLogger.log("first run: no answer from ${vault.browserUrl()}, ${localServer.lastError ?: "timed out"}")
+            localServer.syncWith(config.activeServer())
+            ServerEditorDialog.startFailed("No answer on port ${vault.port}. Try another port.")
+        }
+    }
+
+    private fun addAndOpen(server: ServerProfile) {
+        updateConfig { it.copy(servers = it.servers + server, activeServerId = server.id) }
+        openServer(server)
     }
 
     /** Codex runs this app's hook while wakes are on. Only a change is written, because Codex reviews changed hooks again. */
@@ -358,6 +431,14 @@ object CompanionApp : PreferencesCallbacks {
                     return 0
                 }
             }
+        }
+        if (msg.toInt() == WM_STARTED_AGAIN) {
+            showFirstRun()
+            return 0
+        }
+        if (msg.toInt() == WM_FIRST_SERVER) {
+            if (wParam == firstVaultAttempt) firstVaultAnswered(lParam != 0L)
+            return 0
         }
         if (msg.toInt() == WM_RESTART) {
             localServer.stop()

@@ -14,11 +14,11 @@ dittoSPACE is young. Expect rough edges, and changes to the file formats. Read [
 This needs no account, no cloud and no sign-in. Everything stays in a directory on your PC.
 
 1. Download [dittospace-companion.exe](../../releases/latest/download/dittospace-companion.exe) and run it. There is nothing to install.
-2. dittoSPACE is now in the system tray, next to the clock. Its icon may be behind the **^** arrow. Click it and choose **Preferences…**
-3. Under **Servers**, press **Local vault**, then **Save**.
-4. Double-click the tray icon. dittoSPACE opens.
+2. It asks where to keep your work. Leave it at **Local vault** and press **Save**. dittoSPACE opens in your browser.
 
-Your tasks, wiki and settings are files in `.dittospace\local-vault` in your user directory. To stop, click the tray icon and choose **Quit**.
+After that it's in the system tray, next to the clock. Double-click the icon to open dittoSPACE again.
+
+Your tasks, wiki and settings are files in `.dittospace\local-vault` in your user directory. To stop, click the icon and choose **Quit**.
 
 The companion is only for Windows so far. Windows may warn you about it, because the exe has no code signing certificate. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
 

@@ -1,13 +1,19 @@
 package space.ditto.companion
 
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.install
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import space.ditto.server.ai.createLocalAiPlugin
 import space.ditto.server.core.CoreRuntime
+import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.LocalhostOnlyPlugin
 import space.ditto.server.core.ServerPlugin
 import space.ditto.server.core.configureCoreServer
@@ -32,6 +38,29 @@ internal fun localServerPlugins(
                 override fun install(routing: Routing) = routes.install(routing)
             },
         )
+    }
+}
+
+/** True once the server at [url] answers over HTTP, false when it doesn't within [timeoutMillis]. */
+suspend fun waitUntilUp(url: String, timeoutMillis: Long): Boolean {
+    val http = createHttpClient()
+    try {
+        return withTimeoutOrNull(timeoutMillis) {
+            while (true) {
+                val status = try {
+                    http.get("$url/api/health").status
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (status == HttpStatusCode.OK) break
+                delay(100)
+            }
+            true
+        } ?: false
+    } finally {
+        http.close()
     }
 }
 
