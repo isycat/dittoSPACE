@@ -26,7 +26,7 @@ enum class TrayDotTone {
     GREY,
 }
 
-/** State badge on the corner of the header's `[ ]` mark. */
+/** The state that the icon in the taskbar shows on its corner. */
 enum class TrayBadge {
     NONE,
     QUIET,
@@ -40,7 +40,6 @@ enum class TrayIcon {
     QUIET,
     PAUSE,
     PLAY,
-    APPS,
     OPEN_IN_NEW,
 }
 
@@ -49,7 +48,6 @@ sealed interface TrayEntry {
         val title: String,
         val subtitle: String,
         val dot: TrayDotTone,
-        val badge: TrayBadge,
         val clickable: Boolean,
         val action: TrayAction,
     ) : TrayEntry
@@ -76,6 +74,17 @@ sealed interface TrayEntry {
  * - AI controls (`Quiet mode`, `Pause local wakes`, `Apps`, and `Unpair…`) appear ONLY when `config.aiEnabled` is true.
  */
 object TrayMenuBuilder {
+    fun badge(config: CompanionConfig, localServerError: String?, nowEpochMs: Long): TrayBadge {
+        val active = config.activeServer()
+        return when {
+            active == null -> TrayBadge.OFFLINE
+            active.kind == ServerKind.LOCAL && !localServerError.isNullOrBlank() -> TrayBadge.PROBLEM
+            config.aiEnabled && config.ai.paused -> TrayBadge.PAUSED
+            config.aiEnabled && config.ai.quiet.isManuallyOn(nowEpochMs) -> TrayBadge.QUIET
+            else -> TrayBadge.NONE
+        }
+    }
+
     fun build(
         config: CompanionConfig,
         localServerRunning: Boolean,
@@ -101,20 +110,12 @@ object TrayMenuBuilder {
 
         val quiet = config.ai.quiet
         val timed = quiet.manualOn && quiet.manualUntilEpochMs > nowEpochMs
-        val quietOn = quiet.manualOn && (timed || quiet.manualUntilEpochMs == 0L)
-        val badge = when {
-            headerDot == TrayDotTone.RED -> TrayBadge.PROBLEM
-            active == null -> TrayBadge.OFFLINE
-            config.aiEnabled && config.ai.paused -> TrayBadge.PAUSED
-            config.aiEnabled && quietOn -> TrayBadge.QUIET
-            else -> TrayBadge.NONE
-        }
+        val quietOn = quiet.isManuallyOn(nowEpochMs)
 
         entries += TrayEntry.Header(
             title = headerTitle,
             subtitle = headerSub,
             dot = headerDot,
-            badge = badge,
             clickable = active != null,
             action = if (active != null) TrayAction.OpenActiveServer else TrayAction.OpenPreferences,
         )
@@ -207,7 +208,6 @@ object TrayMenuBuilder {
             }
             entries += TrayEntry.Row(
                 label = "Apps",
-                icon = TrayIcon.APPS,
                 hasSubmenu = true,
                 submenu = appsSubmenu,
                 action = TrayAction.OpenAppsSettings,

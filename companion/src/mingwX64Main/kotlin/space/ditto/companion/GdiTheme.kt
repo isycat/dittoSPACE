@@ -1,39 +1,52 @@
 package space.ditto.companion
 
-import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.ExperimentalForeignApi
+import kotlin.math.roundToInt
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import platform.windows.BeginPaint
+import platform.windows.BitBlt
 import platform.windows.CLEARTYPE_QUALITY
 import platform.windows.CLIP_DEFAULT_PRECIS
 import platform.windows.COLORREF
+import platform.windows.CreateCompatibleBitmap
+import platform.windows.CreateCompatibleDC
 import platform.windows.CreateFontW
 import platform.windows.DEFAULT_CHARSET
 import platform.windows.DEFAULT_PITCH
+import platform.windows.DeleteDC
+import platform.windows.DeleteObject
+import platform.windows.DrawTextW
+import platform.windows.DT_CALCRECT
 import platform.windows.DT_CENTER
 import platform.windows.DT_END_ELLIPSIS
 import platform.windows.DT_LEFT
 import platform.windows.DT_NOPREFIX
 import platform.windows.DT_SINGLELINE
 import platform.windows.DT_VCENTER
-import platform.windows.DrawTextW
+import platform.windows.DT_WORDBREAK
+import platform.windows.EndPaint
 import platform.windows.FF_DONTCARE
-import platform.windows.FW_BOLD
 import platform.windows.FW_MEDIUM
 import platform.windows.FW_NORMAL
 import platform.windows.FW_SEMIBOLD
+import platform.windows.GetClientRect
 import platform.windows.GetTextExtentPoint32W
 import platform.windows.HDC
 import platform.windows.HFONT
+import platform.windows.HWND
 import platform.windows.OUT_DEFAULT_PRECIS
+import platform.windows.PAINTSTRUCT
 import platform.windows.RECT
-import platform.windows.SIZE
 import platform.windows.SelectObject
 import platform.windows.SetBkMode
 import platform.windows.SetTextColor
+import platform.windows.SIZE
+import platform.windows.SRCCOPY
 import platform.windows.TRANSPARENT
 import platform.winui.ds_gfx_create
 import platform.winui.ds_gfx_destroy
@@ -44,11 +57,10 @@ import platform.winui.ds_gfx_fill_rect
 import platform.winui.ds_gfx_fill_round_rect
 import platform.winui.ds_gfx_stroke_circle
 import platform.winui.ds_gfx_stroke_round_rect
-import kotlin.math.roundToInt
 
 /**
- * Material 3 dark palette, DPI-scaled ClearType font cache, and GDI+ anti-aliased
- * drawing canvas matching both the tray popup and the Preferences window.
+ * The dark palette, the font cache for each DPI, and the anti-aliased drawing shared by the tray popup and the
+ * companion's windows.
  */
 @OptIn(ExperimentalForeignApi::class)
 object GdiTheme {
@@ -66,51 +78,33 @@ object GdiTheme {
         return argb(r, g, b, alpha)
     }
 
-    // Preferences: dark Material 3 palette
-    val bgRail: COLORREF = rgb(24, 24, 29)          // #18181D
-    val bgPanel: COLORREF = rgb(31, 31, 38)         // #1F1F26
-    val bgCard: COLORREF = rgb(36, 36, 45)          // #24242D
-    val bgField: COLORREF = rgb(40, 40, 50)         // #282832
-    val bgHover: COLORREF = rgb(49, 49, 62)         // #31313E
-    val bgSelection: COLORREF = rgb(45, 41, 68)     // #2D2944
-    val border: COLORREF = rgb(52, 52, 66)          // #343442
-    val borderStrong: COLORREF = rgb(72, 72, 92)    // #48485C
-    val accent: COLORREF = rgb(183, 166, 246)       // #B7A6F6 (lavender)
-    val accentHover: COLORREF = rgb(200, 186, 252)
-    val accentBg: COLORREF = rgb(62, 52, 102)       // #3E3466
-    val thumbOn: COLORREF = rgb(26, 23, 38)         // #1A1726
-    val text: COLORREF = rgb(236, 236, 241)         // #ECECF1
-    val textSecondary: COLORREF = rgb(178, 178, 194)// #B2B2C2
-    val textMuted: COLORREF = rgb(134, 134, 154)    // #86869A
-    val green: COLORREF = rgb(168, 218, 181)        // #A8DAB5 (M3 soft mint)
-    val greenBg: COLORREF = rgb(32, 56, 38)         // #203826
-    val amber: COLORREF = rgb(246, 195, 102)        // #F6C366
-    val red: COLORREF = rgb(242, 184, 181)          // #F2B8B5 (M3 soft error)
-    val redBg: COLORREF = rgb(66, 32, 36)           // #422024
-    val redHoverBg: COLORREF = rgb(86, 38, 44)
-    val teal: COLORREF = rgb(118, 212, 200)         // #76D4C8
-    val tealBg: COLORREF = rgb(29, 58, 56)          // #1D3A38
+    // The same roles and values as the web app's dark theme.
+    val surface: COLORREF = rgb(0x11, 0x11, 0x18)
+    val surfaceLow: COLORREF = rgb(0x15, 0x15, 0x1D)
+    val surfaceContainer: COLORREF = rgb(0x1D, 0x1C, 0x28)
+    val surfaceHigh: COLORREF = rgb(0x24, 0x23, 0x30)
+    val surfaceHighest: COLORREF = rgb(0x2B, 0x2A, 0x3A)
+    val selected: COLORREF = rgb(0x37, 0x36, 0x4B)
+    val onSurface: COLORREF = rgb(0xEC, 0xEB, 0xF5)
+    val onSurfaceVariant: COLORREF = rgb(0xA9, 0xA7, 0xC1)
+    val outline: COLORREF = rgb(0x7E, 0x7C, 0x96)
+    val outlineVariant: COLORREF = rgb(0x36, 0x35, 0x45)
+    val primary: COLORREF = rgb(0xBC, 0xB1, 0xF1)
+    val primaryHover: COLORREF = rgb(0xC8, 0xBF, 0xF4)
+    val onPrimary: COLORREF = rgb(0x1F, 0x16, 0x50)
+    val mark: COLORREF = rgb(0xA2, 0x7B, 0xFF)
+    val error: COLORREF = rgb(0xF2, 0xB8, 0xB5)
+    val warning: COLORREF = rgb(0xF2, 0xC1, 0x4E)
+    val success: COLORREF = rgb(0x9F, 0xD9, 0xA8)
 
-    // Tray popup palette matching original mockup (`docs/mockups/companion.html` / `popup.go`)
-    val bgPopup: COLORREF = rgb(38, 37, 50)         // #262532
-    val popupBorder: COLORREF = rgb(62, 61, 78)     // #3E3D4E (~rgba(255,255,255,0.09) over #262532)
-    val popupSep: COLORREF = rgb(57, 56, 72)        // #393848
-    val popupHover: COLORREF = rgb(54, 53, 68)      // #363544 (~rgba(255,255,255,0.08) over #262532)
-    val popupText: COLORREF = rgb(241, 240, 247)    // #F1F0F7
-    val popupMuted: COLORREF = rgb(174, 172, 196)   // #AEACC4
-    val popupIcon: COLORREF = rgb(201, 199, 220)    // #C9C7DC
-    val popupCheck: COLORREF = rgb(188, 177, 241)   // #BCB1F1
-    val ticoBg: COLORREF = rgb(29, 28, 40)          // #1D1C28
-    val ticoBorder: COLORREF = rgb(54, 53, 69)      // #363545
-
-    val ticoOff: COLORREF = rgb(118, 116, 141)      // #76748D
-    val badgeRing: COLORREF = rgb(28, 27, 38)       // #1C1B26
-    val badgeQuietBg: COLORREF = rgb(30, 70, 82)    // #1E4652
-    val badgeQuietFg: COLORREF = rgb(199, 236, 249) // #C7ECF9
-    val badgePausedBg: COLORREF = rgb(74, 59, 18)   // #4A3B12
-    val badgePausedFg: COLORREF = rgb(242, 193, 78) // #F2C14E
-    val badgeOfflineBg: COLORREF = rgb(58, 57, 72)  // #3A3948
-    val badgeOfflineFg: COLORREF = rgb(221, 221, 221)
+    // GDI has no see-through windows here, so these are the web app's see-through colours laid over their ground.
+    val raise: COLORREF = rgb(0x75, 0x6D, 0x9D) // at 12 %, so that a button stands out on any ground
+    val field: COLORREF = rgb(0x0C, 0x0C, 0x11) // on surface
+    val fieldLow: COLORREF = rgb(0x0F, 0x0F, 0x14) // on surfaceLow
+    val hover: COLORREF = rgb(0x23, 0x22, 0x31) // on surfaceLow
+    val button: COLORREF = rgb(0x1D, 0x1C, 0x28) // on surface
+    val buttonHover: COLORREF = rgb(0x29, 0x27, 0x38)
+    val popupBorder: COLORREF = rgb(0x3A, 0x39, 0x4C)
 
     private val uiFontFace: String by lazy {
         if (WindowsPlatform.hasFontFamily("Segoe UI Variable Text")) {
@@ -146,20 +140,19 @@ object GdiTheme {
         }
     }
 
-    fun fontTitle(dpi: Int): HFONT? = font(dpi, 20, FW_SEMIBOLD)
-    fun fontSection(dpi: Int): HFONT? = font(dpi, 14, FW_SEMIBOLD)
-    fun fontBody(dpi: Int): HFONT? = font(dpi, 14, FW_NORMAL)
-    fun fontMedium(dpi: Int): HFONT? = font(dpi, 14, FW_MEDIUM)
+    fun fontTitle(dpi: Int): HFONT? = font(dpi, 22, FW_SEMIBOLD)
+    fun fontBody(dpi: Int): HFONT? = font(dpi, 13, FW_NORMAL)
+    fun fontMedium(dpi: Int): HFONT? = font(dpi, 13, FW_MEDIUM)
+    fun fontBold(dpi: Int): HFONT? = font(dpi, 13, FW_SEMIBOLD)
     fun fontSmall(dpi: Int): HFONT? = font(dpi, 12, FW_NORMAL)
-    fun fontSmallBold(dpi: Int): HFONT? = font(dpi, 12, FW_SEMIBOLD)
-    fun fontMicro(dpi: Int): HFONT? = font(dpi, 11, FW_BOLD)
+    fun fontMicro(dpi: Int): HFONT? = font(dpi, 11, FW_NORMAL)
+    fun fontChip(dpi: Int): HFONT? = font(dpi, 11, FW_MEDIUM)
 
     fun dotColor(tone: TrayDotTone): COLORREF = when (tone) {
-        TrayDotTone.GREEN -> green
-        TrayDotTone.AMBER -> amber
-        TrayDotTone.RED -> red
-        TrayDotTone.GREY -> textMuted
-        TrayDotTone.NONE -> bgPopup
+        TrayDotTone.GREEN -> success
+        TrayDotTone.AMBER -> warning
+        TrayDotTone.RED -> error
+        TrayDotTone.GREY, TrayDotTone.NONE -> outline
     }
 }
 
@@ -254,16 +247,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
             cx - size * 0.10f, cy + size * 0.28f,
             cx + size * 0.38f, cy - size * 0.26f,
         )
-        drawPolyline(pts, color, maxOf(1.5f, size * 0.13f))
-    }
-
-    fun drawChevronRight(cx: Float, cy: Float, size: Float, color: COLORREF) {
-        val pts = floatArrayOf(
-            cx - size * 0.18f, cy - size * 0.34f,
-            cx + size * 0.22f, cy,
-            cx - size * 0.18f, cy + size * 0.34f,
-        )
-        drawPolyline(pts, color, maxOf(1.3f, size * 0.14f))
+        drawPolyline(pts, color, maxOf(1.4f, size * 0.11f))
     }
 
     fun drawChevronDown(cx: Float, cy: Float, size: Float, color: COLORREF) {
@@ -300,72 +284,158 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         }
     }
 
-    /**
-     * Smooth anti-aliased Material 3 pill toggle switch (44x26 dp).
-     */
+    /** A slim switch, 44x24. */
     fun drawSwitch(x: Int, y: Int, checked: Boolean, hovered: Boolean) {
-        val w = s(44)
-        val h = s(26)
-        val trackBg = when {
-            checked -> GdiTheme.accent
-            hovered -> GdiTheme.bgHover
-            else -> GdiTheme.bgField
+        val w = s(SWITCH_W)
+        val h = s(SWITCH_H)
+        val track = when {
+            checked && hovered -> GdiTheme.primaryHover
+            checked -> GdiTheme.primary
+            hovered -> GdiTheme.selected
+            else -> GdiTheme.surfaceHighest
         }
-        val trackBorder = if (checked) GdiTheme.accent else GdiTheme.borderStrong
-        drawRoundRect(x, y, x + w, y + h, h / 2f, trackBg, trackBorder, maxOf(1f, sf(1.25f)))
-        val cy = y + h / 2f
+        drawRoundRect(x, y, x + w, y + h, h / 2f, track)
+        val cx = if (checked) x + w - sf(12f) else x + sf(12f)
+        fillCircle(cx, y + h / 2f, sf(10f), if (checked) GdiTheme.surfaceHigh else GdiTheme.onSurface)
+    }
+
+    /** A box with a check mark, 18x18. */
+    fun drawCheckbox(x: Int, y: Int, checked: Boolean, hovered: Boolean) {
+        val size = s(CHECKBOX)
+        val inset = sf(1f).roundToInt()
         if (checked) {
-            fillCircle(x + w - sf(13f), cy, sf(9f), GdiTheme.thumbOn)
+            drawRoundRect(x + inset, y + inset, x + size - inset, y + size - inset, sf(4f), if (hovered) GdiTheme.primaryHover else GdiTheme.primary)
+            drawCheckmark(x + size / 2f, y + size / 2f, sf(12f), GdiTheme.onPrimary)
         } else {
-            fillCircle(x + sf(13f), cy, sf(6.5f), GdiTheme.textSecondary)
+            ensureGfx()?.let {
+                ds_gfx_stroke_round_rect(
+                    it, x + sf(2f), y + sf(2f), size - sf(4f), size - sf(4f), sf(3f),
+                    GdiTheme.toArgb(if (hovered) GdiTheme.onSurface else GdiTheme.onSurfaceVariant), sf(2f),
+                )
+            }
         }
     }
 
-    /**
-     * Smooth anti-aliased Material 3 pill button.
-     */
-    fun drawPillButton(
+    /** How wide a button with [label] is. */
+    fun buttonWidth(label: String, icon: Boolean = false): Int =
+        measureText(label, GdiTheme.fontMedium(dpi)) + s(if (icon) 26 + 28 else 32)
+
+    fun drawButton(
         l: Int,
         t: Int,
         r: Int,
         b: Int,
         label: String,
         hovered: Boolean,
-        primary: Boolean = false,
-        danger: Boolean = false,
-        font: HFONT? = GdiTheme.fontSmallBold(dpi),
+        kind: ButtonKind = ButtonKind.PLAIN,
+        icon: String? = null,
     ) {
-        val h = b - t
-        val fill = when {
-            primary && hovered -> GdiTheme.accentHover
-            primary -> GdiTheme.accent
-            danger && hovered -> GdiTheme.redHoverBg
-            danger -> GdiTheme.redBg
-            hovered -> GdiTheme.bgHover
-            else -> GdiTheme.bgField
+        val font = GdiTheme.fontMedium(dpi)
+        val fg = when (kind) {
+            ButtonKind.MAIN -> GdiTheme.onPrimary
+            ButtonKind.DANGER -> GdiTheme.error
+            ButtonKind.PLAIN -> GdiTheme.onSurface
         }
-        val stroke = when {
-            primary -> fill
-            danger -> GdiTheme.red
-            hovered -> GdiTheme.accent
-            else -> GdiTheme.borderStrong
+        when (kind) {
+            ButtonKind.MAIN -> drawRoundRect(l, t, r, b, (b - t) / 2f, if (hovered) GdiTheme.primaryHover else GdiTheme.primary)
+            ButtonKind.PLAIN -> drawRoundRect(l, t, r, b, sf(8f), GdiTheme.raise, fillAlpha = if (hovered) 61 else 31)
+            ButtonKind.DANGER -> {
+                if (hovered) drawRoundRect(l, t, r, b, sf(8f), GdiTheme.error, fillAlpha = 28)
+                ensureGfx()?.let {
+                    ds_gfx_stroke_round_rect(
+                        it, l + sf(.5f), t + sf(.5f), r - l - sf(1f), b - t - sf(1f), sf(8f), GdiTheme.toArgb(GdiTheme.error), maxOf(1f, sf(1f)),
+                    )
+                }
+            }
         }
-        val fg = when {
-            primary -> GdiTheme.thumbOn
-            danger -> GdiTheme.red
-            else -> GdiTheme.text
+        val centred = DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX
+        if (icon == null) {
+            drawText(label, l + s(8), t, r - s(8), b, fg, font, centred)
+        } else {
+            drawIcon(icon, l + sf(12f), (t + b) / 2f - sf(9f), sf(18f), fg)
+            drawText(label, l + s(36), t, r - s(8), b, fg, font)
         }
-        drawRoundRect(l, t, r, b, h / 2f, fill, stroke, maxOf(1f, sf(1f)))
-        drawText(
-            label,
-            l + s(10),
-            t,
-            r - s(10),
-            b,
-            fg,
-            font,
-            DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX,
-        )
+    }
+
+    /** A small label in a pill, [t] at its top. Returns its right edge. */
+    fun drawChip(l: Int, t: Int, label: String, fill: COLORREF, fg: COLORREF): Int {
+        val font = GdiTheme.fontChip(dpi)
+        val r = l + measureText(label, font) + s(16)
+        drawRoundRect(l, t, r, t + s(20), sf(10f), fill)
+        drawText(label, l, t, r, t + s(20), fg, font, DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX)
+        return r
+    }
+
+    /** The well behind a text field or a picker; [focused] draws the ring. */
+    fun drawField(l: Int, t: Int, r: Int, b: Int, fill: COLORREF, focused: Boolean = false) {
+        drawRoundRect(l, t, r, b, sf(8f), fill)
+        if (focused) {
+            ensureGfx()?.let {
+                ds_gfx_stroke_round_rect(it, l + sf(1f), t + sf(1f), r - l - sf(2f), b - t - sf(2f), sf(7f), GdiTheme.toArgb(GdiTheme.primary), sf(2f))
+            }
+        }
+    }
+
+    /** One choice out of a few: joined pieces with round outer ends. */
+    fun drawSegments(l: Int, t: Int, r: Int, b: Int, labels: List<String>, selected: Int, hovered: Int): List<IntRange> {
+        val gap = s(2)
+        val outer = (b - t) / 2f
+        val inner = sf(4f)
+        val each = (r - l + gap) / labels.size
+        return labels.mapIndexed { i, label ->
+            val sl = l + i * each
+            val sr = if (i == labels.lastIndex) r else sl + each - gap
+            val fill = when {
+                i == selected -> GdiTheme.selected
+                i == hovered -> GdiTheme.buttonHover
+                else -> GdiTheme.button
+            }
+            if (i == selected) {
+                drawRoundRect(sl, t, sr, b, outer, fill)
+            } else {
+                // The inner corners stay almost square, the outer ones follow the end of the row.
+                drawRoundRect(sl, t, sr, b, if (i == 0 || i == labels.lastIndex) outer else inner, fill)
+                val mid = (sl + sr) / 2
+                if (i == 0) drawRoundRect(mid, t, sr, b, inner, fill)
+                if (i == labels.lastIndex) drawRoundRect(sl, t, mid, b, inner, fill)
+            }
+            drawText(
+                label, sl, t, sr, b,
+                if (i == selected) GdiTheme.onSurface else GdiTheme.onSurfaceVariant,
+                GdiTheme.fontMedium(dpi),
+                DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX,
+            )
+            sl until sr
+        }
+    }
+
+    /** The explanation of a setting, in a small box under [y]. */
+    fun drawTooltip(text: String, x: Int, y: Int, maxR: Int, maxB: Int) {
+        val font = GdiTheme.fontSmall(dpi)
+        val pad = s(10)
+        val limit = s(320)
+        var w = measureText(text, font)
+        val h: Int
+        if (w > limit) {
+            w = limit
+            h = measureHeight(text, font, limit)
+        } else {
+            h = s(16)
+        }
+        val l = minOf(x, maxR - w - pad * 2).coerceAtLeast(0)
+        val t = if (y + h + s(12) > maxB) y - h - s(12) - s(32) else y
+        drawRoundRect(l, t, l + w + pad * 2, t + h + s(12), sf(8f), GdiTheme.surfaceHighest)
+        drawText(text, l + pad, t + s(6), l + pad + w, t + s(6) + h, GdiTheme.onSurface, font, DT_LEFT or DT_WORDBREAK or DT_NOPREFIX)
+    }
+
+    /** Height of [text] when it wraps at [width]. */
+    fun measureHeight(text: String, font: HFONT?, width: Int): Int = memScoped {
+        val rc = alloc<RECT>()
+        rc.right = width
+        val oldFont = if (font != null) SelectObject(hdc, font) else null
+        DrawTextW(hdc, text, -1, rc.ptr, (DT_LEFT or DT_WORDBREAK or DT_NOPREFIX or DT_CALCRECT).toUInt())
+        if (oldFont != null) SelectObject(hdc, oldFont)
+        rc.bottom
     }
 
     /** Width of [text] in device pixels. */
@@ -378,47 +448,24 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         size.cx
     }
 
-    /**
-     * The mockup's `.tico`: a rounded square with the `[ ]` mark and an optional state badge on its
-     * corner. Drawn on an 18 px grid scaled to [size].
-     */
-    fun drawAppBadge(x: Int, y: Int, size: Int, badge: TrayBadge = TrayBadge.NONE) {
-        val k = size / 18f
-        drawRoundRect(x, y, x + size, y + size, 5f * k, GdiTheme.ticoBg, GdiTheme.ticoBorder, k)
-        val mark = if (badge == TrayBadge.OFFLINE) GdiTheme.ticoOff else GdiTheme.popupCheck
-        fun px(v: Float) = x + k * (2.5f + v * 13f / 24f)
-        fun py(v: Float) = y + k * (2.5f + v * 13f / 24f)
-        drawPolyline(floatArrayOf(px(5.8f), py(4.5f), px(2.3f), py(4.5f), px(2.3f), py(19.5f), px(5.8f), py(19.5f)), mark, 1.5f * k)
-        drawPolyline(floatArrayOf(px(18.2f), py(4.5f), px(21.7f), py(4.5f), px(21.7f), py(19.5f), px(18.2f), py(19.5f)), mark, 1.5f * k)
-        if (badge == TrayBadge.NONE) return
-
-        val cx = x + 17.5f * k
-        val cy = y + 17.5f * k
-        val (bg, fg) = when (badge) {
-            TrayBadge.QUIET -> GdiTheme.badgeQuietBg to GdiTheme.badgeQuietFg
-            TrayBadge.PAUSED -> GdiTheme.badgePausedBg to GdiTheme.badgePausedFg
-            TrayBadge.PROBLEM -> GdiTheme.red to GdiTheme.red
-            else -> GdiTheme.badgeOfflineBg to GdiTheme.badgeOfflineFg
-        }
-        fillCircle(cx, cy, 5.5f * k, GdiTheme.badgeRing)
-        fillCircle(cx, cy, 4f * k, bg)
-        when (badge) {
-            TrayBadge.QUIET -> {
-                fillCircle(cx - 0.2f * k, cy + 0.1f * k, 2.4f * k, fg)
-                fillCircle(cx + 1f * k, cy - 0.8f * k, 2f * k, bg)
-            }
-            TrayBadge.PAUSED -> {
-                drawLine(cx - 1.1f * k, cy - 1.4f * k, cx - 1.1f * k, cy + 1.4f * k, fg, 1.1f * k)
-                drawLine(cx + 1.1f * k, cy - 1.4f * k, cx + 1.1f * k, cy + 1.4f * k, fg, 1.1f * k)
-            }
-            TrayBadge.OFFLINE -> {
-                drawLine(cx - 1.5f * k, cy - 1.5f * k, cx + 1.5f * k, cy + 1.5f * k, fg, k)
-                drawLine(cx + 1.5f * k, cy - 1.5f * k, cx - 1.5f * k, cy + 1.5f * k, fg, k)
-            }
-            else -> Unit
+    /** The `[ ]` mark, on a 24 grid scaled to [size]. */
+    fun drawMark(x: Float, y: Float, size: Float) {
+        val k = size / 24f
+        for (points in listOf(
+            floatArrayOf(8.6f, 4.2f, 4.7f, 4.2f, 4.7f, 19.8f, 8.6f, 19.8f),
+            floatArrayOf(15.4f, 4.2f, 19.3f, 4.2f, 19.3f, 19.8f, 15.4f, 19.8f),
+        )) {
+            drawPolyline(FloatArray(points.size) { (if (it % 2 == 0) x else y) + points[it] * k }, GdiTheme.mark, 4.2f * k)
         }
     }
 }
+
+const val BUTTON_DP = 32
+const val SWITCH_W = 44
+const val SWITCH_H = 24
+const val CHECKBOX = 18
+
+enum class ButtonKind { PLAIN, MAIN, DANGER }
 
 data class RectHit(
     val left: Int,
@@ -426,7 +473,41 @@ data class RectHit(
     val right: Int,
     val bottom: Int,
     val id: String,
-    val onClick: () -> Unit,
+    /** The explanation shown while the pointer rests here. */
+    val tip: String? = null,
+    /** Nothing to press when it is missing. */
+    val onClick: (() -> Unit)? = null,
 ) {
     fun contains(x: Int, y: Int): Boolean = x in left until right && y in top until bottom
+}
+
+/** Paints a window off-screen first, so that nothing flickers. */
+@OptIn(ExperimentalForeignApi::class)
+fun paintBuffered(h: HWND, dpi: Int, draw: (c: GfxCanvas, w: Int, h: Int) -> Unit): Unit = memScoped {
+    val ps = alloc<PAINTSTRUCT>()
+    val hdc = BeginPaint(h, ps.ptr) ?: return
+    try {
+        val rc = alloc<RECT>()
+        GetClientRect(h, rc.ptr)
+        val w = maxOf(1, rc.right - rc.left)
+        val height = maxOf(1, rc.bottom - rc.top)
+        val memDc = CreateCompatibleDC(hdc) ?: return
+        val bmp = CreateCompatibleBitmap(hdc, w, height)
+        val oldBmp = if (bmp != null) SelectObject(memDc, bmp) else null
+        try {
+            val canvas = GfxCanvas(memDc, dpi)
+            try {
+                draw(canvas, w, height)
+            } finally {
+                canvas.close()
+            }
+            BitBlt(hdc, 0, 0, w, height, memDc, 0, 0, SRCCOPY)
+        } finally {
+            if (oldBmp != null) SelectObject(memDc, oldBmp)
+            if (bmp != null) DeleteObject(bmp)
+            DeleteDC(memDc)
+        }
+    } finally {
+        EndPaint(h, ps.ptr)
+    }
 }

@@ -128,7 +128,6 @@ class CompanionConfigTest {
         assertTrue(quietRow.submenu.filterIsInstance<TrayEntry.Row>().any { it.label == "On for 1 hour" })
 
         val appsRow = onRows.first { it.label == "Apps" }
-        assertEquals(TrayIcon.APPS, appsRow.icon)
         assertTrue(appsRow.hasSubmenu)
         assertTrue(appsRow.submenu.isNotEmpty())
     }
@@ -151,14 +150,16 @@ class CompanionConfigTest {
         assertFalse(again.copy(servers = again.servers.map { it.copy(kind = ServerKind.REMOTE) }).takesActivity())
     }
 
-    private fun aiMenu(quiet: QuietConfig, paused: Boolean = false, now: Long = 1_000L): List<TrayEntry> =
+    private fun aiConfig(quiet: QuietConfig, paused: Boolean = false) = CompanionConfig(
+        activeServerId = "r",
+        servers = listOf(ServerProfile(id = "r", name = "Remote", url = "https://example.com")),
+        aiEnabled = true,
+        ai = AiIntegrationConfig(quiet = quiet, paused = paused),
+    )
+
+    private fun aiMenu(quiet: QuietConfig, now: Long = 1_000L): List<TrayEntry> =
         TrayMenuBuilder.build(
-            config = CompanionConfig(
-                activeServerId = "r",
-                servers = listOf(ServerProfile(id = "r", name = "Remote", url = "https://example.com")),
-                aiEnabled = true,
-                ai = AiIntegrationConfig(quiet = quiet, paused = paused),
-            ),
+            config = aiConfig(quiet),
             localServerRunning = false,
             localServerError = null,
             paired = false,
@@ -166,7 +167,7 @@ class CompanionConfigTest {
             formatClock = { "15:04" },
         )
 
-    private fun List<TrayEntry>.badge() = filterIsInstance<TrayEntry.Header>().single().badge
+    private fun badge(quiet: QuietConfig, paused: Boolean = false, now: Long = 1_000L) = TrayMenuBuilder.badge(aiConfig(quiet, paused), null, now)
 
     private fun List<TrayEntry>.quietRow() = filterIsInstance<TrayEntry.Row>().first { it.label == "Quiet mode" }
 
@@ -175,17 +176,26 @@ class CompanionConfigTest {
         val timed = QuietConfig(manualOn = true, manualUntilEpochMs = 5_000L)
         val during = aiMenu(timed)
         assertEquals("On until 15:04", during.quietRow().right)
-        assertEquals(TrayBadge.QUIET, during.badge())
+        assertEquals(TrayBadge.QUIET, badge(timed))
         assertTrue(during.quietRow().submenu.filterIsInstance<TrayEntry.Row>().take(4).none { it.checked })
 
         val after = aiMenu(timed, now = 6_000L)
         assertEquals("Auto", after.quietRow().right)
-        assertEquals(TrayBadge.NONE, after.badge())
+        assertEquals(TrayBadge.NONE, badge(timed, now = 6_000L))
         assertTrue((after.quietRow().submenu.first() as TrayEntry.Row).checked)
     }
 
     @Test
+    fun theIconTellsOffFromAProblem() {
+        val vault = ServerProfile(id = "v", name = "Vault", kind = ServerKind.LOCAL)
+        assertEquals(TrayBadge.OFFLINE, TrayMenuBuilder.badge(CompanionConfig(servers = listOf(vault)), null, 0L))
+        val on = CompanionConfig(activeServerId = "v", servers = listOf(vault))
+        assertEquals(TrayBadge.NONE, TrayMenuBuilder.badge(on, null, 0L))
+        assertEquals(TrayBadge.PROBLEM, TrayMenuBuilder.badge(on, "port in use", 0L))
+    }
+
+    @Test
     fun pausedBadgeWinsOverQuiet() {
-        assertEquals(TrayBadge.PAUSED, aiMenu(QuietConfig(manualOn = true), paused = true).badge())
+        assertEquals(TrayBadge.PAUSED, badge(QuietConfig(manualOn = true), paused = true))
     }
 }

@@ -109,6 +109,15 @@ static int ds_get_monitor_work_area(int x, int y, RECT* outRect) {
     return SystemParametersInfoW(SPI_GETWORKAREA, 0, outRect, 0) ? 1 : 0;
 }
 
+/* AdjustWindowRectExForDpi needs Windows 10 1607, so it is looked up like the others. */
+static void ds_window_rect_for_client(int w, int h, uint32_t style, int dpi, RECT* out) {
+    typedef BOOL (WINAPI *PFN_AdjustForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    RECT rc = {0, 0, w, h};
+    PFN_AdjustForDpi fn = (PFN_AdjustForDpi)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
+    if (!fn || !fn(&rc, style, FALSE, 0, (UINT)dpi)) AdjustWindowRectEx(&rc, style, FALSE, 0);
+    *out = rc;
+}
+
 static void ds_set_window_border_color(HWND hwnd, uint32_t colorref) {
     if (!hwnd) return;
     DWORD c = (DWORD)colorref;

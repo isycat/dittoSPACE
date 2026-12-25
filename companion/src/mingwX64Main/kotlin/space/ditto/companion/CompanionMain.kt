@@ -1,15 +1,23 @@
 package space.ditto.companion
 
+import io.ktor.client.engine.winhttp.WinHttp
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
-import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.wcstr
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
 import platform.windows.CloseHandle
 import platform.windows.CreateMutexW
 import platform.windows.CreateWindowExW
@@ -23,13 +31,10 @@ import platform.windows.GetMessageW
 import platform.windows.GetModuleHandleW
 import platform.windows.HICON
 import platform.windows.HWND
-import platform.windows.IDYES
+import platform.windows.KillTimer
 import platform.windows.LPARAM
 import platform.windows.LRESULT
-import platform.windows.MB_ICONWARNING
-import platform.windows.MB_YESNO
 import platform.windows.MSG
-import platform.windows.MessageBoxW
 import platform.windows.NIF_ICON
 import platform.windows.NIF_MESSAGE
 import platform.windows.NIF_TIP
@@ -40,25 +45,19 @@ import platform.windows.NOTIFYICONDATAW
 import platform.windows.PostMessageW
 import platform.windows.PostQuitMessage
 import platform.windows.RegisterClassExW
+import platform.windows.SetTimer
 import platform.windows.Shell_NotifyIconW
 import platform.windows.TranslateMessage
 import platform.windows.UINT
+import platform.windows.WaitForSingleObject
 import platform.windows.WM_APP
 import platform.windows.WM_DESTROY
 import platform.windows.WM_LBUTTONDBLCLK
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_RBUTTONUP
+import platform.windows.WM_TIMER
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
-import platform.windows.WaitForSingleObject
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.winhttp.WinHttp
-import io.ktor.client.plugins.HttpTimeout
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import space.ditto.companion.wake.AntigravitySender
 import space.ditto.companion.wake.CodexHook
 import space.ditto.companion.wake.CodexLocator
@@ -76,6 +75,7 @@ import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.writeFileBytes
 
 private const val WM_TRAY_ICON = WM_APP + 101
+private const val QUIET_END_TIMER: ULong = 1u
 private const val WM_RESTART = WM_APP + 102
 private const val TRAY_UID = 1u
 private const val RESTART_WAIT_MILLIS = 15_000u
@@ -123,9 +123,7 @@ object CompanionApp : PreferencesCallbacks {
         log = CompanionLogger::log,
     )
     private var ignoreNextButtonUp = false
-    private var iconActive: HICON? = null
-    private var iconNone: HICON? = null
-    private var iconError: HICON? = null
+    private var stateIcons: Map<TrayBadge, HICON?> = emptyMap()
     private var iconApp: HICON? = null
 
     fun run(args: Array<String>) {
@@ -177,12 +175,16 @@ object CompanionApp : PreferencesCallbacks {
             syncCodexHook()
 
             iconApp = WindowsPlatform.createAppIcon(64, null)
-            iconActive = WindowsPlatform.createAppIcon(64, 0xA8DAB5)
-            iconNone = WindowsPlatform.createAppIcon(64, 0x7F7F92)
-            iconError = WindowsPlatform.createAppIcon(64, 0xF2B8B5)
+            stateIcons = mapOf(
+                TrayBadge.QUIET to 0xC7BEF5,
+                TrayBadge.PAUSED to 0xF2C14E,
+                TrayBadge.OFFLINE to 0x7E7C96,
+                TrayBadge.PROBLEM to 0xF2B8B5,
+            ).mapValues { (_, dot) -> WindowsPlatform.createAppIcon(64, dot) }
 
             createTrayHost()
             addTrayIcon()
+            watchQuietEnd()
 
             if ("--open-preferences" in args) {
                 PreferencesWindow.show(this, PrefsPage.GENERAL, iconApp)
@@ -202,9 +204,7 @@ object CompanionApp : PreferencesCallbacks {
             activityPlugin.stop()
             PreferencesWindow.close()
             iconApp?.let { DestroyIcon(it) }
-            iconActive?.let { DestroyIcon(it) }
-            iconNone?.let { DestroyIcon(it) }
-            iconError?.let { DestroyIcon(it) }
+            stateIcons.values.forEach { icon -> icon?.let { DestroyIcon(it) } }
             if (mutex != null) CloseHandle(mutex)
         }
     }
@@ -261,13 +261,15 @@ object CompanionApp : PreferencesCallbacks {
         )
     }
 
-    private fun currentTrayIcon(): HICON? {
-        val active = config.activeServer()
-        return when {
-            active == null -> iconNone ?: iconApp
-            active.kind == ServerKind.LOCAL && !localServer.lastError.isNullOrBlank() -> iconError ?: iconApp
-            else -> iconActive ?: iconApp
-        }
+    private fun currentTrayIcon(): HICON? =
+        stateIcons[TrayMenuBuilder.badge(config, localServer.lastError, space.ditto.server.core.currentEpochMillis())] ?: iconApp
+
+    /** Quiet mode for a time ends by itself, so the icon has to change then. */
+    private fun watchQuietEnd() {
+        val hwnd = trayHwnd ?: return
+        val left = config.ai.quiet.manualUntilEpochMs - space.ditto.server.core.currentEpochMillis()
+        if (config.ai.quiet.manualOn && left > 0) SetTimer(hwnd, QUIET_END_TIMER, left.coerceAtMost(Int.MAX_VALUE.toLong()).toUInt() + 500u, null)
+        else KillTimer(hwnd, QUIET_END_TIMER)
     }
 
     private fun currentTrayTooltip(): String {
@@ -282,7 +284,10 @@ object CompanionApp : PreferencesCallbacks {
 
     private fun addTrayIcon() = updateTrayIcon(NIM_ADD.toUInt())
 
-    private fun refreshTrayIcon() = updateTrayIcon(NIM_MODIFY.toUInt())
+    private fun refreshTrayIcon() {
+        updateTrayIcon(NIM_MODIFY.toUInt())
+        watchQuietEnd()
+    }
 
     private fun updateTrayIcon(action: UInt) {
         memScoped {
@@ -316,6 +321,10 @@ object CompanionApp : PreferencesCallbacks {
     }
 
     internal fun handleTrayMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+        if (msg.toInt() == WM_TIMER && wParam == QUIET_END_TIMER) {
+            refreshTrayIcon()
+            return 0
+        }
         if (msg.toInt() == WM_TRAY_ICON) {
             when (lParam.toInt()) {
                 WM_LBUTTONDBLCLK -> {
@@ -473,13 +482,12 @@ object CompanionApp : PreferencesCallbacks {
     }
 
     override fun unpair() {
-        val confirm = MessageBoxW(
-            null,
-            "Remove saved pairing credentials from Windows Credential Manager?",
-            "Unpair dittoSPACE",
-            (MB_YESNO or MB_ICONWARNING).toUInt(),
-        )
-        if (confirm == IDYES) {
+        ConfirmDialog.ask(
+            owner = PreferencesWindow.visibleHwnd(),
+            title = "Unpair dittoSPACE",
+            text = "Remove saved pairing credentials from Windows Credential Manager?",
+            action = "Unpair",
+        ) {
             WindowsPlatform.clearPairingCreds()
             wakes.syncWith(config, isPaired())
             syncCodexHook()

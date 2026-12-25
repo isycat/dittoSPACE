@@ -53,7 +53,10 @@ data class QuietConfig(
     @SerialName("afk_after_minutes") val afkAfterMinutes: Int = 30,
     val manualOn: Boolean = false,
     @SerialName("manual_until_epoch_ms") val manualUntilEpochMs: Long = 0L,
-)
+) {
+    /** Turned on by hand and, if for a time, not over yet. */
+    fun isManuallyOn(nowEpochMs: Long): Boolean = manualOn && (manualUntilEpochMs == 0L || manualUntilEpochMs > nowEpochMs)
+}
 
 @Serializable
 data class FirebasePublicConfig(

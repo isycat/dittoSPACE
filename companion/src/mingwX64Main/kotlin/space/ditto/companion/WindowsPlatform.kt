@@ -1,13 +1,14 @@
 package space.ditto.companion
 
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.IntVar
-import kotlinx.cinterop.UIntVar
-import kotlinx.cinterop.alloc
-import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.get
+import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
@@ -15,36 +16,37 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
 import platform.posix.localtime
 import platform.posix.time_tVar
-import platform.wincred.CREDENTIALW
 import platform.wincred.CRED_PERSIST_LOCAL_MACHINE
 import platform.wincred.CRED_TYPE_GENERIC
 import platform.wincred.CredDeleteW
+import platform.wincred.CREDENTIALW
 import platform.wincred.CredFree
 import platform.wincred.CredReadW
 import platform.wincred.CredWriteW
 import platform.wincred.PCREDENTIALWVar
 import platform.windows.BI_RGB
 import platform.windows.BITMAPV5HEADER
+import platform.windows.CloseHandle
 import platform.windows.COLORREF
 import platform.windows.CREATE_NO_WINDOW
-import platform.windows.CloseHandle
 import platform.windows.CreateBitmap
 import platform.windows.CreateDIBSection
 import platform.windows.CreateIconIndirect
 import platform.windows.CreateProcessW
-import platform.windows.DIB_RGB_COLORS
 import platform.windows.DeleteObject
+import platform.windows.DIB_RGB_COLORS
 import platform.windows.DwmSetWindowAttribute
 import platform.windows.ERROR_SUCCESS
 import platform.windows.GetDC
 import platform.windows.GetModuleFileNameW
+import platform.windows.HICON
 import platform.windows.HKEY_CURRENT_USER
 import platform.windows.HKEYVar
-import platform.windows.HICON
 import platform.windows.HWND
 import platform.windows.ICONINFO
 import platform.windows.INFINITE
@@ -59,11 +61,13 @@ import platform.windows.RegOpenKeyExW
 import platform.windows.RegQueryValueExW
 import platform.windows.RegSetValueExW
 import platform.windows.ReleaseDC
+import platform.windows.ShellExecuteW
 import platform.windows.STARTUPINFOW
 import platform.windows.SW_SHOWNORMAL
-import platform.windows.ShellExecuteW
-import platform.windows.WCHARVar
 import platform.windows.WaitForSingleObject
+import platform.windows.WCHARVar
+import platform.windows.WS_CAPTION
+import platform.windows.WS_SYSMENU
 import platform.winui.ds_enable_dpi_awareness
 import platform.winui.ds_gdiplus_init
 import platform.winui.ds_get_monitor_work_area
@@ -72,8 +76,7 @@ import platform.winui.ds_get_system_dpi
 import platform.winui.ds_get_window_dpi
 import platform.winui.ds_has_font_family
 import platform.winui.ds_set_window_border_color
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import platform.winui.ds_window_rect_for_client
 
 data class WorkAreaRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
@@ -185,11 +188,24 @@ object WindowsPlatform {
         }
     }
 
-    fun enableDarkTitleBar(hwnd: HWND) = memScoped {
+    /** A dark title bar, in [color] from Windows 11 on. */
+    fun enableDarkTitleBar(hwnd: HWND, color: COLORREF) = memScoped {
         val dark = alloc<IntVar>()
         dark.value = 1
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         DwmSetWindowAttribute(hwnd, 20u, dark.ptr, sizeOf<IntVar>().toUInt())
+        val caption = alloc<UIntVar>()
+        caption.value = color
+        // DWMWA_CAPTION_COLOR = 35
+        DwmSetWindowAttribute(hwnd, 35u, caption.ptr, sizeOf<UIntVar>().toUInt())
+        ds_set_window_border_color(hwnd.reinterpret(), GdiTheme.popupBorder)
+    }
+
+    /** The outer size of a dialog window whose inside is [w] by [h]. */
+    fun dialogSize(w: Int, h: Int, dpi: Int): Pair<Int, Int> = memScoped {
+        val rc = alloc<RECT>()
+        ds_window_rect_for_client(w, h, (WS_CAPTION or WS_SYSMENU).toUInt(), dpi, rc.ptr.reinterpret())
+        (rc.right - rc.left) to (rc.bottom - rc.top)
     }
 
     fun enableRoundedCorners(hwnd: HWND, borderColor: COLORREF? = null) = memScoped {
@@ -304,8 +320,7 @@ object WindowsPlatform {
     }
 
     /**
-     * Renders an anti-aliased, high-DPI dittoSPACE `[ ]` icon (with optional status dot badge)
-     * directly into a 32-bit BGRA `HICON` for the Windows system tray and window chrome.
+     * The `[ ]` icon for the taskbar and the windows, with a dot in its corner if [dotRgb] is given.
      */
     fun createAppIcon(size: Int = 64, dotRgb: Int? = null): HICON? = memScoped {
         val hdcScreen = GetDC(null) ?: return null
@@ -330,9 +345,6 @@ object WindowsPlatform {
 
             val pixels = bitsPtr.value?.reinterpret<UIntVar>()
             if (pixels != null) {
-                val r = size * 0.24f
-                val borderW = maxOf(1.5f, size * 0.045f)
-
                 fun packArgb(a: Int, red: Int, green: Int, blue: Int): UInt =
                     (((a.coerceIn(0, 255) shl 24) or ((red.coerceIn(0, 255)) shl 16) or ((green.coerceIn(0, 255)) shl 8) or (blue.coerceIn(0, 255)))).toUInt()
 
@@ -352,55 +364,24 @@ object WindowsPlatform {
                     return packArgb((outA * 255f).roundToInt(), or, og, ob)
                 }
 
-                // Smooth signed-distance rounded rectangle
-                val half = size / 2f
-                val bx = half - r - 1f
-                val by = half - r - 1f
+                // The two brackets, each a stem and two arms with round ends, on a 128 grid.
+                class Bar(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
+                val bars = listOf(Bar(13f, 11f, 35f, 117f), Bar(13f, 11f, 57f, 33f), Bar(13f, 95f, 57f, 117f))
+                    .flatMap { listOf(it, Bar(128 - it.x1, it.y0, 128 - it.x0, it.y1)) }
+                val grid = size / 128f
+                val r = 10f * grid
                 for (y in 0 until size) {
                     for (x in 0 until size) {
-                        val px = x + 0.5f - half
-                        val py = y + 0.5f - half
-                        val qx = kotlin.math.abs(px) - bx
-                        val qy = kotlin.math.abs(py) - by
-                        val ox = maxOf(qx, 0f)
-                        val oy = maxOf(qy, 0f)
-                        val sd = sqrt(ox * ox + oy * oy) + minOf(maxOf(qx, qy), 0f) - r
-                        val outerCov = (0.5f - sd).coerceIn(0f, 1f)
-                        if (outerCov <= 0f) {
-                            pixels[y * size + x] = 0u
-                        } else {
-                            val innerCov = (0.5f - (sd + borderW)).coerceIn(0f, 1f)
-                            var pxCol = blendOver(0u, 0x4C, 0x46, 0x70, outerCov)
-                            pxCol = blendOver(pxCol, 0x1D, 0x1C, 0x28, innerCov)
-                            pixels[y * size + x] = pxCol
+                        val cover = bars.maxOf { b ->
+                            val qx = kotlin.math.abs(x + 0.5f - (b.x0 + b.x1) / 2 * grid) - (b.x1 - b.x0) / 2 * grid + r
+                            val qy = kotlin.math.abs(y + 0.5f - (b.y0 + b.y1) / 2 * grid) - (b.y1 - b.y0) / 2 * grid + r
+                            val ox = maxOf(qx, 0f)
+                            val oy = maxOf(qy, 0f)
+                            0.5f - (sqrt(ox * ox + oy * oy) + minOf(maxOf(qx, qy), 0f) - r)
                         }
+                        pixels[y * size + x] = blendOver(0u, 0xA2, 0x7B, 0xFF, cover)
                     }
                 }
-
-                // Crisp `[ ]` brackets
-                val stroke = maxOf(2, (size * 0.095f).roundToInt())
-                val top = (size * 0.26f).roundToInt()
-                val bot = (size * 0.74f).roundToInt()
-                val lx = (size * 0.26f).roundToInt()
-                val rx = (size * 0.74f).roundToInt()
-                val arm = maxOf(4, (size * 0.16f).roundToInt())
-                val fg = packArgb(255, 0xC5, 0xB6, 0xFF)
-
-                fun fillRect(x0: Int, y0: Int, x1: Int, y1: Int) {
-                    for (yy in y0 until y1) {
-                        for (xx in x0 until x1) {
-                            if (xx in 0 until size && yy in 0 until size) pixels[yy * size + xx] = fg
-                        }
-                    }
-                }
-                // Left `[`
-                fillRect(lx, top, lx + stroke, bot)
-                fillRect(lx, top, lx + arm, top + stroke)
-                fillRect(lx, bot - stroke, lx + arm, bot)
-                // Right `]`
-                fillRect(rx - stroke, top, rx, bot)
-                fillRect(rx - arm, top, rx, top + stroke)
-                fillRect(rx - arm, bot - stroke, rx, bot)
 
                 // Anti-aliased status dot badge in bottom-right corner
                 if (dotRgb != null) {

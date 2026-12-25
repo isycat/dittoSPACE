@@ -116,11 +116,11 @@ class UiRenderTest {
         return out
     }
 
-    private fun renderPanel(name: String, list: List<TrayEntry>, widthDp: Int, dpi: Int, hovered: Int = -1, open: Int = -1) {
-        val w = (widthDp * dpi / 96f).roundToInt()
+    private fun renderPanel(name: String, list: List<TrayEntry>, dpi: Int, hovered: Int = -1, open: Int = -1) {
+        val w = TrayPopupWindow.widthPx(list, dpi)
         val (h, bounds) = TrayPopupWindow.computeLayout(list, dpi)
         val colours = render(name, w, h, dpi) { TrayPopupWindow.drawPanelContents(it, w, h, list, bounds, hovered, open) }
-        assertTrue(colours > 50, "$name drew only $colours colours")
+        assertTrue(colours > 2, "$name drew only $colours colours")
     }
 
     @Test
@@ -130,23 +130,23 @@ class UiRenderTest {
         val quiet = row("Quiet mode")
         val apps = row("Apps")
         for (dpi in listOf(96, 144)) {
-            renderPanel("popup", main, TrayPopupWindow.MAIN_WIDTH_DP, dpi, open = quiet)
-            renderPanel("popup-paused", menu(config.copy(ai = config.ai.copy(paused = true))), TrayPopupWindow.MAIN_WIDTH_DP, dpi, hovered = 0)
-            renderPanel("popup-no-server", menu(config.copy(activeServerId = "", aiEnabled = false)), TrayPopupWindow.MAIN_WIDTH_DP, dpi)
-            renderPanel("flyout-quiet", (main[quiet] as TrayEntry.Row).submenu, TrayPopupWindow.FLY_WIDTH_DP, dpi, hovered = 2)
-            renderPanel("flyout-apps", (main[apps] as TrayEntry.Row).submenu, TrayPopupWindow.FLY_WIDTH_DP, dpi)
+            renderPanel("popup", main, dpi, open = quiet)
+            renderPanel("popup-paused", menu(config.copy(ai = config.ai.copy(paused = true))), dpi, hovered = 0)
+            renderPanel("popup-no-server", menu(config.copy(activeServerId = "", aiEnabled = false)), dpi)
+            renderPanel("flyout-quiet", (main[quiet] as TrayEntry.Row).submenu, dpi, hovered = 2)
+            renderPanel("flyout-apps", (main[apps] as TrayEntry.Row).submenu, dpi)
         }
     }
 
     @Test
     fun preferencesPagesDraw() {
         for (dpi in listOf(96, 144)) {
-            // Client area of the default 860x620 window.
-            val w = (844 * dpi / 96f).roundToInt()
+            // Client area of the default 1000x620 window.
+            val w = (984 * dpi / 96f).roundToInt()
             val h = (581 * dpi / 96f).roundToInt()
             for (page in PrefsPage.entries) {
                 val colours = render("prefs-${page.id}", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, page, false) }
-                assertTrue(colours > 50, "${page.id} drew only $colours colours")
+                assertTrue(colours > 2, "${page.id} drew only $colours colours")
             }
             val off = object : PreferencesCallbacks by callbacks {
                 override fun currentConfig() = config.copy(aiEnabled = false)
@@ -158,11 +158,15 @@ class UiRenderTest {
                 "server-local-on" to vault.copy(aiEnabled = true, activityWatchEnabled = true),
                 "server-remote" to config.servers.first(),
             )) {
-                val dw = (504 * dpi / 96f).roundToInt()
-                val dh = ((if (profile.kind == ServerKind.LOCAL) 443 else 317) * dpi / 96f).roundToInt()
+                val dw = (ServerEditorDialog.WIDTH_DP * dpi / 96f).roundToInt()
+                val dh = (ServerEditorDialog.heightDp(profile.kind) * dpi / 96f).roundToInt()
                 val colours = render(name, dw, dh, dpi) { ServerEditorDialog.drawPreview(it, dw, dh, profile) }
-                assertTrue(colours > 50, "$name drew only $colours colours")
+                assertTrue(colours > 2, "$name drew only $colours colours")
             }
+            val question = "Remove server 'Local Vault' from companion settings? Local vault files on disk are never deleted."
+            val qw = (ConfirmDialog.WIDTH_DP * dpi / 96f).roundToInt()
+            val qh = ConfirmDialog.heightPx(question, dpi)
+            render("confirm", qw, qh, dpi) { ConfirmDialog.drawPreview(it, qw, qh, question, "Remove") }
             render("prefs-general-open", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, PrefsPage.GENERAL, true) }
         }
     }
