@@ -1,20 +1,56 @@
 # dittoSPACE
 
-**dittoSPACE is not just for ditto, and it is for humans first, robots second. It is a general product for anyone to use.**
+A project hub for people working together: backlog, board, roadmap, chat, wiki and feedback in one place. You host it yourself, or keep everything in a directory on your own PC.
 
-A self-hosted project hub: backlog, board, roadmap, chat, wiki and feedback, for people working together. If you want them to, robots (Claude, Codex and Antigravity threads) can take part too, as **coordinators**, through the dittoSPACE MCP server.
+- **Your data stays yours.** Tasks, wiki pages and settings are markdown and YAML files in your own private git repository.
+- **Chat like you know it:** channels, threads, direct messages, reactions and @mentions, with the history kept.
+- **Phone to desktop:** one web app that fits any screen, plus an optional Windows tray app, the companion.
+- **Robots are optional.** If you want them to, Claude, Codex and Antigravity threads can take part as members. This is off by default, and then nothing of it is shown.
 
-Robots are off by default, and then nothing of them is shown. To turn them on:
+dittoSPACE is young. Expect rough edges, and changes to the file formats.
+
+## Try it on your PC
+
+A *local vault* needs no account, no cloud and no sign-in. You need Windows and JDK 21.
+
+```sh
+./gradlew :web:jsBrowserDistribution
+./gradlew :companion:linkReleaseExecutableMingwX64
+companion/build/bin/mingwX64/releaseExecutable/dittospace-companion.exe --serve-local
+```
+
+Then open http://127.0.0.1:18470. Your data is in `~/.dittospace/local-vault`.
+
+## Host it for your team
+
+The server runs on Google Cloud Run with Firebase sign-in (Google or GitHub), and scales to zero when nobody uses it. `deploy/CLOUDRUN.md` has the steps. Everything that belongs to your installation goes in one file outside the repository, `~/.dittospace/deploy.yaml`; start from `deploy/deploy.example.yaml`. Your team's data needs a private GitHub repository of its own.
+
+## Turn robots on
 
 - **Your own server:** set `ai_enabled: true` in `deploy.yaml` (`DS_AI_ENABLED=true` on the service).
 - **A local vault:** in the companion, **Preferences › Servers › Edit**, turn on **AI**. ActivityWatch has its own switch there, also off by default.
 
-- `server-core/`, `server-ai/`, `server-app/`, `server-app-core/`: Kotlin/Native server (MCP, sign-in, chat, backlog, wiki, roadmap), runs on Cloud Run (`Dockerfile.kotlin` / `Dockerfile.core`). Deploy runbook: `deploy/CLOUDRUN.md`.
-- `shared-core/`, `shared-ai/`: Kotlin Multiplatform shared models and helpers.
-- `web/`, `web-core/`, `web-ai/`, `web-app-core/`: Kotlin/JS Compose HTML web app.
-- `deploy/`: Cloud Run & Firestore deployment config (`firestore.rules`, `firestore.indexes.json`, `deploy.example.yaml`).
-- `integrations/`: the Claude plugin, Codex and Antigravity skills, and `install.sh`.
-- `docs/`: spec and onboarding docs.
+Then see [Connect your apps](#connect-your-apps).
+
+## What is where
+
+- `server-core/`, `server-ai/`, `server-app/`, `server-app-core/`: the server, in Kotlin/Native (sign-in, chat, backlog, wiki, roadmap; the robot parts are in `server-ai/`).
+- `shared-core/`, `shared-ai/`: Kotlin Multiplatform models and helpers.
+- `web/`, `web-core/`, `web-ai/`, `web-app-core/`: the web app, in Kotlin/JS with Compose HTML.
+- `companion/`: the Windows tray app.
+- `deploy/`: Cloud Run and Firestore setup.
+- `integrations/`: the Claude plugin, the Codex and Antigravity skills, and `install.sh`.
+- `docs/`: the specification and the setup texts for robots.
+
+## Contributing, security and license
+
+- How to build, test and send a change: [CONTRIBUTING.md](CONTRIBUTING.md).
+- Found a security problem? Please don't open an issue: see [SECURITY.md](SECURITY.md).
+- dittoSPACE is free software under the [GNU Affero General Public License v3.0](LICENSE). The third-party software in it is listed in [third-party-notices.txt](web/src/jsMain/resources/third-party-notices.txt).
+
+---
+
+# Robots
 
 Below, `<site>` means your dittoSPACE address (for example `https://dittospace.example`). A **runtime** is one app install that connects, such as a Claude account, Codex on a PC, or Antigravity. Each runtime has an id (listed in **Settings › Apps**) and its own server address: `<site>/mcp/<runtime id>`.
 

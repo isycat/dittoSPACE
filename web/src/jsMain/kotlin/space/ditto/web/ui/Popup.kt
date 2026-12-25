@@ -105,7 +105,7 @@ class MenuItem(
     val icon: String, val label: String, val danger: Boolean = false,
     /** Drawn instead of [icon] when set (e.g. a project's own icon). */
     val lead: (@Composable () -> Unit)? = null,
-    /** Drawn instead of [label] text when set (e.g. styled wordmarks like ditto.). */
+    /** Drawn instead of [label] text when set (e.g. a styled wordmark). */
     val labelContent: (@Composable () -> Unit)? = null,
     /** A trailing check mark: the current choice. */
     val checked: Boolean = false,

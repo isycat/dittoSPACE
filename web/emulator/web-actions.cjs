@@ -1,4 +1,4 @@
-// Headless check of the web actions that used to say "not wired up yet"): chat delete (with confirm),
+// Headless check of the web actions that used to say "not wired up yet": chat delete (with confirm),
 // edit, mark unread, new channel, new DM, and the backlog Open / Done toggle. Firestore emulator with
 // backend/deploy/firestore.rules, seed.mjs run, dev-server.mjs serving the bundle; /api/* is stubbed in the page with
 // the backend's request and answer shapes, writing the same Firestore docs the backend writes. Run:

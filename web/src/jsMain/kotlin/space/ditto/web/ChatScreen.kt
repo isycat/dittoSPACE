@@ -198,7 +198,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
         E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { newChannel(src) }) { Icon("add") } }
-        // #general always sits at the top); nobody is subscribed to #general so it only badges on @mentions/@all.
+        // #general always sits at the top; nobody is subscribed to #general so it only badges on @mentions/@all.
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             val badge = if (c.id == "general") c.mentions else c.unread
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }) {
@@ -210,7 +210,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
                 }) { Icon("more_horiz", "s") }
             }
         }
-        // Each project's main channel, under the project's own tile and name).
+        // Each project's main channel, under the project's own tile and name.
         val projChans = chans.filter { it.kind == "channel" && it.project.isNotEmpty() }
         if (projChans.isNotEmpty()) {
             E("div", "h") { T("Projects") }
@@ -302,7 +302,7 @@ private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
 @Composable
 private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
-    // A renamed coordinator's old messages and @mentions show under its current id, name and avatar).
+    // A renamed coordinator's old messages and @mentions show under its current id, name and avatar.
     val m = if (CoordDir.renamed.isEmpty()) raw else raw.copy(author = CoordDir.canon(raw.author), text = CoordDir.canonText(raw.text))
     val people = LocalPeople.current
     val isAgent = { id: String -> people[id]?.agent ?: CoordDir.looksLikeCoordinator(id) }

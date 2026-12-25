@@ -223,7 +223,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 4px 14px"); property("gap", "6px") } }) {
         PriorityMenu(ok, filter)
-        // A real toggle: the old pill only looked like a filter): which items the list shows.
+        // A real toggle (the old pill only looked like a filter): which items the list shows.
         val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
         Div({ classes("seg", "sm", "openseg"); attr("role", "group"); attr("aria-label", "Show open or done items") }) {
             Button({ attr("aria-pressed", (!BacklogPrefs.done).toString()); attr("title", "Show open items"); onClick { BacklogPrefs.done = false } }) {
@@ -392,7 +392,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         return
     }
-    // A div, not a link: middle-click on a row starts the browser's own autoscroll). The title stays a
+    // A div, not a link: middle-click on a row starts the browser's own autoscroll. The title stays a
     // real link, so middle-click or Ctrl-click on it still opens the item in a new tab.
     Div({
         classes("it", "rowlink"); attr("data-row", r.id); if (focused) classes("kf")
@@ -734,7 +734,7 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                             otherIdx++
                         }
                         key(r.id) {
-                            // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card).
+                            // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card.
                             val hasFooter = r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
                             Div({
                                 classes("tc")
@@ -960,7 +960,7 @@ private fun settleOnLanes(b: org.w3c.dom.HTMLElement): () -> Unit {
     }
 }
 
-/** Priority filter as a compact dropdown): "Priority: all" or "Priority: P0, P1"; multi-select rows with icon, colour and count. */
+/** Priority filter as a compact dropdown: "Priority: all" or "Priority: P0, P1"; multi-select rows with icon, colour and count. */
 @Composable
 private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
     var open by remember { mutableStateOf(false) }

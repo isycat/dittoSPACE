@@ -55,9 +55,9 @@
   --md-sys-color-inverse-on-surface: #1d1c28;
   --md-sys-color-scrim: #000;
 
-  /* ditto product accents (wordmarks, project tiles) */
-  --example-code: #9085e9;
-  --ditto-tile: #22212b;
+  /* accents for project tiles */
+  --tile-violet: #9085e9;
+  --tile-neutral: #22212b;
 
   /* Code syntax highlighting (dark theme: readable pastels on --sc-lo) */
   --syn-kw: #c59bff;
@@ -136,7 +136,7 @@
   --md-sys-color-outline-variant: #cac4d0;
   --md-sys-color-inverse-surface: #313037;
   --md-sys-color-inverse-on-surface: #f3eff7;
-  --ditto-tile: #ebe6f1;
+  --tile-neutral: #ebe6f1;
 
   /* Code syntax highlighting (light theme: >=4.5:1 WCAG AA contrast on --sc-lo and --sc) */
   --syn-kw: #6b2fb3;

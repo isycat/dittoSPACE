@@ -75,7 +75,7 @@ object GdiTheme {
     val bgSelection: COLORREF = rgb(45, 41, 68)     // #2D2944
     val border: COLORREF = rgb(52, 52, 66)          // #343442
     val borderStrong: COLORREF = rgb(72, 72, 92)    // #48485C
-    val accent: COLORREF = rgb(183, 166, 246)       // #B7A6F6 (ditto lavender)
+    val accent: COLORREF = rgb(183, 166, 246)       // #B7A6F6 (lavender)
     val accentHover: COLORREF = rgb(200, 186, 252)
     val accentBg: COLORREF = rgb(62, 52, 102)       // #3E3466
     val thumbOn: COLORREF = rgb(26, 23, 38)         // #1A1726

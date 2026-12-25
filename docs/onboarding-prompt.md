@@ -4,7 +4,7 @@
 
 Copy-paste prompt for every dittoSPACE coordinator: Claude (one per Claude project), Codex and Antigravity (any number of primary threads per runtime project). Hierarchy: **project → coordinators → workers** (spec §1). Workers are threads a coordinator runs under itself; they never get this prompt and never register.
 
-Backend MCP URL (the only deployment value in this file): `https://dittospace.example/mcp`
+`https://dittospace.example/mcp` stands for your own server's MCP address (`mcp_url` in `deploy.yaml`).
 
 Placeholders to fill before pasting:
 - `<COORDINATOR_ID>`: the coordinator's id as listed on Coordinators in the web app (e.g. `cad-coord`).

@@ -131,7 +131,7 @@ fun Kbd(vararg keys: String) {
 fun isCoordinator(id: String, people: Map<String, space.ditto.web.Person>): Boolean =
     people[id]?.agent == true || id in space.ditto.web.CoordDir.kinds || (people[id] == null && space.ditto.web.CoordDir.looksLikeCoordinator(id))
 
-/** Coordinators: their runtime's brand mark with our 🤖 badge on top); people: their initial. */
+/** Coordinators: their runtime's brand mark with our 🤖 badge on top; people: their initial. */
 @Composable
 fun Avatar(id: String, size: String = "") {
     val p = LocalPeople.current[id]

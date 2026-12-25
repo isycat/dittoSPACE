@@ -188,7 +188,7 @@ private fun addMember() = Dlg.form("Add member", listOf(
     afterConfigRestart("@${v["id"]!!.removePrefix("@").lowercase()}")
 }
 
-/** Shown wherever the backend can't answer: says so plainly, never fills in sample values). */
+/** Shown wherever the backend can't answer: says so plainly, never fills in sample values. */
 @Composable
 private fun <T> Loaded(l: Load<T>, what: String, body: @Composable (T) -> Unit) {
     when (l) {
@@ -727,7 +727,7 @@ fun connectApps(device: String? = null, label: String = "your apps") {
     }
 }
 
-/** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect). */
+/** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect. */
 @Composable
 private fun Apps() {
     Sec("s-apps", "Apps") {
@@ -802,7 +802,7 @@ private fun SignInHow(r: Runtime) {
 /**
  * One-button connect for Claude in the cloud (claude.ai and Claude cloud sessions): opens claude.ai's
  * Add custom connector dialog with name and URL prefilled (documented link, claude.com/docs/connectors/custom/add-unlisted).
- * They confirms there, claude.ai opens dittoSPACE's Approve page, and the card turns Connected on its own.
+ * The owner confirms there, claude.ai opens dittoSPACE's Approve page, and the card turns Connected on its own.
  */
 fun connectClaudeCloud(runtimeId: String) {
     val enc = js("encodeURIComponent")

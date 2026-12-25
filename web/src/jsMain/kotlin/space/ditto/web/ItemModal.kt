@@ -6,7 +6,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.T
 
 /**
- * Item quick view): clicking an item in the list or on the board opens it over the current view, for a
+ * Item quick view: clicking an item in the list or on the board opens it over the current view, for a
  * quick look or a quick change (state, reactions, comment). "Open full page" goes to /p/{project}/items/{id}.
  * The open item is ?item={id} on the current URL, so it is linkable and Back closes it; the list keeps its scroll.
  * A dialog on larger screens, a full-screen sheet on phones.

@@ -1,4 +1,4 @@
-// Headless check of chat unread badges): Firestore emulator with backend/deploy/firestore.rules for
+// Headless check of chat unread badges: Firestore emulator with backend/deploy/firestore.rules for
 // channel docs + chat_state, /api/chat stubbed in the page. Run the emulators with those rules, then dev-server.mjs, then
 //   NODE_PATH=$(npm root -g) node chat-unread.cjs
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";

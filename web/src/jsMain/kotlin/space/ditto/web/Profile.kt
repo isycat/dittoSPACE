@@ -102,7 +102,7 @@ fun myName(s: SessionState.Member): String {
 
 private fun providerName(id: String) = when (id) { "google.com", "google" -> "Google"; "github.com", "github" -> "GitHub"; else -> id }
 
-/** Edit profile), for any member: name, handle (where the server allows it), avatar, status, linked sign-ins. */
+/** Edit profile, for any member: name, handle (where the server allows it), avatar, status, linked sign-ins. */
 @Composable
 fun ProfileDialog(s: SessionState.Member) {
     if (!Profile.open) return
@@ -123,7 +123,7 @@ fun ProfileDialog(s: SessionState.Member) {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { Profile.load(); Profile.me?.let { name = it.name.ifBlank { name }; status = it.status; avatar = choiceOf(it) } }
     val linked = (p?.providers?.ifEmpty { null } ?: s.user.providerData.map { it.providerId }).map(::providerName).distinct()
-    // Each account's own photo, under its own name: the "GitHub photo" was really the Google one).
+    // Each account's own photo, under its own name (the "GitHub photo" was really the Google one).
     val photos = p?.photos.orEmpty()
     val imgUrl = when (avatar) { "upload" -> p?.avatarUrl?.takeIf { p.avatarKind == "upload" } ?: p?.hasUpload?.takeIf { it }?.let { "/api/avatars/${p.id}" }; "initial" -> null; else -> photos[avatar] }
 

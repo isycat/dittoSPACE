@@ -344,7 +344,7 @@ val Coord.needsWakeTask: Boolean get() = runtimeKind == "claude" && !wakeTaskSet
 /** Claude runtimes with a fallback relay routine (Settings › Apps), from the last /api/runtimes read. */
 object WakeFallback { var ready: Set<String> by androidx.compose.runtime.mutableStateOf(emptySet()) }
 
-/** Status for display: a coordinator that can't be woken never shows as "Woken"). */
+/** Status for display: a coordinator that can't be woken never shows as "Woken". */
 fun Coord.statusShown(): Pair<String, String> =
     if (wakeBroken && oldTaskWakes) "warn" to "Needs a token"
     else if (wakeBroken && wakeState != "no_token") wakeShown(wakeState)

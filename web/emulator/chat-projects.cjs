@@ -1,4 +1,4 @@
-// Headless check: project channels sit under "Projects" in chat, link to the backlog, and project pages link to chat).
+// Headless check: project channels sit under "Projects" in chat, link to the backlog, and project pages link to chat.
 // Same setup as chat-unread.cjs.
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const req = require("module").createRequire(__dirname + "/package.json");

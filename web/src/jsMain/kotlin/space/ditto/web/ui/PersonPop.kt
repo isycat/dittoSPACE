@@ -22,7 +22,7 @@ import space.ditto.web.useApi
 
 /**
  * Slack-style profile popover: any element with data-pid (avatars, names, @mention chips) opens it on click
- *). One delegated listener, so every screen gets it. Elements inside [data-nopop] keep their own click.
+ * One delegated listener, so every screen gets it. Elements inside [data-nopop] keep their own click.
  */
 object PersonPop {
     class At(val id: String, val left: Double, val top: Double, val bottom: Double)

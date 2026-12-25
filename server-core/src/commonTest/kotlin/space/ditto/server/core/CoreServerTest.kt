@@ -54,7 +54,7 @@ class CoreServerTest {
                     version = "test-space",
                     webDir = "virtual-web",
                     clientConfig = ClientConfig(
-                        projectId = "ditto-proj",
+                        projectId = "example-proj",
                         board = "dittospace",
                         boardName = "dittoSPACE",
                     ),

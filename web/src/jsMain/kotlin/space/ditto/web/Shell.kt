@@ -45,7 +45,7 @@ fun Workspace(s: SessionState.Member) {
     var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
     // Demo config (local preview) uses the sample backlog. Local mode uses REST directly with no Firebase.
-    // The live site never shows sample data): a project with no board doc yet is simply empty.
+    // The live site never shows sample data: a project with no board doc yet is simply empty.
     var data: DataSource by remember(project) {
         mutableStateOf(
             when {
@@ -78,9 +78,9 @@ fun Workspace(s: SessionState.Member) {
         if (Features.ai && (!Config.demo || Config.demoApi)) try {
             val cs = CoordDir.load()
             val ids = cs.map { it.id }.toSet()
-            // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped).
+            // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped.
             people = people.filterValues { !it.agent || it.id in ids } + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
-            // Former ids point at the renamed coordinator).
+            // Former ids point at the renamed coordinator.
             people = people + cs.flatMap { c -> c.aliases.mapNotNull { old -> people[c.id]?.let { old to it } } }
         } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }
     }

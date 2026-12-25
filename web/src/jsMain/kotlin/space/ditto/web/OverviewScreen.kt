@@ -216,7 +216,7 @@ fun OverviewScreen() {
     }
 }
 
-/** Page title; the "Sample data" badge only ever shows in the local demo preview: no sample data on the live site). */
+/** Page title; the "Sample data" badge only ever shows in the local demo preview (no sample data on the live site). */
 @Composable
 fun PageHead(title: String, sample: Boolean = false, extra: @Composable () -> Unit = {}) {
     E("div", "pagehead") {
@@ -289,7 +289,7 @@ private class Proj(val mark: String, val name: String, val accent: String?, val 
 
 private val PROJECTS = listOf(
     Proj("C", "Example CAD", null, 38, listOf(6, 5, 3, 2, 22), "cad-coord", "Working", "pri"),
-    Proj("C", "Example IDE", "var(--example-code)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
+    Proj("C", "Example IDE", "var(--tile-violet)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
     Proj("[]", "Example Web", null, 29, listOf(5, 4, 2, 1, 17), "dsp-coord", "Idle", ""),
 )
 private val SPLIT = listOf("var(--ter)" to "Ready", "var(--pri)" to "In progress", "var(--warn)" to "In review", "var(--err)" to "Blocked", "var(--sec-c)" to "Backlog")

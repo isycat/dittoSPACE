@@ -86,34 +86,34 @@ textarea.area::placeholder { color: var(--mut); }
 .pagehead.chathead { margin-bottom: 12px; }
 @media (max-width: 599px) { .pagehead.chathead { display: none; } }
 
-/* Backlog group headers = M3 list subheaders): icon + state name in the state colour, count in on-surface-variant, no pill. */
+/* Backlog group headers = M3 list subheaders: icon + state name in the state colour, count in on-surface-variant, no pill. */
 .subhead { display: flex; align-items: center; gap: 8px; margin: 0; font: 500 14px/20px var(--font, inherit); letter-spacing: .1px; color: var(--mut); }
 .subhead .ico { display: inline-grid; } .subhead svg { width: 18px; height: 18px; fill: currentColor; transition: transform .45s cubic-bezier(.34,1.56,.64,1); }
 .igroup:hover .subhead svg { transform: scale(1.15) rotate(-6deg); }
 .subhead.pri { color: var(--pri); } .subhead.ter { color: var(--ter); } .subhead.warn { color: var(--warn); } .subhead.err { color: var(--err); } .subhead.ok { color: var(--ok); }
 .subhead .count { color: var(--mut); font-weight: 400; font-variant-numeric: tabular-nums; }
 
-/* Chat side pane): only there while a thread or the details are open; the chat takes the full width otherwise. */
+/* Chat side pane: only there while a thread or the details are open; the chat takes the full width otherwise. */
 .chat:not(.side-open) { --chatcols: 260px minmax(0, 1fr); }
 .chat:not(.side-open) > .side { display: none !important; }
 
-/* app.css hover rule sets BOTH brackets' outline on each path, which drew "[[ ]]" on hover). Keep one bracket per path. */
+/* app.css hover rule sets BOTH brackets' outline on each path, which drew "[[ ]]" on hover. Keep one bracket per path. */
 .mark.logo:hover svg path.bl { d: path("M9 4.5H5.5v15H9"); }
 .mark.logo:hover svg path.br { d: path("M15 4.5h3.5v15H15"); }
 
-/* Reaction picker in the top-level overlay layer: it was clipped under the channel pane). */
+/* Reaction picker in the top-level overlay layer (it was clipped under the channel pane). */
 .pickscrim { position: fixed; inset: 0; z-index: 200; }
 .pop.rxpick { position: fixed; z-index: 201; min-width: 0; max-width: calc(100vw - 16px); padding: 6px; border-radius: 999px; flex-wrap: nowrap; gap: 2px; }
 .pop.rxpick:not(.full) button.z { height: 40px; width: 40px; padding: 0; justify-content: center; opacity: 1; filter: none; }
 .pop.rxpick:not(.full) button .e { font-size: 20px; }
 .msg.hov .hoverbar, .msg:hover .hoverbar { z-index: 6; }
 
-/* Everything clickable shows the pointer). */
+/* Everything clickable shows the pointer. */
 button:not(:disabled), a[href], [role="button"], [role="menuitem"], [role="option"], [role="tab"], summary, label[for], select,
 .chip, .mi, .pr, .rx button, .r[onclick], .dg .r, .rows > a, .rows > .hov, .msg .replies { cursor: pointer; }
 button:disabled { cursor: default; }
 
-/* GitHub-style smiley-plus "add reaction" button). */
+/* GitHub-style smiley-plus "add reaction" button. */
 .rx button.addrx { padding: 0 6px; opacity: .8; filter: none; color: var(--mut); }
 .rx button.addrx:hover { color: var(--pri); opacity: 1; }
 .rx button.addrx svg { width: 18px; height: 18px; fill: currentColor; }
@@ -153,7 +153,7 @@ button:disabled { cursor: default; }
 .sendfail { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--err); flex-wrap: wrap; }
 .sendfail svg { width: 16px; height: 16px; fill: currentColor; }
 
-/* Tables): nothing truncates or overlaps. Cells keep their text on one line, the detail aside drops
+/* Tables: nothing truncates or overlaps. Cells keep their text on one line, the detail aside drops
    below the table before the table gets too narrow, and the table scrolls sideways as a last resort. */
 .dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
 .dg .pill { max-width: none; overflow: visible; }
@@ -378,7 +378,7 @@ button:disabled { cursor: default; }
 .igroups, .boardhead, .chips-x { max-width: 1320px; }
 .it .side .tags { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 360px; }
 
-/* Collapsible state groups): click the subheader; the chevron turns, the list folds with a spring. */
+/* Collapsible state groups: click the subheader; the chevron turns, the list folds with a spring. */
 .igroup > header { cursor: pointer; user-select: none; border-radius: 12px; transition: background .15s; }
 .igroup > header:hover { background: var(--sc-h); }
 .igroup > header:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
@@ -389,7 +389,7 @@ button:disabled { cursor: default; }
 .igroup.shut > .fold { display: none; }
 .igroup > .fold > .ilist { overflow: hidden; min-height: 0; }
 
-/* @mention / #channel picker above the composer). */
+/* @mention / #channel picker above the composer. */
 .send.anchor { position: relative; }
 .mentionpick { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 30; background: var(--sc-h); border-radius: 16px; box-shadow: var(--md-sys-elevation-3); padding: 6px; max-height: min(320px, calc(100dvh - 120px)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; animation: pop .2s var(--spring); transform-origin: bottom; }
 .mentionpick .mi { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 10px; cursor: pointer; }
@@ -398,11 +398,11 @@ button:disabled { cursor: default; }
 .mentionpick .mi .ico svg { width: 18px; height: 18px; fill: currentColor; }
 a.at { text-decoration: none; }
 
-/* The [ ] mark never sits on a tile, anywhere: sign-in, loading, overview, settings, 13:50). */
+/* The [ ] mark never sits on a tile, anywhere: sign-in, loading, overview, settings. */
 .mark.logo { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
 .mark.logo svg { width: 76%; height: 76%; }
 
-/* Item quick view): M3 dialog over the list; full-screen sheet on phones. */
+/* Item quick view: M3 dialog over the list; full-screen sheet on phones. */
 .itemscrim { position: fixed; inset: 0; z-index: 90; background: color-mix(in srgb, var(--md-sys-color-scrim) 45%, transparent); animation: fade .2s ease-out; }
 .itemmodal { position: fixed; z-index: 91; left: 50%; top: 5vh; transform: translateX(-50%); width: min(1080px, calc(100vw - 48px)); max-height: 90vh;
   display: flex; flex-direction: column; background: var(--sc); border-radius: 28px; box-shadow: var(--md-sys-elevation-3); overflow: hidden;
@@ -433,7 +433,7 @@ a.at { text-decoration: none; }
 .newitem-body { overflow-y: auto; flex: 1 1 auto; min-height: 0; gap: 14px; padding: 12px 20px 16px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .newitem-foot { flex: none; gap: 8px; align-items: center; padding: 12px 20px 16px; border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); background: var(--sc-h); }
 
-/* Motion perf + pace: "slow" and "a little laggy"). Keep the bounce, drop layout-driven animation:
+/* Motion perf + pace. Keep the bounce, drop layout-driven animation:
    - the rail column no longer animates its width (that relaid out the whole page, hundreds of rows, every frame);
      the rail itself still springs in with transform + opacity;
    - folding a backlog group no longer animates grid rows; the list pops in with transform + opacity;
@@ -459,7 +459,7 @@ a.at { text-decoration: none; }
 /* Settings content width cap so desktop rows stay readable. */
 .settings > .col { max-width: 960px; }
 
-/* Runtime cards spell things out). */
+/* Runtime cards spell things out. */
 .rtcard .rtcoords { line-height: 1.6; }
 .linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--pri); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
 .linkbtn:hover { text-decoration-color: currentColor; }
@@ -475,7 +475,7 @@ a.at { text-decoration: none; }
 .newcoord .row { gap: 10px; flex-wrap: wrap; }
 .nc-grid { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 6px 14px; align-items: center; }
 
-/* Overview › Projects rows): name in full, count in its own right column, coordinator takes what's left. */
+/* Overview › Projects rows: name in full, count in its own right column, coordinator takes what's left. */
 .rows:has(> a.ovprow) { container-type: inline-size; }
 .rows > a.ovprow { display: grid; grid-template-columns: minmax(96px, 1fr) 76px 340px 24px; align-items: center; column-gap: 12px; }
 @container (max-width: 640px) { .rows > a.ovprow { grid-template-columns: minmax(0, 1fr) auto auto 24px; } .ovprow .ovlead .ovln, .ovprow .ovlead .pill, .ovprow .ovlead > .small { display: none; } }
@@ -486,7 +486,7 @@ a.at { text-decoration: none; }
 .ovprow .ovlead .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; }
 .ovprow .ovlead .who .avs { flex: none; }
 
-/* Names, avatars and @mentions open a profile popover). */
+/* Names, avatars and @mentions open a profile popover. */
 [data-pid] { cursor: pointer; }
 .msg .hd b[data-pid]:hover, .who[data-pid]:hover, .at[data-pid]:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pop.personpop { position: fixed; z-index: 1001; padding: 16px; border-radius: 20px; }
@@ -494,7 +494,7 @@ a.at { text-decoration: none; }
 .personpop .pp-dl dt { color: var(--mut); }
 .personpop .pp-dl dd { margin: 0; }
 
-/* Coordinator avatar = runtime brand mark + our 🤖 badge). */
+/* Coordinator avatar = runtime brand mark + our 🤖 badge. */
 .av.brand { position: relative; background: var(--sc-hh); overflow: visible; }
 .av.brand > .raw { position: absolute; inset: 18%; display: block; }
 .av.brand > .raw > svg { width: 100%; height: 100%; display: block; }
@@ -505,14 +505,14 @@ a.at { text-decoration: none; }
 .avwrap { position: relative; display: inline-grid; flex: none; }
 .avwrap > .st { position: absolute; right: -2px; top: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg); background: var(--outline); }
 .avwrap > .st.ok { background: var(--ok); } .avwrap > .st.warn { background: var(--warn); } .avwrap > .st.err { background: var(--err); } .avwrap > .st.pri { background: var(--pri); }
-/* Grouped rows at Slack density, "this spacing is bad"): follow-ups sit one line-height apart, like a wrapped line, no stream gap,
+/* Grouped rows at Slack density: follow-ups sit one line-height apart, like a wrapped line, no stream gap,
    and the head row of a group loses its bottom padding when a follow-up comes right after it. */
 .chat .stream { gap: 0; }
 .stream .msg:has(+ .msg.cont) { padding-bottom: 0; }
 .stream .msg:not(.cont) { padding-top: 8px; }
 
 
-/* Project channels): the project's tile and name in the chat sidebar, and a link to its backlog in the header. */
+/* Project channels: the project's tile and name in the chat sidebar, and a link to its backlog in the header. */
 .rooms a.projroom .mark { border-radius: 6px; }
 .chat .thread > header .projlink { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); text-decoration: none; margin-top: 2px; border-radius: 8px; padding: 1px 6px 1px 0; }
 .chat .thread > header .projlink:hover { color: var(--on-s); }
@@ -520,10 +520,10 @@ a.at { text-decoration: none; }
 /* A message opened from a link flashes once (notification / activity click). */
 .stream .msg.flash { background: color-mix(in srgb, var(--pri) 18%, transparent); transition: background 1.2s; }
 
-/* Member pictures fill the avatar circle). */
+/* Member pictures fill the avatar circle. */
 .av > img.avimg { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
 
-/* Avatars never change size, whatever is inside: a missing logo blew one up to a giant square). */
+/* Avatars never change size, whatever is inside (a missing logo blew one up to a giant square). */
 .av { box-sizing: border-box; min-width: 0; min-height: 0; overflow: visible; }
 .av > .raw { position: absolute; inset: 18%; display: block; overflow: hidden; }
 .av > .raw > svg { width: 100%; height: 100%; display: block; }
@@ -562,7 +562,7 @@ a.at { text-decoration: none; }
 .follows .chip .x:hover { background: var(--pri-c); color: var(--on-pri-c); }
 .follows .chip.add { cursor: pointer; padding-right: 10px; color: var(--pri); }
 
-/* ---------- Phone fixes: "prioritize mobile fixes") ---------- */
+/* ---------- Phone fixes ---------- */
 /* Settings section tabs: a scrolling row whose tabs never squash into each other. */
 @media (max-width: 839px) { .snav a { flex: none; } .snav { margin: 0 -10px; padding: 0 10px; gap: 4px; } }
 @media (max-width: 599px) {
@@ -679,7 +679,7 @@ a.at { text-decoration: none; }
 .ilist > .it, .ilist > .it + .it, .ilist > .it:hover, .ilist > .it:hover + .it { box-shadow: none; }
 .ilist > .it.kf { box-shadow: inset 0 0 0 2px var(--pri); }
 
-/* Message toolbar follows the pointer only: it stayed open with the mouse far away).
+/* Message toolbar follows the pointer only (it stayed open with the mouse far away).
    :focus-within kept it up after any click in a message; keyboard focus still shows it. */
 .msg:focus-within:not(:hover):not(:has(:focus-visible)) .msgtools { display: none; }
 .stream .msg.cont:focus-within:not(:hover):not(:has(:focus-visible)) > .gut { visibility: hidden; }
@@ -692,7 +692,7 @@ a.at { text-decoration: none; }
 .btn.danger { background: var(--err); color: var(--md-sys-color-on-error); }
 .btn.dis { opacity: .5; cursor: default; }
 
-/* Open / Done toggle on the backlog: a real control, not a pill pretending to be one). */
+/* Open / Done toggle on the backlog (a real control, not a pill pretending to be one). */
 .seg.openseg > button .num { margin-left: 2px; }
 .seg.openseg > [aria-pressed=false] .num { color: var(--mut); }
 

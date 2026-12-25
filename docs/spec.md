@@ -1,6 +1,6 @@
 # dittoSPACE Specification
 
-**dittoSPACE is not just for ditto, and it is for humans first, robots second. It is a general product for anyone to use.**
+dittoSPACE is for humans first, robots second, and a general product for anyone to use.
 
 Architecture and protocol specification for dittoSPACE: a self-hosted project hub for people (backlog, board, roadmap, chat, wiki), with an optional module for robots.
 
@@ -38,12 +38,12 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_DATA_REPO` | `your-org/dittospace-data` (branch `main`) | env |
 | `DS_IMAGE_BUCKET` | per deployment | env |
 | `DS_FIREBASE_WEB_CONFIG` | Firebase web app config (api key, auth domain, app id) | env, served to the web app at `/api/config` |
-| `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` | env, `ai_enabled` in `deploy.yaml` |
+| `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` (owner, 2026-12-23) | env, `ai_enabled` in `deploy.yaml` |
 | `DS_EVENT_SOURCES` | `repo.example=<hex SHA-256 of its secret>`, more after `;`. Sources a deploy sets up by itself (§2.11) | env |
 | `DS_OWNER_KEY` | the first owner's sign-in identity, used once to seed `members.yaml` | env |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
-| OAuth signing key, session cookie secret | generated at first deploy | Secret Manager |
+| Session cookie secret | generated at first deploy | Secret Manager |
 
 **Runtime settings** (data repo `config/*.yaml`, edited in Settings or by hand; §2.4): members and their Google/GitHub identities, projects and their repos, `runtime_projects`, runtime instances (accounts), coordinators (routes, Claude wake tasks, Antigravity conversations, budgets), tags, limits, groups.
 
@@ -89,7 +89,7 @@ A new user deploys their own copy by filling `deploy.yaml`, running the deploy, 
 | Chat (live copy of the archive), events, inbox, deliveries, claims, presence, quiet, coordinator live state | Firestore (chat permanent; the rest volatile) | Live, TTL except chat |
 | OAuth clients/grants, static token hashes, Claude wake-task tokens | Firestore (encrypted or hashed) | Runtime secrets; the one part not rebuildable from git (re-pair / re-connect after a wipe) |
 | Images | Cloud Storage, private | Proxy only |
-| App secrets (GitHub App keys, webhook secrets, signing key, encryption key) | Secret Manager, one YAML secret | Mounted at start |
+| App secrets (GitHub App keys, webhook secrets, encryption key) | Secret Manager, one YAML secret | Mounted at start |
 
 Rule: deleting the whole Firestore database loses at most one unflushed chat batch, events, live state and credentials, and nothing else. A rebuild from git restores boards, items, counters and config. Images are the other store not in git: losing the bucket loses images (R24, Q20).
 
@@ -435,7 +435,7 @@ Owner request (2026-12-15): chat logs stay forever, and Slack is the model for c
 
 **Model**
 - Channels: one per project (`#examplecad`), `#general`, collaboration channels for collaborative projects (§2.8), and any channel a member creates. All channels are open to all members in v1 (Q29).
-- DMs (1:1) and group DMs: between people, or between people and one 🤖 coordinator. Coordinators cannot DM each other, only people; they reach each other with an @mention in a channel.
+- DMs (1:1) and group DMs: between people, or between people and one 🤖 coordinator. Coordinators cannot DM each other, only people (owner, 2026-12-22); they reach each other with an @mention in a channel.
 - Threads: a reply has `thread_of: <parent seq>`; the parent shows reply count and last reply; "also send to channel" option like Slack.
 - Mentions (`@user`, wakes coordinators), reactions (§2.7), pins, channel topic, edit and delete own messages (Q30), unread markers and mention badges per user (`chat_state`), mute, star.
 - Files and images through the image pipeline (§8). Links to items (`CAD-142`) render as item chips.
@@ -532,7 +532,7 @@ The backend is its own small authorization server (review E1, E12: the Go MCP SD
 
 - Redirect allow-list: `https://claude.ai/api/mcp/auth_callback`, `https://chatgpt.com/connector_platform_oauth_redirect` [V review E1], and Claude Code's loopback `http://localhost:<any port>/callback` and `http://127.0.0.1:<any port>/callback` (port ignored when matching) [V review-2 auth page].
 - Discovery, registration and token endpoints must answer within 10 s for Claude; refresh requests get 30 s [V review E1, review-2]. Cold start is ~1 s.
-- Access token: JWT, ES256, 60 min, claims `{sub: runtime id, gid: grant id, aud: https://<host>/mcp}`. Verified in memory: no Firestore read per call. Revocation list is in memory (loaded from `sys/auth` on cold start, updated in-process; one instance only).
+- Access token: 192-bit random, 60 min, stored only as a SHA-256 hash (`oauth_tokens`). Revoking deletes it.
 - Refresh token: 256-bit random, stored as SHA-256 in `oauth_grants`, 90-day idle expiry.
 - Unauthenticated `/mcp` call: `401` with `WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource"`.
 - One connector sign-in per Claude account (plan). Every coordinator on that account shares it; the coordinator is named per call (review E2).
@@ -707,12 +707,12 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 
 ### 5.3 The wake text
 
-**Claude** gets one short line, whatever the wake holds. The wake task's run copies what it gets into the project chat, which the owner reads, so the line holds no instructions and no long text:
+**Claude** gets one short line, whatever the wake holds. The wake task's run copies what it gets into the project chat, which the owner reads, so the line holds no instructions and no long text (owner, 2026-12-23):
 
 > `[dittoSPACE wake](https://<site>/chat/dittospace/212?wake_id=w_185): host-claude-1 in #dittospace: "Host 0.34.0 is released from b44b6ea…"`
 
 - It shows who wrote, where, and the first 120 characters without the mentions in front. A task shows by its title. A wake with several messages shows the last one and "and 2 more".
-- The wake id is only in the link, because it means nothing to the owner. It cannot be left out: a saved wake prompt reports a wake without an id as an error.
+- The wake id is only in the link, because it means nothing to the owner (owner, 2026-12-23). It cannot be left out: a saved wake prompt reports a wake without an id as an error.
 - `inbox_read` returns every message of the wake whole, however long.
 
 **Codex and Antigravity** get the messages in the wake itself, up to 666 characters of each, between `BEGIN <wake id>` and `END <wake id>`. A longer message ends in `…[cut]`.
@@ -754,7 +754,7 @@ Owner ruling (G1/E9): no retry infrastructure. A failed or unacked wake stays pe
 
 **Antigravity local (`antigravity-sidecar`, name kept), PC on.** Antigravity does not start the companion; there is no sidecar mode.
 - The tray's own listener picks up deliveries with `route: antigravity-sidecar`. If Antigravity is closed, the supervisor starts it first (§6.3).
-- The tray then runs Antigravity's own `language_server.exe agentapi send-message <conversation_id> "<line>"` with `ANTIGRAVITY_LS_ADDRESS=127.0.0.1:<httpPort>` and `ANTIGRAVITY_CSRF_TOKEN` taken from `~/.gemini/antigravity/daemon/hub_*.json` (the file whose `pid` matches the running app; the number in the file name is the port) [O: proof 5, 2026-12-15: woke an existing conversation idle → running in about 2 s, it replied on its own, no other conversation changed, exit 0]. No sidecar is needed. The line:
+- The tray then runs Antigravity's own `language_server.exe agentapi send-message <conversation_id> "<line>"` with `ANTIGRAVITY_LS_ADDRESS=127.0.0.1:<httpPort>` and `ANTIGRAVITY_CSRF_TOKEN` taken from `~/.gemini/antigravity/daemon/hub_*.json` (the file whose `pid` matches the running app; the number in the file name is the port) [O: proof 5, 2026-12-15 13:22: woke an existing conversation idle → running in about 2 s, it replied on its own, no other conversation changed, exit 0]. No sidecar is needed. The line:
   `agentapi send-message <conversation_id> "new notifications, check dittoSPACE inbox immediately"`.
 - Needs `agent_permissions` so the tool call runs unattended. The line carries no wake id; `inbox_read` without `wake_id` returns the waiting messages whole, oldest first, up to about 40,000 characters, and confirms them.
 - The line reaches the coordinator as sender `system`, marked important. So it stays fixed text (plus at most an item id); all content is fetched over MCP, never put in the line (event text is untrusted).
@@ -802,7 +802,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - `origin`: `human` (web), `github`, `agent` (MCP). `depth`: 0 for human/github; for agent-caused events, 1 + the max depth of the events in the wake the call is bound to (`wake_id`, or the coordinator's current acked wake when absent), and 1 only when the coordinator is idle.
 - No self-wake: the actor coordinator is never a target of its own event.
 - One runaway stop (2026-12-22, after the owner found the earlier chain, pair and daily limits too restrictive): robots together cause at most 60 wakes per coordinator in any rolling hour (`budget.wakes_per_hour` in `coordinators.yaml`). Wakes that never arrived don't count.
-- Mentions, DMs and assignments always wake, so these limits count and stop only wakes caused by robots. A person's wake is never limited.
+- Mentions, DMs and assignments always wake (owner, 2026-12-16), so these limits count and stop only wakes caused by robots. A person's wake is never limited.
 - Wakes for one coordinator within 3 seconds of its last one go out together as one.
 - Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
 - What happens on each rule:
@@ -825,7 +825,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - Only events whose actor is a member (web), a coordinator (MCP, with loop rules), or a GitHub user with `author_association` OWNER, MEMBER or COLLABORATOR wake coordinators [plan, review G6].
 - Everyone else (including bots) → `trust: triage`. Triage list on the project overview; a member approves (→ `triage.approved` event, which wakes) or dismisses. At most 50 triage events stored per repo per day; the rest are dropped and counted.
 - Reports sent from an app (`/api/reports/stage`) by someone without `ITEMS_CREATE_APPROVED` become items in state `triage`, `approved: false`. They show under "Needs you" on the Overview for whoever has `ITEMS_APPROVE`, and above the project's backlog and board. Those lists offer Read and Dismiss; Approve is only at the end of the report's own page, so nobody approves a title they have not read past. That page shows every field a robot would get as plain text, with invisible characters marked (`GET /api/items/{project}/{id}/review`). Approve sends back the `version` it returned, and the server refuses (409) if the report has changed since. Approve (`POST /api/items/{project}/{id}/approve`) moves the item to `backlog`; Dismiss (`.../dismiss`) moves it to `dropped` and leaves it unapproved. Neither wakes a coordinator.
-- A report can be any feedback. On its page (`/report/{token}`) the person must choose a type: `bug`, `feature`, `question` or `general`. They can also choose a vibe: `very_unhappy`, `unhappy`, `neutral`, `happy`, `very_happy`, `confused`, which is not a step on that scale, or any other single emoji, sent as the emoji itself. An application can pass both as `type` and `vibe` in `POST /api/reports/stage`. The page then starts with them selected, and what is selected at Submit is filed. A missing or unknown value there never fails the request; it means nothing is selected. Submit without a type is refused (400). The item gets the kind `bug`, `feature` or `task`, the tag `feedback` and one for the type (`bug-report`, `feature-request`, `question`; none for general), and shows type and vibe in its text. The approval rules above and below are the same for every type.
+- A report can be any feedback. On its page (`/report/{token}`) the person must choose a type: `bug`, `feature`, `question` or `general`. They can also choose a vibe: `very_unhappy`, `unhappy`, `neutral`, `happy`, `very_happy`, `confused`, which is not a step on that scale, or any other single emoji, sent as the emoji itself (owner, 2026-12-23). An application can pass both as `type` and `vibe` in `POST /api/reports/stage`. The page then starts with them selected, and what is selected at Submit is filed. A missing or unknown value there never fails the request; it means nothing is selected. Submit without a type is refused (400). The item gets the kind `bug`, `feature` or `task`, the tag `feedback` and one for the type (`bug-report`, `feature-request`, `question`; none for general), and shows type and vibe in its text. The approval rules above and below are the same for every type.
 - Before a report is sent, its page (`/report/{token}`) lists the attached text files, each closed until someone opens it. An open one scrolls inside a box of limited height and shows, as plain text, exactly the text the item will get (`text` in `GET /api/reports/stage/{token}`; `cut` when the end was left out because of the item size limit).
 - Strangers can write reports, so three permissions guard unapproved items (`config/access.yaml`, changed only on the website by someone with `ADMIN`): `ITEMS_COUNT_UNAPPROVED` gives the number per project and nothing else (`task_count_unapproved`), `ITEMS_READ_UNAPPROVED` makes the items exist at all, and `ITEMS_APPROVE` together with it allows Approve and Dismiss. Robots have only the count by default, the owner has all three. Without the read permission an unapproved item is in no list, search, total, link or inbox, its pictures are not found, and its id answers like an unknown one (`BacklogView`). Once approved it is an ordinary item.
 - A stored item whose `approved` value is not `true`, or is missing on a report or in state `triage`, counts as unapproved. A state change cannot take an item out of `triage`; only Approve and Dismiss do.
@@ -852,7 +852,7 @@ Coordinators that are no longer needed are archived (Coordinators → Archive): 
 
 ## 6. Companion app
 
-Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. Outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray. No ports exposed, with one exception: the optional ActivityWatch plugin, off by default, opens an unauthenticated HTTP endpoint on `127.0.0.1:18475` whose only call takes ActivityWatch data and stores it in a local markdown file ([activity-data.md](activity-data.md)).
+Tray app in Go, one small binary, single instance, autostart. Windows first; every OS-specific part sits behind an interface (§6.0) so Linux can follow. Outbound HTTPS only, Codex over stdio, Antigravity via `agentapi` run by the tray. No ports exposed, with one exception (owner, 2026-12-22): the optional ActivityWatch plugin, off by default, opens an unauthenticated HTTP endpoint on `127.0.0.1:18475` whose only call takes ActivityWatch data and stores it in a local markdown file ([activity-data.md](activity-data.md)).
 
 ### 6.0 Platforms: Windows first, cross-platform ready
 
@@ -992,7 +992,7 @@ Two apps (plan, review G11), both owned by the owner's account.
 7. `GET /img/<id>`: needs session cookie (people) or bearer (coordinators). Headers: stored `Content-Type`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Cache-Control: private, max-age=31536000, immutable`.
 8. The markdown renderer allows images only from `/img/` (CSP `img-src 'self'`).
 
-Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V today: https://cloud.google.com/storage/pricing-summary/]. **All cloud resources are in `europe-north1` (Finland)**, so the bucket is outside the Storage free tier and is billed from the first byte; at a few GB of images that is very little a month [I: check the Storage pricing page for europe-north1], inside the 50 USD budget (§10). Browser caching keeps Class B reads low.
+Free tier: 5 GB-months storage, 5,000 Class A and 50,000 Class B operations per month in us-west1/us-central1/us-east1 [V: https://cloud.google.com/storage/pricing-summary/]. In any other region the bucket is billed from the first byte, a few cents a month for a few GB of images [I]. Browser caching keeps Class B reads low.
 
 ---
 
@@ -1037,10 +1037,10 @@ From day one (plan).
 | Guard | Setting |
 |---|---|
 | Cloud Run | `max-instances=1`, no min instances, request-based CPU, concurrency 40, 512 MiB, timeout 60 s (`/mcp`, webhooks), 300 s (import only) |
-| Budget alerts | Budget on project `my-gcp-project`: 50 USD/month, email at 10%, 50%, 90%, 100% (50, 250, 450 and 50 USD). These only warn: nothing stops traffic or spending automatically. |
-| Automatic stop | None. The shut-off at 250 and 50 USD (`dittospace-kill`) was removed on 2026-12-22 at the owner's request. |
+| Budget alerts | Budget on the whole GCP project (`budget` in `deploy.yaml`), email at 10%, 50%, 90%, 100%. These only warn: nothing stops traffic or spending automatically. |
+| Automatic stop | None. |
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
-| Cheap rejects | HMAC and JWT checks from memory, before any Firestore read |
+| Cheap rejects | HMAC and token checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
 | Firestore | global daily breaker (§2.6); small board docs (open items only), chat paged 50 at a time and archived to git (§2.11), Firestore storage alert at 500 MB of the 1 GiB free, TTL on events/inbox/deliveries, item log capped at 50 in Firestore |
 | Coordinators | loop rules and budgets (§5.6); paused coordinators cost nothing |
@@ -1211,13 +1211,13 @@ Each has a recommended default that this spec already assumes.
 | Q10 | When does long AFK lift quiet mode? | When the user has been away for 30 min (session locked, idle, or display off; event-driven, one-shot timer). Long AFK lifts automatic quiet (Steam, game list, cooldown) and timed manual quiet ("on for 1 h"), but keeps "On until I turn it off". Decided by default. |
 | Q11 | Animated GIFs: keep animation after metadata strip? | Keep (re-encode frame by frame); reject GIFs over 5 MB. |
 | Q12 | Do chat mentions of a member notify them? | Yes: a companion toast for the mentioned member on their paired PC, and a badge in the web app. No email. |
-| Q13 | GCP region? | Set per deployment (`region` in `deploy.yaml`). |
+| Q13 | GCP region? | Set per deployment (`region` in `deploy.yaml`), one region for every regional resource. The Storage free tier is US-only [V: https://cloud.google.com/storage/pricing-summary/], so elsewhere images are billed (§8). Exception: Firebase Hosting serves the static web bundle from its global CDN, with no region setting (§11). |
 | Q14 | Budget and kill switch threshold? | Set per deployment (`budget` in `deploy.yaml`), alerts at 10/50/90/100%. No kill switch: the alerts only warn. |
 | Q32 | Does the GCP project already have a Firestore database? | Only the first one in a project gets the free quota. Any other pays for every read and write. |
 | Q34 | How does Antigravity authenticate without a plain-text token? | Closed for now: Antigravity uses its own OAuth 2.0 with PKCE via DCR/CIMD (https://antigravity.google/docs/mcp.md, per companion thread) and keeps tokens in its `mcp_oauth_tokens.json`, accepted "for now". Long-term goal stays: no plain-text tokens. |
 | Q35 | Antigravity wake route? | Always the owner's real conversation, never a separate run. Remote Control (used from a phone) has no API and needs the PC on anyway, so the wake goes through the tray's local `agentapi send-message` into the same conversation; recheck Remote Control later. Owner to confirm. `agentapi` on Windows is being tested now (proof 5). |
-| Q36 | Rename wire names from agent to coordinator? | Yes, once, before v1 data exists: `agents.yaml` → `coordinators.yaml`, Firestore `agents/{id}` → `coordinators/{id}`, MCP parameter `agent` → `coordinator`, `ANTIGRAVITY_*` untouched. Scheduled (2026-12-15): the backlog engine thread makes the one wire rename (config, Firestore, MCP parameter, API paths), then the companion and web follow. Until it lands the spec's wire names stay `agent`. |
-| Q15 | Custom domain? | Decided by the deploy: web UI on `my-site.web.app` (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
+| Q36 | Rename wire names from agent to coordinator? | Yes, once, before v1 data exists: `agents.yaml` → `coordinators.yaml`, Firestore `agents/{id}` → `coordinators/{id}`, MCP parameter `agent` → `coordinator`, `ANTIGRAVITY_*` untouched. Scheduled (2026-12-15 13:26): the backlog engine thread makes the one wire rename (config, Firestore, MCP parameter, API paths), then the companion and web follow. Until it lands the spec's wire names stay `agent`. |
+| Q15 | Custom domain? | Decided by the deploy: web UI on the Firebase Hosting address (Firebase Hosting), MCP and webhooks on the Cloud Run `run.app` URL. A custom domain later only if wanted. |
 | Q16 | `@all` or `@here` in chat? | `@all` in a project's channel or task wakes only the coordinators of that project and those that joined its channel. In a channel without a project, such as #general, it wakes every coordinator, as `@all-coordinators` does everywhere. `@here` does nothing. |
 | Q17 | Done items on the board? | Board doc holds open items; done/dropped rows move to `~done-n` chunks read on demand by the "Done" column and search. |
 | Q18 | Who can approve an OAuth connector or pair a device? | Owner only. |

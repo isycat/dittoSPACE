@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 /**
  * Which ids are coordinators and which runtime they run on, from /api/coordinators. Read once per page load and
  * merged into the people directory, so self-registered coordinators (not in sys/people yet) still show as 🤖 with
- * their runtime's brand mark).
+ * their runtime's brand mark.
  */
 object CoordDir {
     /** coordinator id -> runtime kind: claude | codex | antigravity | other. */

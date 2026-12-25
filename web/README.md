@@ -56,7 +56,7 @@ Bundle size, production build (`jsBrowserDistribution`):
 | css (tokens + app + web) | 51,540 B | 10,987 B |
 | font.css (Roboto Flex, inline woff2) | 79,318 B | 60,038 B |
 
-app.js is under the 1.76 MB raw accepted in owner ruling E11. The Compose 1.13 upgrade added about 119 KB raw
+app.js is under the 1.76 MB raw limit. The Compose 1.13 upgrade added about 119 KB raw
 (46 KB gzip) over the 1.7.3 build (1,470,650 B), all from the newer androidx Compose runtime. A Compose-only build without Firebase was
 366 KB raw, so roughly 1.1 MB of app.js is the Firebase JS SDK (Firestore is most of it, by source map).
 

@@ -3,7 +3,7 @@
 # No secrets here: keys live in Secret Manager. Flat "key: value" lines only.
 gcp_project: my-gcp-project        # GCP project that hosts dittoSPACE
 region: europe-west1               # every regional resource goes here
-budget: 50 USD                     # monthly budget; it only sends e-mail warnings, in the billing account's currency
+budget: 50USD                      # monthly budget; it only sends e-mail warnings, in the billing account's currency
 firestore_db: dittospace           # named Firestore database (never "(default)")
 state_bucket: my-gcp-project-dittospace
 data_repo: my-github-user/dittoSPACE-data

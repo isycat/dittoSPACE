@@ -1,4 +1,4 @@
-// Headless check: a renamed coordinator's old messages and @mentions show its current id).
+// Headless check: a renamed coordinator's old messages and @mentions show its current id.
 // Same setup as chat-unread.cjs.
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const req = require("module").createRequire(__dirname + "/package.json");

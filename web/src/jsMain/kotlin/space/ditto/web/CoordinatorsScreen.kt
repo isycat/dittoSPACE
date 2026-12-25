@@ -330,7 +330,7 @@ private fun removeRuntime(r: Rt) = Dlg.confirm("Remove ${r.name}?",
     afterConfigRestart("Removal of ${r.name}")
 }
 
-/** Runtime cards say everything in words): status, how it signs in, which coordinators, wakes this hour. */
+/** Runtime cards say everything in words: status, how it signs in, which coordinators, wakes this hour. */
 @Composable
 private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"

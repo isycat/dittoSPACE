@@ -47,7 +47,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 
 ## Roadmap
 
-- Each project has a roadmap of entries (`roadmap_list`, `roadmap_get`, `roadmap_set`, `roadmap_set_state`); project `ditto` is the roadmap of ditto as a whole. They live in the data repo under roadmap/.
+- Each project has a roadmap of entries (`roadmap_list`, `roadmap_get`, `roadmap_set`, `roadmap_set_state`). They live in the data repo under roadmap/.
 - Link an item to an entry with `task_set_fields roadmap=<slug>`. Unknown slugs return `bad_roadmap` with the valid list. Progress is counted from the linked items; never write it down.
 - Mark an entry `active` when work starts and `done` when its items are done; `task_list q=roadmap:<slug>` lists its items, `roadmap:none` the unlinked ones.
 
