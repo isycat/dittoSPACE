@@ -39,6 +39,20 @@ docker push ghcr.io/<you>/dittospace:<version>
 
 Make the package public on GitHub, because Google fetches it without signing in. It holds only the program, none of your data or settings.
 
+## Deploy your own build with two commands
+
+For an installation with a `deploy.yaml` and Firebase Hosting (see "Your own domain"). The first command needs Linux with
+JDK 21, Node.js 22 and Docker. It tests and builds the pushed commit you are on and prints the SHA-256 of the package:
+```bash
+node deploy/build.mjs
+```
+The second needs only Node.js 22 and a signed-in gcloud, so it can run on another computer or in a CI job:
+```bash
+node deploy/deploy.mjs up build/deploy/package <sha256>
+```
+It starts the new server without visitors, checks that it answers, sends the visitors over and publishes the website.
+`node deploy/deploy.mjs back` undoes that. The comments at the top of both files tell the rest.
+
 ## Companion self-update
 
 Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and
