@@ -11,15 +11,16 @@ dittoSPACE is young. Expect rough edges, and changes to the file formats. Read [
 
 ## Try it on your PC
 
-A *local vault* needs no account, no cloud and no sign-in. You need Windows and JDK 21.
+This needs no account, no cloud and no sign-in. Everything stays in a directory on your PC.
 
-```sh
-./gradlew :web:jsBrowserDistribution
-./gradlew :companion:linkReleaseExecutableMingwX64
-companion/build/bin/mingwX64/releaseExecutable/dittospace-companion.exe --serve-local
-```
+1. Download [dittospace-companion.exe](../../releases/latest/download/dittospace-companion.exe) and run it. There is nothing to install.
+2. dittoSPACE is now in the system tray, next to the clock. Its icon may be behind the **^** arrow. Click it and choose **Preferences…**
+3. Under **Servers**, press **Local vault**, then **Save**.
+4. Double-click the tray icon. dittoSPACE opens.
 
-Then open http://127.0.0.1:18470. Your data is in `~/.dittospace/local-vault`.
+Your tasks, wiki and settings are files in `.dittospace\local-vault` in your user directory. To stop, click the tray icon and choose **Quit**.
+
+The companion is only for Windows so far. Windows may warn you about it, because the exe has no code signing certificate. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
 
 ## Host it for your team
 

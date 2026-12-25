@@ -19,6 +19,18 @@ You need JDK 21. The first build downloads the Kotlin/Native compiler.
 
 `web/README.md` tells how to run the web app against local emulators. No cloud project is needed.
 
+## Build the companion
+
+On Windows, with JDK 21. The web app comes first, because it is built into the exe:
+
+```sh
+./gradlew :web:jsBrowserDistribution
+./gradlew :companion:linkReleaseExecutableMingwX64
+companion/build/bin/mingwX64/releaseExecutable/dittospace-companion.exe
+```
+
+A build of your own never updates itself. To run only the local server, without the tray icon, add `--serve-local`.
+
 ## Send a change
 
 - Open pull requests against `dev`.
