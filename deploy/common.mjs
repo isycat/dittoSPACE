@@ -28,12 +28,15 @@ export function loadSettings(file) {
  */
 export class Steps {
   #count = 0;
+  #kills = new Set();
   #lastLine = "";
 
   constructor(logFile) {
     this.logFile = logFile;
     mkdirSync(dirname(logFile), { recursive: true });
     writeFileSync(logFile, "");
+    // Programs run in groups of their own, so stopping the script has to stop them too.
+    for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => { this.#kills.forEach((kill) => kill()); process.exit(130); });
   }
 
   say(text) {
@@ -101,6 +104,7 @@ export class Steps {
       };
       if (signal.aborted) kill();
       signal.addEventListener("abort", kill, { once: true });
+      this.#kills.add(kill);
       const out = [];
       child.stdout.on("data", (d) => { out.push(d); if (!secret) this.log(d); });
       child.stderr.on("data", (d) => this.log(d));
@@ -108,6 +112,7 @@ export class Steps {
       child.on("error", (e) => reject(new Error(`cannot start ${program}: ${e.message}`)));
       child.on("close", (code) => {
         signal.removeEventListener("abort", kill);
+        this.#kills.delete(kill);
         if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
         else reject(new Error(`${program} ${args[0] ?? ""} ended with exit code ${code}`));
       });
