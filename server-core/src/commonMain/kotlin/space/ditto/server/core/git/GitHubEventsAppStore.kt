@@ -35,8 +35,9 @@ data class EventsAppCredentials(
 }
 
 /**
- * Loads and persists the self-service `dittospace-events` GitHub App credentials in
- * GCP Secret Manager (`DS_EVENTS_APP_SECRET`, e.g. `projects/<p>/secrets/dittospace-events-app`).
+ * Loads and persists the credentials of a GitHub App that the owner made from one of our pages, in GCP Secret
+ * Manager: the events App (`DS_EVENTS_APP_SECRET`, e.g. `projects/<p>/secrets/dittospace-events-app`) or the App
+ * that writes to the data repo (`DS_DATA_APP_SECRET`).
  * Keeps hot-reloaded credentials in memory so newly created Apps work immediately without restart.
  */
 @OptIn(ExperimentalEncodingApi::class)
@@ -52,7 +53,10 @@ class GitHubEventsAppStore(
 
     private val cleanResource: String = secretResource.trim().trimEnd('/')
 
-    suspend fun current(): EventsAppCredentials? {
+    suspend fun current(): EventsAppCredentials? = runCatching { load() }.getOrNull()
+
+    /** Like [current], but fails when Secret Manager can't be read. Null means that nothing is stored. */
+    suspend fun load(): EventsAppCredentials? {
         mutex.withLock {
             if (loaded) return cached
         }
@@ -90,17 +94,16 @@ class GitHubEventsAppStore(
 
     private suspend fun fetchLatest(): EventsAppCredentials? {
         if (cleanResource.isBlank()) return null
-        return runCatching {
-            val tok = tokenProvider.accessToken()
-            val resp = http.get("${secretManagerBase.trimEnd('/')}/v1/$cleanResource/versions/latest:access") {
-                header(HttpHeaders.Authorization, "Bearer $tok")
-            }
-            if (resp.status != HttpStatusCode.OK) return@runCatching null
-            val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
-            val b64 = root["payload"]?.jsonObject?.get("data")?.jsonPrimitive?.content.orEmpty()
-            if (b64.isBlank()) return@runCatching null
-            val jsonText = Base64.decode(b64).decodeToString()
-            CoreJson.decodeFromString<EventsAppCredentials>(jsonText).takeIf { it.isValid }
-        }.getOrNull()
+        val tok = tokenProvider.accessToken()
+        val resp = http.get("${secretManagerBase.trimEnd('/')}/v1/$cleanResource/versions/latest:access") {
+            header(HttpHeaders.Authorization, "Bearer $tok")
+        }
+        if (resp.status == HttpStatusCode.NotFound) return null // no version yet
+        if (resp.status != HttpStatusCode.OK) error("Secret Manager access failed: HTTP ${resp.status.value}")
+        val root = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
+        val b64 = root["payload"]?.jsonObject?.get("data")?.jsonPrimitive?.content.orEmpty()
+        if (b64.isBlank()) return null
+        val jsonText = Base64.decode(b64).decodeToString()
+        return CoreJson.decodeFromString<EventsAppCredentials>(jsonText).takeIf { it.isValid }
     }
 }

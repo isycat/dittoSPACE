@@ -27,6 +27,9 @@ private data class InstallationTokenResponse(
     @SerialName("expires_at") val expiresAt: String = "",
 )
 
+/** The App exists, but is not installed on [repo], or the repo does not exist. */
+class GitHubAppNotInstalled(repo: String) : IllegalStateException("the GitHub App is not installed on $repo")
+
 data class RsaPrivateKey(
     val modulus: ByteArray,
     val publicExponent: ByteArray,
@@ -78,6 +81,7 @@ class GitHubAppTokenProvider(
                 header(HttpHeaders.Accept, "application/vnd.github+json")
                 header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
             }
+            if (instResp.status == HttpStatusCode.NotFound) throw GitHubAppNotInstalled("$owner/$repo")
             if (instResp.status != HttpStatusCode.OK) {
                 error("GitHub App installation lookup failed: HTTP ${instResp.status.value}: ${instResp.bodyAsText().take(200)}")
             }

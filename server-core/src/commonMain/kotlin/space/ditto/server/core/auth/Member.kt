@@ -1,6 +1,7 @@
 package space.ditto.server.core.auth
 
 import kotlinx.serialization.Serializable
+import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.git.FIRST_LOAD_WAIT
@@ -81,6 +82,16 @@ class CachedMembersProvider(
             }
         }
     }
+}
+
+/**
+ * The owner that the deployment names (`DS_OWNER_ID`, `DS_OWNER_NAME`, `DS_OWNER_GOOGLE`), so that they can sign in
+ * and connect the data repo before it holds a `config/members.yaml`. Null when the settings name nobody.
+ */
+fun firstOwner(id: String, name: String, google: String): Member? {
+    val handle = SecurityValidators.safePathSegment(id.trim().lowercase()) ?: return null
+    if (google.isBlank()) return null
+    return Member(id = handle, name = name.trim().ifBlank { handle }, role = "owner", google = google.trim())
 }
 
 /**

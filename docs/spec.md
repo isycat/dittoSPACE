@@ -39,7 +39,8 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_FIREBASE_API_KEY`, `DS_AUTH_PROVIDERS` | the Firebase web app's public key; `google,github` | env, served to the web app in `/config.js` |
 | `DS_AI_ENABLED` | `false`. The AI module (robots, MCP, wakes) is off unless this is `true` | env, `ai_enabled` in `deploy.yaml` |
 | `DS_EVENT_SOURCES` | `repo.example=<hex SHA-256 of its secret>`, more after `;`. Sources a deploy sets up by itself (§2.11) | env |
-| First owner | your entry in `config/members.yaml`, written before the first sign-in (`deploy/CLOUDRUN.md`, step 3) | data repo |
+| `DS_OWNER_ID`, `DS_OWNER_NAME`, `DS_OWNER_GOOGLE` | the first owner. The only member until the data repo has a `config/members.yaml`; `/github/setup` writes it | env |
+| `DS_DATA_APP_SECRET`, `DS_EVENTS_APP_SECRET` | `projects/<project>/secrets/<name>`. The server saves the GitHub Apps that the owner makes from its pages there | env |
 | `DS_SEARCH_ENGINES` | `false`. Search engines and other crawlers are asked to stay away unless this is `true` | env, `search_engines` in `deploy.yaml` |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
@@ -48,7 +49,7 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 
 **Per-device settings** (companion, `~/.dittospace/companion.yaml` and the OS credential store; §6.6): backend URL (from pairing), runtime instances on this PC with their shortcut and config dir (e.g. `claude-1` → `~/.claude`, `claude-2` → `~/.claude-alt`), game list, credentials.
 
-A new user deploys their own copy by filling `deploy.yaml`, running the deploy, and signing in as the seeded owner; nothing in the code changes.
+A new user deploys their own copy with `deploy/tofu/`, signs in as the first owner and connects the data repo at `/github/setup`; nothing in the code changes.
 
 ---
 

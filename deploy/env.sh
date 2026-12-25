@@ -1,4 +1,4 @@
-# Loads deploy settings for the commands in CLOUDRUN.md.
+# Loads deploy settings for gcloud commands on an installation that has a deploy.yaml.
 # Usage, from repo root:  source deploy/env.sh  [path to deploy.yaml]
 # Default file: ~/.dittospace/deploy.yaml (outside the code repo).
 DS_DEPLOY_FILE=${1:-${DS_DEPLOY_FILE:-$HOME/.dittospace/deploy.yaml}}

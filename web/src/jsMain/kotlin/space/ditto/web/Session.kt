@@ -89,10 +89,10 @@ object Session {
     private fun safeNext(raw: String?): String? {
         if (raw == null || raw.contains('\\')) return null
         val stripped = stripBasePath(raw)
-        if (!(stripped.startsWith("/oauth/authorize?") || stripped == "/pair" || stripped.startsWith("/pair?") || stripped.startsWith("/report/") || stripped == "/github/app-manifest/start")) return null
+        if (!(stripped.startsWith("/oauth/authorize?") || stripped == "/pair" || stripped.startsWith("/pair?") || stripped.startsWith("/report/") || stripped == "/github/app-manifest/start" || stripped == "/github/setup")) return null
         val u: dynamic = try { js("new URL(raw, window.location.origin)") } catch (_: Throwable) { return null }
         val p = stripBasePath(u.pathname as String)
-        return if (u.origin == window.location.origin && (p == "/oauth/authorize" || p == "/pair" || p.startsWith("/report/") || p == "/github/app-manifest/start")) "${withBasePath(p)}${u.search}" else null
+        return if (u.origin == window.location.origin && (p == "/oauth/authorize" || p == "/pair" || p.startsWith("/report/") || p == "/github/app-manifest/start" || p == "/github/setup")) "${withBasePath(p)}${u.search}" else null
     }
     var busy: String? by mutableStateOf(null)
         private set

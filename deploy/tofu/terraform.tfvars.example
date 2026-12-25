@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars and fill in. No secrets go in here.
+project   = "my-gcp-project"
+region    = "europe-west1"
+image     = "ghcr.io/example/dittospace:1.0.0"
+team_name = "Example Team"
+data_repo = "my-github-user/dittospace-data"
+
+owner = {
+  handle = "alex"
+  name   = "Alex"
+  google = "alex@example.com"
+}

@@ -8,10 +8,12 @@ import space.ditto.server.core.auth.FirebaseSessionVerifier
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.auth.firstOwner
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.core.ProjectDto
 import space.ditto.server.core.backlog.RoadmapRoutes
 import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChatExtensions
@@ -22,6 +24,7 @@ import space.ditto.server.core.gcp.FirestoreChatStore
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.FirestoreProfileStore
 import space.ditto.server.core.gcp.GcpTokenProvider
+import space.ditto.server.core.git.DataRepoSetupRoutes
 import space.ditto.server.core.git.GitHubAppTokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
@@ -29,6 +32,8 @@ import space.ditto.server.core.git.GitHubEventsAppStore
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
 import space.ditto.server.core.git.ResyncReport
+import space.ditto.server.core.git.StoredGitHubAppTokens
+import space.ditto.server.core.git.loadMembers
 import space.ditto.server.core.git.parseCoreSecretsYaml
 import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.ImageStore
@@ -64,6 +69,7 @@ class CoreRuntime(
     val imagesRoutes: ImagesRoutes,
     val bugReportRoutes: BugReportRoutes,
     val githubSyncRoutes: GitHubSyncRoutes,
+    val dataRepoSetupRoutes: DataRepoSetupRoutes? = null,
     val overviewRoutes: OverviewRoutes,
     val firestoreClient: FirestoreClient? = null,
     val gcpTokenProvider: GcpTokenProvider? = null,
@@ -86,6 +92,7 @@ class CoreRuntime(
         imagesRoutes.install(routing)
         bugReportRoutes.install(routing)
         githubSyncRoutes.install(routing)
+        dataRepoSetupRoutes?.install(routing)
         overviewRoutes.install(routing)
         phaseTimeRoutes.install(routing)
     }
@@ -146,6 +153,14 @@ class CoreRuntime(
             } else {
                 null
             }
+            // The App that the owner connects at /github/setup, unless the deployment brings its own credentials.
+            val dataAppSecret = env("DS_DATA_APP_SECRET")
+            val dataAppStore = if (ghRepo.contains('/') && dataAppSecret.isNotBlank() && env("DS_GITHUB_TOKEN").isBlank() && (coreSecrets == null || coreSecrets.dataAppId == 0L)) {
+                GitHubEventsAppStore(http = http, secretResource = dataAppSecret, tokenProvider = tokenProvider)
+            } else {
+                null
+            }
+            val firstOwner = firstOwner(id = env("DS_OWNER_ID"), name = env("DS_OWNER_NAME"), google = ownerGoogle)
             val ghClient = if (ghRepo.contains('/')) {
                 val (owner, repo) = ghRepo.split('/', limit = 2)
                 val staticGhToken = env("DS_GITHUB_TOKEN")
@@ -162,6 +177,10 @@ class CoreRuntime(
                     }
                     staticGhToken.isNotBlank() ->
                         GitHubClient(http = http, owner = owner, repo = repo, branch = ghBranch, tokenProvider = { staticGhToken })
+                    dataAppStore != null -> {
+                        val appAuth = StoredGitHubAppTokens(http = http, store = dataAppStore, owner = owner, repo = repo)
+                        GitHubClient(http = http, owner = owner, repo = repo, branch = ghBranch, tokenProvider = { appAuth.accessToken() })
+                    }
                     else -> null
                 }
             } else {
@@ -179,7 +198,7 @@ class CoreRuntime(
                         membersFile.isNotBlank() ->
                             readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml)
                         ghClient != null ->
-                            ghClient.getFile("config/members.yaml")?.content?.let(::parseMembersYaml)
+                            loadMembers(ghClient, dataAppStore, firstOwner)
                         else -> staticMembers
                     }
                 },
@@ -299,7 +318,7 @@ class CoreRuntime(
                 chat = chatService,
                 dataRepo = ghRepo,
                 dataBranch = ghBranch,
-                dataAppConfigured = ghClient != null,
+                dataAppConfigured = ghClient != null && dataAppStore == null,
                 eventsAppConfigured = coreSecrets != null && coreSecrets.eventsAppId > 0L && coreSecrets.eventsAppKeyPem.isNotBlank(),
                 publicOrigin = publicUrl,
                 onResync = { projectFilter ->
@@ -311,7 +330,28 @@ class CoreRuntime(
                 accessControl = accessControl,
                 http = http,
                 eventsAppStore = eventsAppStore,
+                dataAppStore = dataAppStore,
             )
+            val board = env("DS_BOARD")
+            val dataRepoSetupRoutes = if (dataAppStore != null && ghClient != null) {
+                DataRepoSetupRoutes(
+                    verifier = verifier,
+                    accessControl = accessControl,
+                    http = http,
+                    store = dataAppStore,
+                    gh = ghClient,
+                    dataRepo = ghRepo,
+                    publicOrigin = publicUrl,
+                    firstOwner = firstOwner,
+                    firstProject = if (board.isBlank()) null else ProjectDto(
+                        id = board,
+                        key = board.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" },
+                        name = env("DS_BOARD_NAME", board),
+                    ),
+                )
+            } else {
+                null
+            }
             val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
 
             return CoreRuntime(
@@ -329,6 +369,7 @@ class CoreRuntime(
                 imagesRoutes = imagesRoutes,
                 bugReportRoutes = bugReportRoutes,
                 githubSyncRoutes = githubSyncRoutes,
+                dataRepoSetupRoutes = dataRepoSetupRoutes,
                 overviewRoutes = overviewRoutes,
                 firestoreClient = fs,
                 gcpTokenProvider = tokenProvider,

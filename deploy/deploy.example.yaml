@@ -7,7 +7,7 @@ budget: 50USD                      # monthly budget; it only sends e-mail warnin
 firestore_db: dittospace           # named Firestore database (never "(default)")
 state_bucket: my-gcp-project-dittospace   # private storage bucket for pictures; the name must be free across all of Google Cloud
 data_repo: my-github-user/dittoSPACE-data
-web_url: https://my-site.web.app   # Firebase Hosting address of the web app, if you use Hosting (CLOUDRUN.md, "Your own domain")
+web_url: https://my-site.web.app   # Firebase Hosting address of the web app, if you use Hosting ("Your own domain" in CLOUDRUN.md)
 hosting_site: my-site              # Firebase Hosting site name, if you use Hosting
 public_url:                        # the address people use, such as https://dittospace.example.com. Empty: the run.app address
 auth_providers: google              # sign-in buttons, comma list: google,github (github needs the GitHub provider in Firebase Auth)

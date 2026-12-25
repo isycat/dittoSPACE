@@ -40,37 +40,7 @@ class CryptoTest {
     /** Signing in as the GitHub App took over 10 s of CPU on Cloud Run, so commits failed and other requests were refused. */
     @Test
     fun rs256SignsLikeOpensslAndQuickly() {
-        // Made for this test, used nowhere else.
-        val pem = """
-            -----BEGIN RSA PRIVATE KEY-----
-            MIIEogIBAAKCAQEAwZwoDHZM9wDbVZK0M77rG0jJbtq4WEV2HMZVzLmNtCAFIuxK
-            Em4wH3SswoFTKWxAwVxeQYVKKhkee1xXaQlKqMHb9qbxWRTy/ioCm4LwWcJkmPYk
-            wei68yMAMzgQiAsIsFqLnaZHB7SUyqrgnSKFUhy634fEeijbRioZ9Q7v4m9BTj/9
-            N65KgzyfwfYqoXeulEkTU79GfldYY9DHUEhXz6/7HL9QHNX19QnWxLJ4bkTlepvY
-            uF6Y0/vCgm7404QAGHzA3KUEizbEFpG8LxhJ6bAqhc2VccGAwFYjLEq6aFCyMEpj
-            UW5oefvLVcVSSM3VWJRg2VhBflnh/4mVUR01HQIDAQABAoIBABq2o5X4mqz4CstX
-            VxLOtFzK4bQwbIANcXsN6Je7QHCKfHrxlFTPrEciz5V0x5cvDw4+4uhybiW52olV
-            19+vvwPi36k8Jo/OgqqL/Fkdq3EPD9dFGxRAOs9CVIw8n5dNwnCmxZ3GbAWFpoQC
-            KMS1lySZvzUJZBQg4ARh2bwEyBd7WY1sK+JgzEbaSdod0ZuW6dorug5YEl6YK5o6
-            qRY5WaipNqf7vzrrS2e/z9Y+UdPpxs1wApycAMw8i6EFduYWw10bAUFZZ/cHyweQ
-            KgKDpN6wRCgfdIrXIQ0ukroThYco5sMtSg+E2M4OlOtxLesTXp1BVQKCzhgMxjGE
-            hQaG7VcCgYEA9jn1LogGj2lYY6cRXek2R8X16zrMxv0oFzDixmQR/Vp9IwutRJxQ
-            G0pUKWbGGBBCMSELR/57EtlfoUAvCltu4Rzbbfln2Y8kl5ctzVLtzzx/gvly1vHC
-            QVd1TiF0r9D5KGqmetOW4HFyYvDL360kbdsabp7B/QefB4gTDIqRL38CgYEAyUuI
-            yPrqB7+M0c0FKqvs8Cc35q72Wz99BM0A5/+UItOs2rjp3a0ncVl+f0Lh1CMxKAWD
-            7/XKg3A3miwQy98viUslB4OvgZMsHnIFrzn/YR3c7gfxIE4msAkDtrBgTuK/6HDj
-            +5tUh0HtBRRikcj+RkcxJtlNZIBjOYahrbvjqWMCgYAx72Ec9bM25GtrkldAT2qV
-            tb0A3qTm+jJmOaDUETlgwzg7okOadYT9c96Lou8rtChoZEYwbJizIuh1AFpJ5G8h
-            MkQCEqGQCqqmH5/HUzktXRyTCFnU46S8sar1lG1gtqXBH5fxsvWXQQqsrB78ltWb
-            feLnakT3NtN2qI8MbRGyqwKBgFlsPtXZ8cGDbNF/HL56JgYBximqrDKZH7bUQ4TM
-            20gldPKtluctlwoZ0cJDOgN9psa6vIQLUu3VGj5ZORT4jyuUwFx4Oa18besQiEnx
-            n+vK0mzEBnBth25IcufjrsUcolhmXkFWHdUAioTpK2jMO3mJAuLZQjJVfr79ejGt
-            +FM1AoGAd6DpxmtHa82vl5+lb2dYmap9SQj73jxourvHNH/Sz37NIsl+7tWlMFWj
-            CTCW8PXdWU76X8m/fX+0LWCHg1DxCZlPyJvDJVeQro3hOxQVTdYBD8bPKc/qVHwE
-            1NmLlimzjQ6qsM3nrJBK80n1qzvxyao8bTFUzRKxfQBy8IuP8YI=
-            -----END RSA PRIVATE KEY-----
-        """.trimIndent()
-        val key = assertNotNull(GitHubAppTokenProvider.parseRsaPrivateKeyPem(pem))
+        val key = assertNotNull(GitHubAppTokenProvider.parseRsaPrivateKeyPem(TEST_KEY))
         val started = TimeSource.Monotonic.markNow()
         val jwt = GitHubAppTokenProvider.createAppJwt(42L, key, nowSec = 1_750_000_000L)
         val took = started.elapsedNow()
@@ -126,3 +96,34 @@ class CryptoTest {
         assertFalse(Es256Verifier.verify(message, signature, Es256Verifier.P256PublicKey(ByteArray(32), ByteArray(32))))
     }
 }
+
+/** Made for these tests, used nowhere else. */
+internal val TEST_KEY = """
+    -----BEGIN RSA PRIVATE KEY-----
+    MIIEogIBAAKCAQEAwZwoDHZM9wDbVZK0M77rG0jJbtq4WEV2HMZVzLmNtCAFIuxK
+    Em4wH3SswoFTKWxAwVxeQYVKKhkee1xXaQlKqMHb9qbxWRTy/ioCm4LwWcJkmPYk
+    wei68yMAMzgQiAsIsFqLnaZHB7SUyqrgnSKFUhy634fEeijbRioZ9Q7v4m9BTj/9
+    N65KgzyfwfYqoXeulEkTU79GfldYY9DHUEhXz6/7HL9QHNX19QnWxLJ4bkTlepvY
+    uF6Y0/vCgm7404QAGHzA3KUEizbEFpG8LxhJ6bAqhc2VccGAwFYjLEq6aFCyMEpj
+    UW5oefvLVcVSSM3VWJRg2VhBflnh/4mVUR01HQIDAQABAoIBABq2o5X4mqz4CstX
+    VxLOtFzK4bQwbIANcXsN6Je7QHCKfHrxlFTPrEciz5V0x5cvDw4+4uhybiW52olV
+    19+vvwPi36k8Jo/OgqqL/Fkdq3EPD9dFGxRAOs9CVIw8n5dNwnCmxZ3GbAWFpoQC
+    KMS1lySZvzUJZBQg4ARh2bwEyBd7WY1sK+JgzEbaSdod0ZuW6dorug5YEl6YK5o6
+    qRY5WaipNqf7vzrrS2e/z9Y+UdPpxs1wApycAMw8i6EFduYWw10bAUFZZ/cHyweQ
+    KgKDpN6wRCgfdIrXIQ0ukroThYco5sMtSg+E2M4OlOtxLesTXp1BVQKCzhgMxjGE
+    hQaG7VcCgYEA9jn1LogGj2lYY6cRXek2R8X16zrMxv0oFzDixmQR/Vp9IwutRJxQ
+    G0pUKWbGGBBCMSELR/57EtlfoUAvCltu4Rzbbfln2Y8kl5ctzVLtzzx/gvly1vHC
+    QVd1TiF0r9D5KGqmetOW4HFyYvDL360kbdsabp7B/QefB4gTDIqRL38CgYEAyUuI
+    yPrqB7+M0c0FKqvs8Cc35q72Wz99BM0A5/+UItOs2rjp3a0ncVl+f0Lh1CMxKAWD
+    7/XKg3A3miwQy98viUslB4OvgZMsHnIFrzn/YR3c7gfxIE4msAkDtrBgTuK/6HDj
+    +5tUh0HtBRRikcj+RkcxJtlNZIBjOYahrbvjqWMCgYAx72Ec9bM25GtrkldAT2qV
+    tb0A3qTm+jJmOaDUETlgwzg7okOadYT9c96Lou8rtChoZEYwbJizIuh1AFpJ5G8h
+    MkQCEqGQCqqmH5/HUzktXRyTCFnU46S8sar1lG1gtqXBH5fxsvWXQQqsrB78ltWb
+    feLnakT3NtN2qI8MbRGyqwKBgFlsPtXZ8cGDbNF/HL56JgYBximqrDKZH7bUQ4TM
+    20gldPKtluctlwoZ0cJDOgN9psa6vIQLUu3VGj5ZORT4jyuUwFx4Oa18besQiEnx
+    n+vK0mzEBnBth25IcufjrsUcolhmXkFWHdUAioTpK2jMO3mJAuLZQjJVfr79ejGt
+    +FM1AoGAd6DpxmtHa82vl5+lb2dYmap9SQj73jxourvHNH/Sz37NIsl+7tWlMFWj
+    CTCW8PXdWU76X8m/fX+0LWCHg1DxCZlPyJvDJVeQro3hOxQVTdYBD8bPKc/qVHwE
+    1NmLlimzjQ6qsM3nrJBK80n1qzvxyao8bTFUzRKxfQBy8IuP8YI=
+    -----END RSA PRIVATE KEY-----
+""".trimIndent()
