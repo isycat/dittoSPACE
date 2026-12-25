@@ -1,12 +1,25 @@
 # Copy to terraform.tfvars and fill in. No secrets go in here.
-project   = "my-gcp-project"
-region    = "europe-west1"
-image     = "ghcr.io/example/dittospace:1.0.0"
+
+# The id of your Google Cloud project (not its name).
+project = "my-gcp-project"
+
+# Where everything runs: pick one near you from https://cloud.google.com/run/docs/locations
+region = "europe-west1"
+
+# The version of dittoSPACE to run.
+image = "ghcr.io/example/dittospace:1.0.0"
+
+# The name of your first project in dittoSPACE. You can add more in the app.
 team_name = "Example Team"
+
+# The private GitHub repository for your tasks and wiki, as owner/name.
 data_repo = "my-github-user/dittospace-data"
 
+# You: your @handle in chat, your name, and the Google account you will sign in with.
 owner = {
   handle = "alex"
   name   = "Alex"
   google = "alex@example.com"
 }
+
+# All other settings, such as robots and your own domain, are in variables.tf.

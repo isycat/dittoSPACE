@@ -1,43 +1,55 @@
 # Host dittoSPACE for your team
 
-dittoSPACE runs in your own Google Cloud project, and your team's tasks and wiki live in your own private GitHub repository.
-The files in [`tofu/`](tofu/) list everything it needs, and [OpenTofu](https://opentofu.org) creates it. You see the whole
-list first, and nothing is created until you type `yes`.
+Three commands, then one page in your browser. It takes about ten minutes, and most of that is waiting for Google.
 
-The server sleeps when nobody uses it, so a small team should stay in or near Google's free tiers. Google bills you, so
-look at the prices of [Cloud Run](https://cloud.google.com/run/pricing) and [Firestore](https://cloud.google.com/firestore/pricing).
+Everything runs in your own Google Cloud project, and your tasks and wiki are saved in your own private GitHub repository.
+[OpenTofu](https://opentofu.org) creates it from the files in [`tofu/`](tofu/). It shows you the whole list first, and
+creates nothing until you type `yes`.
 
-## What you need
+The server sleeps when nobody uses it, so a small team should stay in or near Google's free tiers. Google bills you, so look
+at the prices of [Cloud Run](https://cloud.google.com/run/pricing) and [Firestore](https://cloud.google.com/firestore/pricing).
 
-- A [Google Cloud project](https://console.cloud.google.com/projectcreate) with billing turned on. A new one is best.
-- Firebase's terms accepted once with your Google account: open https://console.firebase.google.com, and add Firebase to
-  that project if you have never used it.
-- A GitHub account.
+## Before you start
+
+- A [Google Cloud project](https://console.cloud.google.com/projectcreate) with billing turned on. Use a new, empty one.
+- If you have never used [Firebase](https://console.firebase.google.com), open it once and accept its terms.
+- An empty, private [GitHub repository](https://github.com/new) for your tasks and wiki, such as `dittospace-data`.
 - [gcloud](https://cloud.google.com/sdk/docs/install) and [OpenTofu](https://opentofu.org/docs/intro/install/) 1.11 or newer on your computer.
 
 ## Set it up
 
-1. In a copy of this repository, go to `deploy/tofu`, copy `terraform.tfvars.example` to `terraform.tfvars`, and fill it in.
-   It holds no secrets.
-2. Sign in to Google (this opens the browser), and hand OpenTofu a token that lasts about an hour:
+1. Get a copy of this repository. In `deploy/tofu`, copy `terraform.tfvars.example` to `terraform.tfvars` and fill it in.
+   The file says what each line is for. It holds no secrets.
+2. In that directory, sign in to Google. Your browser opens:
    ```bash
    gcloud auth login
    export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)
    ```
-   In PowerShell the second line is `$env:GOOGLE_OAUTH_ACCESS_TOKEN = gcloud auth print-access-token`.
+   In PowerShell the second line is `$env:GOOGLE_OAUTH_ACCESS_TOKEN = gcloud auth print-access-token`. The token lasts about
+   an hour.
 3. Create everything:
    ```bash
    tofu init
    tofu apply
    ```
-4. It ends with a link. Open it and sign in with Google. The page creates a GitHub App of your own that can open only your data repository. Its key
-   goes straight to Google Secret Manager, so there is nothing to copy.
+4. Open the link it prints, and follow the page:
+   - Sign in with the Google account you wrote under `owner`.
+   - Press **Create the GitHub App**, and confirm on GitHub. This App is yours. It is how your server reads and writes the
+     repository.
+   - Install it, and choose **only** the repository from above.
 
-That's it. You are the owner.
+When the page says **GitHub is connected**, you're done, and you are the owner.
 
-If `tofu apply` stops because a Google service was only just turned on, wait a minute and run it again. It goes on where it stopped.
+**If something goes wrong**
 
-Keep `terraform.tfstate`: it is how OpenTofu knows what it created. It holds no secrets, but it does name your project and the owner.
+- `tofu apply` stops because a Google service was only just turned on: wait a minute and run it again. It goes on where it stopped.
+- `tofu apply` says you aren't signed in: the hour is over. Run the second line of step 2 again.
+- You closed the page halfway: open the link again. It goes on with the step that is missing.
+- The App's page on GitHub lists one failed delivery from the moment you created it: that is normal, the server didn't have the
+  App's key yet.
+
+Keep the file `terraform.tfstate`. It is how OpenTofu knows what it created. It holds no secrets, but it does name your project
+and the owner.
 
 ## Add people
 
@@ -68,77 +80,20 @@ Change `terraform.tfvars` and run `tofu apply` again. It shows what will change 
 
 OpenTofu puts back what you change by hand in Google's console, so make changes in the file.
 
-## Sign in with GitHub too
-
-1. Make a GitHub **OAuth App** at https://github.com/settings/applications/new, with the callback URL
-   `https://<project>.firebaseapp.com/__/auth/handler`.
-2. Turn on **GitHub** at `https://console.firebase.google.com/project/<project>/authentication/providers`, with that App's client id and a new client secret.
-3. Set `github_sign_in = true` and run `tofu apply`.
-4. Give each person who uses it a `github_id` in `config/members.yaml`.
-
-## Show commits, pull requests and issues
-
-As the owner, open **Settings › GitHub › Connect GitHub App**. This second App can only read. Install it on the code
-repositories you want to see.
-
-## Your own domain
-
-Firebase Hosting serves the website on your domain and passes everything else on to the server.
-
-1. Set `public_url` in `terraform.tfvars` to your address and run `tofu apply`.
-2. In the [Firebase console](https://console.firebase.google.com), open **Hosting**, add a site, link it to the web app
-   "dittoSPACE", and add your custom domain. Firebase shows the DNS records to create.
-3. Copy `deploy/deploy.example.yaml` to `~/.dittospace/deploy.yaml` and fill it in with the same project, region and site.
-4. Publish the website, now and after each update. This needs Java 21 and Node.js 22:
-   ```bash
-   ./gradlew :web:jsBrowserDistribution
-   gcloud auth print-access-token | node web/deploy/hosting.mjs
-   ```
-5. If GitHub was already connected, change the webhook URL on the page of each GitHub App to `<your address>/github/webhook`.
-
-## Build the image yourself
-
-```bash
-docker build --platform linux/amd64 -f Dockerfile.kotlin -t ghcr.io/<you>/dittospace:<version> .
-docker push ghcr.io/<you>/dittospace:<version>
-```
-
-Make the package public on GitHub, because Google fetches it without signing in. It holds only the program, none of your data or settings.
-
-## Companion self-update
-
-Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and
-starts it. There is no timer and no sign-in. The public half of the release key is built into the companion, and the
-server, its domain and its bucket never hold the private half, so none of them can ship a build of their own.
-A build without a release key never updates itself.
-
-The server looks for releases in its bucket, `<project>-dittospace`, under `companion-releases/`.
-
-**Passing on releases that somebody else signed** needs no key. Put the two files of a GitHub release in the bucket, the
-exe first. `<build>` is the `build` number in `latest.json`:
-```bash
-gcloud storage cp dittospace-companion.exe gs://<project>-dittospace/companion-releases/<build>/dittospace-companion.exe
-gcloud storage cp latest.json gs://<project>-dittospace/companion-releases/latest.json
-```
-
-**Publishing your own builds** needs your own key. `companion/scripts/release-key.ps1` makes it, saves it in Windows
-Credential Manager and copies it to Secret Manager or a password manager; its first lines list the commands.
-Then
-`companion/scripts/release.ps1 -Bucket <bucket>/companion-releases/` builds and signs `origin/dev` on this PC and
-uploads it.
-
-Companions that are already installed accept only the key they were built with. After a change of key, everyone installs
-the next build by hand.
-
-Check: `curl -s <your address>/companion/update/latest.json`.
+[OPTIONS.md](OPTIONS.md) has the rest: your own domain, sign-in with GitHub, commits and pull requests, building the image
+yourself, and updates for the companion.
 
 ## Take it down
 
-Chat and pictures are protected until you say otherwise:
+This deletes the server, the chat and the pictures. The first line takes off the safety catch that protects them:
 
 ```bash
 tofu apply -var allow_delete=true
 tofu destroy -var allow_delete=true
 ```
 
-Your tasks and wiki stay in the data repository. Firebase stays turned on in the project; deleting the Google Cloud project removes that too.
+Then delete the GitHub App at https://github.com/settings/apps (for an organization, in its settings). Your tasks and wiki
+stay in the data repository until you delete that too.
+
+Firebase, Google sign-in and the Google services that were turned on stay in the Google Cloud project. To remove those as well,
+delete the project.
