@@ -258,7 +258,7 @@ resource "google_cloud_run_v2_service" "server" {
 resource "google_billing_budget" "this" {
   count           = var.monthly_budget > 0 ? 1 : 0
   billing_account = data.google_project.this.billing_account
-  display_name    = "dittoSPACE"
+  display_name    = "dittoSPACE ${var.project}" # budgets of all projects share one list
   budget_filter {
     projects = ["projects/${data.google_project.this.number}"]
   }
