@@ -68,6 +68,7 @@ exe first. `<build>` is the `build` number in `latest.json`:
 gcloud storage cp dittospace-companion.exe gs://<project>-dittospace/companion-releases/<build>/dittospace-companion.exe
 gcloud storage cp latest.json gs://<project>-dittospace/companion-releases/latest.json
 ```
+With a `deploy.yaml`, `node deploy/deploy.mjs companion <directory with both files>` does this and checks them first.
 
 **Publishing your own builds** needs your own key. `companion/scripts/release-key.ps1` makes it, saves it in Windows
 Credential Manager and copies it to Secret Manager or a password manager; its first lines list the commands.

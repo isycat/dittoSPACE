@@ -1,5 +1,6 @@
 // Puts a package of build.mjs on a server that runs on Google Cloud Run, with the website on Firebase Hosting.
 //   node deploy/deploy.mjs up <directory with the package> <SHA-256 of its manifest>
+//   node deploy/deploy.mjs companion <directory>  publishes a signed release: dittospace-companion.exe and latest.json
 //   node deploy/deploy.mjs back                  returns server and website to what the last deploy replaced
 // Needs Node.js 22 and gcloud, signed in. Values of the installation come from deploy.yaml (deploy.example.yaml).
 // Nothing is compiled here. Every step has a time limit, and none waits for input.
@@ -29,8 +30,8 @@ let state = "Nothing changed.";
 
 const { values: flags, positionals: [command, ...args] } =
   parseArgs({ allowPositionals: true, options: { replace: { type: "string" } } });
-if (!((command === "up" && args.length === 2) || (command === "back" && args.length === 0))) {
-  console.error("usage: deploy.mjs up <directory> <manifest SHA-256> [--replace <revision>]  |  deploy.mjs back");
+if (!((command === "up" && args.length === 2) || (command === "companion" && args.length === 1) || (command === "back" && args.length === 0))) {
+  console.error("usage: deploy.mjs up <directory> <manifest SHA-256> [--replace <revision>]  |  deploy.mjs companion <directory>  |  deploy.mjs back");
   process.exit(2);
 }
 
@@ -209,7 +210,7 @@ async function up([directory, manifestSha]) {
     });
     state = "The new server and website are live, the companion is not published. Run the same command again.";
 
-    if (pack.companion) await steps.step("Publish the companion", 10 * 60, ({ run }) => publishCompanion(run, pack, live, work));
+    if (pack.companion) await steps.step("Publish the companion", 10 * 60, (s) => publishCompanion(s, { service, live }, join(work, "companion")));
     steps.say(`Done: ${short(pack.commit)} is live. To undo: node deploy/deploy.mjs back`);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -229,20 +230,39 @@ async function signCompanion(run, pack, work) {
   return `build ${build}`;
 }
 
-async function publishCompanion(run, pack, live, work) {
-  const { build } = pack.companion;
+/** Reads latest.json, and checks that it describes the exe beside it. Companions check the signature themselves. */
+function readRelease(directory) {
+  const release = JSON.parse(readFileSync(join(directory, "latest.json"), "utf8"));
+  const file = release.files?.["windows-amd64"];
+  const exe = readFileSync(join(directory, "dittospace-companion.exe"));
+  if (!file?.signature || !Number.isSafeInteger(release.build) || file.name !== `${release.build}/dittospace-companion.exe`) {
+    throw new Error("latest.json is not a signed companion release");
+  }
+  if (file.size !== exe.length || file.sha256 !== sha256(exe)) throw new Error("latest.json describes another exe");
+  return release;
+}
+
+async function publishCompanion({ run, signal }, { service, live }, directory) {
+  const address = service.status.url;
+  const { build } = readRelease(directory);
   const location = live.container.env?.find((e) => e.name === "DS_UPDATE_GCS")?.value?.trim().replace(/^gs:\/\//, "").replace(/\/*$/, "/");
   if (!location) throw new Error("the server has no DS_UPDATE_GCS, so it offers no companion updates");
-  // A bucket without releases has no latest.json. The listing tells that apart from a failed read.
-  const listed = JSON.parse(await run("gcloud", ["storage", "objects", "list", `gs://${location}*`, `--project=${project}`, "--format=json(name)"]) || "[]");
-  if (listed.some((o) => o.name.endsWith("/latest.json"))) {
-    const latest = JSON.parse(await run("gcloud", ["storage", "cat", `gs://${location}latest.json`]));
-    if (latest.build >= build) return `left alone, build ${latest.build} is published already`;
-  }
+  const r = await fetch(`${address}/companion/update/latest.json`, { signal });
+  if (!r.ok && r.status !== 404) throw new Error(`${r.url}: HTTP ${r.status}`); // 404: none published yet
+  const published = r.ok ? (await r.json()).build : 0;
+  if (published >= build) return `left alone, build ${published} is published already`;
   // The manifest goes last, so that it never names a file that is not there yet.
-  await run("gcloud", ["storage", "cp", join(work, "companion/dittospace-companion.exe"), `gs://${location}${build}/dittospace-companion.exe`]);
-  await run("gcloud", ["storage", "cp", join(work, "companion/latest.json"), `gs://${location}latest.json`]);
+  await run("gcloud", ["storage", "cp", join(directory, "dittospace-companion.exe"), `gs://${location}${build}/dittospace-companion.exe`]);
+  await run("gcloud", ["storage", "cp", join(directory, "latest.json"), `gs://${location}latest.json`]);
   return `build ${build}`;
+}
+
+async function companion([directory]) {
+  const { version, build } = await steps.step("Check the release", 30, async () => readRelease(resolve(directory)));
+  steps.say(`    commit ${version}, build ${build}`);
+  const now = await steps.step("Check what is live", 120, ({ run }) => readService(run));
+  state = "It is not certain that the companion was published. Run the same command again.";
+  await steps.step("Publish the companion", 10 * 60, (s) => publishCompanion(s, now, resolve(directory)));
 }
 
 async function back() {
@@ -263,7 +283,7 @@ async function back() {
 }
 
 try {
-  await (command === "up" ? up(args) : back());
+  await { up, companion, back }[command](args);
 } catch (e) {
   steps.fail(e, state);
 }
