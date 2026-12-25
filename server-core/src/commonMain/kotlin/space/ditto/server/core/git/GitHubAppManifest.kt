@@ -8,6 +8,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLQueryComponent
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import io.ktor.server.response.respondText
@@ -79,6 +80,9 @@ internal class GitHubAppManifest(
         /** App names are unique across GitHub and at most 34 characters long, so ours end in the account they are for. */
         fun appName(prefix: String, dataRepo: String): String =
             listOf(prefix, dataRepo.substringBefore('/')).filter { it.isNotBlank() }.joinToString("-").take(34).trimEnd('-')
+
+        /** GitHub hands [state] back next to the code. It refuses a manifest whose `redirect_url` has a query string. */
+        fun formAction(newAppUrl: String, state: String): String = "$newAppUrl?state=${state.encodeURLQueryComponent()}"
 
         fun installUrl(slug: String): String? =
             SecurityValidators.safePathSegment(slug)?.let { "https://github.com/apps/${it.encodeURLPathPart()}/installations/new" }

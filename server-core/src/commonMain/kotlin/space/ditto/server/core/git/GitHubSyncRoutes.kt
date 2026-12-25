@@ -257,7 +257,7 @@ class GitHubSyncRoutes(
                     put("url", "$origin/github/webhook")
                     put("active", true)
                 })
-                put("redirect_url", "$origin/github/app-manifest/callback?state=${state.encodeURLQueryComponent()}")
+                put("redirect_url", "$origin/github/app-manifest/callback")
                 put("public", false)
                 put("default_permissions", buildJsonObject {
                     put("actions", "read")
@@ -275,7 +275,7 @@ class GitHubSyncRoutes(
         )
         val body = """
             <p class="mut">Creates a private <b>dittospace-events</b> GitHub App on your account with read-only permissions and automatic webhooks for commits, branches, PRs, and default-branch CI alerts.</p>
-            <form method="POST" action="https://github.com/settings/apps/new">
+            <form method="POST" action="${escapeHtml(GitHubAppManifest.formAction("https://github.com/settings/apps/new", state))}">
               <input type="hidden" name="manifest" value="${escapeHtml(manifestJson)}">
               <div class="actions">
                 <button class="btn pri" type="submit">Continue to GitHub</button>

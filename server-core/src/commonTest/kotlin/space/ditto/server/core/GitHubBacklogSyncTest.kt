@@ -702,9 +702,9 @@ class GitHubBacklogSyncTest {
         val startResp = client.get("/github/app-manifest/start") { cookie("__session", "remy") }
         assertEquals(HttpStatusCode.OK, startResp.status)
         val html = startResp.bodyAsText()
-        assertTrue(html.contains("https://github.com/settings/apps/new"))
-        val state = Regex("""/github/app-manifest/callback\?state=([A-Za-z0-9_-]+)""").find(html)?.groupValues?.get(1)
-        assertNotNull(state, "Expected CSRF state in manifest redirect_url")
+        assertTrue(html.contains("/github/app-manifest/callback&quot;"), "redirect_url must have no query string")
+        val state = Regex("""action="https://github\.com/settings/apps/new\?state=([A-Za-z0-9_-]+)"""").find(html)?.groupValues?.get(1)
+        assertNotNull(state, "Expected CSRF state in the form action")
 
         // Callback exchanges code, persists to Secret Manager, and redirects to GitHub installation page
         val noRedirectClient = createClient { followRedirects = false }

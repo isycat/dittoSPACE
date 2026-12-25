@@ -143,7 +143,7 @@ class DataRepoSetupRoutes(
                 put("url", "$origin/github/webhook")
                 put("active", true)
             })
-            put("redirect_url", "$origin/github/setup/callback?state=${state.encodeURLQueryComponent()}")
+            put("redirect_url", "$origin/github/setup/callback")
             put("setup_url", "$origin/github/setup")
             put("public", false)
             put("default_permissions", buildJsonObject {
@@ -165,7 +165,7 @@ class DataRepoSetupRoutes(
             """<p class="mut">Your team's tasks and wiki are saved in a private GitHub repository, <b>${escapeHtml(dataRepo)}</b>.
             If it doesn't exist yet, <a href="${escapeHtml(newRepo)}" target="_blank" rel="noopener">create it</a> first.</p>
             <p class="mut">Then create a GitHub App of your own. It is how this server reads and writes that repository.</p>
-            <form method="POST" action="${escapeHtml(action)}">
+            <form method="POST" action="${escapeHtml(GitHubAppManifest.formAction(action, state))}">
               <input type="hidden" name="manifest" value="${escapeHtml(CoreJson.encodeToString(body))}">
               <div class="actions"><button class="btn pri" type="submit">Create the GitHub App</button></div>
             </form>""",

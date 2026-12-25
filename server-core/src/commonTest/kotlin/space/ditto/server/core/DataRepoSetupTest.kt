@@ -123,10 +123,11 @@ class DataRepoSetupTest {
         serve(cloud)
 
         val create = open("/github/setup").bodyAsText()
-        assertContains(create, "action=\"https://github.com/settings/apps/new\"")
         assertContains(create, "&quot;contents&quot;:&quot;write&quot;")
         assertContains(create, "dittospace-data-example")
-        val state = assertNotNull(Regex("""callback\?state=([A-Za-z0-9_-]+)""").find(create)).groupValues[1]
+        // GitHub refuses a redirect_url with a query string.
+        assertContains(create, "/github/setup/callback&quot;")
+        val state = assertNotNull(Regex("""action="https://github\.com/settings/apps/new\?state=([A-Za-z0-9_-]+)"""").find(create)).groupValues[1]
 
         val back = open("/github/setup/callback?code=good-code&state=$state")
         assertEquals("https://github.com/apps/dittospace-data-example/installations/new", back.headers[HttpHeaders.Location])
@@ -168,7 +169,7 @@ class DataRepoSetupTest {
     @Test
     fun anAppForAnOrganizationIsMadeInThatOrganization() = testApplication {
         serve(Cloud(organization = true))
-        assertContains(open("/github/setup").bodyAsText(), "action=\"https://github.com/organizations/example/settings/apps/new\"")
+        assertContains(open("/github/setup").bodyAsText(), "action=\"https://github.com/organizations/example/settings/apps/new?state=")
     }
 
     @Test
