@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import space.ditto.web.ai.AiWebPlugin
 import space.ditto.web.core.LocalWebPlugins
 import space.ditto.web.core.WebPluginRegistry
+import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
@@ -38,7 +39,7 @@ fun App() {
     when (val s = Session.state) {
         SessionState.Loading, is SessionState.Checking -> Splash()
         SessionState.SignedOut -> SignIn(null)
-        is SessionState.Failed -> SignIn(s.message)
+        is SessionState.Failed -> SignIn(s.message, s.fixUrl)
         is SessionState.NotMember -> NotMember(s)
         is SessionState.Member -> {
             val plugins = WebPluginRegistry(
@@ -84,7 +85,7 @@ private const val G_SVG = """<svg class="i" viewBox="0 0 24 24" aria-hidden="tru
 private const val GH_SVG = """<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.2-3.4-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 2.9.8.1-.6.4-1.1.6-1.3-2.2-.3-4.5-1.1-4.5-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.8 1a9.5 9.5 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.8V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg>"""
 
 @Composable
-private fun SignIn(error: String?) {
+private fun SignIn(error: String?, fixUrl: String? = null) {
     Card {
         Brand()
         H1({ style { property("margin-bottom", "8px") } }) { Text("Sign in") }
@@ -100,7 +101,13 @@ private fun SignIn(error: String?) {
         }
         if (error != null) {
             Div({ classes("banner", "err"); style { property("margin-top", "20px") }; attr("role", "alert") }) {
-                Icon("error", fill = true); Span({ classes("grow", "small") }) { Text(error) }
+                Icon("error", fill = true); Span({ classes("grow", "small") }) {
+                    Text(error)
+                    if (fixUrl != null) {
+                        Text(" ")
+                        A(fixUrl, { attr("target", "_blank"); attr("rel", "noopener noreferrer") }) { Text("Turn it on in Firebase") }
+                    }
+                }
             }
         }
     }

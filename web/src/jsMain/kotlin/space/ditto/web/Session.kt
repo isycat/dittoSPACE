@@ -65,7 +65,8 @@ sealed interface SessionState {
     data class NotMember(val user: User) : SessionState
     /** [mid] is the member id from the `mid` claim (spec §3.1), the id used in assignees, chat and rules. */
     data class Member(val user: User, val role: String, val mid: String? = null) : SessionState
-    data class Failed(val message: String) : SessionState
+    /** [fixUrl] is where the site's owner can put it right, shown as a link. */
+    data class Failed(val message: String, val fixUrl: String? = null) : SessionState
 }
 
 /**
@@ -167,6 +168,12 @@ object Session {
                     // (a second popup here would be blocked: it is no longer inside the click).
                     pendingGithub = GithubAuthProvider.credentialFromError(e)
                     linkHint = "This email already signs in with Google. Continue with Google once and your GitHub account is linked, so GitHub works next time."
+                } else if (code == "auth/operation-not-allowed") {
+                    val name = if (provider == "github") "GitHub" else "Google"
+                    state = SessionState.Failed(
+                        "$name sign-in isn't turned on for this site yet.",
+                        "https://console.firebase.google.com/project/${Config.firebase.projectId}/authentication/providers",
+                    )
                 } else if (code != "auth/popup-closed-by-user" && code != "auth/cancelled-popup-request") {
                     state = SessionState.Failed(e.message ?: "Sign-in failed")
                 }
