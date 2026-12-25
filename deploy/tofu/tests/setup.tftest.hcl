@@ -20,6 +20,8 @@ mock_provider "google" {
 
 mock_provider "google-beta" {}
 
+mock_provider "restapi" {}
+
 variables {
   project   = "my-gcp-project"
   region    = "europe-west1"
@@ -33,8 +35,8 @@ run "defaults" {
   command = apply
 
   assert {
-    condition     = output.step_2_connect_github == "https://dittospace-123456789.europe-west1.run.app/github/setup"
-    error_message = "wrong address: ${output.step_2_connect_github}"
+    condition     = output.connect_github == "https://dittospace-123456789.europe-west1.run.app/github/setup"
+    error_message = "wrong address: ${output.connect_github}"
   }
   assert {
     condition     = google_cloud_run_v2_service.server.template[0].containers[0].image == "europe-west1-docker.pkg.dev/my-gcp-project/dittospace-ghcr/example/dittospace:1.0.0"
@@ -51,6 +53,10 @@ run "defaults" {
     condition     = google_firestore_database.chat.delete_protection_state == "DELETE_PROTECTION_ENABLED" && !google_storage_bucket.files.force_destroy
     error_message = "data must be protected"
   }
+  assert {
+    condition     = jsondecode(restapi_object.google_sign_in.data).firebaseAuthInput.googleSigninProviderConfig.customerSupportEmail == "alex@example.com"
+    error_message = "Google sign-in must be turned on with the owner's address"
+  }
 }
 
 run "own_address_and_ai" {
@@ -62,7 +68,7 @@ run "own_address_and_ai" {
   }
 
   assert {
-    condition     = contains(google_identity_platform_config.this.authorized_domains, "dittospace.example.com") && output.step_2_connect_github == "https://dittospace.example.com/github/setup"
+    condition     = contains(google_identity_platform_config.this.authorized_domains, "dittospace.example.com") && output.connect_github == "https://dittospace.example.com/github/setup"
     error_message = "own address not used"
   }
   assert {

@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.11" # ephemeral resources
   required_providers {
     google = {
       source  = "hashicorp/google"
@@ -8,6 +8,10 @@ terraform {
     google-beta = {
       source  = "hashicorp/google-beta" # Firebase resources
       version = "~> 8.12"
+    }
+    restapi = {
+      source  = "Mastercard/restapi" # turns on Google sign-in, see signin.tf
+      version = "3.0.1"
     }
   }
 }

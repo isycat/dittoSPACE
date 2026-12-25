@@ -13,7 +13,7 @@ look at the prices of [Cloud Run](https://cloud.google.com/run/pricing) and [Fir
 - Firebase's terms accepted once with your Google account: open https://console.firebase.google.com, and add Firebase to
   that project if you have never used it.
 - A GitHub account.
-- [gcloud](https://cloud.google.com/sdk/docs/install) and [OpenTofu](https://opentofu.org/docs/intro/install/) on your computer.
+- [gcloud](https://cloud.google.com/sdk/docs/install) and [OpenTofu](https://opentofu.org/docs/intro/install/) 1.11 or newer on your computer.
 
 ## Set it up
 
@@ -30,8 +30,7 @@ look at the prices of [Cloud Run](https://cloud.google.com/run/pricing) and [Fir
    tofu init
    tofu apply
    ```
-4. It ends with two links. Open the first, and turn on **Google** as a way to sign in.
-5. Open the second and sign in. The page creates a GitHub App of your own that can open only your data repository. Its key
+4. It ends with a link. Open it and sign in with Google. The page creates a GitHub App of your own that can open only your data repository. Its key
    goes straight to Google Secret Manager, so there is nothing to copy.
 
 That's it. You are the owner.
@@ -73,7 +72,7 @@ OpenTofu puts back what you change by hand in Google's console, so make changes 
 
 1. Make a GitHub **OAuth App** at https://github.com/settings/applications/new, with the callback URL
    `https://<project>.firebaseapp.com/__/auth/handler`.
-2. Turn on **GitHub** on the page of the first link, with that App's client id and a new client secret.
+2. Turn on **GitHub** at `https://console.firebase.google.com/project/<project>/authentication/providers`, with that App's client id and a new client secret.
 3. Set `github_sign_in = true` and run `tofu apply`.
 4. Give each person who uses it a `github_id` in `config/members.yaml`.
 

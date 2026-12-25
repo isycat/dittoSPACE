@@ -23,7 +23,7 @@ Then open http://127.0.0.1:18470. Your data is in `~/.dittospace/local-vault`.
 
 ## Host it for your team
 
-The server runs in your own Google Cloud project, and sleeps when nobody uses it. [OpenTofu](https://opentofu.org) creates everything it needs from the files in `deploy/tofu/`: fill in one file, run `tofu apply`, and open the two links it prints. [deploy/CLOUDRUN.md](deploy/CLOUDRUN.md) has the steps. Your team's tasks and wiki are kept in a private GitHub repository of your own.
+The server runs in your own Google Cloud project, and sleeps when nobody uses it. [OpenTofu](https://opentofu.org) creates everything it needs from the files in `deploy/tofu/`: fill in one file, run `tofu apply`, and open the link it prints. [deploy/CLOUDRUN.md](deploy/CLOUDRUN.md) has the steps. Your team's tasks and wiki are kept in a private GitHub repository of your own.
 
 Search engines and other crawlers are asked to stay away, unless you set `search_engines`.
 
