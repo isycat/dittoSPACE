@@ -168,7 +168,7 @@ class McpFullToolsTest {
             assertTrue(expected in listedTools, "Expected MCP tool $expected in tools/list")
         }
 
-        // 2. Roadmap tools (DS-9)
+        // 2. Roadmap tools
         val rmCreated = CoreJson.parseToJsonElement(
             mcpCall(
                 "tok-ag",
@@ -210,7 +210,7 @@ class McpFullToolsTest {
         ).jsonObject
         assertEquals("Kotlin Native Cutover", rmGet["title"]?.jsonPrimitive?.content)
 
-        // 3. Wiki tools (DS-17)
+        // 3. Wiki tools
         val wCreated = CoreJson.parseToJsonElement(
             mcpCall(
                 "tok-ag",
@@ -267,7 +267,7 @@ class McpFullToolsTest {
         ).jsonObject
         assertEquals("true", wDel["deleted"]?.jsonPrimitive?.content)
 
-        // 4. Task default priority + links (DS-7) + claims
+        // 4. Task default priority + links + claims
         val createdTask = CoreJson.parseToJsonElement(
             mcpCall("tok-ag", "task_create", buildJsonObject { put("project", "dittospace"); put("title", "Verify links") }),
         ).jsonObject
@@ -312,7 +312,7 @@ class McpFullToolsTest {
         ).jsonObject
         assertEquals("true", renewed["renewed"]?.jsonPrimitive?.content)
 
-        // Agent status (DS-7)
+        // Agent status
         val stUpdated = CoreJson.parseToJsonElement(
             mcpCall(
                 "tok-ag",
@@ -339,7 +339,7 @@ class McpFullToolsTest {
         ).jsonObject
         assertEquals("true", released["released"]?.jsonPrimitive?.content)
 
-        // 5. Images (DS-14): upload base64, get, upload_url (endpoint + fetch)
+        // 5. Images: upload base64, get, upload_url (endpoint + fetch)
         val uploaded = CoreJson.parseToJsonElement(
             mcpCall(
                 "tok-ag",

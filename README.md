@@ -25,6 +25,8 @@ Then open http://127.0.0.1:18470. Your data is in `~/.dittospace/local-vault`.
 
 The server runs on Google Cloud Run with Firebase sign-in (Google or GitHub), and scales to zero when nobody uses it. `deploy/CLOUDRUN.md` has the steps. Everything that belongs to your installation goes in one file outside the repository, `~/.dittospace/deploy.yaml`; start from `deploy/deploy.example.yaml`. Your team's data needs a private GitHub repository of its own.
 
+Search engines and other crawlers are asked to stay away. Set `search_engines: true` in `deploy.yaml` to let them in.
+
 ## Turn robots on
 
 - **Your own server:** set `ai_enabled: true` in `deploy.yaml` (`DS_AI_ENABLED=true` on the service).

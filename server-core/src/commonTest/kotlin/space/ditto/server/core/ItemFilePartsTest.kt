@@ -121,7 +121,7 @@ class ItemFilePartsTest {
         assertTrue("Approved" in reread(withReal).bodyMd)
     }
 
-    /** DS-61: a comment was gone after the pull that follows its push, also when it was made during another save or pull. */
+    /** A comment was gone after the pull that follows its push, also when it was made during another save or pull. */
     @OptIn(ExperimentalEncodingApi::class)
     @Test
     fun commentsStayWhenPullsAndSavesOverlap() = runBlocking {

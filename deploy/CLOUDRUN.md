@@ -39,8 +39,8 @@ gcloud iam service-accounts create dittospace-run --display-name "dittoSPACE bac
 gcloud storage buckets create gs://$B --location=$R --uniform-bucket-level-access --public-access-prevention
 gcloud storage buckets add-iam-policy-binding gs://$B --member=serviceAccount:$SA --role=roles/storage.objectUser
 
-# 4. One YAML secret: the owner key. Never written to a file (owner rule:
-#    no credentials in flat files). The owner key lives only in Secret Manager; read it
+# 4. One YAML secret: the owner key. Never written to a file (no
+#    credentials in flat files). The owner key lives only in Secret Manager; read it
 #    when needed with the owner's gcloud sign-in:
 #    gcloud secrets versions access latest --secret dittospace-secrets | grep owner_key
 OK=$(openssl rand -base64 32 | tr -d '\r\n')       # Windows openssl adds \r
@@ -110,7 +110,7 @@ gcloud run deploy dittospace --source . --region $R --service-account $SA \
   --max-instances 1 --min-instances 0 --concurrency 40 --memory 512Mi --cpu 1 --cpu-throttling --timeout 60 \
   --allow-unauthenticated \
   --set-secrets /secrets/ds.yaml=dittospace-secrets:latest \
-  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB,DS_WAKE_SECRET=projects/$P/secrets/dittospace-wake-tokens,DS_AI_ENABLED=$AI
+  --set-env-vars DS_SECRETS_FILE=/secrets/ds.yaml,DS_STATE_GCS=$B/proof/state.yaml,DS_PUBLIC_URL=$URL,DS_FIREBASE_PROJECT_ID=$P,DS_FIREBASE_API_KEY=$KEY,DS_OWNER_GOOGLE=$OWNER_GOOGLE,DS_OWNER_GITHUB_ID=$OWNER_GITHUB_ID,DS_AUTH_PROVIDERS=${AUTH_PROVIDERS:-google},DS_FIRESTORE_DB=$DB,DS_WAKE_SECRET=projects/$P/secrets/dittospace-wake-tokens,DS_AI_ENABLED=$AI,DS_SEARCH_ENGINES=$SEARCH
 gcloud run services describe dittospace --region $R --format='value(status.url,metadata.annotations."run.googleapis.com/urls")'
 # If $URL is not in that list, redeploy with --update-env-vars DS_PUBLIC_URL=<the listed URL>.
 # Redeploying an existing service: use --update-env-vars, never --set-env-vars. The list above is
@@ -148,12 +148,19 @@ Robots, MCP, wakes and their pages are off unless the service has `DS_AI_ENABLED
 Any value but `true` or `false` stops the server at start. Turning it off deletes nothing: the stored robots,
 wakes and lawbook are there again when it is turned back on.
 
+## Search engines and other bots
+
+Every page and answer carries `X-Robots-Tag: noindex`, and `robots.txt` asks crawlers to stay away; link previews in chat
+apps still work. To let search engines list the site, set `search_engines: true` in `deploy.yaml` and deploy the website
+and the server. On a running server it is `DS_SEARCH_ENGINES=true`. These are requests that well-behaved bots follow, not
+access control: what a visitor can read is decided by sign-in.
+
 ## Companion self-update
 
 Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and
 starts it. There is no timer and no sign-in. The public half of the release key is built into the companion, and the
-server, its domain and its bucket never hold the private half, so none of them can ship a build of their own (owner,
-2026-12-25). A build without a release key never updates itself.
+server, its domain and its bucket never hold the private half, so none of them can ship a build of their own.
+A build without a release key never updates itself.
 
 One-time setup of the server:
 `gcloud run services update dittospace --region $R --update-env-vars DS_UPDATE_GCS=$B/companion-releases/`

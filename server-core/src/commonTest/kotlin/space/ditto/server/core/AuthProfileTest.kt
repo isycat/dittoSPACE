@@ -165,11 +165,11 @@ class AuthProfileTest {
         val patched = client.patch("/api/me") {
             cookie("__session", "valid-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"name":"Remy Cat","status":"migrating to kotlin/native"}""")
+            setBody("""{"name":"Remy Example","status":"migrating to kotlin/native"}""")
         }
         assertEquals(HttpStatusCode.OK, patched.status)
         val patchedJson = CoreJson.parseToJsonElement(patched.bodyAsText()).jsonObject
-        assertEquals("Remy Cat", patchedJson["name"]?.jsonPrimitive?.content)
+        assertEquals("Remy Example", patchedJson["name"]?.jsonPrimitive?.content)
         assertEquals("migrating to kotlin/native", patchedJson["status"]?.jsonPrimitive?.content)
 
         // GET /api/members reflects updated profile
@@ -177,7 +177,7 @@ class AuthProfileTest {
         assertEquals(HttpStatusCode.OK, members.status)
         val arr = CoreJson.parseToJsonElement(members.bodyAsText()).jsonObject["members"]!!.jsonArray
         assertEquals(1, arr.size)
-        assertEquals("Remy Cat", arr[0].jsonObject["name"]?.jsonPrimitive?.content)
+        assertEquals("Remy Example", arr[0].jsonObject["name"]?.jsonPrimitive?.content)
     }
 
     @OptIn(ExperimentalEncodingApi::class)

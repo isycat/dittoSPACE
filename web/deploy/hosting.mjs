@@ -18,6 +18,10 @@ function need(key) {
   if (!settings[key]) throw new Error(`${key} is not set in ${settingsFile}`);
   return settings[key];
 }
+// Search engines and other crawlers are kept away unless deploy.yaml says search_engines: true (server: DS_SEARCH_ENGINES).
+const searchEngines = (settings.search_engines || "false").toLowerCase();
+if (!["true", "false"].includes(searchEngines)) throw new Error(`search_engines must be true or false in ${settingsFile}`);
+const hidden = searchEngines === "false";
 const PROJECT = need("gcp_project"), SITE = need("hosting_site");
 const RUN = { serviceId: "dittospace", region: need("region") };
 const token = readFileSync(0, "utf8").trim();
@@ -51,6 +55,8 @@ for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
   files.set("/" + full.slice(dir.replaceAll("\\", "/").length).replace(/^\/+/, ""), gzipSync(readFileSync(full), { level: 9 }));
 }
 if (!files.has("/index.html") || !files.has("/app.js")) throw new Error("bundle not built: " + dir);
+if (!hidden) files.set("/robots.txt", gzipSync("User-agent: *\nDisallow:\n"));
+else if (!files.has("/robots.txt")) throw new Error("robots.txt is missing from the bundle: " + dir);
 files.set("/config.js", gzipSync(`window.DITTOSPACE_CONFIG = ${JSON.stringify(config)};\n`));
 
 const indexHtml = readFileSync(join(dir, "index.html"), "utf8");
@@ -72,6 +78,7 @@ const csp = [
 ].join("; ");
 
 const commonSecHeaders = {
+  ...(hidden ? { "X-Robots-Tag": "noindex, nofollow, noarchive" } : {}),
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",

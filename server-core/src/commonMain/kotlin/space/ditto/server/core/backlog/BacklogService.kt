@@ -886,14 +886,14 @@ class BacklogService(
         private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}$")
         private val MIGRATION_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}(-[A-Z][A-Z0-9]{1,7})?$")
 
-        /** Generic words banned as project item-ID prefixes (DS-31). */
+        /** Generic words banned as project item-ID prefixes. */
         val BANNED_PROJECT_PREFIXES: Set<String> = setOf(
             "TEST", "UX", "UI", "DEV", "APP", "WEB", "API",
             "DOC", "DOCS", "MISC", "SHARED", "PUBLIC",
         )
 
         /**
-         * Validates and normalizes a project item-ID prefix (DS-31 / DS-41):
+         * Validates and normalizes a project item-ID prefix:
          * - 2..12 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
          * - Must not be a generic banned word (TEST, UX, UI, DEV, APP, WEB, API, DOC, DOCS, MISC, SHARED, PUBLIC)
          */

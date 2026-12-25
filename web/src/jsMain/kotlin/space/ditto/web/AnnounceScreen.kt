@@ -90,7 +90,7 @@ private fun groupLabel(g: String): String = when {
 }
 
 /**
- * Announcements composer, sent history, and per-recipient delivery receipts (DS-5, spec §2.9, mockup announce.html).
+ * Announcements composer, sent history, and per-recipient delivery receipts (spec §2.9, mockup announce.html).
  * Shown inside /chat/announcements (and /announce).
  */
 @Composable

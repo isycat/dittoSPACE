@@ -176,10 +176,10 @@ object CompanionApp : PreferencesCallbacks {
             wakes.syncWith(config, isPaired())
             syncCodexHook()
 
-            iconApp = WindowsPlatform.createDittoIcon(64, null)
-            iconActive = WindowsPlatform.createDittoIcon(64, 0xA8DAB5)
-            iconNone = WindowsPlatform.createDittoIcon(64, 0x7F7F92)
-            iconError = WindowsPlatform.createDittoIcon(64, 0xF2B8B5)
+            iconApp = WindowsPlatform.createAppIcon(64, null)
+            iconActive = WindowsPlatform.createAppIcon(64, 0xA8DAB5)
+            iconNone = WindowsPlatform.createAppIcon(64, 0x7F7F92)
+            iconError = WindowsPlatform.createAppIcon(64, 0xF2B8B5)
 
             createTrayHost()
             addTrayIcon()

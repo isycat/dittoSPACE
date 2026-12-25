@@ -642,7 +642,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 Ui.toast(if (creating) "Page created" else "Saved")
             } catch (e: ApiError) {
                 if (e.status == 409 && base.isNotEmpty()) {
-                    // Someone else saved first: show both versions instead of overwriting (DS-2 plan).
+                    // Someone else saved first: show both versions instead of overwriting.
                     try {
                         val cur = parsePage(api("GET", "/api/wiki/$space/pages/$path"))
                         theirs = cur.body; base = cur.sha

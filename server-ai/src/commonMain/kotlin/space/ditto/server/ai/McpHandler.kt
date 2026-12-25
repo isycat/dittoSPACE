@@ -657,11 +657,11 @@ class McpHandler(
             CoreJson.encodeToString(item)
         }
 
-        // --- Links (DS-7) ---
+        // --- Links ---
         "link_add" -> handleLinkAdd(coordinatorId, args)
         "link_remove" -> handleLinkRemove(coordinatorId, args)
 
-        // --- Agent Status (DS-7) ---
+        // --- Agent Status ---
         "agent_status" -> handleAgentStatus(coordinatorId, args)
 
         // --- Claims ---
@@ -669,13 +669,13 @@ class McpHandler(
         "claim_renew" -> handleClaimRenew(coordinatorId, args)
         "claim_release" -> handleClaimRelease(coordinatorId, args)
 
-        // --- Roadmap (DS-9) ---
+        // --- Roadmap ---
         "roadmap_list" -> handleRoadmapList(coordinatorId, args)
         "roadmap_get" -> handleRoadmapGet(coordinatorId, args)
         "roadmap_set" -> handleRoadmapSet(coordinatorId, args)
         "roadmap_set_state" -> handleRoadmapSetState(coordinatorId, args)
 
-        // --- Wiki (DS-17) ---
+        // --- Wiki ---
         "wiki_spaces" -> handleWikiSpaces(coordinatorId)
         "wiki_list" -> handleWikiList(coordinatorId, args)
         "wiki_get" -> handleWikiGet(coordinatorId, args)
@@ -685,7 +685,7 @@ class McpHandler(
         "wiki_history" -> handleWikiHistory(coordinatorId, args)
         "wiki_search" -> handleWikiSearch(coordinatorId, args)
 
-        // --- Images (DS-14) ---
+        // --- Images ---
         "image_get" -> handleImageGet(coordinatorId, args)
         "image_upload" -> handleImageUpload(coordinatorId, args)
         "image_upload_url" -> handleImageUploadUrl(coordinatorId, args)
@@ -944,7 +944,7 @@ class McpHandler(
         accessControl.requireProjectView(coordinatorId, "robot", norm, isPriv)
     }
 
-    // --- Roadmap handlers (DS-9) ---
+    // --- Roadmap handlers ---
 
     private suspend fun handleRoadmapList(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
@@ -1118,7 +1118,7 @@ class McpHandler(
         return CoreJson.encodeToString(updated)
     }
 
-    // --- Wiki handlers (DS-17) ---
+    // --- Wiki handlers ---
 
     private fun wikiSpaceArg(args: JsonObject): String {
         val raw = optStrArg(args, "space")?.takeIf { it.isNotBlank() }
@@ -1331,7 +1331,7 @@ class McpHandler(
         return CoreJson.encodeToString(out)
     }
 
-    // --- Links & Agent Status handlers (DS-7) ---
+    // --- Links & Agent Status handlers ---
 
     private suspend fun handleLinkAdd(coordinatorId: String, args: JsonObject): String {
         val svc = itemsFor(coordinatorId) ?: return "backlog unavailable"
@@ -1647,7 +1647,7 @@ class McpHandler(
         )
     }
 
-    // --- Images handlers (DS-14) ---
+    // --- Images handlers ---
 
     private suspend fun handleImageGet(coordinatorId: String, args: JsonObject): String {
         val store = imageStore ?: return "image store unavailable"
@@ -2231,12 +2231,12 @@ class McpHandler(
             "task_comment", "task_set_state", "task_set_fields", "task_set_body",
             "link_add", "link_remove",
             "claim_acquire", "claim_release", "claim_renew",
-            // Roadmap (DS-9)
+            // Roadmap
             "roadmap_list", "roadmap_get", "roadmap_set", "roadmap_set_state",
-            // Wiki (DS-17)
+            // Wiki
             "wiki_spaces", "wiki_list", "wiki_get", "wiki_set",
             "wiki_move", "wiki_delete", "wiki_history", "wiki_search",
-            // Images (DS-14)
+            // Images
             "image_get", "image_upload", "image_upload_url",
         )
     }

@@ -377,7 +377,7 @@ object PreferencesWindow {
         c.fillBox(railW, 0, railW + divW, h, GdiTheme.border)
 
         // Rail branding header
-        c.drawDittoBadge(c.s(14), c.s(14), c.s(26))
+        c.drawAppBadge(c.s(14), c.s(14), c.s(26))
         c.drawText("dittoSPACE", c.s(48), c.s(14), railW - c.s(10), c.s(40), GdiTheme.text, GdiTheme.fontSection(dpi))
 
         // Rail navigation rows (34dp rows, 7dp rounded accent pill, Material icons)

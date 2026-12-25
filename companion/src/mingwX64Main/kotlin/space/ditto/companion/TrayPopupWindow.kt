@@ -513,7 +513,7 @@ object TrayPopupWindow {
                     if (highlighted) {
                         c.drawRoundRect(rowL, top, rowR, bot, rowRadius, GdiTheme.popupHover)
                     }
-                    c.drawDittoBadge(gutterL, (cy - gutterW / 2f).roundToInt(), gutterW, e.badge)
+                    c.drawAppBadge(gutterL, (cy - gutterW / 2f).roundToInt(), gutterW, e.badge)
                     val titleT = top + c.s(10)
                     val titleB = titleT + c.s(20)
                     c.drawText(e.title, labelL, titleT, textR, titleB, GdiTheme.popupText, GdiTheme.fontSection(dpi))

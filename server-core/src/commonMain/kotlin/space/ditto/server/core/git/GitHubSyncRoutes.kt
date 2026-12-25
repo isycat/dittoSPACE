@@ -61,7 +61,7 @@ private val RESYNC_WAIT = 45.seconds
  * (`GET /api/github/status`, `POST /api/github/resync`,
  * `POST /github/webhook`, `POST /github/events`, `POST /webhooks/github`).
  *
- * Implements DS-12 / DS-21 / DS-31 GitHub integration:
+ * Implements the GitHub integration:
  * - Verifies HMAC-SHA256 against either the events or data webhook secret.
  * - Refreshes touched item paths and reconciles Firestore on pushes to `DS_DATA_REPO`.
  * - Auto-links commits and PRs referencing backlog item IDs (e.g. `DS-21`) onto matching items.

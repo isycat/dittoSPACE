@@ -322,7 +322,7 @@ private val SOURCE_BULLET_RE = Regex("^[-*] ")
 private val SOURCE_QUOTE_RE = Regex("^> ?")
 
 /**
- * Reusable Material 3 WYSIWYG + Markdown source editor (DS-32, DS-39).
+ * Reusable Material 3 WYSIWYG + Markdown source editor.
  *
  * - Defaults to Live WYSIWYG mode with a segmented M3 `Live | Source` toggle.
  * - Both Live and Source modes provide the full M3 formatting toolbar (Bold, Italic,

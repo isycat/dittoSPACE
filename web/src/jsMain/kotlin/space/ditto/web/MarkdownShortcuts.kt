@@ -6,7 +6,7 @@ import org.w3c.dom.HTMLTextAreaElement
 import org.w3c.dom.events.KeyboardEvent
 
 /**
- * Standard Markdown WYSIWYG keyboard shortcuts for all Markdown textareas (DS-25):
+ * Standard Markdown WYSIWYG keyboard shortcuts for all Markdown textareas:
  * - Ctrl/Cmd+B: **bold**
  * - Ctrl/Cmd+I: *italic*
  * - Ctrl/Cmd+E or Ctrl/Cmd+`: `inline code`

@@ -22,7 +22,7 @@ import space.ditto.web.ui.StateIcon
 import kotlin.js.json
 
 /**
- * Roadmap (DS-1): per project, entries grouped in sections, each linked to backlog items (their `roadmap:` field
+ * Roadmap: per project, entries grouped in sections, each linked to backlog items (their `roadmap:` field
  * holds the entry slug). Entries live in the data repo as roadmap/<project>/<slug>.md; progress is counted by the
  * backend from the items. One GET /api/roadmap/{project} per visit and after each write (no Firestore reads).
  */

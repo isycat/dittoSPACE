@@ -9,7 +9,7 @@ import space.ditto.web.core.WebPlugin
 /**
  * Optional AI / Robot / Coordinator frontend module.
  * Mounted only in full builds (:web); completely absent from :web-app-core.
- * Lawbook lives inside the Robots page (DS-26) rather than as a top-level nav item.
+ * Lawbook lives inside the Robots page rather than as a top-level nav item.
  */
 class AiWebPlugin(
     private val renderCoordinators: @Composable (initialTab: String) -> Unit = {},

@@ -101,7 +101,7 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
 /**
  * GitHub data-repo backed [WikiStore] (`wiki/{space}/{path}.md`) with
  * cold-start tree hydration, write-through in-memory caching, and
- * non-blocking background GitHub pushes (DS-23).
+ * non-blocking background GitHub pushes.
  */
 class GitHubWikiStore(
     private val gh: GitHubClient,

@@ -27,7 +27,7 @@ import space.ditto.web.Ui
 import space.ditto.web.stateInfo
 
 /*
- * dittoSPACE component kit: plain DOM elements styled by css/tokens.css (Material 3 roles on the ditto palette)
+ * dittoSPACE component kit: plain DOM elements styled by css/tokens.css (Material 3 roles, own palette)
  * and css/app.css (components). Class names match the static mockups in docs/mockups, so the two stay in step.
  * No third-party Material wrappers (plan.md, Web UI).
  */

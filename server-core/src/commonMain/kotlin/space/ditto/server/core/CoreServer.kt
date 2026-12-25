@@ -78,6 +78,32 @@ val SecurityHeadersPlugin = createApplicationPlugin(name = "SecurityHeaders") {
     }
 }
 
+/** What search engines read on every response unless the deployment sets `DS_SEARCH_ENGINES=true`. */
+const val ROBOTS_TAG = "noindex, nofollow, noarchive"
+
+/** Keeps every page, file and API answer out of search results. */
+val HideFromSearchPlugin = createApplicationPlugin(name = "HideFromSearch") {
+    onCallRespond { call, _ -> call.response.header("X-Robots-Tag", ROBOTS_TAG) }
+}
+
+private const val ROBOTS_ALLOW_ALL = "User-agent: *\nDisallow:\n"
+private const val ROBOTS_DENY_ALL = "User-agent: *\nDisallow: /\n"
+
+/**
+ * `/robots.txt`. The one in the web bundle keeps crawlers away but lets search engines in far enough to read
+ * [ROBOTS_TAG]. Without a web bundle there are no pages to list, so everything is refused.
+ */
+private fun Routing.installRobotsTxt(config: CoreServerConfig) {
+    val text = if (config.searchEngines) {
+        ROBOTS_ALLOW_ALL
+    } else {
+        val bundled = config.webDir?.takeIf { it.isNotBlank() }?.let { readFileBytes(it.trimEnd('/', '\\') + "/robots.txt") }
+            ?: config.embeddedWebReader?.invoke("robots.txt")
+        bundled?.decodeToString() ?: ROBOTS_DENY_ALL
+    }
+    get("/robots.txt") { call.respondText(text, ContentType.Text.Plain) }
+}
+
 /**
  * Strips a leading [prefix] (default `"/space"`) from an incoming request URI while preserving
  * query parameters, returning `null` if the path does not match [prefix] as a whole path segment.
@@ -181,6 +207,8 @@ data class CoreServerConfig(
     val webDir: String? = null,
     val clientConfig: ClientConfig = ClientConfig(),
     val localhostOnly: Boolean = false,
+    /** False hides this installation from search engines and other crawlers. */
+    val searchEngines: Boolean = false,
     val embeddedWebReader: ((String) -> ByteArray?)? = null,
     val requestLimit: (String) -> Duration = ::requestLimit,
 )
@@ -204,6 +232,9 @@ fun Application.configureCoreServer(
     if (pluginOrNull(SecurityHeadersPlugin) == null) {
         install(SecurityHeadersPlugin)
     }
+    if (!config.searchEngines && pluginOrNull(HideFromSearchPlugin) == null) {
+        install(HideFromSearchPlugin)
+    }
     installRequestLimit(config.requestLimit)
     val pluginNames = plugins.map { it.name }
     routing {
@@ -222,6 +253,7 @@ fun Application.configureCoreServer(
             )
             call.respondText(payload, ContentType.Application.Json, HttpStatusCode.OK)
         }
+        installRobotsTxt(config)
         runtime?.installCoreRoutes(this)
         plugins.forEach { plugin ->
             plugin.install(this)

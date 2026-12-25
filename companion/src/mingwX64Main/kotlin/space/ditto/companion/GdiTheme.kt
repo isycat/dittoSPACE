@@ -382,7 +382,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
      * The mockup's `.tico`: a rounded square with the `[ ]` mark and an optional state badge on its
      * corner. Drawn on an 18 px grid scaled to [size].
      */
-    fun drawDittoBadge(x: Int, y: Int, size: Int, badge: TrayBadge = TrayBadge.NONE) {
+    fun drawAppBadge(x: Int, y: Int, size: Int, badge: TrayBadge = TrayBadge.NONE) {
         val k = size / 18f
         drawRoundRect(x, y, x + size, y + size, 5f * k, GdiTheme.ticoBg, GdiTheme.ticoBorder, k)
         val mark = if (badge == TrayBadge.OFFLINE) GdiTheme.ticoOff else GdiTheme.popupCheck

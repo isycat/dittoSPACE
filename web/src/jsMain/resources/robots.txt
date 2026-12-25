@@ -1,0 +1,22 @@
+# Sent unless search_engines is true in deploy.yaml.
+# These search engines may look, because only then do they see the "noindex" that every page carries.
+# Blocked here, they could still list an address that they found somewhere else.
+User-agent: Googlebot
+User-agent: Bingbot
+User-agent: DuckDuckBot
+Allow: /
+
+# Link previews in chat apps.
+User-agent: Slackbot
+User-agent: Slackbot-LinkExpanding
+User-agent: Discordbot
+User-agent: Twitterbot
+User-agent: facebookexternalhit
+User-agent: LinkedInBot
+User-agent: TelegramBot
+User-agent: WhatsApp
+Allow: /
+
+# Everyone else, AI crawlers included.
+User-agent: *
+Disallow: /

@@ -187,7 +187,7 @@ button:disabled { cursor: default; }
 .board .tc.drag { opacity: .38; cursor: grabbing; transform: scale(.985); box-shadow: none; }
 .board .tc.drag:hover { background: var(--sc-h); border-radius: 16px; }
 
-/* Board drag-and-drop live preview slot & boundary priority pulse (DS-40). */
+/* Board drag-and-drop live preview slot & boundary priority pulse. */
 .tc-drop {
   --dp-accent: var(--pri);
   --dp-bg: var(--pri-c);
@@ -742,7 +742,7 @@ a.at { text-decoration: none; }
 .lawbook textarea.lawtext { min-height: 320px; font-size: 15px; line-height: 24px; color: var(--ink); background: var(--sc); border-radius: 16px; padding: 14px 16px; }
 .lawbook .lawbar { gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .lawbook .small.err { color: var(--err); }
-/* Roadmap (DS-1): sections as M3 subheaders, one card per entry with a segmented progress bar; items fold out with a spring. */
+/* Roadmap: sections as M3 subheaders, one card per entry with a segmented progress bar; items fold out with a spring. */
 .rmlist { display: flex; flex-direction: column; gap: 10px; max-width: 1080px; }
 .rmsec { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
 .rmsec > .subhead { padding: 8px 12px 2px; }

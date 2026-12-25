@@ -29,6 +29,30 @@ class CoreServerTest {
     }
 
     @Test
+    fun crawlersAreKeptAwayUnlessSearchEnginesAreOn() = testApplication {
+        val bundled = "User-agent: Googlebot\nAllow: /\n"
+        application {
+            configureCoreServer(CoreServerConfig(embeddedWebReader = { if (it == "robots.txt") bundled.encodeToByteArray() else null }))
+        }
+        assertEquals(ROBOTS_TAG, client.get("/health").headers["X-Robots-Tag"])
+        assertEquals(ROBOTS_TAG, client.get("/no-such-page").headers["X-Robots-Tag"])
+        assertEquals(bundled, client.get("/robots.txt").bodyAsText())
+    }
+
+    @Test
+    fun robotsTxtRefusesEverythingWithoutAWebBundle() = testApplication {
+        application { configureCoreServer(CoreServerConfig()) }
+        assertEquals("User-agent: *\nDisallow: /\n", client.get("/robots.txt").bodyAsText())
+    }
+
+    @Test
+    fun searchEnginesCanBeLetIn() = testApplication {
+        application { configureCoreServer(CoreServerConfig(searchEngines = true)) }
+        assertEquals(null, client.get("/health").headers["X-Robots-Tag"])
+        assertEquals("User-agent: *\nDisallow:\n", client.get("/robots.txt").bodyAsText())
+    }
+
+    @Test
     fun pluginAttachesCleanly() = testApplication {
         var installed = false
         val dummy = object : ServerPlugin {

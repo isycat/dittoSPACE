@@ -19,23 +19,23 @@ import space.ditto.server.core.backlog.RoadmapService
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** No project name is special: "ditto" counts its own items only, like any other project. */
+/** A project counts its own items only, not those of other projects. */
 class OrdinaryProjectTest {
     @Test
-    fun roadmapOfAProjectNamedDittoCountsOnlyItsOwnItems() = testApplication {
+    fun roadmapOfAProjectCountsOnlyItsOwnItems() = testApplication {
         val owner = Member(id = "alex", name = "Alex", role = "owner")
         val roadmap = RoadmapService()
         val backlog = BacklogService(InMemoryBacklogStore())
-        for (name in listOf("ditto", "other")) {
+        for (name in listOf("alpha", "other")) {
             backlog.createProject(name)
             backlog.createItem(name, "Work", "alex", roadmap = "goal")
         }
-        roadmap.create(project = "ditto", slug = "goal", title = "Goal", section = "Now", target = "", bodyMd = "", actorId = "alex")
+        roadmap.create(project = "alpha", slug = "goal", title = "Goal", section = "Now", target = "", bodyMd = "", actorId = "alex")
         application {
             routing { RoadmapRoutes(SessionVerifier { MemberPrincipal(owner) }, roadmap, backlog).install(this) }
         }
 
-        val body = client.get("/api/roadmap/ditto") { cookie("__session", "alex") }.bodyAsText()
+        val body = client.get("/api/roadmap/alpha") { cookie("__session", "alex") }.bodyAsText()
         val entry = CoreJson.parseToJsonElement(body).jsonObject["entries"]!!.jsonArray.single().jsonObject
         assertEquals(1, entry["progress"]!!.jsonObject["total"]!!.jsonPrimitive.int)
     }

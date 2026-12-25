@@ -105,7 +105,7 @@ install_codex() {
   { cat "$t"; [ -s "$t" ] && echo; cat "$INT/codex/AGENTS.snippet.md"; } > "$f"; rm -f "$t"
   echo "  AGENTS.md block -> $f"
   rm -f "$HOME/.codex/prompts/dittospace-own.md" # old custom prompt, now the dittospace skill
-  # OAuth tokens go to the OS keyring, never a file (owner rule; spec §6.6).
+  # OAuth tokens go to the OS keyring, never a file (spec §6.6).
   if ! grep -q '^mcp_oauth_credentials_store' "$c"; then
     t=$(mktemp); { echo 'mcp_oauth_credentials_store = "keyring"'; cat "$c"; } > "$t" && mv "$t" "$c"
   fi

@@ -167,7 +167,7 @@ private fun FilterInput() {
     Div({ classes("inp", "finp") }) {
         Icon("search")
         Input(InputType.Search) {
-            id("backlog-filter"); placeholder(if (Features.ai) "Filter: priority:P0..P1 model:opus tag:fillet" else "Filter: priority:P0..P1 tag:fillet")
+            id("backlog-filter"); placeholder(if (Features.ai) "Filter: priority:P0..P1 model:opus tag:login" else "Filter: priority:P0..P1 tag:login")
             attr("autocomplete", "off"); attr("spellcheck", "false"); attr("aria-label", "Filter the backlog")
             value(BacklogPrefs.filter)
             onInput { BacklogPrefs.setFilter(it.value) }

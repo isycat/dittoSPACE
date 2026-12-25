@@ -12,7 +12,7 @@ What is in the spike:
 - Responsive from xs: rail on desktop, `[ ]` logo toggles the labelled sidebar; bottom bar and drawer on phones.
 - Ctrl+Space or `/` palette (actions + item search from the loaded board), `?` cheat sheet, `g b`, `g k`,
   `[`, `j`/`k`, `Enter`/`o`, `y`, `Shift+G`, `Backspace`, `Esc`. Theme switch only in the user menu.
-- Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:fillet -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
+- Backlog filter bar (`priority:P0..P1 model:opus risk:kernel tag:login -tag:x assignee:me`), priority strip, chips and sort, kept per browser. Enum and free tags (spec §2.12) on rows, cards and the item.
 - Data goes through `DataSource` (Data.kt): Firestore, or the sample Example CAD backlog (SampleData.kt) when the project has no board doc yet. Writes (reactions, comments, state) wait for the web API; the sample applies them in memory.
 - Markdown is shown as on GitHub everywhere (Markdown.kt: micromark with GitHub Flavored Markdown, plus notes, footnotes, emoji codes, math and
   Mermaid diagrams). Code colours, emoji, math and diagrams are separate script files that load when a text uses them (MarkdownExtras.kt).
@@ -45,7 +45,7 @@ id-token path because the popup loads apis.google.com).
 | Non-member refused | pass |
 | j/k/Enter, Ctrl+Space palette, `[` sidebar, user-menu theme | pass |
 | Compact layout: bottom bar, drawer, one-column item | pass (emulated Pixel 7) |
-| Google and GitHub popup on the Cloud Run domain, Chrome and Edge, third-party cookies blocked | **not run**: needs a real Firebase project and deploy (owner decision) |
+| Google and GitHub popup on the Cloud Run domain, Chrome and Edge, third-party cookies blocked | **not run**: needs a real Firebase project and deploy  |
 | Phone browser on a real device | **not run** |
 
 Bundle size, production build (`jsBrowserDistribution`):

@@ -307,7 +307,7 @@ object WindowsPlatform {
      * Renders an anti-aliased, high-DPI dittoSPACE `[ ]` icon (with optional status dot badge)
      * directly into a 32-bit BGRA `HICON` for the Windows system tray and window chrome.
      */
-    fun createDittoIcon(size: Int = 64, dotRgb: Int? = null): HICON? = memScoped {
+    fun createAppIcon(size: Int = 64, dotRgb: Int? = null): HICON? = memScoped {
         val hdcScreen = GetDC(null) ?: return null
         try {
             val hdr = alloc<BITMAPV5HEADER>()

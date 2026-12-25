@@ -325,7 +325,7 @@ class RoadmapService(
         private val SUB_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,7}$")
 
         /**
-         * Validates an optional epic `sub_prefix` (DS-41):
+         * Validates an optional epic `sub_prefix`:
          * blank (optional) OR 2..8 uppercase alphanumeric characters starting with a letter
          * (no hyphens, spaces, or underscores).
          */

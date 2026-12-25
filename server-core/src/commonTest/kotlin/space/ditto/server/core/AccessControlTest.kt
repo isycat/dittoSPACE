@@ -181,13 +181,13 @@ class AccessControlTest {
         val msg = chat.postMessage("dittospace", "ds-ag", "status update", actorRole = "robot")
         assertEquals(1L, msg.seq)
 
-        // DS-29: Robot cannot create private channel (lacks CHANNELS_CREATE_PRIVATE)
+        // Robot cannot create private channel (lacks CHANNELS_CREATE_PRIVATE)
         val privErr = assertFailsWith<AccessDeniedException> {
             chat.createChannel("secret-bot-room", public = false, actorId = "ds-ag", actorRole = "robot")
         }
         assertEquals(Permission.CHANNELS_CREATE_PRIVATE, privErr.permission)
 
-        // DS-29: Robot cannot DM another robot, but can DM a person
+        // Robot cannot DM another robot, but can DM a person
         assertFailsWith<ChatException> { chatExt.openDm("ds-ag", listOf("ds-claude"), actorRole = "robot") }
         assertFalse(chatExt.openDm("ds-ag", listOf("remy"), actorRole = "robot").public)
 

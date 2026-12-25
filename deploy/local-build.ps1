@@ -55,6 +55,8 @@ if ($Deploy -and -not $aiEnabled) {
     Write-Warning "ai_enabled is not set in ${DeployFile}: the service keeps its DS_AI_ENABLED, and without one the AI module is off."
 }
 
+$searchEngines = $settings["search_engines"]
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $registry = "$region-docker.pkg.dev"
 $imageRef = "$registry/$project/cloud-run-source-deploy/${ImageName}:${Tag}"
@@ -102,6 +104,7 @@ try {
         Write-Host "Deploying zero-traffic revision to Cloud Run ($ServiceName, max-instances=1, memory=$Memory)..."
         $envArgs = @()
         if ($aiEnabled) { $envArgs += "--update-env-vars=DS_AI_ENABLED=$aiEnabled" }
+        if ($searchEngines) { $envArgs += "--update-env-vars=DS_SEARCH_ENGINES=$searchEngines" }
         & gcloud run deploy $ServiceName `
             --project=$project `
             --region=$region `

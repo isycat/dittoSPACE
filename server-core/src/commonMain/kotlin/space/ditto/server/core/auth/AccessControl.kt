@@ -136,7 +136,7 @@ private data class PutAccessReq(
 )
 
 /**
- * Unified permission-driven access control for humans and robots (DS-30 / DS-29 / DS-20).
+ * Unified permission-driven access control for humans and robots.
  * Zero special-casing by actor kind: every check evaluates `can(actorId, role, permission)`
  * against `config/access.yaml` (60s TTL cache, falling back to [AccessConfig.DEFAULT]).
  */

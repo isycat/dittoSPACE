@@ -252,6 +252,7 @@ class CoreRuntime(
                 port = port,
                 version = env("DS_VERSION", defaultVersion),
                 webDir = webDir,
+                searchEngines = envFlag("DS_SEARCH_ENGINES"),
                 clientConfig = ClientConfig(
                     projectId = firebaseProject,
                     apiKey = firebaseApiKey,

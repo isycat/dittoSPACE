@@ -1,7 +1,7 @@
 package space.ditto.web
 
 /**
- * Backlog filter (spec §2.12): `priority:P0..P1 model:opus risk:kernel tag:fillet -tag:buggy`, plus `kind:`,
+ * Backlog filter (spec §2.12): `priority:P0..P1 model:opus risk:kernel tag:login -tag:buggy`, plus `kind:`,
  * `state:`, `assignee:` and plain words matched against id and title. Terms are ANDed; a leading `-` negates.
  * Runs on the board doc already in memory, so filtering costs no reads.
  */
