@@ -306,7 +306,7 @@ class WakeDeliveryTest {
         robots.pause(robot, "still testing")
         assertTrue(fired.single().endsWith("/coordinators?wake_id=w_1): dittoSPACE in pause: \"$robot is paused.\""), fired.single())
         val paused = call("inbox_read", "wake_id" to "w_1")
-        assertTrue("PAUSED:" in paused && "color \"red\"" in paused && "not your owner's words" in paused, paused)
+        assertTrue("PAUSED," in paused && "color \"red\"" in paused && "not your owner" in paused, paused)
 
         post("erin", "owner", "hello")
         assertEquals(1, fired.size, "nothing else is sent during a pause: $fired")
@@ -314,16 +314,16 @@ class WakeDeliveryTest {
         robots.resume(robot)
         assertEquals(2, fired.size, "$fired")
         val resumed = call("inbox_read", "wake_id" to fired.last().substringAfter("wake_id=").substringBefore(')'))
-        assertTrue("RESUMED:" in resumed && "PAUSED:" !in resumed && "hello" in resumed, resumed)
+        assertTrue("RESUMED," in resumed && "PAUSED," !in resumed && "hello" in resumed, resumed)
         assertTrue(robots.pendingFor(robot).isEmpty())
         post("erin", "owner", "bye")
-        assertFalse("RESUMED:" in call("inbox_read"))
+        assertFalse("RESUMED," in call("inbox_read"))
     }
 
     @Test
     fun aRobotPausesItselfAndUnpausesOnlyWhenItsOwnerAsked() = wakeTest {
         val paused = call("pause", "reason" to "back on Monday")
-        assertTrue("$robot is paused" in paused && "color \"red\"" in paused && "only when your owner asks" in paused, paused)
+        assertTrue("$robot is paused" in paused && "one step left" in paused && "color \"red\"" in paused && "only when your owner asks" in paused, paused)
         assertEquals("back on Monday", robots.get(robot)!!.pauseReason)
         assertTrue("already paused: back on Monday" in call("pause", "reason" to "other"))
         post("erin", "owner", "hello")
@@ -333,7 +333,7 @@ class WakeDeliveryTest {
         assertTrue(robots.get(robot)!!.paused)
 
         val resumed = call("unpause", "owner_asked" to "true")
-        assertTrue("no longer paused" in resumed && "RESUMED:" in resumed, resumed)
+        assertTrue("no longer paused" in resumed && "RESUMED," in resumed, resumed)
         assertFalse(robots.get(robot)!!.paused)
         assertTrue("hello" in fired.single(), "$fired")
         assertEquals("$robot is not paused", call("unpause", "owner_asked" to "true"))
@@ -348,7 +348,7 @@ class WakeDeliveryTest {
         robots.resume(robot)
         assertEquals("$robot is no longer paused.", robots.pendingFor(robot).single().text)
         // The first wake is still in the chat: it leads to what is so now.
-        assertTrue("RESUMED:" in call("inbox_read", "wake_id" to "w_1"))
+        assertTrue("RESUMED," in call("inbox_read", "wake_id" to "w_1"))
     }
 
     @Test

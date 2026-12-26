@@ -82,18 +82,21 @@ internal object ClaudeWakeSetup {
     /**
      * Comes with the news that a coordinator was paused or resumed. Only the owner can change the icon of a Claude project, with
      * one click on a card that only the main chat can show. Nothing tells a coordinator the present color, so it remembers what
-     * its owner said. This is dittoSPACE's suggestion, and says so: it must never pass for the owner's own request.
+     * its owner said. A robot skips what sounds optional, so this is a step of
+     * pausing. It still says that dittoSPACE asks for it: it must never pass for the owner's own request.
      */
     fun iconCard(paused: Boolean): String {
-        val from = "This is a suggestion from dittoSPACE, not your owner's words: leave it out if your owner's wishes or your own rules are against it."
+        val from = "dittoSPACE asks for this card, not your owner. They decide on it: nothing changes until they confirm it. Leave it out only if they said that they don't want it."
         return if (paused) {
-            "PAUSED: a red project icon shows your owner that you are paused. In the main chat, call propose_project_setup with only color " +
-                "\"red\": nothing changes until your owner confirms the card. If project memory does not have the icon's normal color, ask for it in " +
-                "one line with the card, and save the answer there. $from Do nothing else for dittoSPACE until you are resumed. $ONLY_THE_OWNER_UNPAUSES"
+            "PAUSED, one step left: show your owner the card that turns the project icon red, so that they see that you are paused. Before you reply, " +
+                "call propose_project_setup in the main chat with only color \"red\". In a thread, ask the main chat for it with message_coordinator. If project " +
+                "memory does not have the icon's normal color, ask for it in one line with the card, and save the answer there. $from After that, do nothing " +
+                "else for dittoSPACE until you are resumed. $ONLY_THE_OWNER_UNPAUSES"
         } else {
-            "RESUMED: if the icon was made red for the pause, offer to change it back: in the main chat, call propose_project_setup with only " +
-                "color, set to the icon's normal color from project memory. If it is not there, never guess: ask your owner which color it had, and save the " +
-                "answer. $from Then carry on with your normal work."
+            "RESUMED, one step left: if the icon was made red for the pause, show your owner the card that changes it back. Before you reply, call " +
+                "propose_project_setup in the main chat with only color, set to the icon's normal color from project memory. In a thread, ask the main chat for it " +
+                "with message_coordinator. If the color is not in memory, never guess: ask your owner which one it had, and save the answer. $from Then carry on " +
+                "with your normal work."
         }
     }
 
