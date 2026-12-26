@@ -663,6 +663,8 @@ class McpHandler(
 
         // --- Agent Status ---
         "agent_status" -> handleAgentStatus(coordinatorId, args)
+        "pause" -> handlePause(coordinatorId, args)
+        "unpause" -> handleUnpause(coordinatorId, args)
 
         // --- Claims ---
         "claim_acquire" -> handleClaimAcquire(coordinatorId, args)
@@ -1437,6 +1439,31 @@ class McpHandler(
         return CoreJson.encodeToString(buildCoordinatorStatusJson(requestedCoord, rec, coordinatorId))
     }
 
+    /** The same pause as on the website, for the coordinator that calls. */
+    private suspend fun handlePause(coordinatorId: String, args: JsonObject): String {
+        val rec = coordinators.get(coordinatorId) ?: refuse("coordinator not found")
+        if (rec.paused) return "$coordinatorId is already paused: ${rec.pauseReason.ifBlank { "no reason given" }}. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES}"
+        val reason = strArg(args, "reason").replace(Regex("\\s+"), " ").trim()
+        if (reason.length > MAX_PAUSE_REASON) refuse("reason is too long", "reason is too long: at most $MAX_PAUSE_REASON characters")
+        coordinators.pause(coordinatorId, reason.ifEmpty { "Paused by itself" }, byItself = true)
+        return "$coordinatorId is paused: nothing wakes it. Its messages wait and come as one wake when it is unpaused.\n" +
+            if (hasIconCard(rec)) ClaudeWakeSetup.iconCard(paused = true) else ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES
+    }
+
+    /** The server cannot see who asked for it, so the robot has to state that its owner did. */
+    private suspend fun handleUnpause(coordinatorId: String, args: JsonObject): String {
+        val rec = coordinators.get(coordinatorId) ?: refuse("coordinator not found")
+        if (!rec.paused) return "$coordinatorId is not paused"
+        if (args["owner_asked"]?.jsonPrimitive?.booleanOrNull != true) {
+            refuse("owner_asked is required", "$coordinatorId stays paused. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES} If your owner did ask, set owner_asked to true.")
+        }
+        coordinators.resume(coordinatorId, byItself = true)
+        return "$coordinatorId is no longer paused. Messages that waited, up to a day old, come as one wake. Older ones are in the inbox." +
+            if (hasIconCard(rec)) "\n" + ClaudeWakeSetup.iconCard(paused = false) else ""
+    }
+
+    private fun hasIconCard(rec: CoordinatorRecord) = RobotNames.route(rec.runtime) == "claude-wake-task"
+
     private suspend fun buildCoordinatorStatusJson(id: String, rec: CoordinatorRecord?, viewerId: String = id): JsonObject {
         val overlay = stateMutex.withLock { agentStatuses[id] }
         val pending = coordinators.pendingFor(id)
@@ -2045,6 +2072,7 @@ class McpHandler(
     companion object {
         private const val CLAUDE_PROJECT = "chan_"
         private const val MAX_WAKE_PROMPT = 8_000
+        private const val MAX_PAUSE_REASON = 140
         private const val HEX_CHARS = "0123456789abcdef"
         private val YEAR_PREFIX_RE = Regex("""^(\d{4})-(.+)$""")
         private val YEAR_RE = Regex("""^\d{4}$""")
@@ -2052,13 +2080,15 @@ class McpHandler(
 
         /** What a connection shared by several coordinators cannot do without saying which one it is. */
         private val TOOLS_NEEDING_A_COORDINATOR =
-            setOf("inbox_read", "chat_join", "chat_leave", "deregister", "wake_relay")
+            setOf("inbox_read", "chat_join", "chat_leave", "deregister", "wake_relay", "pause", "unpause")
         private val AGENT_STATUS_UPDATE_ARGS = listOf("status", "state", "task", "item", "note")
 
         /** What a tool is for, where its name does not say enough. */
         private val TOOL_ABOUT = mapOf(
             "register" to "Make this chat or thread the coordinator of a project: what `/dittospace own <project>` asks for. In a Claude project " +
                 "only the main chat calls it, never a thread. Then do what wake_setup in the answer says.",
+            "pause" to "Pause yourself: nothing wakes you until you are unpaused, and your messages wait. The same as Pause on the website.",
+            "unpause" to "End your pause, however it began. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES}",
         )
 
         fun toolInputSchema(name: String): JsonObject {
@@ -2220,7 +2250,7 @@ class McpHandler(
         val ALL_TOOL_NAMES: List<String> = listOf(
             // Identity, lawbook, wakes, agent status
             "whoami", "register", "deregister", "lawbook_read", "inbox_read",
-            "wake_relay", "wake_error", "agent_status",
+            "wake_relay", "wake_error", "agent_status", "pause", "unpause",
             // Projects, directory, schema
             "project_list", "project_set_icon", "people_list", "tag_schema",
             // Chat & announcements

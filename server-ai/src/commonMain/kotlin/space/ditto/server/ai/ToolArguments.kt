@@ -26,11 +26,13 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
     "wake_relay" to listOf(must("wake_id", "The wake that was passed on."), may("session", "Where it was passed on to.")),
     "wake_error" to listOf(must("error", "What went wrong."), may("wake_id", "The wake it is about.")),
     "agent_status" to listOf(
-        may("status", "Your new status. Leave status, task and note out to only read statuses."),
+        may("status", "Your new status. Only a label: to stop wakes, call pause. Leave status, task and note out to only read statuses."),
         may("task", "The task you are working on."),
         may("note", "A short note, up to 140 characters."),
         may("project", "Only show this project."),
     ),
+    "pause" to listOf(may("reason", "Why, up to 140 characters. People see it on the website.")),
+    "unpause" to listOf(must("owner_asked", "True only if your owner asked you, in their own words, to unpause.", "boolean")),
     "project_set_icon" to listOf(
         PROJECT,
         may("icon", "An emoji or an https image URL."),

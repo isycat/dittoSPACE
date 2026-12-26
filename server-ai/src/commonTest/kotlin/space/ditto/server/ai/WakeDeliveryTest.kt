@@ -321,6 +321,28 @@ class WakeDeliveryTest {
     }
 
     @Test
+    fun aRobotPausesItselfAndUnpausesOnlyWhenItsOwnerAsked() = wakeTest {
+        val paused = call("pause", "reason" to "back on Monday")
+        assertTrue("$robot is paused" in paused && "color \"red\"" in paused && "only when your owner asks" in paused, paused)
+        assertEquals("back on Monday", robots.get(robot)!!.pauseReason)
+        assertTrue("already paused: back on Monday" in call("pause", "reason" to "other"))
+        post("erin", "owner", "hello")
+        assertTrue(fired.isEmpty(), "it knows of its pause, and nothing else is sent: $fired")
+
+        for (refused in listOf(call("unpause"), call("unpause", "owner_asked" to "false"))) assertTrue("stays paused" in refused, refused)
+        assertTrue(robots.get(robot)!!.paused)
+
+        val resumed = call("unpause", "owner_asked" to "true")
+        assertTrue("no longer paused" in resumed && "RESUMED:" in resumed, resumed)
+        assertFalse(robots.get(robot)!!.paused)
+        assertTrue("hello" in fired.single(), "$fired")
+        assertEquals("$robot is not paused", call("unpause", "owner_asked" to "true"))
+
+        val codex = call("pause", "coordinator" to "alpha-codex")
+        assertTrue("alpha-codex is paused" in codex && "propose_project_setup" !in codex, codex)
+    }
+
+    @Test
     fun newsOfAPauseThatIsOverIsNotLeftInTheInbox() = wakeTest {
         robots.pause(robot, "testing")
         robots.resume(robot)

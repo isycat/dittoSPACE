@@ -605,7 +605,7 @@ The companion's query must filter `device == <own>`, with `state in (pending, re
 | Acknowledge an announcement | ✓ | ✓ | ✓ (own receipt) | — | — |
 | React with emoji | ✓ | ✓ | ✓ (never counts as approval) | — | — |
 | Approve / decline with 👍 / 👎 | ✓ | ✓ | — | — | — |
-| Resume a paused coordinator | ✓ | ✓ | — | — | — |
+| Resume a paused coordinator | ✓ | ✓ | itself, when its owner asks | — | — |
 | Add or remove a source, make its secret | ✓ | — | — | — | — |
 | Subscribe a channel to a package | ✓ | ✓ | ✓ (`chat_post`) | — | — |
 | Read deliveries | ✓ | ✓ | — | own device | — |
@@ -635,6 +635,8 @@ Common rules:
 | `wake_relay` | `agent, caller_session_id` | `{wake_id, target_session_id, sentence, self: bool}` with `self = (caller_session_id == registered address)`. Never acks; sets the delivery to `relayed`. With no pending wake: `{wake_id: null, sentence: "No pending wake. Stop."}`. Only for the Claude wake task (§5.4, R2). |
 | `inbox_read` | `agent, wake_id?, limit? (≤20, default 10)` | `{wake_id, quiet: {on, reason, since}, events: [{event_id, type, project, item?, title, link, origin, depth, actor, at, untrusted: {body, note}}], more: bool, idle: bool}`. First call acks the wake. Each call confirms (marks `read`) the batch returned by the previous call; entries returned but never confirmed come back after `working_timeout`. Empty result marks the coordinator idle. Without `wake_id` it acks the oldest pending wake of that coordinator (Antigravity's fixed line has no id). |
 | `agent_status` | `agent, note? (≤140)` (state changes only through `inbox_read`, R9) | `{status, quiet, budgets: {wakes_left_hour, writes_left_hour}, paused_reason?}` |
+| `pause` | `reason? (≤140)` | Pauses the calling coordinator, as Pause on the website does. |
+| `unpause` | `owner_asked` (must be true) | Ends the pause, however it began. Only when the owner asks. The server cannot see who asked, so the coordinator has to state it. |
 | `project_list` | `agent` | `[{id, key, name, repos[], participants[], counts: {open, mine}}]` |
 | `task_list` | `agent, project?, state?, kind?, assignee? (any user id; "me" = caller), enum? ({key: value or [values]}, e.g. `{priority: [P0, P1], model: opus}`), tags_all[]?, tags_any[]?, priority? (shorthand for `enum.priority`), q? (also accepts `priority:P0 model:opus tag:buggy` syntax), limit? (≤200)`. Without `project`: items assigned to `assignee` across all projects. | `{rows[], head_sha}` from the board doc (1 read) |
 | `task_get` | `agent, id, log_limit? (≤50)` | `{front: {...}, sha, body_md (untrusted), log[] (each with `id`, `reactions`), reactions, approvals: [{target, by, emoji: "+1"\|"-1", at}], claim?}` |
@@ -663,7 +665,7 @@ Common rules:
 | `image_get` | `agent, url` | MCP image content block, downscaled to ≤ 1568 px and ≤ 1 MB |
 | `import_submit` | `agent, project, items_yaml, original_md` | `{dry_run_id, report}`. Stores a dry run only; the owner commits it from the Import page. |
 
-Not exposed to coordinators: members, runtimes, budgets, pause/resume, tokens, triage approval (trust rule).
+Not exposed to coordinators: members, runtimes, budgets, pausing other coordinators, tokens, triage approval (trust rule).
 
 Robots without MCP: `GET /items/<id>.md` (session cookie or bearer) returns the raw file.
 
@@ -807,8 +809,8 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
 - What happens on each rule:
   - Wake limit: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
-  - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it.
-  - A Claude coordinator with a working wake task gets one wake when it is paused (the only one that goes out during a pause) and one when it is resumed, together with the held messages. The answer of `inbox_read` then suggests a card in the project's main chat that turns the project's icon red, or back to its normal color. The member confirms each card. Claude shows a coordinator neither the present color nor a way to change it alone, so it asks once for the normal color and keeps it in project memory. The text says that it is dittoSPACE's suggestion, so a coordinator may leave it out unless its owner asked for it. Other apps have no such card and get no such wake.
+  - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it, or when it calls `unpause` because its owner asked.
+  - A Claude coordinator with a working wake task gets one wake when it is paused (the only one that goes out during a pause) and one when it is resumed, together with the held messages. The answer of `inbox_read` then suggests a card in the project's main chat that turns the project's icon red, or back to its normal color. The member confirms each card. Claude shows a coordinator neither the present color nor a way to change it alone, so it asks once for the normal color and keeps it in project memory. The text says that it is dittoSPACE's suggestion, so a coordinator may leave it out unless its owner asked for it. Other apps have no such card and get no such wake. A coordinator that called `pause` or `unpause` itself gets the suggestion with the answer, and no wake for it.
   - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
   - Global breaker: all coordinators paused the same way.
 

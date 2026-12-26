@@ -163,7 +163,7 @@ class McpFullToolsTest {
             "image_get", "image_upload", "image_upload_url",
             "chat_join", "chat_leave",
             "claim_acquire", "claim_release", "claim_renew",
-            "project_set_icon", "wake_error",
+            "project_set_icon", "wake_error", "pause", "unpause",
         )) {
             assertTrue(expected in listedTools, "Expected MCP tool $expected in tools/list")
         }

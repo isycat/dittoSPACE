@@ -378,7 +378,8 @@ class CoordinatorRegistry(
         return coordinators.values.filter { it.runtime == app }
     }
 
-    suspend fun pause(id: String, reason: String): CoordinatorRecord? {
+    /** [byItself]: the coordinator asked for this, so it needs no wake that tells it. */
+    suspend fun pause(id: String, reason: String, byItself: Boolean = false): CoordinatorRecord? {
         ensureLoaded()
         var changed = false
         val updated = coordinators.update(id) {
@@ -386,11 +387,12 @@ class CoordinatorRegistry(
             it?.copy(paused = true, pauseReason = reason.trim())
         } ?: return null
         persistCoordinator(id)
-        if (changed) tellPauseChanged(updated)
+        if (changed) tellPauseChanged(updated, byItself)
         return updated
     }
 
-    suspend fun resume(id: String): CoordinatorRecord? {
+    /** [byItself]: as for [pause]. */
+    suspend fun resume(id: String, byItself: Boolean = false): CoordinatorRecord? {
         ensureLoaded()
         var changed = false
         val updated = coordinators.update(id) {
@@ -398,7 +400,7 @@ class CoordinatorRegistry(
             it?.copy(paused = false, pauseReason = "")
         } ?: return null
         persistCoordinator(id)
-        if (changed) tellPauseChanged(updated)
+        if (changed) tellPauseChanged(updated, byItself)
         sendPaused(updated)
         rollOutPrompt()
         return updated
@@ -408,11 +410,12 @@ class CoordinatorRegistry(
      * Tells a Claude coordinator that it was paused or resumed, so that it can offer its owner the matching icon color
      * ([ClaudeWakeSetup.iconCard]). Other apps have no such card. The news of a pause is the one wake that goes out while
      * [coord] is paused. That of a resume waits with the held messages, and [sendPaused] sends them as one wake.
+     * One that [knows], because it did this itself, gets the card with the answer of its call instead.
      */
-    private suspend fun tellPauseChanged(coord: CoordinatorRecord) {
+    private suspend fun tellPauseChanged(coord: CoordinatorRecord, knows: Boolean) {
         // An unread one says what is no longer so.
         for (d in pendingFor(coord.id)) if (d.channel == WakeText.PAUSE) changeDelivery(d.id) { if (it.state == "acked") it else it.copy(state = "skipped") }
-        if (!coord.enabled || RobotNames.route(coord.runtime) != "claude-wake-task") return
+        if (knows || !coord.enabled || RobotNames.route(coord.runtime) != "claude-wake-task") return
         val task = wakeTaskOf(coord)
         if (!task.hasToken || task.refused) return
         val text = if (coord.paused) "${coord.id} is paused." else "${coord.id} is no longer paused."
