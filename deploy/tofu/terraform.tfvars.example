@@ -8,7 +8,7 @@ region = "europe-west1"
 
 # The version of dittoSPACE to run. Replace "example" with the owner of the repository you got this from, in lowercase.
 # Newer versions are listed under "Packages" on that repository's page.
-image = "ghcr.io/example/dittospace:1.0.0"
+image = "ghcr.io/example/dittospace:1.0.1"
 
 # The name of your first project in dittoSPACE. You can add more in the app.
 team_name = "Example Team"
