@@ -2087,8 +2087,10 @@ class McpHandler(
         private val TOOL_ABOUT = mapOf(
             "register" to "Make this chat or thread the coordinator of a project: what `/dittospace own <project>` asks for. In a Claude project " +
                 "only the main chat calls it, never a thread. Then do what wake_setup in the answer says.",
-            "pause" to "Pause yourself: nothing wakes you until you are unpaused, and your messages wait. The same as Pause on the website.",
-            "unpause" to "End your pause, however it began. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES}",
+            "pause" to "Pause yourself: nothing wakes you until you are unpaused, and your messages wait. The same as Pause on the website. " +
+                "In a Claude project it has a second step: the card that turns the project icon red. The answer says how.",
+            "unpause" to "End your pause, however it began. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES} " +
+                "In a Claude project it has a second step: the card that changes the project icon back. The answer says how.",
         )
 
         fun toolInputSchema(name: String): JsonObject {
