@@ -2,8 +2,9 @@ name: Build and deploy
 
 # Every push to main is tested and built. Nothing else runs for it, and no other branch runs anything.
 #
-# Push a tag release-<version> (release-1.2.0) on a commit of main: tests and builds it, puts the server and the website
-# live, then publishes the server image as ghcr.io/<owner>/<repository>:<version>. deploy/OPTIONS.md tells how to set it up.
+# To deploy a commit of main, run the workflow "Tag a release" or push a tag release-<version> (release-1.2.0) yourself.
+# The tag is tested and built, then the server and the website go live, and the server image is published as
+# ghcr.io/<owner>/<repository>:<version>. deploy/OPTIONS.md tells how to set it up.
 #
 # Only the deploy job can sign in to Google, and Google accepts it only for a release tag of this repository, so pull
 # requests and forks can't. The companion is not in here: its signing key stays off GitHub.
@@ -12,6 +13,7 @@ on:
     branches: [main]
     tags:
       - 'release-[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch: # tag.yml starts it on the tag that it wrote
 
 permissions: {}
 
@@ -46,7 +48,7 @@ jobs:
           node deploy/build.mjs --companion no
           echo "manifest=$(sha256sum build/deploy/package/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.ref_type == 'tag'
+        if: startsWith(github.ref, 'refs/tags/release-')
         with:
           name: package
           path: |
@@ -57,7 +59,7 @@ jobs:
 
   deploy:
     needs: build
-    if: github.ref_type == 'tag'
+    if: startsWith(github.ref, 'refs/tags/release-')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -100,7 +102,7 @@ jobs:
 
   image:
     needs: deploy
-    if: github.ref_type == 'tag'
+    if: startsWith(github.ref, 'refs/tags/release-')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

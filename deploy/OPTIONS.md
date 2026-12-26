@@ -55,13 +55,15 @@ It starts the new server without visitors, checks that it answers, sends the vis
 
 ## Deploy from GitHub with a tag
 
-`.github/workflows/deploy.yml` runs both commands when you push a tag such as `release-1.2.0` on a commit of `main`:
+Every push to `main` is tested and built. To deploy a commit whose build has passed, run the workflow "Tag a release" on
+GitHub's Actions page, or:
 ```bash
-git tag release-1.2.0 origin/main && git push origin release-1.2.0
+gh workflow run tag.yml -f version=1.2.0          # the latest commit of main; -f commit=<full id> for an older one
 ```
-Every push to `main` is tested and built the same way, without a deploy. After a tag, when the new version is live, it also
-publishes the server image as `ghcr.io/<owner>/<repository>:1.2.0`. It leaves the
-companion out, because its signing key belongs on your own computer. To undo a deploy, run `deploy.mjs back` yourself.
+It writes the tag `release-1.2.0`, and `.github/workflows/deploy.yml` then runs both commands above on that tag. Pushing
+the tag yourself does the same. When the new version is live, the server image is published as
+`ghcr.io/<owner>/<repository>:1.2.0`. The companion is left out, because its signing key belongs on your own computer. To
+undo a deploy, run `deploy.mjs back` yourself.
 
 GitHub signs in to Google with Workload Identity Federation, so no key is stored. Set it up once:
 1. Make a service account for deploys, with these roles and no others: Cloud Run Developer on the `dittospace` service,
@@ -72,7 +74,7 @@ GitHub signs in to Google with Workload Identity Federation, so no key is stored
    `google.subject=assertion.sub,attribute.repository_id=assertion.repository_id`, and this condition with your
    repository's number (`gh api repos/<owner>/<repository> --jq .id`):
    ```
-   assertion.repository_id == '<number>' && assertion.event_name == 'push' && assertion.ref_type == 'tag' && assertion.ref.startsWith('refs/tags/release-') && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
+   assertion.repository_id == '<number>' && assertion.ref_type == 'tag' && assertion.ref.startsWith('refs/tags/release-') && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
    ```
 3. Give `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/attribute.repository_id/<number>`
    the role Workload Identity User on that service account.
