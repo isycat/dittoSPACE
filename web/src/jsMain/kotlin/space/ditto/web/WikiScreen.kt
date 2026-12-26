@@ -185,7 +185,7 @@ private fun WikiHome() {
     E("h3", "wsub") { T("Recently changed") }
     when (recent) {
         Load.Loading -> E("div", "card empty") { E("span", "mut") { T("Loading…") } }
-        is Load.Failed -> E("div", "banner err") { Icon("error", fill = true); E("span") { T(recent.message) } }
+        is Load.Failed -> E("div", "banner err") { Icon("error"); E("span") { T(recent.message) } }
         is Load.Ready -> if (recent.value.isEmpty()) E("div", "card empty") {
             E("span", "kind spec big-kind") { Icon("menu_book", "l") }
             E("p", "mut") { T("No wiki pages yet. Open a space and write its first page.") }
@@ -246,7 +246,7 @@ private fun WikiSearchResults(q: String, space: String?) {
             hits = (api("GET", "/api/wiki/search?q=" + js("encodeURIComponent")(q.trim()) + sp).hits as Array<dynamic>).toList(); err = null
         } catch (e: Throwable) { err = e.message }
     }
-    err?.let { E("div", "banner err") { Icon("error", fill = true); E("span") { T(it) } }; return }
+    err?.let { E("div", "banner err") { Icon("error"); E("span") { T(it) } }; return }
     val hs = hits ?: run { E("div", "mut small") { T("Searching…") }; return }
     if (hs.isEmpty()) { E("div", "card empty") { E("p", "mut") { T("No page matches “${q.trim()}”.") } }; return }
     E("div", "wlist") {
@@ -318,7 +318,7 @@ private fun WikiSpaceView(space: String, path: String) {
             val treeList = (tree as? Load.Ready)?.value.orEmpty()
             when (val l = load) {
                 PageLoad.Loading -> E("div", "card empty") { E("span", "mut") { T("Loading…") } }
-                is PageLoad.Failed -> E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(l.message) } }
+                is PageLoad.Failed -> E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(l.message) } }
                 PageLoad.Missing -> if (WikiUi.editing) WikiEditor(space, path, null, treeList) else MissingPage(space, path)
                 is PageLoad.Ready -> if (WikiUi.editing) WikiEditor(space, path, l.page, treeList) else WikiPageView(sp, l.page)
             }
@@ -367,7 +367,7 @@ private fun newPage(space: String, current: String, tree: List<WEntry>) {
         Dlg.Field("title", "Title", placeholder = "Constraint solver design"),
         Dlg.Field("parent", "Put it under", value = current, options = parents, required = false,
             hint = "Pages nest like directories: a page under Design gets the path design/…"),
-    ), "Write it", okIcon = "edit") { v ->
+    ), "Next") { v ->
         val title = v["title"].orEmpty()
         val slug = wikiSlug(title).ifEmpty { error("Use some letters or digits in the title") }
         val parent = v["parent"].orEmpty()
@@ -432,7 +432,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
                 val who = p.authors.lastOrNull()?.let { people[it]?.name ?: it }
                 E("span", "small mut") { T(listOfNotNull(who?.let { "Edited by $it" }, p.updated.takeIf { it.isNotEmpty() }?.let { ago(wikiIso(it)) }).joinToString(", ")) }
             }
-            if (p.invalid.isNotEmpty()) E("div", "banner warn", "margin:8px 0") { Icon("warning", fill = true); E("span") { T("This file's front matter doesn't parse (${p.invalid}); it is shown as is.") } }
+            if (p.invalid.isNotEmpty()) E("div", "banner warn", "margin:8px 0") { Icon("warning"); E("span") { T("This file's front matter doesn't parse (${p.invalid}); it is shown as is.") } }
             if (p.body.isBlank()) E("p", "mut", "margin-top:16px") { T("This page is empty.") }
             else Md(rendered.html, "wbody")
             ChildPages(p)
@@ -487,7 +487,7 @@ private fun openRaw(p: WPage) {
 private fun movePage(p: WPage) {
     Dlg.form("Move ${p.title}", listOf(
         Dlg.Field("to", "New path", value = p.path, mono = true, hint = "Child pages move with it. The old address keeps working (it redirects)."),
-    ), "Move", okIcon = "drive_file_move") { v ->
+    ), "Move") { v ->
         val d = api("POST", "/api/wiki/${p.space}/move", json("path" to p.path, "new_path" to v["to"].orEmpty(), "base_sha" to p.sha))
         WikiUi.reload++
         Ui.navigate(wikiUrl(p.space, d.path as String))
@@ -693,7 +693,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
             }
         }
         if (creating) E("div", "small mut", "margin-bottom:8px") { T("New page at ${wikiUrl(space, path)}") }
-        err?.let { E("div", "banner err", "margin-bottom:10px", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(it) } } }
+        err?.let { E("div", "banner err", "margin-bottom:10px", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
         theirs?.let { t ->
             E("details", "card wtheirs", attrs = mapOf("open" to "")) {
                 E("summary") { T("Their version") }

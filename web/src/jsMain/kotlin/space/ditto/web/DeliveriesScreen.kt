@@ -126,16 +126,16 @@ fun DeliveriesScreen() {
     if (DELIVERIES.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No wakes yet.") } }; return }
     if (rows.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No $filter wakes.") } }; return }
     val d = rows.firstOrNull { it.id == sel } ?: rows.first()
-    E("div", "detail dl", "--side:340px") {
+    E("div", "detail dl", "--side:320px") {
         E("section", "card tight") {
             E("div", "dg dlg", "grid-template-columns:112px minmax(150px,1.2fr) minmax(160px,1.5fr) minmax(96px,.7fr) minmax(96px,.65fr) minmax(72px,.5fr) minmax(max-content,auto) !important") {
                 E("div", "h") { listOf("State", "To", "What", "Route", "Id", "Time", "").forEach { E("span") { T(it) } } }
                 rows.forEach { r ->
                     val (tone, icon, label) = statePill(r.state)
                     E("div", "r" + if (r.id == d.id) " sel" else "", "cursor:pointer", onClick = { sel = r.id }) {
-                        E("span", "pill $tone") { Icon(icon, fill = r.state == "acked" || r.state == "failed"); T(label) }
+                        E("span", "pill $tone") { Icon(icon); T(label) }
                         E("div") { Recipient(r) }
-                        E("div", "small") { E("div", style = "font-weight:500") { T(r.what) }; E("div", "mut") { T(r.sub) } }
+                        E("div") { E("div", style = "font-weight:500") { T(r.what) }; E("div", "sub") { T(r.sub) } }
                         E("div", "small mut hide-c") { T(r.route) }
                         E("span", "via") { T(r.id) }
                         E("span", "time") { T(r.time) }
@@ -174,8 +174,9 @@ private fun Recipient(r: Delivery) {
 @Composable
 private fun DeliveryAside(d: Delivery) {
     val (tone, icon, label) = statePill(d.state)
-    E("aside", "card col", "gap:14px") {
-        E("div", "row") { E("h3", "mono", "font-variation-settings:normal") { T(d.id) }; E("span", "pill $tone end") { Icon(icon, fill = d.state == "acked"); T(label) } }
+    E("aside", "card col", "gap:10px") {
+        E("div", "row") { E("span", "pill $tone") { Icon(icon); T(label) }; E("span", "end key") { T(d.id) } }
+        E("h3") { T(d.what) }
         E("div", "row") { Recipient(d); E("span", "end small mut") { T(d.route) } }
         E("div", "steps") {
             Step("ok", "check_circle", "Created", d.time)
@@ -199,7 +200,7 @@ private fun DeliveryAside(d: Delivery) {
         RawAnswer(d.raw, d.sub)
         if (d.runId != null) E("div", "row small") {
             E("span", "mut") { T("Run on claude.ai") }
-            E("a", "end ell", "min-width:0", href = "https://claude.ai/code/${d.runId}", title = d.runId, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T("Open the run") }
+            E("a", "end ell", "min-width:0", href = "https://claude.ai/code/${d.runId}", title = d.runId, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { Icon("open_in_new", "s"); T("Open the run") }
         }
         val evs = d.events
         if (!evs.isNullOrEmpty()) E("div") {
@@ -224,9 +225,9 @@ private fun DeliveryAside(d: Delivery) {
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
-        if (d.canRetry) E("div", "row wrap", "gap:8px 12px") {
-            E("span", "small mut") { T("Tries ${d.attempts}. Retry sends it now. The robot limits don't apply to it.") }
-            E("button", "btn sm end", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
+        if (d.canRetry) E("div", "row", "gap:12px") {
+            E("span", "small mut grow") { T("Tries ${d.attempts}. Retry sends it now. The robot limits don't apply to it.") }
+            E("button", "btn sm", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
         }
     }
 }
@@ -235,7 +236,7 @@ private fun DeliveryAside(d: Delivery) {
 private fun Step(tone: String, icon: String, label: String, time: String) {
     E("div") {
         val col = when (tone) { "ok" -> "color:var(--ok)"; "warn" -> "color:var(--warn)"; "err" -> "color:var(--err)"; else -> "color:var(--outline)" }
-        E("span", style = "$col;display:grid") { Icon(icon, fill = tone == "ok" || tone == "err") }
+        E("span", style = "$col;display:grid") { Icon(icon) }
         E("span", if (tone == "faint") "mut" else "") { T(label) }
         E("span", "time") { T(time) }
     }

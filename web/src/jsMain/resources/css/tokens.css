@@ -61,6 +61,7 @@
   --md-sys-color-card: rgba(29, 28, 40, .78);
   --md-sys-color-field: rgba(0, 0, 0, .3);
   --md-sys-color-raised: rgba(117, 109, 157, .12);
+  --md-sys-color-edge: rgba(0, 0, 0, 0);
   --md-sys-color-hover: rgba(150, 140, 215, .11);
   --md-sys-color-pressed: rgba(150, 140, 215, .18);
   --md-sys-color-popup: rgba(21, 21, 29, .9);
@@ -100,8 +101,9 @@
   /* Control sizes. A finger gets the larger set, see the end of this file. */
   --ctl: 32px;
   --ctl-pad: 14px;
-  --ctl-s: 28px;
-  --field: 28px;
+  --ctl-s: 40px;
+  --seg: 36px;
+  --field: 40px;
   --menu-row: 32px;
   --list-row: 36px;
 
@@ -111,6 +113,7 @@
   color-scheme: dark;
 }
 [data-theme="light"] {
+  --md-sys-color-on-error: #fff;
   --md-sys-color-primary: #5d50a8;
   --md-sys-color-on-primary: #fff;
   --md-sys-color-primary-container: #e4def6;
@@ -177,15 +180,16 @@
   --syn-an: #5a4f9c;
 
   --md-sys-color-card: rgba(240, 236, 246, .78);
-  --md-sys-color-field: rgba(28, 27, 34, .06);
+  --md-sys-color-field: rgba(255, 255, 255, .62);
   --md-sys-color-raised: rgba(28, 27, 34, .09);
-  --md-sys-color-hover: rgba(93, 80, 168, .09);
-  --md-sys-color-pressed: rgba(93, 80, 168, .16);
+  --md-sys-color-edge: rgba(28, 27, 34, .1);
+  --md-sys-color-hover: rgba(28, 27, 34, .07);
+  --md-sys-color-pressed: rgba(28, 27, 34, .12);
   --md-sys-color-popup: rgba(246, 242, 252, .9);
   --md-sys-color-popup-line: rgba(185, 178, 204, .72);
   --md-sys-color-dialog: rgba(246, 242, 252, .8);
   --md-sys-color-veil: rgba(28, 27, 34, .4);
-  --md-sys-color-accent-text: #4b3f94;
+  --md-sys-color-accent-text: #3d3186;
   color-scheme: light;
 }
 
@@ -194,6 +198,7 @@
   --ctl: 40px;
   --ctl-pad: 18px;
   --ctl-s: 40px;
+  --seg: 40px;
   --field: 48px;
   --menu-row: 48px;
   --list-row: 48px;

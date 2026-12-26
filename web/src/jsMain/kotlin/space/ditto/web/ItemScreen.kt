@@ -87,7 +87,7 @@ fun ItemScreen(id: String, s: SessionState.Member, inModal: Boolean = false) {
     when (val l = load) {
         ItemLoad.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading $id…") } }
         ItemLoad.Missing -> Div({ classes("card", "empty") }) { P { Text("$id does not exist or was removed.") } }
-        is ItemLoad.Failed -> Div({ classes("banner", "err"); attr("role", "alert") }) { Icon("error", fill = true); Span { Text(l.message) } }
+        is ItemLoad.Failed -> Div({ classes("banner", "err"); attr("role", "alert") }) { Icon("error"); Span { Text(l.message) } }
         is ItemLoad.Ready -> ItemDetail(l.item, me(s), inModal)
     }
 }
@@ -131,103 +131,102 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
         }
     }
 
-    Div({ style { property("margin", "4px 4px 18px") } }) {
-        if (editing) {
-            Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
-                Input(InputType.Text) {
-                    classes("inp")
-                    placeholder("Title")
-                    attr("aria-label", "Edit title")
-                    style { property("font-size", "18px"); property("font-weight", "600") }
-                    value(editTitle)
-                    onInput { editTitle = it.value }
-                    onKeyDown { e ->
-                        if (e.key == "Escape") { e.preventDefault(); editing = false }
-                        if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
-                    }
-                }
-                RichMarkdownEditor(
-                    value = editBody,
-                    onValue = { editBody = it },
-                    placeholderText = "Description",
-                    ariaLabel = "Edit description",
-                    minHeight = "140px",
-                    rowCount = 8,
-                    allowImages = true,
-                    onSubmit = { saveEdit() },
-                    onEscape = { editing = false },
-                )
-                Div({ classes("row"); style { property("gap", "8px") } }) {
-                    Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
-                        Text(if (saving) "Saving…" else "Save changes")
-                    }
-                    Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
-                        Text("Cancel")
-                    }
-                }
-            }
-        } else {
-            Div({ classes("row", "itemtop") }) {
-                Button({
-                    classes("ib", "s")
-                    style { property("padding", "0"); property("border-radius", "12px") }
-                    attr("title", "Change kind"); attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        e.stopPropagation()
-                        space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
-                            space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
-                                write { data.patch(item.id, json("kind" to k)); Ui.toast("Kind updated") }
-                            }
-                        })
-                    }
-                }) { KindBadge(item.kind) }
-                H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
-                Button({
-                    classes("btn", "sm", "tonal")
-                    attr("title", "Edit title and description"); attr("aria-label", "Edit")
-                    onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
-                }) { Icon("edit", "s"); Span({ classes("hide-c") }) { Text("Edit") } }
-                Button({
-                    classes("ib", "s")
-                    attr("title", "More actions")
-                    attr("aria-label", "More actions")
-                    attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        e.stopPropagation()
-                        space.ditto.web.ui.openMenu(
-                            e.nativeEvent,
-                            listOf(
-                                space.ditto.web.ui.MenuItem("edit", "Edit") {
-                                    editTitle = item.title; editBody = item.bodyMd; editing = true
-                                },
-                                space.ditto.web.ui.MenuItem("link", "Copy link") {
-                                    Hotkeys.copyLink(item.id)
-                                },
-                                space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
-                                    confirmDeleteItem(item, data, inModal)
-                                },
-                            ),
-                        )
-                    }
-                }) { Icon("more_vert", "s") }
-            }
-        }
-        Div({ classes("row", "wrap"); style { property("gap", "8px 10px"); property("align-items", "center") } }) {
-            if (item.state == WAITING_STATE) StatePill(item.state, big = true)
-            else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
-            Span({ classes("mut") }) {
-                Text("opened by ")
-                Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
-                val n = item.log.count { it.bodyHtml != null }
-                val createdPart = shortDate(item.created).takeIf { it.isNotEmpty() }?.let { " on $it" } ?: ""
-                val updatedPart = ago(item.updated).takeIf { it.isNotEmpty() }?.let { " · updated $it" } ?: ""
-                Text("$createdPart$updatedPart · $n comment${if (n == 1) "" else "s"}")
-            }
-        }
-    }
-    if (item.state == WAITING_STATE) WaitingNotice(item, review)
     Div({ classes("detail") }) {
-        Div({ classes("col"); style { property("gap", "14px") } }) {
+        Div {
+            Div({ style { property("margin", "4px 0 14px") } }) {
+                if (editing) {
+                    Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
+                        Input(InputType.Text) {
+                            classes("inp")
+                            placeholder("Title")
+                            attr("aria-label", "Edit title")
+                            style { property("font-size", "18px"); property("font-weight", "600") }
+                            value(editTitle)
+                            onInput { editTitle = it.value }
+                            onKeyDown { e ->
+                                if (e.key == "Escape") { e.preventDefault(); editing = false }
+                                if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+                            }
+                        }
+                        RichMarkdownEditor(
+                            value = editBody,
+                            onValue = { editBody = it },
+                            placeholderText = "Description",
+                            ariaLabel = "Edit description",
+                            minHeight = "140px",
+                            rowCount = 8,
+                            allowImages = true,
+                            onSubmit = { saveEdit() },
+                            onEscape = { editing = false },
+                        )
+                        Div({ classes("row"); style { property("gap", "8px") } }) {
+                            Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
+                                Text(if (saving) "Saving…" else "Save changes")
+                            }
+                            Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
+                } else {
+                    Div({ classes("row", "itemtop") }) {
+                        Button({
+                            classes("ib", "kindbtn")
+                            attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                            onClick { e ->
+                                e.stopPropagation()
+                                space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                                    space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
+                                        write { data.patch(item.id, json("kind" to k)); Ui.toast("Kind updated") }
+                                    }
+                                })
+                            }
+                        }) { KindBadge(item.kind) }
+                        H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
+                        Button({
+                            classes("btn", "sm", "tonal")
+                            attr("title", "Edit title and description"); attr("aria-label", "Edit")
+                            onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
+                        }) { Icon("edit", "s"); Span({ classes("hide-c") }) { Text("Edit") } }
+                        Button({
+                            classes("ib", "s")
+                            attr("title", "More actions")
+                            attr("aria-label", "More actions")
+                            attr("aria-haspopup", "menu")
+                            onClick { e ->
+                                e.stopPropagation()
+                                space.ditto.web.ui.openMenu(
+                                    e.nativeEvent,
+                                    listOf(
+                                        space.ditto.web.ui.MenuItem("edit", "Edit") {
+                                            editTitle = item.title; editBody = item.bodyMd; editing = true
+                                        },
+                                        space.ditto.web.ui.MenuItem("link", "Copy link") {
+                                            Hotkeys.copyLink(item.id)
+                                        },
+                                        space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
+                                            confirmDeleteItem(item, data, inModal)
+                                        },
+                                    ),
+                                )
+                            }
+                        }) { Icon("more_vert", "s") }
+                    }
+                }
+                Div({ classes("row", "wrap"); style { property("gap", "6px 14px"); property("align-items", "center") } }) {
+                    if (item.state == WAITING_STATE) StatePill(item.state, big = true)
+                    else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
+                    Span({ classes("mut", "opened") }) {
+                        Text("opened by ")
+                        Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
+                        val n = item.log.count { it.bodyHtml != null }
+                        val createdPart = shortDate(item.created).takeIf { it.isNotEmpty() }?.let { " on $it" } ?: ""
+                        val updatedPart = ago(item.updated).takeIf { it.isNotEmpty() }?.let { " · updated $it" } ?: ""
+                        Text("$createdPart$updatedPart · $n comment${if (n == 1) "" else "s"}")
+                    }
+                }
+            }
+            if (item.state == WAITING_STATE) WaitingNotice(item, review)
             Div({ classes("tl") }) {
                 fun stamp(iso: String): String {
                     val c = clock(iso)
@@ -304,10 +303,10 @@ private fun Comment(
         Header {
             Span({ classes("only-c") }) { Avatar(author, "s") }
             Who(author, avatar = false)
-            if (isAuthor) Span({ classes("pill", "line"); style { property("height", "20px") } }) { Text("Author") }
+            if (isAuthor) Span({ classes("pill") }) { Text("Author") }
             via?.let { Span({ classes("via", "hide-c") }) { Text(it) } }
             if (!isAuthor && approvers.isNotEmpty()) Span({ classes("verdict") }) {
-                Icon("check_circle", fill = true)
+                Icon("check_circle")
                 Span { Text(if (me != null && me in approvers) "You approved" else "Approved by ${approvers.joinToString { people[it]?.name ?: it }}") }
             }
             A("#$cid", {
@@ -339,8 +338,8 @@ private fun Composer(me: String?, onSend: (String) -> Unit) {
             onValue = { text = it },
             placeholderText = "Add a comment…",
             ariaLabel = "Comment",
-            minHeight = "88px",
-            rowCount = 4,
+            minHeight = "68px",
+            rowCount = 3,
             allowImages = true,
             embedded = true,
             onUploadingChange = { uploading = it },
@@ -382,7 +381,7 @@ private fun Event(e: LogEntry) {
 @Composable
 private fun Sidebar(item: Item, inModal: Boolean = false) {
     val people = LocalPeople.current
-    Aside({ classes("card", "r20", "sb"); style { property("padding", "4px 16px") } }) {
+    Aside({ classes("card", "r20", "sb"); }) {
         Section {
             Div({ classes("row", "sbhead") }) {
                 H4({ classes("grow") }) { Text("Assignees") }
@@ -400,7 +399,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                         if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
                     }
                 }
-                item.claim?.let { Span({ classes("claim") }) { Icon("lock", fill = true); Text(claimText(people[it]?.name ?: it, item.claimUntil)) } }
+                item.claim?.let { Span({ classes("claim") }) { Icon("lock"); Text(claimText(people[it]?.name ?: it, item.claimUntil)) } }
             }
         }
         Section {
@@ -418,8 +417,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 DTerm { Text("Priority") }
                 DDescription {
                     Button({
-                        classes("btn", "sm", "txt")
-                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        classes("kvbtn")
                         attr("title", "Change priority"); attr("aria-haspopup", "menu")
                         onClick { e ->
                             e.stopPropagation()
@@ -429,13 +427,12 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                                 }
                             })
                         }
-                    }) { Prio(item.priority); Text(" "); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
+                    }) { Prio(item.priority); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
                 }
                 DTerm { Text("Kind") }
                 DDescription {
                     Button({
-                        classes("btn", "sm", "txt")
-                        style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                        classes("kvbtn")
                         attr("title", "Change kind"); attr("aria-haspopup", "menu")
                         onClick { e ->
                             e.stopPropagation()
@@ -465,8 +462,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                     DTerm { Text(spec.label) }
                     DDescription({ classes("row", "wrap"); style { property("gap", "4px") } }) {
                         Button({
-                            classes("btn", "sm", "txt")
-                            style { property("padding", "2px 6px"); property("min-height", "26px"); property("margin-left", "-6px") }
+                            classes("kvbtn")
                             attr("title", "Change ${spec.label}"); attr("aria-haspopup", "menu")
                             onClick { e ->
                                 e.stopPropagation()
@@ -531,7 +527,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
             }
         }
         Section { H4 { Text("Roadmap") }; ItemRoadmapField(item, inModal) }
-        item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13.5px") } }) { Text(it) } } }
+        item.doneWhen?.let { Section { H4 { Text("Done when") }; P({ style { property("font-size", "13px"); property("line-height", "18px"); property("color", "var(--mut)"); property("margin", "0") } }) { Text(it) } } }
         Section {
             Div({ classes("row", "sbhead") }) {
                 H4({ classes("grow") }) { Text("Links") }
@@ -541,75 +537,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 }) { Icon("add") }
             }
             if (item.links.isEmpty()) Span({ classes("mut", "small") }) { Text("No links yet") }
-            item.links.forEach { l ->
-                when (l.type) {
-                    "wiki" -> {
-                        val sp = l.id.substringBefore('/')
-                        val pg = l.id.substringAfter('/', "")
-                        A(wikiUrl(sp, pg), { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                            Span({ style { property("color", "var(--pri)") } }) { Icon("menu_book") }
-                            Div({ classes("grow") }) {
-                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: pg.ifEmpty { sp }) }
-                                Div({ classes("small", "mut", "mono") }) { Text("wiki:${l.id}") }
-                            }
-                        }
-                    }
-                    "depends_on", "blocks" -> if (l.id.isNotEmpty()) {
-                        val href = if (l.id.contains('/')) withBasePath("/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}") else Route.Item(l.id).path
-                        A(href, { classes("dev"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                            Span({ style { property("color", "var(--mut)") } }) { Icon("link") }
-                            Div({ classes("grow") }) {
-                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: l.id) }
-                                Div({ classes("small", "mut") }) { Text(l.type.replace('_', ' ')) }
-                            }
-                        }
-                    }
-                    "pr" -> Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false)?.let { safeHref ->
-                        val prStatus = l.status.trim().lowercase()
-                        val (pillLabel, pillTone, iconColor) = when (prStatus) {
-                            "open" -> Triple("Open", "ok", "var(--ok)")
-                            "draft" -> Triple("Draft", "", "var(--mut)")
-                            "merged" -> Triple("Merged", "pri", "var(--pri)")
-                            "closed" -> Triple("Closed", "err", "var(--err)")
-                            else -> Triple(prStatus.replaceFirstChar { it.uppercase() }, "", "var(--ok)")
-                        }
-                        val prNum = l.id.trim().let { raw ->
-                            when {
-                                raw.startsWith("#") -> raw
-                                raw.isNotEmpty() -> "#$raw"
-                                else -> Regex("/pull/(\\d+)").find(safeHref)?.let { "#${it.groupValues[1]}" }.orEmpty()
-                            }
-                        }
-                        val prTitle = l.label?.ifBlank { null } ?: githubShort(safeHref)
-                        A(safeHref, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                            Span({ style { property("color", iconColor) } }) { Icon("merge") }
-                            Div({ classes("grow") }) {
-                                Div({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
-                                    if (prNum.isNotEmpty()) Span({ classes("mono", "small"); style { property("font-weight", "600") } }) { Text(prNum) }
-                                    if (pillLabel.isNotEmpty()) Span({
-                                        classes("pill")
-                                        if (pillTone.isNotEmpty()) classes(pillTone)
-                                        style { property("height", "20px"); property("padding", "0 8px"); property("font-size", "11px") }
-                                    }) { Text(pillLabel) }
-                                }
-                                Div({ style { property("font-weight", "500") } }) { Text(prTitle) }
-                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(safeHref)) }
-                            }
-                        }
-                    }
-                    else -> Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false)?.let { safeHref ->
-                        A(safeHref, { classes("dev"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); style { property("color", "inherit"); property("text-decoration", "none") } }) {
-                            Span({ style { property("color", if (l.type == "code" || l.type == "commit") "var(--mut)" else "var(--ok)") } }) {
-                                Icon(when (l.type) { "pr" -> "merge"; "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" })
-                            }
-                            Div({ classes("grow") }) {
-                                Div({ style { property("font-weight", "500") } }) { Text(l.label?.ifBlank { null } ?: githubShort(safeHref)) }
-                                Div({ classes("small", "mut", "mono") }) { Text(githubShort(safeHref)) }
-                            }
-                        }
-                    }
-                }
-            }
+            Div { item.links.forEach { LinkRow(item, it) } }
         }
         Section {
             val data = LocalData.current
@@ -625,6 +553,57 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 }) { Icon("delete", "s"); Text("Delete") }
             }
         }
+    }
+}
+
+/** One linked page, pull request or address: what it is called, what kind it is, and a button that takes the link away. */
+@Composable
+private fun LinkRow(item: Item, l: Link) {
+    val scope = rememberCoroutineScope()
+    val web = if (l.type in setOf("wiki", "depends_on", "blocks")) null else Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false) ?: return
+    val href: String
+    val icon: String
+    val name: String
+    val note: String
+    when (l.type) {
+        "wiki" -> {
+            val space = l.id.substringBefore('/')
+            val page = l.id.substringAfter('/', "")
+            href = wikiUrl(space, page); icon = "menu_book"; name = page.ifEmpty { space }; note = "Wiki page"
+        }
+        "depends_on", "blocks" -> {
+            if (l.id.isEmpty()) return
+            href = if (l.id.contains('/')) withBasePath("/p/${l.id.substringBefore('/')}/items/${l.id.substringAfter('/')}") else Route.Item(l.id).path
+            icon = "link"; name = l.id; note = if (l.type == "blocks") "Blocks" else "Depends on"
+        }
+        "pr" -> {
+            val number = l.id.trim().removePrefix("#").ifEmpty { Regex("/pull/(\\d+)").find(web!!)?.groupValues?.get(1).orEmpty() }
+            val state = l.status.trim().lowercase()
+            href = web!!; icon = "merge"
+            name = listOf(if (number.isEmpty()) "" else "#$number", l.label.orEmpty()).filter { it.isNotBlank() }.joinToString(" ").ifEmpty { githubShort(web) }
+            note = if (state.isEmpty()) "PR" else "PR, $state"
+        }
+        else -> {
+            href = web!!; name = githubShort(web)
+            icon = when (l.type) { "issue" -> "adjust"; "commit" -> "commit"; "code" -> "code"; else -> "link" }
+            note = when (l.type) { "issue" -> "Issue"; "commit" -> "Commit"; "code" -> "Code"; "repo" -> "Repository"; else -> "" }
+        }
+    }
+    val text = if (l.type == "pr") name else l.label?.ifBlank { null } ?: name
+    Div({ classes("linkrow") }) {
+        A(href, { attr("title", if (web != null) web else l.id); if (web != null) { attr("target", "_blank"); attr("rel", "noopener noreferrer") } }) {
+            Icon(icon); Span({ classes("grow", "ell") }) { Text(text) }
+        }
+        if (note.isNotEmpty()) Span({ classes("note") }) { Text(note) }
+        if (web != null) Button({
+            classes("ib", "s"); attr("title", "Remove link"); attr("aria-label", "Remove link to $text")
+            onClick {
+                scope.launch {
+                    try { api("DELETE", "/api/items/${Config.project}/${item.id}/links", json("type" to l.type, "url" to l.url)); reloadItemData(item.id); Ui.toast("Link removed") }
+                    catch (e: Throwable) { Ui.toast(e.message ?: "Could not remove the link") }
+                }
+            }
+        }) { Icon("close") }
     }
 }
 

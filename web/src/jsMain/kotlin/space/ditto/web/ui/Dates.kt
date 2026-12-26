@@ -65,13 +65,13 @@ internal fun dayLabel(iso: String, alwaysYear: Boolean = false): String {
     return "$d ${MONTH_FULL[m - 1]}" + if (alwaysYear || y != Date().getFullYear()) " $y" else ""
 }
 
+/** "18 December", "14 to 20 December" or "27 November to 3 December", with the year when it isn't this one. */
 internal fun formatPeriodLabel(fromIso: String, toIso: String): String {
-    val a = parseIsoParts(fromIso) ?: return "$fromIso – $toIso"
-    val b = parseIsoParts(toIso) ?: return "$fromIso – $toIso"
-    val showYear = a.first != b.first || b.first != Date().getFullYear()
-    fun day(p: Triple<Int, Int, Int>, year: Boolean) = "${p.third} ${MONTH_SHORT[p.second - 1]}" + if (year) " ${p.first}" else ""
-    if (fromIso == toIso) return day(a, showYear)
-    return "${day(a, showYear && a.first != b.first)} – ${day(b, showYear)}"
+    val a = parseIsoParts(fromIso) ?: return "$fromIso to $toIso"
+    val b = parseIsoParts(toIso) ?: return "$fromIso to $toIso"
+    if (fromIso == toIso) return dayLabel(fromIso)
+    val start = if (a.first == b.first && a.second == b.second) "${a.third}" else dayLabel(fromIso, alwaysYear = a.first != b.first)
+    return "$start to ${dayLabel(toIso, alwaysYear = a.first != b.first)}"
 }
 
 /** The order people here write a date in: "dmy", "mdy" or "ymd", from the browser's language. */

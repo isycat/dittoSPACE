@@ -87,8 +87,8 @@ fun Md(html: String, cls: String = "") {
 }
 
 @Composable
-fun Icon(name: String, cls: String = "", fill: Boolean = false) {
-    val d = ICON_PATHS[if (fill) "$name.fill" else name] ?: ICON_PATHS[name] ?: ""
+fun Icon(name: String, cls: String = "") {
+    val d = ICON_PATHS[name] ?: ""
     Span({ classes("ico"); attr("aria-hidden", "true") }) {
         DisposableEffect(d, cls) {
             while (scopeElement.firstChild != null) scopeElement.removeChild(scopeElement.firstChild!!)
@@ -188,7 +188,7 @@ fun Avatars(ids: List<String>) {
 fun StateSubhead(state: String, count: Int) {
     val s = stateInfo(state)
     H3({ classes("subhead"); if (s.tone.isNotEmpty()) classes(s.tone) }) {
-        Icon(s.icon, fill = s.filled); Span { Text(s.label) }
+        Icon(s.icon); Span { Text(s.label) }
         Span({ classes("count") }) { Text(count.toString()) }
     }
 }
@@ -197,7 +197,7 @@ fun StateSubhead(state: String, count: Int) {
 fun StatePill(state: String, big: Boolean = false) {
     val s = stateInfo(state)
     Span({ classes("pill"); if (s.tone.isNotEmpty()) classes(s.tone); if (big) classes("big") }) {
-        Icon(s.icon, fill = s.filled); Text(s.label)
+        Icon(s.icon); Text(s.label)
     }
 }
 
@@ -205,7 +205,7 @@ fun StatePill(state: String, big: Boolean = false) {
 fun StateIcon(state: String) {
     val s = stateInfo(state)
     val col = mapOf("pri" to "var(--pri)", "ter" to "var(--ter)", "warn" to "var(--warn)", "err" to "var(--err)", "ok" to "var(--ok)")[s.tone] ?: "var(--mut)"
-    Span({ attr("title", s.label); style { property("color", col); property("display", "inline-grid") } }) { Icon(s.icon, fill = state == "done") }
+    Span({ attr("title", s.label); style { property("color", col); property("display", "inline-grid") } }) { Icon(s.icon) }
 }
 
 @Composable
@@ -217,7 +217,7 @@ fun Prio(p: Int, label: Boolean = true) {
 
 @Composable
 fun KindBadge(kind: String) {
-    Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment", fill = kind == "bug" || kind == "feature") }
+    Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment") }
 }
 
 /** Row kind mark: consistent 24px leading icon on every row; plain tasks use a subtle neutral tone so bugs/features still stand out. */
@@ -260,12 +260,7 @@ internal fun escapeHtml(s: String) = esc(s)
 /** Enum tag chip (spec §2.12): the value only, coloured and iconed by key. Priority has its own [Prio] chip. */
 @Composable
 fun EnumTag(key: String, value: String) {
-    Span({ classes("etag", "e-$key"); attr("title", "$key: $value") }) {
-        when (key) {
-            "model" -> Icon("smart_toy", "s")
-            "risk" -> Icon("warning", "s")
-            "waiting" -> Icon("schedule", "s")
-        }
+    Span({ classes("etag", "e-$key"); if (key == "risk") classes(value); attr("title", "$key: $value") }) {
         Text(if (key == "cheap") (if (value == "yes") "cheap" else "not cheap") else value)
     }
 }

@@ -118,6 +118,7 @@ fun SettingsScreen() {
     var current by remember { mutableStateOf("s-people") }
     var accessTick by remember { mutableStateOf(0) }
     val access = useApi("/api/access", accessTick, ::parseAccessPolicy)
+    PageHead("Settings")
     E("div", "settings") {
         E("nav", "snav") {
             sections.forEach { (id, v) ->
@@ -152,14 +153,14 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 private fun People() {
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.role != "owner" }, { it.name }))
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
-    Sec("s-people", "People", { if (owner && !Config.local) E("button", "btn", onClick = { addMember() }) { Icon("add"); T("Add member") } }) {
-        E("div", "rows", "margin:0 -12px -8px") {
+    Sec("s-people", "People", { if (owner && !Config.local) E("button", "btn", onClick = { addMember() }) { Icon("person_add"); T("Add member") } }) {
+        E("div", "rows", "margin:0 -12px") {
             people.forEach { p ->
                 E("div", "hov") {
                     Avatar(p.id)
                     E("div", "grow") {
                         E("div", "t" + if (p.agent) " who bot" else "") { T(p.name) }
-                        E("div", "sub") { T(if (p.agent) p.role else p.role.replaceFirstChar { it.uppercase() }) }
+                        E("div", "sub") { T("@${p.id}") }
                     }
                     when {
                         p.agent || p.role.equals("robot", ignoreCase = true) -> E("span", "pill ter") { T("Coordinator") }
@@ -208,23 +209,23 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
             val orderedRoles = rolesOf(policy)
 
             E("div", "lab") { T("Roles") }
-            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin-top:8px") {
+            E("div", "grid", "grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:10px;margin-top:6px") {
                 orderedRoles.forEach { roleName ->
                     val perms = shownPerms(policy.roles[roleName].orEmpty())
                     val isAdmin = "ADMIN" in perms
-                    E("div", "card flat r20 col", "gap:8px;padding:12px 14px") {
+                    E("div", "card flat col", "gap:8px;padding:12px;border-radius:14px;background:var(--sc)") {
                         E("div", "row sp") {
                             E("span", "pill ${roleTone(roleName)}".trim()) { T(roleLabel(roleName)) }
                             E("span", "small mut") { T(if (isAdmin) "Full access" else "${perms.size} permissions") }
                         }
                         E("div", "row wrap", "gap:5px") {
                             if (isAdmin) {
-                                E("span", "pill", "background:var(--sc-h);color:var(--ink);font-size:11.5px;font-weight:500;height:24px;padding:0 9px") { Icon("shield"); T("Workspace admin") }
+                                E("span", "pill") { T("Workspace admin") }
                             } else if (perms.isEmpty()) {
                                 E("span", "small mut") { T("No permissions") }
                             } else {
                                 perms.forEach { code ->
-                                    E("span", "pill", "background:var(--sc-h);color:var(--mut);font-size:11.5px;font-weight:500;height:24px;padding:0 9px") { T(permLabel(code)) }
+                                    E("span", "pill") { T(permLabel(code)) }
                                 }
                             }
                         }
@@ -250,7 +251,7 @@ private fun Access(access: Load<AccessPolicy>, onReload: () -> Unit) {
                             Avatar(actorId)
                             E("div", "l") {
                                 E("b", if (person?.agent == true) "who bot" else "") { T(displayName) }
-                                E("div", "mono small") { T("@$actorId") }
+                                E("div", "sub") { T("@$actorId") }
                             }
                             E("div", "row wrap", "gap:6px") {
                                 orderedRoles.forEach { roleName ->
@@ -344,7 +345,6 @@ private fun editProjectAccess(
             ),
         ),
         ok = "Save access",
-        okIcon = "shield",
     ) { vals ->
         val picked = vals["members"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val chosenRole = vals["role"].orEmpty().ifBlank { "member" }
@@ -383,7 +383,7 @@ private fun Projects(access: Load<AccessPolicy>, onReload: () -> Unit) {
                 E("div", "card flat r20 col", "gap:10px") {
                     E("div", "row") {
                         E("div", "grow") {
-                            ProjectWordmark(p.name, "17px")
+                            ProjectWordmark(p.name)
                             E("div", "small mut mono") { T(if (p.key.isNotEmpty()) "${p.id} · ${p.key}" else p.id) }
                         }
                         val stTone = projectStatusTone(p.status)

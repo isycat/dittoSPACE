@@ -199,12 +199,12 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     }
     rowsAll.filter { it.paused }.forEach { p ->
         E("div", "banner err", "margin-bottom:16px") {
-            Icon("pause", fill = true)
+            Icon("pause")
             E("div", "grow", "flex-basis:220px") {
                 E("b", "who bot") { T(p.id) }
-                T(" is paused: ${p.note}.")
+                T(" is paused. ${p.note}.")
             }
-            E("button", "btn sm inv", onClick = { resume(p) }) { E("span") { T("Resume") } }
+            E("button", "btn sm", onClick = { resume(p) }) { T("Resume") }
         }
     }
     if (rowsAll.isEmpty() || a == null) {
@@ -216,7 +216,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
-                E("div", "ch", "padding:10px 12px 0") { ProjectWordmark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "17px"); E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
+                E("div", "ch codgh") { ProjectMark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "sm", project); E("h3") { T(Projects.list.firstOrNull { it.id == project }?.name ?: project) }; E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
                 E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(130px,1fr) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes", "").forEach { E("span") { T(it) } } }
                     rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
@@ -244,22 +244,19 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
     )
     E("div", "r" + if (selected) " sel" else "", "cursor:pointer", onClick = onSelect, menu = if (r.live) ::rowActions else null) {
         E("div", "row", "gap:12px;min-width:0") {
-            E("span", "avwrap") { Avatar(r.id); E("i", "st ${r.tone}") }
-            E("div", style = "min-width:0;overflow:hidden") {
-                E("div", "who bot ell", "display:block;font-weight:600", title = r.id) { T(r.id) }
-                E("div", "small mut row", "gap:6px") { ProjectWordmark(Projects.list.firstOrNull { it.id == r.project }?.name ?: r.project, "13px") }
-            }
+            Avatar(r.id)
+            E("div", "who bot ell", "display:block;font-weight:600", title = r.id) { T(r.id) }
         }
-        E("div") { E("span", "pill ${r.tone}") { T(r.status) }; E("div", "small mut hide-c", "margin-top:4px") { T(r.note) } }
-        E("div", "small") {
-            E("div", "row", "gap:6px;font-weight:500") { Icon(if (r.cloud) "cloud" else "computer", "s"); T(r.runtime) }
-            E("div", "mut") { T(r.routeLabel) }
+        E("div") { E("span", "pill ${r.tone}") { T(r.status) }; E("div", "sub hide-c", "margin-top:2px") { T(r.note) } }
+        E("div") {
+            E("div", "row", "gap:6px") { Icon(if (r.cloud) "cloud" else "computer", "s"); T(r.runtime) }
+            E("div", "sub") { T(r.routeLabel) }
         }
         E("div") {
             val (tone, label) = wakeShown(r.wakeState)
             E("span", "pill $tone") { T(label) }
-            hhmm(r.wakeConfirmed).takeIf { it.isNotEmpty() }?.let { E("div", "small mut", "margin-top:4px") { T("Confirmed $it") } }
-            r.promptNote?.let { E("div", "small mut", "margin-top:4px") { T(it) } }
+            hhmm(r.wakeConfirmed).takeIf { it.isNotEmpty() }?.let { E("div", "sub", "margin-top:2px") { T("Confirmed $it") } }
+            r.promptNote?.let { E("div", "sub") { T(it) } }
             if (r.live && (r.wakeTrouble || r.promptTrouble)) E("button", "btn sm tonal", "margin-top:6px", title = "Fix the wakes of ${r.id}", onClick = {
                 if (r.needsToken) WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) else onShow()
             }) { Icon("alarm", "s"); T("Fix") }
@@ -272,8 +269,8 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
                     else -> notYet("${r.action} ${r.id}")
                 }
             }) {
-                Icon(r.actionIcon ?: "send", fill = r.action == "Resume"); T(r.action)
-            } else E("button", "ib s", title = "Pause", onClick = { onAction() }) { Icon("pause") }
+                Icon(r.actionIcon ?: "send"); T(r.action)
+            } else E("button", "ib", title = "Pause", onClick = { onAction() }) { Icon("pause") }
         }
     }
 }
@@ -334,7 +331,7 @@ private fun removeRuntime(r: Rt) = Dlg.confirm("Remove ${r.name}?",
 private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     E("section", "col", "gap:10px") {
-        E("div", "ch", "margin:0;padding:0 4px") { E("h3") { T("Runtimes") } }
+        E("div", "ch", "margin:4px 0 0;padding:0 4px") { E("h3") { T("Runtimes") } }
         E("div", "grid", "grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:12px") {
             rts.forEach { r ->
                 fun cardActions() = listOfNotNull(
@@ -345,7 +342,7 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                 )
                 E("div", "card r20 col rtcard", "gap:10px", attrs = mapOf("tabindex" to "0"), menu = ::cardActions) {
                     E("div", "row") {
-                        E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${r.link.first}") }
+                        E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
                     }
                     E("div", "row wrap small", "gap:6px") {
@@ -377,26 +374,26 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
 
 @Composable
 private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemove: () -> Unit = {}, onChanged: () -> Unit = {}) {
-    E("aside", "card col", "gap:16px") {
-        E("div", "row", "gap:16px") {
-            Avatar(a.id, "xl")
+    E("aside", "card col coaside", "gap:12px") {
+        E("div", "row", "gap:14px") {
+            Avatar(a.id, "l")
             E("div", style = "min-width:0;flex:1") {
-                E("h2", "mono", "font-variation-settings:normal;min-width:0;overflow-wrap:anywhere") { T(a.id) }
-                E("div", "mut") { T("Coordinator of "); ProjectWordmark(a.project, "15px") }
-                E("div", "row wrap", "gap:6px;margin-top:8px") {
+                E("div", "mono", "font-weight:600;overflow-wrap:anywhere") { T(a.id) }
+                E("div", "mut") { T("Coordinator of " + (Projects.list.firstOrNull { it.id == a.project }?.name ?: a.project)) }
+                E("div", "row wrap", "gap:6px;margin-top:4px") {
                     E("span", "pill ${a.tone}") { T(a.status) }
                 }
             }
         }
         E("div", "row") {
             // Opens (or creates) the DM with this coordinator, like the person card does.
-            E("button", "btn sm tonal grow", title = "Direct message ${a.id}", onClick = {
+            E("button", "btn sm tonal", title = "Direct message ${a.id}", onClick = {
                 if (Config.demo && !Config.demoApi) notYet("Message ${a.id}")
                 else kotlinx.coroutines.MainScope().launch {
                     try { Ui.navigate("/chat/" + ApiChat.openDm(a.id)) } catch (e: Throwable) { Ui.toast("Could not open a message to ${a.id}: ${e.message}") }
                 }
             }) { Icon("forum"); T("Message") }
-            E("button", "btn sm out grow", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
+            E("button", "btn sm out", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         if (a.live) WakeFix(a)
         E("dl", "kv") {
@@ -409,7 +406,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             else E("div", "row wrap", "gap:4px") { (listOf(a.project) + a.subscriptions).distinct().forEach { s -> E("span", "lbl") { T(s) } } }
         }
         E("div") {
-            E("div", "lab", "margin-bottom:10px") { T("Wakes") }
+            E("div", "lab", "margin-bottom:4px") { T("Wakes") }
             E("dl", "kv") {
                 E("dt") { T("State") }; E("dd") { T(wakeShown(a.wakeState).second) }
                 E("dt") { T("Last confirmed") }; E("dd", "num") { T(hhmm(a.wakeConfirmed).ifEmpty { "None recorded" }) }
@@ -425,7 +422,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             }
         }
         if (a.live && owner) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {
-            E("button", "btn sm dng", onClick = { onRemove() }) {
+            E("button", "btn sm txt errt", onClick = { onRemove() }) {
                 Icon("delete"); T("Deregister coordinator…")
             }
         }
@@ -440,11 +437,11 @@ private fun WakeSummary(rows: List<AgentRow>, onCoord: (String) -> Unit) {
     val trouble = rows.filter { it.wakeTrouble }
     val prompts = rows.filter { it.promptTrouble && it !in trouble }
     E("div", "banner" + if (trouble.isEmpty()) "" else " warn", "margin-bottom:16px", attrs = mapOf("role" to "status")) {
-        Icon(if (trouble.isEmpty()) "alarm" else "warning", fill = trouble.isNotEmpty())
+        Icon(if (trouble.isEmpty()) "alarm" else "warning")
         E("div", "grow") {
             T("$works of ${rows.size} confirmed their last wake.")
             listOf("Wakes need a repair: " to trouble, "Prompt old or unknown: " to prompts).filter { it.second.isNotEmpty() }.forEach { (what, which) ->
-                E("div", "small") {
+                E("div", "small mut") {
                     T(what)
                     which.forEachIndexed { i, r ->
                         if (i > 0) T(", ")
@@ -466,7 +463,7 @@ private fun WakeFix(a: AgentRow) {
         else -> "It has not reported which prompt its wake task has."
     }
     E("div", "banner" + if (a.wakeTrouble) " warn" else "", attrs = mapOf("role" to "status")) {
-        Icon(if (a.wakeTrouble) "warning" else "info", fill = a.wakeTrouble)
+        Icon(if (a.wakeTrouble) "warning" else "info")
         E("div", "grow col", "gap:8px;min-width:0") {
             E("span") { T(cause) }
             WakeSteps(a.id, a.project, a.wakeTrigger, a.wakeFix)
@@ -487,7 +484,7 @@ private fun NewCoordinator(onClose: () -> Unit) {
         E("div", "col", "gap:14px") {
             list.forEach { p ->
                 E("div", "col", "gap:6px") {
-                    ProjectWordmark(p.name, "15px")
+                    ProjectWordmark(p.name)
                     E("div", "nc-grid") {
                         E("span", "mut small") { T("Claude (cloud)") }; CopyLine("/dittospace own ${p.id}")
                         E("span", "mut small") { T("Claude Code on a PC") }; CopyLine("/dittospace:dittospace own ${p.id}")

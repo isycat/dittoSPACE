@@ -73,19 +73,19 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
             E("button", "btn tonal", onClick = { startEdit() }) { Icon("edit"); T(if (l.text.isBlank()) "Write laws" else "Edit laws") }
         }
     }
-    E("p", "mut", "margin:-8px 0 16px;max-width:760px") {
+    E("p", "mut", "margin:-6px 0 16px;max-width:760px") {
         T("The most important rules. Every robot gets them from the server when it connects and with every wake, and must obey them always.")
     }
     if (l == null) {
         if (loadErr != null) E("div", "banner err", attrs = mapOf("role" to "alert")) {
-            Icon("error", fill = true); E("div", "grow") { T("Could not load the lawbook ($loadErr).") }
+            Icon("error"); E("div", "grow") { T("Could not load the lawbook ($loadErr).") }
             E("button", "btn sm", onClick = { loadErr = null; reload++ }) { T("Retry") }
         } else E("div", "card empty") { E("span", "mut") { T("Loading the lawbook…") } }
         return
     }
     // lawbook.md was changed outside the website: the server refuses it and keeps serving the last version saved here.
     if (l.rejected.isNotEmpty()) E("div", "banner err", "margin-bottom:16px;max-width:860px", attrs = mapOf("role" to "alert")) {
-        Icon("warning", fill = true); E("div", "grow") { T(l.rejected) }
+        Icon("warning"); E("div", "grow") { T(l.rejected) }
     }
     if (editing) {
         val bytes = js("new TextEncoder()").encode(draft).length as Int
@@ -102,7 +102,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
                 ref { it.focus(); onDispose { } }
             }
             if (saveErr != null) E("div", "banner err", "margin-top:12px", attrs = mapOf("role" to "alert")) {
-                Icon("error", fill = true)
+                Icon("error")
                 E("div", "grow") { T(if (stale) "The lawbook was changed somewhere else since you opened it. Copy your text, reload, and edit again." else "Not saved: $saveErr") }
                 if (stale) E("button", "btn sm", onClick = { editing = false; laws = null; reload++ }) { T("Reload") }
             }

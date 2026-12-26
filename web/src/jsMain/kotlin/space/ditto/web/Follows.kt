@@ -127,14 +127,19 @@ fun ProjectFollowers(project: String) {
     val tip = if (total == 0) "No robots on this project" else (owners + fans).joinToString(", ") { it.id }
     E("div", "anchor") {
         Button({
-            classes("chip", "robotsbtn"); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            if (total == 1) classes("onerobot") else classes("chip", "robotsbtn"); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
             attr("title", tip); attr("aria-label", "Project robots ($total)")
             onClick { open = !open }
         }) {
-            Icon("smart_toy", "s")
-            Span({ classes("hide-c") }) { T("Robots") }
-            E("b", "num") { T(total.toString()) }
-            Icon("expand_more")
+            if (total == 1) {
+                val only = (owners + fans).first().id
+                Avatar(only, "s"); Span({ classes("hide-c") }) { T(space.ditto.web.ui.LocalPeople.current[only]?.name ?: only) }
+            } else {
+                Icon("smart_toy", "s")
+                Span({ classes("hide-c") }) { T("Robots") }
+                E("b", "num") { T(total.toString()) }
+                Icon("expand_more")
+            }
         }
         if (open) {
             E("div", "scrim-clear", onClick = { open = false })

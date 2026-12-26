@@ -103,7 +103,7 @@ private fun SignIn(error: String?, fixUrl: String? = null) {
         }
         if (error != null) {
             Div({ classes("banner", "err"); style { property("margin-top", "20px") }; attr("role", "alert") }) {
-                Icon("error", fill = true); Span({ classes("grow", "small") }) {
+                Icon("error"); Span({ classes("grow", "small") }) {
                     Text(error)
                     if (fixUrl != null) {
                         Text(" ")
@@ -128,7 +128,7 @@ private fun ProviderButton(id: String, label: String, svg: String) {
 @Composable
 private fun NotMember(s: SessionState.NotMember) {
     Card {
-        Span({ classes("kind", "bug", "big-kind") }) { Icon("lock", "l", fill = true) }
+        Span({ classes("kind", "bug", "big-kind") }) { Icon("lock", "l") }
         H1({ style { property("margin-bottom", "8px") } }) { Text("Not on the member list") }
         P({ classes("mut"); style { property("margin-bottom", "24px") } }) {
             Text("You signed in as ")

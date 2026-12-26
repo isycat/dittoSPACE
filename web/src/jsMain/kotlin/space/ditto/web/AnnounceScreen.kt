@@ -177,16 +177,16 @@ fun AnnounceView(s: SessionState.Member) {
     E("section", "thread", "overflow:auto") {
         E("header") {
             E("button", "ib wnarrow-chat", "margin-left:-8px", title = "Channels and messages", onClick = { ChatUi.rooms = true }) { Icon("arrow_back") }
-            E("span", "hide-c", "display:inline-grid") { Icon("campaign", fill = true) }
+            E("span", "hide-c", "display:inline-grid") { Icon("campaign") }
             E("div", "grow", "min-width:0") { E("h3") { T("Announcements") } }
         }
 
         // --- Composer ---
-        E("div", "col", "padding:12px 16px 16px;gap:10px;max-width:860px") {
+        E("div", "col", "padding:0 20px;gap:8px;max-width:900px;box-sizing:border-box") {
             E("div", "lab") { T("To") }
             E("div", "row wrap", "gap:6px") {
                 selGroups.sorted().forEach { g ->
-                    E("button", "chip in", title = "Remove ${groupLabel(g)}", onClick = { selGroups = selGroups - g }) {
+                    E("button", "chip", title = "Remove ${groupLabel(g)}", onClick = { selGroups = selGroups - g }) {
                         if (g == "all-agents") Icon("smart_toy", "s") else Icon("group", "s")
                         T(groupLabel(g))
                         Icon("close", "s")
@@ -194,14 +194,14 @@ fun AnnounceView(s: SessionState.Member) {
                 }
                 selUsers.sorted().forEach { u ->
                     val p = LocalPeople.current[u]
-                    E("button", "chip in", title = "Remove $u", onClick = { selUsers = selUsers - u }) {
+                    E("button", "chip", title = "Remove $u", onClick = { selUsers = selUsers - u }) {
                         Avatar(u, "xs")
                         E("span", if (p?.agent == true) "who bot" else "") { T(p?.name ?: u) }
                         Icon("close", "s")
                     }
                 }
                 E("div", "anchor") {
-                    E("button", "chip", attrs = mapOf("aria-expanded" to pickerOpen.toString()), onClick = { pickerOpen = !pickerOpen }) {
+                    E("button", "btn tonal", attrs = mapOf("aria-expanded" to pickerOpen.toString()), onClick = { pickerOpen = !pickerOpen }) {
                         Icon("add"); T("Add")
                     }
                     if (pickerOpen) {
@@ -241,13 +241,13 @@ fun AnnounceView(s: SessionState.Member) {
                 }
             }
 
-            E("div", "lab", "margin-top:4px") { T("Kind") }
+            E("div", "lab") { T("Kind") }
             E("div", "seg", "align-self:flex-start", attrs = mapOf("role" to "group", "aria-label" to "Announcement kind")) {
                 E("button", attrs = mapOf("aria-pressed" to (kind == "message").toString()), onClick = { kind = "message" }) {
                     Icon("forum", "s"); T("Message")
                 }
                 E("button", attrs = mapOf("aria-pressed" to (kind == "alert").toString()), onClick = { kind = "alert" }) {
-                    Icon("warning", "s", fill = kind == "alert"); T("Alert")
+                    Icon("warning", "s"); T("Alert")
                 }
             }
 
@@ -257,9 +257,7 @@ fun AnnounceView(s: SessionState.Member) {
                 attr("rows", "4")
                 style {
                     property("width", "100%")
-                    property("min-height", "110px")
-                    property("padding", "12px 16px")
-                    property("border-radius", "20px")
+                    property("min-height", "84px")
                     property("resize", "none")
                 }
                 onInput { text = it.value }
@@ -273,7 +271,7 @@ fun AnnounceView(s: SessionState.Member) {
                         }
                     }) { Icon("link"); T("Link item") }
                 } else {
-                    E("button", "chip in", title = "Remove linked item", onClick = { itemId = "" }) {
+                    E("button", "chip", title = "Remove linked item", onClick = { itemId = "" }) {
                         Icon("link", "s"); E("span", "mono") { T(itemId) }; Icon("close", "s")
                     }
                 }
@@ -329,14 +327,14 @@ fun AnnounceView(s: SessionState.Member) {
                         }
                     },
                 ) {
-                    Icon("send", fill = true)
+                    Icon("send")
                     T(if (sending) "Sending…" else if (kind == "alert") "Send alert" else "Send announcement")
                 }
             }
         }
 
         // --- Sent history & delivery receipts ---
-        E("div", "col", "padding:0 16px 24px;gap:12px;max-width:860px") {
+        E("div", "col", "padding:18px 20px 24px;gap:10px;max-width:900px;box-sizing:border-box") {
             E("div", "lab") { T("Sent") }
             when (annLoad) {
                 is Load.Loading -> E("p", "small mut") { T("Loading announcements…") }
@@ -358,9 +356,9 @@ fun AnnounceView(s: SessionState.Member) {
                         val myRcpt = receiptsByAnn[a.id]?.firstOrNull { it.user == me }
                         val canAck = me in a.recipients && myRcpt?.ackedAt == null
 
-                        E("div", "card flat r20 col", "gap:8px") {
-                            E("div", "row wrap", "gap:8px;cursor:pointer", onClick = { toggleExpand(a.id) }) {
-                                if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s", fill = true); T("Alert") }
+                        E("div", "card r16 col anncard") {
+                            E("div", "row wrap", "cursor:pointer", onClick = { toggleExpand(a.id) }) {
+                                if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s"); T("Alert") }
                                 else E("span", "pill") { Icon("campaign", "s"); T("Message") }
                                 E("span", "small") { E("b") { T(a.author) } }
                                 ago(a.at).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T(it) } }
@@ -371,7 +369,7 @@ fun AnnounceView(s: SessionState.Member) {
                             E("p", style = "font-size:15px;line-height:22px;margin:0;white-space:pre-wrap") { T(a.text) }
                             E("div", "bar") { if (pct > 0) E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }
                             if (canAck) E("div", "row", "justify-content:flex-end") {
-                                E("button", "btn sm tonal", onClick = {
+                                E("button", "btn", onClick = {
                                     scope.launch {
                                         try {
                                             api("POST", "/api/announcements/${a.id}/ack", json())
@@ -387,7 +385,7 @@ fun AnnounceView(s: SessionState.Member) {
                                 if (a.id in loadingRcpt && rcpts == null) {
                                     E("div", "small mut", "padding:4px 0") { T("Loading delivery receipts…") }
                                 } else if (rcpts != null) {
-                                    E("div", "rows", "margin-top:4px") {
+                                    E("div", "annrcpts") {
                                         rcpts.forEach { r ->
                                             val canon = CoordDir.canon(r.user)
                                             val (pillCls, pillIcon, pillText) = when (r.state) {
@@ -398,7 +396,7 @@ fun AnnounceView(s: SessionState.Member) {
                                                 "skipped" -> Triple("err", "block", "Skipped" + if (r.skipReason.isNotEmpty()) " · ${r.skipReason}" else "")
                                                 else -> Triple("", "info", r.state)
                                             }
-                                            E("div", style = "padding:8px 4px") {
+                                            E("div") {
                                                 Avatar(canon, "s")
                                                 E("span", "grow" + if (Features.ai && r.kind == "coordinator") " who bot" else "", "font-weight:500") { T(canon) }
                                                 if (Features.ai && r.wakeId.isNotEmpty()) E("a", "via hide-c", href = Route.Later("deliveries").path, title = "Open Deliveries") { T(r.wakeId) }

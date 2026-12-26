@@ -123,7 +123,7 @@ fun ProfileDialog(s: SessionState.Member) {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { Profile.load(); Profile.me?.let { name = it.name.ifBlank { name }; status = it.status; avatar = choiceOf(it) } }
     val linked = (p?.providers?.ifEmpty { null } ?: s.user.providerData.map { it.providerId }).map(::providerName).distinct()
-    // Each account's own photo, under its own name (the "GitHub photo" was really the Google one).
+    // Each account's own photo, under its own name.
     val photos = p?.photos.orEmpty()
     val imgUrl = when (avatar) { "upload" -> p?.avatarUrl?.takeIf { p.avatarKind == "upload" } ?: p?.hasUpload?.takeIf { it }?.let { "/api/avatars/${p.id}" }; "initial" -> null; else -> photos[avatar] }
 
@@ -151,29 +151,29 @@ fun ProfileDialog(s: SessionState.Member) {
     }
 
     E("div", "itemscrim", onClick = { Profile.open = false })
-    E("div", "itemmodal profile", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Edit profile")) {
+    E("div", "itemmodal dsdlg profile", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Edit profile")) {
         E("div", "imbar") {
             E("h3") { T("Edit profile") }
             E("button", "ib end", title = "Close  Esc", onClick = { Profile.open = false }) { Icon("close") }
         }
-        E("div", "imbody col", "gap:18px") {
-            E("div", "row wrap", "gap:16px") {
+        E("div", "imbody col") {
+            E("div", "row", "gap:16px") {
                 if (imgUrl != null) E("span", "av xl") { space.ditto.web.ui.AvImg(imgUrl) }
                 else E("span", "av xl") { T(initialOf(name)) }
-                E("div", "row wrap", "gap:8px") {
-                    E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "initial").toString()), onClick = { avatar = "initial" }) { T("Initial") }
-                    listOf("google.com" to "Google photo", "github.com" to "GitHub photo").forEach { (k, label) ->
-                        if (photos[k] != null) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == k).toString()), onClick = { avatar = k }) { T(label) }
+                E("div", "row wrap", "gap:6px") {
+                    E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "initial").toString()), onClick = { avatar = "initial" }) { if (avatar == "initial") Icon("check", "s"); T("Initial") }
+                    listOf("google.com" to "Google", "github.com" to "GitHub").forEach { (k, label) ->
+                        if (photos[k] != null) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == k).toString()), onClick = { avatar = k }) { if (avatar == k) Icon("check", "s"); T(label) }
                     }
-                    if (p?.hasUpload == true) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "upload").toString()), onClick = { avatar = "upload" }) { T("My picture") }
-                    if (p?.uploads == true) E("button", "btn sm out", onClick = { pickFile() }) { Icon("upload"); T("Upload…") }
+                    if (p?.hasUpload == true) E("button", "chip", attrs = mapOf("aria-pressed" to (avatar == "upload").toString()), onClick = { avatar = "upload" }) { if (avatar == "upload") Icon("check", "s"); T("My picture") }
+                    if (p?.uploads == true) E("button", "btn out", onClick = { pickFile() }) { Icon("upload"); T("Upload…") }
                 }
             }
-            E("label", "col", "gap:6px") {
+            E("label", "col", "gap:4px") {
                 E("span", "lab") { T("Display name") }
                 Input(InputType.Text) { classes("inp"); value(name); attr("maxlength", "40"); onInput { name = it.value } }
             }
-            E("label", "col", "gap:6px") {
+            E("label", "col", "gap:4px") {
                 E("span", "lab") { T("Handle") }
                 Input(InputType.Text) { classes("inp", "mono"); 
                     if (p?.canChangeHandle == true) {
@@ -183,41 +183,40 @@ fun ProfileDialog(s: SessionState.Member) {
                         value("@$handle"); attr("readonly", ""); attr("title", "Only whoever runs this server can change handles")
                     }
                 }
-                if (newHandle != handle) E("span", "small mut") { T("What you've written here moves to the new handle.") }
+                if (newHandle != handle) E("span", "help") { T("What you've written here moves to the new handle.") }
             }
-            E("label", "col", "gap:6px") {
+            E("label", "col", "gap:4px") {
                 E("span", "lab") { T("Status") }
                 Input(InputType.Text) { classes("inp"); value(status); attr("placeholder", "What are you up to?"); attr("maxlength", "80"); onInput { status = it.value } }
             }
-            if (!Config.local) E("div", "col", "gap:8px") {
+            if (!Config.local) E("div", "col", "gap:4px") {
                 E("span", "lab") { T("Sign-in methods") }
                 listOf("Google", "GitHub").forEach { pv ->
-                    E("div", "row", "gap:10px") {
-                        Icon(if (pv == "GitHub") "hub" else "account_circle")
+                    E("div", "row", "min-height:24px") {
                         E("span", "grow") { T(pv) }
-                        if (pv in linked) E("span", "pill ok") { Icon("check_circle", fill = true); T("Linked") }
+                        if (pv in linked) E("span", "pill ok") { Icon("check_circle"); T("Linked") }
                         else E("span", "small mut") { T("Not linked") }
                     }
                 }
             }
-            E("div", "row", "justify-content:flex-end;gap:8px") {
-                E("button", "btn txt", onClick = { Profile.open = false }) { T("Cancel") }
-                E("button", "btn", onClick = {
-                    if (!busy) {
-                        busy = true
-                        scope.launch {
-                            try {
-                                Profile.save(name.trim().takeIf { it != shown }, status.trim(), avatar, newHandle.takeIf { it != handle })
-                                // The handle is the member's id, which every open screen holds on to.
-                                if (newHandle != handle) window.location.reload()
-                                else { Ui.toast("Profile saved"); Profile.open = false }
-                            }
-                            catch (e: Throwable) { Ui.toast("Not saved: ${e.message}") }
-                            busy = false
+        }
+        E("div", "dlgfoot") {
+            E("button", "btn txt", onClick = { Profile.open = false }) { T("Cancel") }
+            E("button", "btn", onClick = {
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            Profile.save(name.trim().takeIf { it != shown }, status.trim(), avatar, newHandle.takeIf { it != handle })
+                            // The handle is the member's id, which every open screen holds on to.
+                            if (newHandle != handle) window.location.reload()
+                            else { Ui.toast("Profile saved"); Profile.open = false }
                         }
+                        catch (e: Throwable) { Ui.toast("Not saved: ${e.message}") }
+                        busy = false
                     }
-                }) { T(if (busy) "Saving…" else "Save") }
-            }
+                }
+            }) { T(if (busy) "Saving…" else "Save") }
         }
     }
 }

@@ -197,7 +197,7 @@ private fun FileRow(name: String, note: String, removeLabel: String?, bad: Boole
 private fun ReportFiles(files: List<StagedAttachmentInfo>, added: List<AddedFile>, onAdd: (List<dynamic>) -> Unit, onRemove: (StagedAttachmentInfo) -> Unit, onForget: (AddedFile) -> Unit) {
     var open by remember { mutableStateOf<String?>(null) }
     var picker: HTMLInputElement? by remember { mutableStateOf(null) }
-    Div({ classes("col"); style { property("gap", "6px") } }) {
+    Div({ classes("col"); style { property("gap", "4px") } }) {
         Div({ classes("row") }) {
             Span({ classes("lab", "grow") }) { Text("Files") }
             Input(InputType.File) {
@@ -439,9 +439,9 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                 addFiles((js("Array").from(dropped) as Array<dynamic>).toList())
             }
         }) {
-            Div({ classes("row"); style { property("gap", "12px"); property("margin-bottom", "20px"); property("align-items", "center") } }) {
+            Div({ classes("row"); style { property("gap", "10px"); property("margin-bottom", "18px"); property("align-items", "center") } }) {
                 Span({ classes("mark", "logo") }) { RawHtml(LOGO_SVG) }
-                Wordmark("24px")
+                Wordmark("22px")
                 Span({ classes("pill", "ter"); style { property("margin-left", "auto") } }) {
                     Icon("forum", "s")
                     Text("Feedback")
@@ -456,7 +456,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                 }
                 loadError != null -> {
                     Div({ classes("banner", "err"); attr("role", "alert") }) {
-                        Icon("error", fill = true)
+                        Icon("error")
                         Span({ classes("grow") }) { Text(loadError!!) }
                     }
                 }
@@ -464,7 +464,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                     val item = submitted!!
                     Div({ classes("col"); style { property("gap", "16px") } }) {
                         Div({ classes("row"); style { property("gap", "10px"); property("align-items", "center") } }) {
-                            Icon("check_circle", "l", fill = true)
+                            Icon("check_circle", "l")
                             H1({ style { property("margin", "0") } }) {
                                 Text("Feedback submitted")
                             }
@@ -541,7 +541,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                 Span({ classes("grow", "small") }) {
                                     Text("Submitting anonymously · Pending approval")
                                 }
-                                Div({ classes("row", "wrap"); style { property("gap", "6px") } }) {
+                                Div({ classes("row", "wrap"); style { property("gap", "4px") } }) {
                                     val busy = Session.busy
                                     if ("google" in Config.providers) {
                                         Button({
@@ -563,7 +563,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
 
                         if (!r.canSubmit) {
                             Div({ classes("banner", "err"); attr("role", "alert") }) {
-                                Icon("lock", fill = true)
+                                Icon("lock")
                                 Span({ classes("grow", "small") }) {
                                     Text("Your account does not have permission to create items for this project. Sign in with an authorized account.")
                                 }
@@ -576,7 +576,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
 
                         Div({ classes("reportline") }) {
-                            Div({ classes("col", "grow"); style { property("gap", "6px") } }) {
+                            Div({ classes("col", "grow"); style { property("gap", "4px") } }) {
                                 Span({ classes("lab") }) { Text("Title") }
                                 Input(InputType.Text) {
                                     classes("inp")
@@ -588,7 +588,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             }
 
                             if (r.projects.size > 1) {
-                                Div({ classes("col"); style { property("gap", "6px") } }) {
+                                Div({ classes("col"); style { property("gap", "4px") } }) {
                                     Span({ classes("lab") }) { Text("Project") }
                                     PickField(editedProject, r.projects.map { it.id to "${it.name} (${it.key})" }, "Project") { editedProject = it }
                                 }
@@ -596,7 +596,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
 
                         // Description
-                        Div({ classes("col"); style { property("gap", "6px") } }) {
+                        Div({ classes("col"); style { property("gap", "4px") } }) {
                             Span({ classes("lab") }) { Text("Description") }
                             TextArea {
                                 classes("inp")
@@ -613,7 +613,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                             ?.takeIf { r.hasScreenshot && isSafeSameOriginPath(it, "/api/reports/stage/") }
                             ?.let { Sanitize.safeImageUrl(it) }
                         if (safeShotUrl != null) {
-                            Div({ classes("col"); style { property("gap", "6px") } }) {
+                            Div({ classes("col"); style { property("gap", "4px") } }) {
                                 Span({ classes("lab") }) { Text("Screenshot") }
                                 Img(src = withBasePath(safeShotUrl), alt = "Feedback screenshot") {
                                     attr("referrerpolicy", "no-referrer")
@@ -623,7 +623,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         }
 
                         if (r.windowSize.isNotBlank() || r.cropArea.isNotBlank()) {
-                            Div({ classes("row", "wrap"); style { property("gap", "6px") } }) {
+                            Div({ classes("row", "wrap"); style { property("gap", "4px") } }) {
                                 if (r.windowSize.isNotBlank()) Span({ classes("pill") }) { Text("Window ${r.windowSize}") }
                                 if (r.cropArea.isNotBlank()) Span({ classes("pill") }) { Text("Crop ${r.cropArea}") }
                             }
@@ -633,7 +633,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
 
                         if (submitError != null) {
                             Div({ classes("banner", "err"); attr("role", "alert") }) {
-                                Icon("error", fill = true)
+                                Icon("error")
                                 Span({ classes("grow", "small") }) { Text(submitError!!) }
                             }
                         }
