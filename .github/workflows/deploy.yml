@@ -86,9 +86,10 @@ jobs:
           DEPLOY_YAML: ${{ secrets.DEPLOY_YAML }}
           DS_DEPLOY_FILE: ${{ runner.temp }}/deploy.yaml
           MANIFEST: ${{ needs.build.outputs.manifest }}
+          REPLACE: ${{ vars.DEPLOY_REPLACE }} # a revision that may be replaced although its commit is unknown here
         run: |
           printf '%s\n' "$DEPLOY_YAML" > "$DS_DEPLOY_FILE"
-          node deploy/deploy.mjs up "$RUNNER_TEMP/build/package" "$MANIFEST"
+          node deploy/deploy.mjs up "$RUNNER_TEMP/build/package" "$MANIFEST" ${REPLACE:+--replace "$REPLACE"}
 
   image:
     needs: deploy
