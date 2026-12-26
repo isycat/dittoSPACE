@@ -48,8 +48,8 @@ interface DataSource {
     suspend fun migrateItem(id: String, roadmap: String): String
     /** Updates an item's title and markdown description. */
     suspend fun edit(itemId: String, title: String, bodyMd: String)
-    /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). */
-    suspend fun patch(itemId: String, body: dynamic)
+    /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). Returns the rank that it has now. */
+    suspend fun patch(itemId: String, body: dynamic): String?
     /** Permanently deletes an item from the backlog (remains in data repo git history). */
     suspend fun delete(itemId: String)
     /** Approves a waiting report (it moves to Backlog) or dismisses it (it moves to Dropped). */
@@ -167,9 +167,10 @@ object FirestoreData : DataSource {
         refresh(itemId)
     }
 
-    override suspend fun patch(itemId: String, body: dynamic) {
-        api("PATCH", path(itemId), body)
+    override suspend fun patch(itemId: String, body: dynamic): String? {
+        val saved = api("PATCH", path(itemId), body)
         refresh(itemId)
+        return (saved.rank as? String)?.ifBlank { null }
     }
 
     override suspend fun loadReview(project: String, itemId: String): ReviewCopy = fetchReview(project, itemId)
@@ -321,10 +322,11 @@ object RestData : DataSource {
         refreshBoards(Config.project)
     }
 
-    override suspend fun patch(itemId: String, body: dynamic) {
-        api("PATCH", path(itemId), body)
+    override suspend fun patch(itemId: String, body: dynamic): String? {
+        val saved = api("PATCH", path(itemId), body)
         refresh(itemId)
         refreshBoards(Config.project)
+        return (saved.rank as? String)?.ifBlank { null }
     }
 
     override suspend fun loadReview(project: String, itemId: String): ReviewCopy = fetchReview(project, itemId)

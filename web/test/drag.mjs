@@ -9,8 +9,9 @@ import { inTab, sleep, startChrome, startSite } from "./site.mjs";
 const LIMIT_MS = 2 * 60_000;
 const pictures = process.argv[2];
 
-/** A server that keeps the order: items as [id, state, priority], and roadmap entries as [slug, section]. */
-function vault() {
+/** A server that keeps the order: items as [id, state, priority], and roadmap entries as [slug, section].
+ *  An [old] one does not know places: it ignores them, and sends items without a rank. */
+function vault(old = false) {
   const row = ([id, state, priority]) => ({ id, project, title: `Task ${id}`, kind: "task", state, priority, assignees: [], updated: new Date().toISOString() });
   const entry = ([slug, section]) => ({ slug, title: `Entry ${slug}`, section, state: "planned", sha: "s", progress: { total: 0 }, items: [] });
   const v = {
@@ -33,11 +34,11 @@ function vault() {
       await sleep(150);
       if (v.refuse) return null;
       const { rank_before, rank_after, base_sha, ...fields } = body;
-      if (kind === "items") return Object.assign(place(v.items, "id", id, body), fields, { updated: new Date().toISOString() });
+      if (kind === "items") return Object.assign(old ? v.items.find((x) => x.id === id) : place(v.items, "id", id, body), fields, { updated: new Date().toISOString() });
       return Object.assign(place(v.entries, "slug", id, body), fields);
     }
     // The website sorts by rank, so the server's order is sent as ranks.
-    if (path === "items") return { items: v.items.map((x, i) => ({ ...x, rank: String(i).padStart(3, "0") })) };
+    if (path === "items") return { items: v.items.map((x, i) => (old ? x : { ...x, rank: String(i).padStart(3, "0") })) };
     if (kind === "items") return { front: v.items.find((x) => x.id === id) ?? v.items[0], log: [] };
     if (kind === "roadmap") return { project, sections: ["Now", "Later"], entries: v.entries };
     return answer(path);
@@ -81,6 +82,29 @@ const LAPTOP = { width: 1440, height: 900, mobile: false };
 /** High enough to show every row. */
 const PHONE = { width: 390, height: 1300, mobile: true };
 
+/** With an old server, the state and the priority are saved, and the row goes to the place that the server gives it. */
+const checkOldServer = (origin) => inTab(chrome, LAPTOP, async ({ tab, run, shows, open, problems }) => {
+  const { path, order, row } = VIEWS.board;
+  await open(origin + path);
+  await shows("Task A-1");
+  await sleep(300);
+  for (const [from, to, shown, says] of [
+    ["A-1", "B-3", "A-2 | B-1 A-1 B-2 B-3 B-4 | C-1 |  |  | ", "A-1 moved to Ready, but its place there was not saved"],
+    ["B-4", "B-2", "A-2 | B-1 A-1 B-2 B-3 B-4 | C-1 |  |  | ", "The place of B-4 was not saved"],
+  ]) {
+    const [a, b] = await run(`[${JSON.stringify(row(from))}, ${JSON.stringify(row(to))}].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.x + 60, y: r.y, h: r.height }; })`);
+    const mouse = (type, x, y) => tab("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    await mouse("mousePressed", a.x, a.y + a.h / 2);
+    for (let i = 1; i <= 8; i++) await mouse("mouseMoved", a.x + ((b.x - a.x) * i) / 8, a.y + a.h / 2 + ((b.y + b.h * 0.2 - a.y - a.h / 2) * i) / 8);
+    await sleep(60);
+    await mouse("mouseReleased", b.x, b.y + b.h * 0.2);
+    await shows(says);
+    await sleep(300);
+    const is = await run(order);
+    if (is !== shown) problems.push(`${from} is shown as ${is} instead of ${shown}`);
+  }
+});
+
 const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome, screen, async ({ tab, run, shows, open, problems }) => {
   const view = VIEWS[name];
   const expect = (what, is, should) => { if (JSON.stringify(is) !== JSON.stringify(should)) problems.push(`${what}: ${JSON.stringify(is)} instead of ${JSON.stringify(should)}`); };
@@ -101,7 +125,30 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
   const spots = async (move) => {
     const a = await box(view.row(move.from) + (move.grab ?? "")), b = await box(view.row(move.to));
     const from = { x: a.x + Math.min(60, a.w / 2), y: a.y + a.h / 2 };
+    // On a phone the next lane is off the screen: holding the card at the edge brings it in.
+    if (name === "board" && (b.x < 0 || b.x + 60 > screen.width)) return { from, edge: b.x < 0 ? 8 : screen.width - 8 };
     return { from, to: { x: name === "board" ? b.x + 60 : from.x, y: b.y + b.h * move.at } };
+  };
+  /** Carries the row of [move] to its place. Returns the point where the pointer is. */
+  const carryTo = async (move) => {
+    if (name === "board" && screen.mobile) {
+      await run(`document.querySelector(${JSON.stringify(view.row(move.from))}).scrollIntoView({ block: "nearest", inline: "center" })`);
+      await sleep(400);
+    }
+    const { from, to, edge } = await spots(move);
+    if (!edge) { await carry(from, to); return to; }
+    const y = from.y, held = { x: edge, y };
+    await carry(from, held);
+    for (let i = 0; i < 100; i++) {
+      const { x } = await box(view.row(move.to));
+      if (x >= 0 && x + 60 < screen.width * 0.6) break;
+      await sleep(30);
+    }
+    await pointer("move", screen.width / 2, y);
+    await sleep(100);
+    const b = await box(view.row(move.to)), end = { x: b.x + 60, y: b.y + b.h * move.at };
+    await pointer("move", end.x, end.y);
+    return end;
   };
   const picture = async (file) => writeFileSync(join(pictures, file), Buffer.from((await tab("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
@@ -125,8 +172,7 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
   }
   for (const move of view.moves) {
     server.requests.length = 0;
-    const { from, to } = await spots(move);
-    await carry(from, to);
+    const to = await carryTo(move);
     if (!quick) await sleep(60);
     if (pictures && finger && !quick && move === view.moves[0]) await picture(`${name}-touch-${screen.width}.png`);
     await pointer("up", to.x, to.y);
@@ -156,10 +202,11 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
   // A move that the server refuses goes back.
   if (name === "board") {
     server.refuse = true;
-    const { from, to } = await spots({ from: "C-1", to: "B-1", at: 0.2 });
-    await carry(from, to);
+    const to = await carryTo({ from: "C-1", to: "B-1", at: 0.2 });
+    server.requests.length = 0;
     await pointer("up", to.x, to.y);
     await sleep(700);
+    expect("refused requests", server.requests.length, 1);
     expect("after a refusal", await run(view.order), view.moves.at(-1).order);
   }
 });
@@ -169,16 +216,23 @@ setTimeout(async () => { console.error("stopped: not finished after 2 minutes");
 let failed = 0, total = 0;
 try {
   const jobs = Object.keys(VIEWS).flatMap((name) => [
-    [name, "mouse", LAPTOP], [name, "quick mouse", LAPTOP], [name, "finger", LAPTOP], ...(name === "board" ? [] : [[name, "finger", PHONE]]),
+    [name, "mouse", LAPTOP], [name, "quick mouse", LAPTOP], [name, "finger", LAPTOP], [name, "finger", PHONE],
   ]);
-  await Promise.all(jobs.map(async ([name, hand, screen]) => {
+  const oldServer = async () => {
+    const { origin, stop } = await startSite({ local: true, firebase: {} }, vault(true).api);
+    const problems = await checkOldServer(origin);
+    stop();
+    total++;
+    if (problems.length) { failed++; console.error(`board, old server: ${problems.slice(0, 3).join("; ")}`); }
+  };
+  await Promise.all([oldServer(), ...jobs.map(async ([name, hand, screen]) => {
     const server = vault();
     const { origin, stop } = await startSite({ local: true, firebase: {} }, server.api);
     const problems = await checkView(origin, server, name, hand === "finger", screen, hand.startsWith("quick"));
     stop();
     total++;
     if (problems.length) { failed++; console.error(`${name}, ${hand}, ${screen.width} wide: ${problems.slice(0, 3).join("; ")}`); }
-  }));
+  })]);
 } finally {
   await chrome.stop();
 }

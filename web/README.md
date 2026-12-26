@@ -43,7 +43,8 @@ After `jsBrowserDistribution`, `node web/test/pages.mjs` opens every page in Chr
 data that has odd values in it (`web/test/data.mjs`), and fails on any error. It needs Node 22 and Chrome, nothing else. With
 `--signed-in` it signs in through the emulators above. A new page or API path goes in there too.
 
-`node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, and checks what is saved.
+`node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
+and checks what is saved, also with an older server.
 
 ## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
 

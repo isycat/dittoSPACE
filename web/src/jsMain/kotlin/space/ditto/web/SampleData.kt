@@ -193,8 +193,8 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
-    override suspend fun patch(itemId: String, body: dynamic) {
-        val i = items[itemId] ?: return
+    override suspend fun patch(itemId: String, body: dynamic): String? {
+        val i = items[itemId] ?: return null
         val at = Date().toISOString()
         var next = i.copy(updated = at)
         (body.priority as? String)?.removePrefix("P")?.toIntOrNull()?.let { next = next.copy(priority = it) }
@@ -213,6 +213,7 @@ object SampleData : DataSource {
         }
         items[itemId] = next
         changed(itemId)
+        return ranks[itemId]
     }
 
     override suspend fun loadReview(project: String, itemId: String): ReviewCopy {

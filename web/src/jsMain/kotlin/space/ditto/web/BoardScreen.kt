@@ -311,7 +311,7 @@ private object Moves {
     private class Move(val state: String, val priority: Int, val rank: String?) {
         /** What the row said when the server took the move: the board has the move once the row says something else. */
         var before: String? = null
-        var saved = false
+        var saved by mutableStateOf(false)
     }
 
     private val scope = kotlinx.coroutines.MainScope()
@@ -350,13 +350,16 @@ private object Moves {
         val prio = "P$priority ${PRIO_NAME[priority]}"
         scope.launch {
             try {
-                oneByOne.withLock {
+                val savedRank = oneByOne.withLock {
                     move.before = latest.firstOrNull { it.id == row.id }?.updated
                     if (data === SampleData && state != row.state) data.setState(row.id, state, me.orEmpty())
-                    data.patch(row.id, body)
-                    move.saved = true
+                    data.patch(row.id, body).also { move.saved = true }
                 }
+                // A server from before items had a place ignores it, for example while a new version is going live.
+                val misplaced = rank != row.rank && savedRank == row.rank
                 when {
+                    misplaced && state != row.state -> Ui.toast("${row.id} moved to $label, but its place there was not saved")
+                    misplaced -> Ui.toast("The place of ${row.id} was not saved. Reload the page and try again")
                     state != row.state && priority != row.priority -> Ui.toast("${row.id} moved to $label · $prio")
                     state != row.state -> Ui.toast("${row.id} moved to $label")
                     priority != row.priority -> Ui.toast("${row.id} → $prio")
@@ -365,8 +368,6 @@ private object Moves {
                 if (moves[row.id] === move) moves = moves - row.id
                 Ui.toast("Could not move ${row.id}: ${t.message ?: "the server refused"}")
             }
-            // Draws the rows again now that this move may be done.
-            moves = moves.toMap()
         }
     }
 }

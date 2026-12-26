@@ -76,7 +76,11 @@ export async function startChrome() {
     const ended = new Promise((resolve) => chrome.on("exit", resolve));
     chrome.kill();
     await ended;
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    // Chrome's helper processes can still write there for a moment.
+    for (let tries = 10; ; tries--) {
+      try { return rmSync(profile, { recursive: true, force: true }); } catch (e) { if (!tries) return console.error(`${profile} is left over: ${e.message}`); }
+      await sleep(200);
+    }
   };
   return { send, stop, problemsOf };
 }
