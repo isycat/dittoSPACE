@@ -59,7 +59,8 @@ It starts the new server without visitors, checks that it answers, sends the vis
 ```bash
 git tag release-1.2.0 origin/main && git push origin release-1.2.0
 ```
-When the new version is live, it also publishes the server image as `ghcr.io/<owner>/<repository>:1.2.0`. It leaves the
+Every push to `main` is tested and built the same way, without a deploy. After a tag, when the new version is live, it also
+publishes the server image as `ghcr.io/<owner>/<repository>:1.2.0`. It leaves the
 companion out, because its signing key belongs on your own computer. To undo a deploy, run `deploy.mjs back` yourself.
 
 GitHub signs in to Google with Workload Identity Federation, so no key is stored. Set it up once:
