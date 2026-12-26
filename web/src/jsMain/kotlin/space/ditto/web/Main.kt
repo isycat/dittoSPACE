@@ -22,7 +22,7 @@ import space.ditto.web.ui.RawHtml
 import space.ditto.web.ui.Wordmark
 
 fun main() {
-    Pointer.install()
+    chooseSizes()
     // Session and Ui hold Compose state, so they are first touched inside the composition (after the runtime is up).
     renderComposable(rootElementId = "root") { App() }
     Hotkeys.install()

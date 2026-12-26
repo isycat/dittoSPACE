@@ -3,7 +3,7 @@
 //   node web/test/pages.mjs [--signed-in] [page ...]
 // Needs web/build/dist/js/productionExecutable (:web:jsBrowserDistribution), and Chrome (CHROME_BIN when it is not google-chrome).
 //
-// It also checks that a mouse never changes the layout of the page it moves on, on a laptop whose main pointer is touch.
+// It also checks that sizes never change on a laptop with a touch screen, whatever is moved, clicked or tapped.
 //
 // It opens them as the local vault, and the ones that differ on a shared server also as the preview. With --signed-in it
 // signs in to Firebase and reads Firestore as on a live site; run `firebase emulators:start --project demo-dittospace` in
@@ -91,12 +91,24 @@ const check = (origin, configName, page, screen) => inTab(chrome, SCREENS[screen
   await sleep(SETTLE_MS);
 });
 
-/** A laptop with a mouse that names touch as its main pointer; `last` is the pointer used there before. */
-const checkPointer = (origin, last) => inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
-  const expect = (ok, text) => { if (!ok) problems.push(text); };
-  const layout = () => run(`JSON.stringify([...document.querySelectorAll("#root *")].map((e) => e.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height]))`);
-  const fingerSizes = () => run("document.documentElement.hasAttribute('data-touch')");
-  const move = async (x) => { await tab("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 6 }); await sleep(SETTLE_MS); };
+/**
+ * A laptop with a touch screen that names touch as its main pointer. Its sizes stay the same from the first paint on,
+ * whatever is used: a mouse, a finger or another page. `last` is what older versions stored as the pointer used there.
+ */
+const checkSizes = (origin, last) => inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
+  const all = "#root *", shared = ".top :is(a, button, .searchbar), .rail :is(a, a *)";
+  /** [name and place among those of the same name, size] of each element that shows. */
+  const sizes = (selector) => run(`(() => { const seen = {}; return JSON.stringify([...document.querySelectorAll(${JSON.stringify(selector)})].filter((e) => e.offsetWidth).map((e) => {
+    const name = (e.title || e.innerText || String(e.className)).trim().split("\\n")[0];
+    return [name + "#" + (seen[name] = (seen[name] ?? 0) + 1), e.getBoundingClientRect().height + " px, text " + getComputedStyle(e).fontSize];
+  })); })()`);
+  const mouse = (type, x, y) => tab("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+  const click = async (x, y) => { for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(type, x, y); };
+  const tap = async (x, y) => {
+    await tab("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await tab("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  const links = () => run(`[...document.querySelectorAll(".rail a[href]")].filter((e) => e.offsetWidth).map((e) => { const r = e.getBoundingClientRect(); return { name: e.innerText.trim(), x: r.x + r.width / 2, y: r.y + r.height / 2 }; })`);
   await tab("Page.enable");
   await tab("Page.addScriptToEvaluateOnNewDocument", { source: `
     const real = window.matchMedia.bind(window), laptop = { "(pointer: coarse)": true, "(any-pointer: coarse)": true, "(any-pointer: fine)": true };
@@ -105,17 +117,28 @@ const checkPointer = (origin, last) => inTab(chrome, SCREENS.desktop, async ({ t
   await open(`${origin}${p}/items`);
   await shows("One picker for every reference");
   await sleep(SETTLE_MS);
-  expect(await fingerSizes() === (last === "touch"), `starts with the ${last === "touch" ? "mouse's" : "finger's"} sizes`);
-  const before = await layout();
-  for (const x of [500, 510, 520]) await move(x);
-  expect(await layout() === before, "a mouse move changes the layout");
-  await run(`document.querySelector('a[href$="/board"]').click()`);
-  await sleep(SETTLE_MS);
-  expect(!(await fingerSizes()), "the next page does not get the mouse's sizes");
-  await tab("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 700, y: 6 }] });
-  await tab("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await sleep(2 * SETTLE_MS);
-  expect(await fingerSizes(), "a tap does not give the finger's sizes");
+  const page = await sizes(all), controls = await sizes(shared);
+  if (JSON.parse(controls ?? "[]").length < 10) problems.push("the shared controls were not found");
+  const same = async (after, selector = shared, expected = controls) => {
+    await sleep(2 * SETTLE_MS);
+    // Some controls belong to a page, so the ones that are on both are compared.
+    const now = Object.fromEntries(JSON.parse(await sizes(selector))), before = JSON.parse(expected).filter(([name]) => name in now);
+    if (before.length < 10) problems.push(`the shared controls are not there after ${after}`);
+    const changed = before.find(([name, size]) => now[name] !== size);
+    if (changed) problems.push(`sizes change after ${after}: ${changed.join(" ")} -> ${now[changed[0]]}`);
+  };
+  await mouse("mouseMoved", 700, 6);
+  await same("a mouse move", all, page);
+  await tap(1100, 6);
+  await same("a tap", all, page);
+  await mouse("mouseMoved", 720, 6);
+  await same("a mouse move after a tap", all, page);
+  for (const use of [click, tap, click]) {
+    for (const { name, x, y } of await links()) {
+      await use(x, y);
+      await same(`a ${use.name} on ${name}`);
+    }
+  }
 });
 
 if (flags["signed-in"]) await fillFirestore();
@@ -126,8 +149,8 @@ try {
   for (const [name, config] of Object.entries(CONFIGS)) {
     const { origin, stop } = await startSite(config, exampleApi);
     const jobs = Object.keys(SCREENS).flatMap((screen) => Object.entries(PAGES).filter(([id, page]) => (!only.length || only.includes(id)) && (name !== "preview" || page.preview)).map(([id, page]) => ({ id, screen, run: () => check(origin, name, page, screen) })));
-    if (name === "local" && (!only.length || only.includes("pointer"))) {
-      for (const last of ["", "mouse", "touch"]) jobs.push({ id: `pointer (last: ${last || "none"})`, screen: "laptop", run: () => checkPointer(origin, last) });
+    if (name === "local" && (!only.length || only.includes("sizes"))) {
+      for (const last of ["", "mouse", "touch"]) jobs.unshift({ id: `sizes (last: ${last || "none"})`, screen: "laptop", run: () => checkSizes(origin, last) });
     }
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {

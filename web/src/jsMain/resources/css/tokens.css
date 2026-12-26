@@ -98,7 +98,7 @@
 
   --md-sys-motion-spring: cubic-bezier(.34, 1.56, .64, 1);
   --md-sys-motion-std: cubic-bezier(.2, 0, 0, 1);
-  /* Control sizes. A finger gets the larger set, see the end of this file. */
+  /* Control sizes. A phone gets the larger set, see the end of this file. */
   --ctl: 32px;
   --ctl-pad: 14px;
   --ctl-s: 40px;
@@ -193,7 +193,7 @@
   color-scheme: light;
 }
 
-/* [data-touch]: a finger is in use, see Pointer.kt. */
+/* [data-touch]: a phone, see Sizes.kt. */
 :root:where([data-touch]) {
   --ctl: 40px;
   --ctl-pad: 18px;

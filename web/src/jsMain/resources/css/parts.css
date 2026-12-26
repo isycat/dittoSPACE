@@ -201,8 +201,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .notice > .grow { flex-basis: 200px; }
 
 /* ---------- Dragging ---------- */
-[data-drag] { touch-action: manipulation; -webkit-touch-callout: none; }
-:where([data-touch]) [data-drag] { user-select: none; -webkit-user-select: none; }
+[data-drag] { touch-action: manipulation; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 [data-drag].carried:not(.alone) { display: none; }
 [data-drag].carried.alone { opacity: 0; }
 .lifted { position: fixed !important; left: 0; top: 0; z-index: 210; margin: 0 !important; pointer-events: none; background: var(--md-sys-color-surface-bright) !important; box-shadow: var(--md-sys-elevation-3) !important; transition: none; animation: none; }

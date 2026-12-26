@@ -304,7 +304,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         if (!inThread) attr("id", "m-${m.seq}")
         if (m.kind != "system" && m.status == null) {
             onClick { e ->
-                val touchLike = Pointer.touch || window.innerWidth <= 839
+                val touchLike = e.nativeEvent.asDynamic().pointerType == "touch" || window.innerWidth <= 839
                 if (!touchLike || ChatUi.editing == "${ch.id}:${m.seq}") return@onClick
                 val sel = window.asDynamic().getSelection()?.toString()
                 if (!sel.isNullOrEmpty()) return@onClick

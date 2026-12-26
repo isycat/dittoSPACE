@@ -7,7 +7,6 @@ import org.w3c.dom.events.Event
 import org.w3c.dom.events.MouseEvent
 import org.w3c.dom.events.MouseEventInit
 import org.w3c.dom.pointerevents.PointerEvent
-import space.ditto.web.Pointer
 import kotlin.math.hypot
 
 private const val HOLD_MS = 500
@@ -15,8 +14,6 @@ private const val SLIP_PX = 10.0
 
 /** Opens the menu of the row at [target], where a finger is held, as a right click there would. */
 fun askForMenu(target: Element, x: Int, y: Int) {
-    // First, so that the menu is measured at its size for a finger.
-    Pointer.finger(x, y)
     target.dispatchEvent(MouseEvent("contextmenu", MouseEventInit(clientX = x, clientY = y, bubbles = true, cancelable = true)))
 }
 

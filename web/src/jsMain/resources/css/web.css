@@ -122,7 +122,7 @@ button:disabled { cursor: default; }
 .rx button.addrx { padding: 0 6px; opacity: .8; filter: none; color: var(--mut); }
 .rx button.addrx:hover { color: var(--pri); opacity: 1; }
 .rx button.addrx svg { width: 14px; height: 14px; fill: currentColor; }
-.msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:hover .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
+.msg .rxrow .rx button.addrx { opacity: 0; transition: opacity .15s; } .msg:is(:hover, .hov) .rxrow .rx button.addrx, .msg .rxrow .rx button.addrx:focus-visible { opacity: .8; }
 
 /* Slack-style message toolbar: sits across the message's top-right edge, above the text. */
 .msg { position: relative; }
