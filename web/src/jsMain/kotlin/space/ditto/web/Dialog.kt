@@ -41,10 +41,10 @@ object Dlg {
     var cur: Spec? by mutableStateOf(null)
 
     fun confirm(title: String, body: String, ok: String, danger: Boolean = true, run: suspend () -> Unit) {
-        cur = Spec(title, body, emptyList(), ok, if (danger) "delete" else null, danger) { run() }
+        cur = Spec(title, body, emptyList(), ok, null, danger) { run() }
     }
 
-    fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = "check", danger: Boolean = false, run: suspend (Map<String, String>) -> Unit) {
+    fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = null, danger: Boolean = false, run: suspend (Map<String, String>) -> Unit) {
         cur = Spec(title, body, fields, ok, okIcon, danger, run)
     }
 
@@ -69,13 +69,13 @@ fun DialogLayer() {
         }
     }
     E("div", "itemscrim", onClick = { if (!busy) Dlg.cur = null })
-    E("div", "itemmodal dsdlg", "max-height:88dvh", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
+    E("div", "itemmodal dsdlg", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
         E("div", "imbar") {
             E("h3") { T(s.title) }
             E("button", "ib end", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
         }
-        E("div", "imbody col", "gap:16px") {
-            s.body?.let { E("p", "mut", "margin:0") { T(it) } }
+        E("div", "imbody col") {
+            s.body?.let { E("p", "mut") { T(it) } }
             s.fields.forEachIndexed { i, f ->
                 // A label would pass a click on its text on to the first chip.
                 E(if (f.chips || f.options != null) "div" else "label", "col", "gap:4px") {
@@ -115,13 +115,13 @@ fun DialogLayer() {
                         }
                     }
                     if (f.suggest.isNotEmpty()) Datalist({ attr("id", "dlg-${f.key}") }) { f.suggest.forEach { Option(it) } }
-                    f.hint?.let { E("span", "small mut") { T(it) } }
+                    f.hint?.let { E("span", "help") { T(it) } }
                 }
             }
-            err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error", fill = true); E("span") { T(it) } } }
+            err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
         }
         E("div", "dlgfoot") {
-            E("button", "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
+            E("button", if (s.danger) "btn out" else "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
             E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
                 attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
                 s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)

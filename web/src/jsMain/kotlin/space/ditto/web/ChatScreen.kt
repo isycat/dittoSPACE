@@ -58,7 +58,7 @@ private fun chatTry(what: String, block: suspend () -> Unit) {
 private fun newChannel(src: ChatSource) = Dlg.form("New channel", listOf(
     Dlg.Field("name", "Name", placeholder = "e.g. releases", hint = "Lowercase letters, digits and dashes. Everyone can see and join it."),
     Dlg.Field("topic", "Topic", placeholder = "What it's for", required = false),
-), "Create", okIcon = "add") { v ->
+), "Create") { v ->
     val id = src.createChannel(v["name"]!!.removePrefix("#"), v["topic"].orEmpty())
     Ui.navigate("/chat/$id")
 }
@@ -115,7 +115,7 @@ fun ChatScreen(s: SessionState.Member) {
                     if (ch.topic.isNotEmpty()) E("div", "topic small mut ell hide-c") { T(ch.topic) }
                 }
                 E("span", "row", "gap:2px") {
-                    E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { Avatar(it, "xs") } }
+                    E("span", "avs hide-c", "margin-right:4px") { (ch.members + ch.agents).map(CoordDir::canon).distinct().take(8).forEach { Avatar(it, "xs") } }
                     E("button", "ib", title = "Topic, pins and members", attrs = mapOf("aria-pressed" to (ChatUi.side == "details").toString()), onClick = { ChatUi.side = if (ChatUi.side == "details") null else "details" }) { Icon("info") }
                     E("button", "ib", title = "Search", onClick = { Ui.palette = true }) { Icon("search") }
                 }
@@ -208,9 +208,8 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
             val others = c.members.filter { it != myId }.map(CoordDir::canon).distinct()
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { dmMenu(c) }) {
-                if (others.size == 1) Avatar(others[0], "s") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
-                val bot = others.size == 1 && (people[others[0]]?.agent ?: CoordDir.looksLikeCoordinator(others[0]))
-                E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null, "grow", "ell").joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
+                if (others.size == 1) Avatar(others[0], "xs") else E("span", "avs") { others.forEach { Avatar(it, "xs") } }
+                E("span", if (c.unread > 0) "unr grow ell" else "grow ell") { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
                 if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
             }
         }
@@ -226,10 +225,7 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
         onDispose { }
     }
     E("div", "stream") {
-        E("div", "chan-intro") {
-            E("span", "ci") { Icon(if (ch.kind == "channel") "tag" else "forum", "l") }
-            E("div") { E("h2") { T(ch.name) }; if (ch.createdBy.isNotEmpty()) E("p", "mut small") { T("Created by ${ch.createdBy}") } }
-        }
+        if (list.isEmpty()) E("p", "mut small", "padding:8px 10px") { T("No messages yet.") }
         var lastDay = ""
         var prev: ChatMessage? = null
         list.forEach { m ->
@@ -331,7 +327,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 E("time") { T(hm(m.at)) }
                 m.via?.let { E("span", "via hide-c") { T(it) } }
                 if (pinged && m.kind == "coordinator" && approvers.isNotEmpty()) E("span", "verdict") {
-                    Icon("check_circle", fill = true); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
+                    Icon("check_circle"); E("span") { T(if (me in approvers) "Approved by you" else "Approved by ${approvers.joinToString()}") }
                 }
             }
             if (ChatUi.editing == "${ch.id}:${m.seq}") EditBox(src, ch, m) else if (said != null) E("div", "tx") { SubscriptionPostBody(said, pinged) } else E("div", "tx") {
@@ -340,7 +336,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 if (m.status == "sending") E("span", "edited sendst") { T(" sending…") }
             }
             if (m.status == "failed") E("div", "sendfail small") {
-                Icon("error", fill = true); E("span") { T("Not sent: ${m.error ?: "error"}") }
+                Icon("error"); E("span") { T("Not sent: ${m.error ?: "error"}") }
                 E("button", "btn sm tonal", onClick = { src.retry(ch.id, m.local) }) { T("Retry") }
                 E("button", "btn sm txt", onClick = { src.discard(ch.id, m.local) }) { T("Discard") }
             }
@@ -560,7 +556,17 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                 }
             }
         }
-        E("button", "btn", title = "Send", onClick = { send() }) { Icon("send", fill = true) }
+        Button({ classes("ib"); attr("title", "Emoji"); attr("aria-label", "Emoji"); onClick { ev ->
+            openRxPicker(ev.nativeEvent, full = true) { code ->
+                val emoji = REACTIONS.firstOrNull { it.first == code }?.second ?: code
+                val at = caret.coerceIn(0, text.length)
+                text = text.take(at) + emoji + text.drop(at)
+                caret = at + emoji.length
+                val pos = caret
+                window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
+            }
+        } }) { Icon("mood") }
+        E("button", "btn", title = "Send", onClick = { send() }) { Icon("send") }
     }
 }
 
@@ -596,19 +602,18 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
             Icon("info"); E("h3") { T(ch.name) }
             E("button", "ib end", title = "Close", onClick = { ChatUi.side = null }) { Icon("close") }
         }
-        E("div", style = "overflow:auto;padding:4px 16px 16px") {
+        E("div", "details") {
             if (ch.kind == "channel") {
-                ChannelSubscriptions(ch)
-                E("div", "lab", "margin-bottom:6px") { T("Alerts") }
-                E("p", "small mut", "margin-bottom:16px") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
+                E("div", "lab") { T("Alerts") }
+                E("p", "note") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
                 val projOwn = if (ch.project.isNotEmpty()) {
                     val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && it.role == ch.project }.map { it.id }
                     if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()
                 } else emptyList()
-                E("div", "lab", "margin-bottom:6px") { T("Owners (@owners)") }
-                E("div", "row wrap follows", "margin-bottom:10px") {
+                E("div", "lab") { T("Owners (@owners)") }
+                E("div", "row wrap follows") {
                     projOwn.filter { it !in explicitOwners }.forEach { id ->
                         val p = people[id]
                         E("span", "chip fixed", title = "Project owner (via dittospace own / host)") {
@@ -631,7 +636,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                 if (pickingOwner) {
                     val cands = people.values.filter { it.id == CoordDir.canon(it.id) && it.id !in explicitOwners }
                         .sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
-                    E("div", "card r20", "padding:6px;margin-bottom:16px;max-height:220px;overflow:auto") {
+                    E("div", "card r20", "padding:6px;margin-top:6px;max-height:220px;overflow:auto") {
                         if (cands.isEmpty()) {
                             E("p", "small mut", "padding:6px 8px") { T("Everyone is already a channel owner.") }
                         } else cands.forEach { p ->
@@ -648,18 +653,23 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                 }
             }
             if (ch.topic.isNotEmpty()) {
-                E("div", "lab", "margin-bottom:6px") { T("Topic") }
-                E("p", "small", "margin-bottom:16px") { T(ch.topic) }
+                E("div", "lab") { T("Topic") }
+                E("p") { T(ch.topic) }
             }
             if (ch.pins.isNotEmpty()) {
-                E("div", "lab", "margin-bottom:6px") { T("Pinned") }
-                E("p", "small mut", "margin-bottom:16px") { T("${ch.pins.size} pinned message${if (ch.pins.size == 1) "" else "s"}") }
+                E("div", "lab") { T("Pinned") }
+                E("p", "mut") { T("${ch.pins.size} pinned message${if (ch.pins.size == 1) "" else "s"}") }
             }
-            E("div", "lab", "margin-bottom:4px") { T("Members") }
-            E("div", "rows") {
+            if (ch.kind == "channel") ChannelSubscriptions(ch)
+            if (ch.createdBy.isNotEmpty()) {
+                E("div", "lab") { T("Created by") }
+                E("p") { T(people[ch.createdBy]?.name ?: ch.createdBy) }
+            }
+            E("div", "lab") { T("Members") }
+            E("div", "chmembers") {
                 (ch.members + ch.agents).map(CoordDir::canon).distinct().forEach { id ->
                     val p = people[id]
-                    E("div", style = "padding:8px 4px") {
+                    E("div") {
                         Avatar(id)
                         E("div", "grow") {
                             E("div", if (p?.agent == true) "who bot" else "", "font-weight:600") { T(p?.name ?: id) }

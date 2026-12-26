@@ -153,14 +153,14 @@ object Roadmaps {
 fun RoadmapScreen(project: String) {
     LaunchedEffect(project) { Roadmaps.load(project) }
     Div({ style { property("max-width", "1080px") } }) {
-        Div({ classes("pagehead"); style { property("gap", "10px"); property("margin-left", "0"); property("margin-right", "0") } }) {
+        Div({ classes("pagehead"); style { property("gap", "12px") } }) {
             ProjectViews(Route.Roadmap)
             Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
                 Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
-                    Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
+                    Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
                 }
                 Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
-                    Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.Small { Text(it.entries.size.toString()) } }
+                    Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
                 }
             }
             Span({ classes("grow") })
@@ -171,7 +171,7 @@ fun RoadmapScreen(project: String) {
     val err = Roadmaps.error
     when {
         err != null && data == null -> Div({ classes("banner", "err"); attr("role", "alert") }) {
-            Icon("error", fill = true); Span({ classes("grow") }) { Text("Could not load the roadmap: $err") }
+            Icon("error"); Span({ classes("grow") }) { Text("Could not load the roadmap: $err") }
             Button({ classes("btn", "txt"); onClick { Roadmaps.load(project) } }) { Icon("refresh"); Text("Try again") }
         }
         data == null -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading roadmap…") } }
@@ -252,14 +252,14 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                 Span({ classes("rmtitle") }) { Text(e.title) }
                 if (e.subPrefix.isNotEmpty()) {
                     val projKey = Projects.keyOf(d.project.ifBlank { Config.project })
-                    Span({ classes("pill", "line", "mono"); attr("title", "Epic ID prefix") }) { Text("$projKey-${e.subPrefix}") }
+                    Span({ classes("pill"); attr("title", "Epic ID prefix") }) { Text("$projKey-${e.subPrefix}") }
                 }
-                if (e.state == "active") Span({ classes("pill", "pri") }) { Icon("pending", fill = true); Text("Active") }
-                if (e.state == "dropped") Span({ classes("pill", "line") }) { Icon("cancel"); Text("Dropped") }
-                if (e.target.isNotEmpty()) Span({ classes("pill", "line"); attr("title", "Target") }) { Icon("flag"); Text(e.target) }
+                if (e.state == "active") Span({ classes("pill", "pri") }) { Icon("pending"); Text("Active") }
+                if (e.state == "dropped") Span({ classes("pill") }) { Icon("cancel"); Text("Dropped") }
+                if (e.target.isNotEmpty()) Span({ classes("pill"); attr("title", "Target") }) { Icon("flag"); Text(e.target) }
                 if (doneView && e.doneAt.isNotEmpty()) {
                 val doneLabel = shortDate(e.doneAt).ifEmpty { e.doneAt.take(10) }
-                Span({ classes("pill", "ok") }) { Icon("check_circle", fill = true); Text("Done $doneLabel") }
+                Span({ classes("pill", "ok") }) { Icon("check_circle"); Text("Done $doneLabel") }
             }
                 if (e.invalid != null) Span({ classes("pill", "err"); attr("title", e.invalid) }) { Text("Can't read") }
             }
@@ -298,7 +298,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
                     Div({ classes("ttl") }) {
                         A(href, { classes("t"); onClick { ev -> if (here && !ev.ctrlKey && !ev.metaKey && ev.button.toInt() == 0) { ev.preventDefault(); Ui.openItem(it.id) } } }) { Text(it.title) }
                     }
-                    Div({ classes("side", "small", "mut", "mono", "row"); style { property("gap", "6px") } }) {
+                    Div({ classes("side", "key") }) {
                         it.links.take(3).forEach { l ->
                             val safeHref = Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false) ?: return@forEach
                             A(safeHref, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); attr("title", safeHref) }) {
@@ -404,15 +404,10 @@ fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     LaunchedEffect(Config.project) { if (Roadmaps.project != Config.project) Roadmaps.load(Config.project) }
     val cur = item.roadmap?.trim().orEmpty()
     val known = Roadmaps.titleOf(cur)
-    Div({ classes("row"); style { property("gap", "8px") } }) {
-        Div({ classes("grow"); style { property("font-weight", "500") } }) {
-            when {
-                cur.isEmpty() -> Span({ classes("mut") }) { Text("None") }
-                known != null -> A(Route.Roadmap.path) { Text(known) }
-                else -> { Text(cur); Span({ classes("small", "mut") }) { Text(" (not an entry)") } }
-            }
-        }
-        Button({ classes("btn", "sm", "txt"); attr("title", "Link to a roadmap entry"); onClick { pickRoadmap(item, data, inModal) } }) { Icon("edit"); Text("Change") }
+    Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, data, inModal) } }) {
+        Icon("flag", "s")
+        Span({ classes("grow", "ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
+        Icon("expand_more", "s")
     }
 }
 

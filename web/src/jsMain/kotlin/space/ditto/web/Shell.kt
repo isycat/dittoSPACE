@@ -214,8 +214,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 onClick { Ui.toggleSidebar() }
             }) {
                 Span({ classes("ind") }) {
-                    Span({ classes("line") }) { Icon("more_horiz", "l") }
-                    Span({ classes("fill") }) { Icon("more_horiz", "l", fill = true) }
+                    Icon("more_horiz", "l")
                 }
                 Span({ classes("dl") }) { Text("More") }
             }
@@ -233,8 +232,7 @@ private fun DestLink(d: Dest, active: Boolean) {
         if (active && d.route == Route.Later("chat")) onClick { ChatUi.rooms = true }
     }) {
         Span({ classes("ind") }) {
-            Span({ classes("line") }) { Icon(d.icon, "l") }
-            Span({ classes("fill") }) { Icon(d.icon, "l", fill = true) }
+            Icon(d.icon, "l")
         }
         Span({ classes("dl") }) { Text(d.label) }
     }
@@ -242,8 +240,8 @@ private fun DestLink(d: Dest, active: Boolean) {
 
 /** A project's name as shown beside its mark. */
 @Composable
-fun ProjectWordmark(name: String, size: String = "18px") {
-    Span({ classes("wordmark"); style { property("font-size", size) } }) {
+fun ProjectWordmark(name: String) {
+    Span({ classes("projname") }) {
         Span({ classes("nw") }) {
             Text(name)
         }
@@ -298,13 +296,13 @@ private fun TopLeft(route: Route) {
             }) {
                 if (isSharedWiki) {
                     Span({ classes("mark", "sm", "emo") }) { Text("🌐") }
-                    Span({ classes("wordmark"); style { property("font-size", "18px") } }) {
+                    Span({ classes("projname") }) {
                         Span({ classes("nw") }) { Text("Shared") }
                     }
                 } else {
                     ProjectMark(); ProjectWordmark(Config.projectName)
                 }
-                Icon("expand_more")
+                Icon("expand_more", "s")
             }
         }
         else -> {}

@@ -145,22 +145,22 @@ fun parseItem(d: dynamic): Item {
 
 // ---------------------------------------------------------------- presentation helpers
 
-data class StateInfo(val label: String, val icon: String, val tone: String, val filled: Boolean)
+data class StateInfo(val label: String, val icon: String, val tone: String)
 
 val STATES: Map<String, StateInfo> = linkedMapOf(
-    "inbox" to StateInfo("Inbox", "inbox", "line", false),
-    "backlog" to StateInfo("Backlog", "radio_button_unchecked", "", false),
-    "ready" to StateInfo("Ready", "adjust", "ter", false),
-    "in_progress" to StateInfo("In progress", "pending", "pri", true),
-    "review" to StateInfo("In review", "visibility", "warn", false),
-    "blocked" to StateInfo("Blocked", "block", "err", false),
-    "done" to StateInfo("Done", "check_circle", "ok", true),
-    "dropped" to StateInfo("Dropped", "cancel", "line", false),
+    "inbox" to StateInfo("Inbox", "inbox", "line"),
+    "backlog" to StateInfo("Backlog", "radio_button_unchecked", ""),
+    "ready" to StateInfo("Ready", "adjust", "ter"),
+    "in_progress" to StateInfo("In progress", "pending", "pri"),
+    "review" to StateInfo("In review", "visibility", "warn"),
+    "blocked" to StateInfo("Blocked", "block", "err"),
+    "done" to StateInfo("Done", "check_circle", "ok"),
+    "dropped" to StateInfo("Dropped", "cancel", "line"),
 )
 /** A report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
 const val WAITING_STATE = "triage"
-private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn", true)
-fun stateInfo(s: String) = if (s == WAITING_STATE) WAITING_INFO else STATES[s] ?: StateInfo(s, "help", "line", false)
+private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn")
+fun stateInfo(s: String) = if (s == WAITING_STATE) WAITING_INFO else STATES[s] ?: StateInfo(s, "help", "line")
 
 /** Backlog list order (mockup p_items.py) and board lane order. */
 val LIST_ORDER = listOf("inbox", "ready", "in_progress", "review", "blocked", "backlog")

@@ -189,8 +189,8 @@ fun DismissButton(project: String, id: String, onDone: () -> Unit = {}) {
 /** One waiting report in a list. It has no Approve: that is only on the item itself, where the report can be read ([WaitingNotice]). */
 @Composable
 fun WaitingRow(project: String, id: String, kind: String, title: String, reporter: String, updated: String, projectName: String? = null, onDone: () -> Unit = {}) {
-    E("div", "hov", "align-items:flex-start;flex-wrap:wrap") {
-        E("span", "kind $kind", "margin-top:2px") { Icon(KIND_ICON[kind] ?: "assignment", fill = kind == "bug") }
+    E("div", "hov", "flex-wrap:wrap") {
+        E("span", "kind $kind") { Icon(KIND_ICON[kind] ?: "assignment") }
         E("div", "grow", "flex-basis:240px;min-width:0") {
             E("a", "t", "color:inherit;text-decoration:none;overflow-wrap:anywhere", href = "/p/$project/items/$id") { T(title) }
             E("div", "sub") {
@@ -198,9 +198,9 @@ fun WaitingRow(project: String, id: String, kind: String, title: String, reporte
                 T(listOfNotNull(projectName, reporter.ifBlank { null }?.let { "by $it" }, ago(updated).ifEmpty { null }).joinToString("") { " · $it" })
             }
         }
-        if (canReview(project)) E("div", "row acts", "gap:4px") {
+        if (canReview(project)) E("div", "row acts", "gap:12px") {
             DismissButton(project, id, onDone)
-            E("a", "btn tonal", href = "/p/$project/items/$id") { T("Read") }
+            E("a", "btn tonal", href = "/p/$project/items/$id") { Icon("article", "s"); T("Read") }
         }
     }
 }
@@ -214,7 +214,7 @@ fun WaitingCard(project: String, rows: List<BoardRow>) {
             Icon("schedule", "warnt")
             E("h3") { T("Waiting for approval"); E("span", "bdg warn") { T("${rows.size}") } }
         }
-        E("div", "rows", "margin:0 -12px -8px") {
+        E("div", "rows", "margin:0 -12px") {
             rows.forEach { WaitingRow(project, it.id, it.kind, it.title, it.reporter, it.updated) }
         }
     }

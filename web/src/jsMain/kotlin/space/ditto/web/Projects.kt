@@ -34,7 +34,7 @@ fun projectStatusLabel(raw: String): String {
 }
 
 fun projectStatusTone(raw: String): String = when (raw.trim().lowercase()) {
-    "planning", "idea" -> "ter"
+    "planning", "idea" -> ""
     "active", "" -> "ok"
     "paused", "dormant", "shelved", "parked" -> "warn"
     "done" -> "pri"
@@ -129,7 +129,7 @@ fun newProjectDialog(title: String = "New project", onCreated: () -> Unit = {}) 
     Dlg.Field("name", "Name", placeholder = "e.g. Example CAD", hint = "Its slug becomes the project id and #channel name."),
     Dlg.Field("key", "Item prefix (optional)", placeholder = "e.g. CAD", hint = "Uppercase letters/digits (auto-picked from the name if blank).", required = false, mono = true),
     Dlg.Field("repos", "GitHub repos (optional)", placeholder = "owner/repo, owner/repo2", hint = "Comma-separated repositories for code permalinks and GitHub events.", required = false, mono = true),
-), "Create project", okIcon = "add") { v ->
+), "Create") { v ->
     val repos = v["repos"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
     val res = api("POST", "/api/projects", kotlin.js.json(
         "name" to v["name"].orEmpty().trim(),
@@ -185,7 +185,6 @@ fun openProjectStatusMenu(
                 ),
             ),
             ok = "Save status",
-            okIcon = "check",
         ) { vals ->
             val st = vals["status"].orEmpty().trim()
             if (st.isEmpty()) error("Status is required")
@@ -216,7 +215,6 @@ fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}
             ),
         ),
         ok = "Save properties",
-        okIcon = "check",
     ) { vals ->
         val raw = vals["fields"].orEmpty()
         val obj = js("({})")
@@ -259,7 +257,6 @@ fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
             ),
         ),
         ok = "Edit properties",
-        okIcon = "edit",
     ) { vals ->
         val picked = visible.firstOrNull { it.id == vals["project"] } ?: visible.first()
         editProjectCustomFieldsDialog(picked, onSaved)

@@ -134,7 +134,6 @@ private data class OverviewColumnDef(
     val label: String,
     val icon: String,
     val iconColor: String? = null,
-    val iconFill: Boolean = false,
     val defaultVisible: Boolean = true,
     val centered: Boolean = true,
     val descNatural: Boolean = false,
@@ -238,7 +237,7 @@ private fun NeedsYou() {
     var approved by remember { mutableStateOf<String?>(null) }
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Needs you") }; E("span", "bdg") { T("5") } }
-        E("div", "rows", "margin:0 -12px -8px") {
+        E("div", "rows", "margin:0 -12px") {
             E("div", "hov", "align-items:flex-start;flex-wrap:wrap") {
                 Avatar("cmp-coord", "s")
                 E("div", "grow", "flex-basis:240px") {
@@ -247,7 +246,7 @@ private fun NeedsYou() {
                         E("span", "who bot") { T("cmp-coord") }; T(" asked for approval on ")
                         E("a", "key", href = Route.Item("CMP-33").path) { T("CMP-33") }; T(" · 10:49 ")
                         if (approved != null) E("span", "verdict" + if (approved == "-1") " no" else "") {
-                            Icon(if (approved == "-1") "cancel" else "check_circle", fill = true)
+                            Icon(if (approved == "-1") "cancel" else "check_circle")
                             E("span") { T(if (approved == "-1") "You said no" else "You approved") }
                         }
                     }
@@ -275,7 +274,7 @@ private fun NeedRow(
     actions: @Composable () -> Unit,
 ) {
     E("div", "hov", "align-items:flex-start;flex-wrap:wrap") {
-        E("span", "kind $kind", "margin-top:2px") { Icon(icon, fill = true) }
+        E("span", "kind $kind", "margin-top:2px") { Icon(icon) }
         E("div", "grow", "flex-basis:240px") {
             E("div", "t") { title() }
             E("div", "sub") {
@@ -307,7 +306,7 @@ private fun Projects() {
                     else E("span", "mark", p.accent?.let { "color:$it" }) { E("b", style = "font:700 22px/1 var(--md-sys-typescale-font)") { T(p.mark) } }
                     E("div", "grow") {
                         E("div", "row sp", "margin-bottom:8px") {
-                            ProjectWordmark(p.name, "17px")
+                            ProjectWordmark(p.name)
                             E("span", "small mut num") { T("${p.open} open") }
                         }
                         E("div", "split") {
@@ -325,7 +324,7 @@ private fun Projects() {
 private fun Activity() {
     E("section", "card") {
         E("div", "ch") { E("h3") { T("Activity") } }
-        E("div", "rows", "margin:0 -12px -8px") {
+        E("div", "rows", "margin:0 -12px") {
             Act({ Avatar("cad-coord", "s") }, "10:58") { E("span", "who bot") { T("cad-coord") }; T(" moved "); ItemKey("CAD-142"); T(" to "); Bold("In progress", "color:var(--ink)") }
         }
     }
@@ -449,7 +448,7 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                 val (tone, label) = c.statusShown()
                 E("div", "hov", "align-items:center;flex-wrap:wrap;gap:10px") {
                     E("a", "row grow", "gap:12px;min-width:180px;text-decoration:none;color:inherit", href = "/coordinators?c=${c.id}") {
-                        Avatar(c.id, "s")
+                        Avatar(c.id)
                         E("div", "grow") {
                             E("div", "t who bot") { T(c.id) }
                             E("div", "sub") { T(wakeCause(c.wakeState, c.wakeFix, c.wakeProblem, c.wakeTrigger, c.oldTaskWakes) ?: "${c.project} · ${c.runtimeLabel}") }
@@ -459,30 +458,30 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                     when {
                         c.needsWakeTask || c.wakeBroken -> WakeSteps(c.id, c.project, c.wakeTrigger, c.wakeFix)
                         owner && c.status == "not_picked_up" -> {
+                            E("button", "btn sm txt", title = "Dismiss alert", onClick = {
+                                scope.launch {
+                                    try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
+                                    catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
+                                }
+                            }) { T("Dismiss") }
                             E("button", "btn sm tonal", onClick = {
                                 scope.launch {
                                     try { api("POST", "/api/coordinators/${c.id}/resend", json()); Ui.toast("Wake re-sent to ${c.id}"); onReload() }
                                     catch (e: Throwable) { Ui.toast("Resend failed: ${e.message}") }
                                 }
                             }) { Icon("refresh", "s"); T("Resend") }
-                            E("button", "btn sm txt", title = "Dismiss alert", onClick = {
-                                scope.launch {
-                                    try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
-                                    catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
-                                }
-                            }) { Icon("close", "s"); T("Dismiss") }
                         }
                         owner && c.status == "stale" -> E("button", "btn sm txt", title = "Dismiss alert", onClick = {
                             scope.launch {
                                 try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
                                 catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
                             }
-                        }) { Icon("close", "s"); T("Dismiss") }
+                        }) { T("Dismiss") }
                     }
                 }
             }
             if (failed > 0) E("a", href = Route.Later("deliveries").path) {
-                E("span", "kind bug") { Icon("error", fill = true) }
+                E("span", "kind bug") { Icon("error") }
                 E("div", "grow") { E("div", "t") { T("$failed failed wake${if (failed == 1) "" else "s"} in the last 24 h") } }
                 Icon("chevron_right")
             }
@@ -646,7 +645,6 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     label = si.label,
                     icon = si.icon,
                     iconColor = stateIconColor(st),
-                    iconFill = si.filled,
                     defaultVisible = st in OVERVIEW_STATE_DEFAULT_VISIBLE,
                     centered = true,
                     descNatural = true,
@@ -698,7 +696,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
             E("h3") { T("Projects") }
             Div({ classes("anchor") }) {
                 Button({
-                    classes("ib", "s")
+                    classes("ib")
                     if (colsOpen) classes("on")
                     attr("type", "button")
                     attr("title", "Columns")
@@ -709,7 +707,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                         e.stopPropagation()
                         colsOpen = !colsOpen
                     }
-                }) { Icon("tune", "s") }
+                }) { Icon("tune") }
                 if (colsOpen) {
                     Div({
                         classes("scrim-clear")
@@ -735,7 +733,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                     onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
                                 }) {
                                     E("span", "mchk") { if (isVis) Icon("check", "s") }
-                                    E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s", fill = col.iconFill) }
+                                    E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s") }
                                     E("span", "grow ell") { T(col.label) }
                                 }
                             }
@@ -766,7 +764,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
             E("div", "ov-grid", "--ov-cols:$gridCols") {
                 // Sortable header row (sorted by Priority by default; clicking cycles natural -> reversed -> neutral)
                 @Composable
-                fun SortHead(colKey: String, label: String, centered: Boolean, descNatural: Boolean = false, tooltip: String? = null) {
+                fun SortHead(colKey: String, label: String, centered: Boolean, descNatural: Boolean = false, tooltip: String? = null, icon: String? = null) {
                     val isActive = sortCol == colKey
                     val isDown = if (descNatural) sortDir == 1 else sortDir == -1
                     val tip = if (!tooltip.isNullOrBlank()) "$tooltip — click to sort" else "Sort by $label"
@@ -777,6 +775,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                         attrs = mapOf("type" to "button"),
                         onClick = { clickSort(colKey) },
                     ) {
+                        icon?.let { Icon(it, "s") }
                         E("span") { T(label) }
                         if (isActive) {
                             Icon(if (isDown) "keyboard_arrow_down" else "keyboard_arrow_up", "s")
@@ -787,7 +786,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     SortHead("project", "Project", centered = false, descNatural = false)
                     SortHead("priority", "Priority", centered = false, descNatural = true)
                     visibleCols.forEach { col ->
-                        SortHead(col.key, col.label, centered = col.centered, descNatural = col.descNatural, tooltip = col.tooltip)
+                        SortHead(col.key, col.label, centered = col.centered, descNatural = col.descNatural, tooltip = col.tooltip, icon = col.icon)
                     }
                 }
 
@@ -812,38 +811,34 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 if (tgt?.closest("a, button") == null) toggleRow()
                             }
                         }) {
-                            // 1. Project name (no expand chevron)
+                            // 1. Expand chevron and project name
                             E("div", "ov-cell") {
+                                E(
+                                    "button", "ov-more",
+                                    title = if (isExp) "Hide priority items" else "Show priority items",
+                                    attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString(), "aria-label" to "Priority items of $name"),
+                                    onClick = { toggleRow() },
+                                ) { Icon("chevron_right", "s") }
                                 E("a", "row ov-proj-link", href = "/p/$pid/items") {
                                     ProjectMark(name, "xs", pid)
-                                    ProjectWordmark(name, "15.5px")
+                                    ProjectWordmark(name)
                                 }
                             }
 
-                            // 2. Priority (abridged colored icon + top item link; ellipsis pill toggles top-5 expansion)
+                            // 2. Priority (the top item)
                             E("div", "ov-cell ov-prio-cell") {
                                 val top = topItems.firstOrNull()
                                 if (top == null) {
                                     E("span", "small mut") { T("—") }
                                 } else {
                                     E("a", "ov-prio-link", href = "/p/$pid/items/${top.id}", title = "${top.id}: ${top.title}") {
-                                        val urgentDue = top.deadline.isNotBlank() && (top.daysUntil ?: deadlineDaysUntil(top.deadline) ?: 99) <= 1
-                                        if (urgentDue) {
-                                            val (dLbl, dTone) = deadlineDisplay(top.deadline, top.daysUntil)
-                                            E("span", "pill due-chip $dTone") { Icon("schedule", "s"); T(dLbl) }
-                                        } else {
-                                            Prio(top.priority, label = false)
-                                        }
+                                        Prio(top.priority)
+                                        E("span", "key") { T(top.id) }
                                         E("span", "ov-prio-title ell") { T(top.title) }
-                                    }
-                                    if (topItems.size > 1) {
-                                        E(
-                                            "button",
-                                            if (isExp) "ov-prio-more active" else "ov-prio-more",
-                                            title = if (isExp) "Hide priority items" else "Show top ${topItems.size} priority items",
-                                            attrs = mapOf("type" to "button", "aria-expanded" to isExp.toString(), "aria-label" to "Toggle priority items"),
-                                            onClick = { toggleRow() },
-                                        ) { Icon(if (isExp) "expand_less" else "expand_more", "s") }
+                                        if (top.deadline.isNotBlank() && (top.daysUntil ?: deadlineDaysUntil(top.deadline) ?: 99) <= 1) {
+                                            val (dLbl, dTone) = deadlineDisplay(top.deadline, top.daysUntil)
+                                            E("span", "pill due-chip $dTone") { Icon("schedule"); T(dLbl) }
+                                        }
                                     }
                                 }
                             }
@@ -915,9 +910,9 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                                 val parsedLink = parseProjectPropertyLink(v, propKey)
                                                 if (parsedLink != null) {
                                                     val (linkLabel, safeHref) = parsedLink
-                                                    E("a", "pill line", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer"), title = safeHref) {
-                                                        Icon("open_in_new", "s")
+                                                    E("a", "ov-link", href = safeHref, attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer"), title = safeHref) {
                                                         T(linkLabel)
+                                                        Icon("open_in_new", "s")
                                                     }
                                                 } else {
                                                     E("span", "small ell", title = v) { T(v) }
@@ -984,13 +979,13 @@ private fun LiveComingUp(items: List<OverviewItem>) {
     E("section", "card") {
         E("div", "ch") {
             E("h3") { T("Coming up") }
-            if (items.isNotEmpty()) E("span", "small mut num") { T("${items.size} with deadline") }
+            if (items.isNotEmpty()) E("span", "small mut num end") { T("${items.size} with deadline") }
         }
         if (items.isEmpty()) {
             E("p", "mut", "margin:0") { T("No upcoming deadlines. Add an optional deadline on any item to see it here.") }
             return@E
         }
-        E("div", "rows ov-scroll", "margin:0 -12px -8px") {
+        E("div", "rows ov-scroll", "margin:0 -12px") {
             items.take(50).forEach { item ->
                 val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
                 val projName = Projects.byId(item.project)?.name ?: item.project
@@ -998,14 +993,9 @@ private fun LiveComingUp(items: List<OverviewItem>) {
                     KindBadge(item.kind)
                     E("div", "grow", "min-width:0") {
                         E("div", "t ell") { T(item.title) }
-                        E("div", "sub row", "gap:6px;white-space:nowrap;overflow:hidden") {
-                            E("span", "key") { T(item.id) }
-                            Prio(item.priority)
-                            E("span") { T(projName) }
-                            E("span", "ell") { T("· ${stateInfo(item.state).label}") }
-                        }
+                        E("div", "sub ell") { T("${item.id}, $projName") }
                     }
-                    E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule", "s"); T(dLbl) }
+                    E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule"); T(dLbl) }
                 }
             }
         }
@@ -1016,14 +1006,15 @@ private fun LiveComingUp(items: List<OverviewItem>) {
 private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
     E("section", "card") {
         E("div", "ch") {
-            E("h3") { T("Completed (last 14 days)") }
-            if (total > 0) E("span", "pill ok num") { Icon("check_circle", "s", fill = true); T(total.toString()) }
+            E("h3") { T("Completed") }
+            E("span", "pill") { T("14 days") }
+            if (total > 0) E("span", "small mut num end") { T(total.toString()) }
         }
         if (items.isEmpty()) {
             E("p", "mut", "margin:0") { T("No items completed in the last 14 days.") }
             return@E
         }
-        E("div", "rows ov-scroll", "margin:0 -12px -8px") {
+        E("div", "rows ov-scroll", "margin:0 -12px") {
             items.take(50).forEach { item ->
                 val projName = Projects.byId(item.project)?.name ?: item.project
                 val doneWhen = ago(item.completedAt.ifBlank { item.updatedAt })
@@ -1031,10 +1022,7 @@ private fun LiveCompleted14d(items: List<OverviewItem>, total: Int) {
                     KindBadge(item.kind)
                     E("div", "grow", "min-width:0") {
                         E("div", "t ell") { T(item.title) }
-                        E("div", "sub row wrap", "gap:6px") {
-                            E("span", "key") { T(item.id) }
-                            E("span") { T(projName) }
-                        }
+                        E("div", "sub ell") { T("${item.id}, $projName") }
                     }
                     if (item.assignees.isNotEmpty()) Avatars(item.assignees.take(2))
                     if (doneWhen.isNotEmpty()) E("span", "time") { T(doneWhen) }
@@ -1055,11 +1043,7 @@ private fun LiveToday(o: Overview) {
                 val acked = delivered["acked"] ?: 0
                 val failed = delivered["failed"] ?: 0
                 val pct = (acked * 100 / wakes).coerceIn(0, 100)
-                val tone = when {
-                    failed > 0 && acked == 0 -> "err"
-                    failed > 0 -> "warn"
-                    else -> ""
-                }
+                val tone = if (failed > 0 && acked == 0) "err" else ""
                 Meter("Wakes", "$acked of $wakes picked up", pct, tone)
             } else {
                 E("div", "row sp small") { E("span") { T("Wakes") }; E("span", "mut num") { T(if (o.deliveries24h == null) "Not known" else "0") } }

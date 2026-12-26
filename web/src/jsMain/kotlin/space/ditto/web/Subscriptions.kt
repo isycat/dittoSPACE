@@ -154,12 +154,12 @@ private fun addSource() = Dlg.form(
         Dlg.Field("name", "Name", placeholder = "e.g. repo.example", hint = "People type this after ${SubscriptionCommands.SUBSCRIBE}. No spaces.", mono = true),
         Dlg.Field("description", "Description (optional)", placeholder = "What it sends", required = false),
     ),
-    "Add source", okIcon = "add",
+    "Add",
 ) { v -> Subscriptions.addSource(v["name"]!!, v["description"].orEmpty()) }
 
 private fun sourceMenu(s: EventSource) = listOf(
     MenuItem("key", "Make a new secret…") {
-        Dlg.form("Make a new secret for ${s.name}?", emptyList(), "Make a new secret", body = "The old one stops working at once.", okIcon = "key") { Subscriptions.renewSecret(s.name) }
+        Dlg.form("Make a new secret for ${s.name}?", emptyList(), "Make a new secret", body = "The old one stops working at once.") { Subscriptions.renewSecret(s.name) }
     },
     MenuItem("delete", "Remove source…", danger = true) {
         Dlg.confirm("Remove ${s.name}?", "Its subscriptions are removed too. Earlier posts stay.", "Remove") { Subscriptions.removeSource(s.name) }
@@ -172,22 +172,22 @@ fun NewSecretDialog() {
     val s = Subscriptions.newSecret ?: return
     val title = s.name + if (s.again) " has a new secret" else " is ready"
     E("div", "itemscrim")
-    E("div", "itemmodal dsdlg", "max-height:88dvh;overflow-y:auto", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to title)) {
+    E("div", "itemmodal dsdlg", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to title)) {
         E("div", "imbar") { E("h3") { T(title) } }
-        E("div", "imbody col", "gap:16px") {
-            E("p", "mut", "margin:0") { T("Give these to whatever sends the events: a package repository, a build or a script.") }
+        E("div", "imbody col") {
+            E("p", "mut") { T("Give these to whatever sends the events: a package repository, a build or a script.") }
             CopyBox("Address", s.address)
             CopyBox("Secret", s.secret)
-            E("div", "banner warn") { Icon("key"); E("div", "grow") { T("Copy the secret now. It won't be shown again.") } }
+            E("div", "banner warn") { Icon("warning"); E("div", "grow") { T("Copy the secret now. It won't be shown again.") } }
             E("details", "howto") {
                 E("summary") { T("What to send") }
                 Pre({ classes("ex") }) {
                     T("POST ${s.address}\nAuthorization: Bearer <secret>\n\n{\n  \"package\": \"org.example:toolkit\",\n  \"version\": \"2.4.0\",\n  \"link\": \"https://repo.example/toolkit/2.4.0\"\n}")
                 }
             }
-            E("div", "row", "justify-content:flex-end;gap:8px") {
-                E("button", "btn", onClick = { Subscriptions.newSecret = null }) { Icon("check"); T("Done") }
-            }
+        }
+        E("div", "dlgfoot") {
+            E("button", "btn", onClick = { Subscriptions.newSecret = null }) { T("Done") }
         }
     }
 }
@@ -213,27 +213,28 @@ fun ChannelSubscriptions(ch: ChatChannel) {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
     val people = LocalPeople.current
     val list = Subscriptions.of(ch.id)
-    E("div", "sechead") { E("div", "lab") { T("Subscriptions") } }
-    if (list == null) E("p", "small mut", "margin:4px 0 10px") { T("Loading…") }
-    else if (list.isEmpty()) E("p", "small mut", "margin:4px 0 10px") { T("This channel follows nothing yet.") }
-    else E("div", "rows subrows") {
+    E("div", "lab") { T("Subscriptions") }
+    if (list == null) E("p", "mut") { T("Loading…") }
+    else if (list.isEmpty()) E("p", "mut") { T("This channel follows nothing yet.") }
+    else E("div", "subrows") {
         list.forEach { s ->
             E("div", "subrow") {
+                Icon("apps")
                 E("div", "grow") {
-                    E("div", "mono subpkg") { T(s.packageId) }
-                    E("div", "sub") { T("${s.source} · ${if (s.snapshots) "Snapshots too" else "No snapshots"} · ${mentionWords(s.mention)}") }
+                    E("div", "subpkg ell", title = s.packageId) { T(s.packageId) }
+                    E("div", "note ell") { T("${s.source} · ${if (s.snapshots) "Snapshots too" else "No snapshots"} · ${mentionWords(s.mention)}") }
                 }
                 E("button", "ib s", title = "Edit", attrs = mapOf("aria-label" to "Edit ${s.packageId}"), onClick = { subscriptionForm(ch, people, s) }) { Icon("edit") }
                 E("button", "ib s", title = "Remove", attrs = mapOf("aria-label" to "Remove ${s.packageId}"), onClick = {
                     Dlg.confirm("Remove subscription?", "New versions of ${s.packageId} won't be posted in #${ch.name} any more. Earlier posts stay.", "Remove") {
                         Subscriptions.unsubscribe(ch.id, s.source, s.packageId)
                     }
-                }) { Icon("delete") }
+                }) { Icon("close") }
             }
         }
     }
-    E("div", "row follows", "margin:6px 0 20px") {
-        E("button", "chip add", onClick = { subscriptionForm(ch, people, null) }) { Icon("add", "s"); T("Add subscription") }
+    E("div", "row") {
+        E("button", "btn txt", onClick = { subscriptionForm(ch, people, null) }) { Icon("add", "s"); T("Add subscription") }
     }
 }
 

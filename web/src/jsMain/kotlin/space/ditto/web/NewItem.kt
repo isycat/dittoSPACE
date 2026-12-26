@@ -150,7 +150,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     T(activeEpic?.title ?: "No epic")
                     Icon("expand_more", "s")
                 }
-                E("span", "pill line mono", "font-size:11.5px", title = "Auto-assigned item ID prefix") {
+                E("span", "pill mono", title = "Auto-assigned item ID prefix") {
                     T("$previewPrefix-#")
                 }
                 Button({

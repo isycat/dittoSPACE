@@ -93,9 +93,10 @@ private data class LocalActBucket(
     val date: String,
     val endDate: String,
     val label: String,
-    val fullLabel: String,
     val hoursBySeries: Map<String, Double>,
-)
+) {
+    val period: String get() = formatPeriodLabel(date, endDate)
+}
 
 private data class LocalActData(
     val from: String,
@@ -133,7 +134,6 @@ private fun parseLocalActivity(d: dynamic): LocalActData? {
             date = (b.date ?: "").toString(),
             endDate = (b.end_date ?: b.date ?: "").toString(),
             label = (b.label ?: "").toString(),
-            fullLabel = (b.full_label ?: b.label ?: "").toString(),
             hoursBySeries = map,
         )
     }
@@ -419,8 +419,6 @@ fun FlowScreen() {
         }?.id ?: trimmed
     }
 
-    PageHead("Activity")
-
     // Material 3 Filter Chip Strip — directly on the page surface (no wrapping card, no field labels)
     Div({ classes("act-chips", "row", "wrap") }) {
         // 1. Project filter chip
@@ -486,6 +484,7 @@ fun FlowScreen() {
         }.distinct().sorted()
         fun personLabel(id: String): String =
             people[id]?.name?.takeIf { it.isNotBlank() && it != id }?.let { "$it (@$id)" } ?: "@$id"
+        fun shortName(id: String): String = people[id]?.name?.ifBlank { null } ?: id
 
         Button({
             classes("chip")
@@ -524,7 +523,7 @@ fun FlowScreen() {
                 }
                 else -> {
                     Avatar(assigneeFilter, "xs")
-                    E("span", "ell") { T(personLabel(assigneeFilter)) }
+                    E("span", "ell") { T(shortName(assigneeFilter)) }
                 }
             }
             Icon("expand_more", "s")
@@ -544,13 +543,15 @@ fun FlowScreen() {
             Icon("expand_more", "s")
         }
 
-        if (projectFilter.isNotEmpty() || assigneeFilter.isNotEmpty()) {
+        if (projectFilter.isNotEmpty() || assigneeFilter.isNotEmpty() || fromDate != defaultFrom || toDate != defaultTo) {
             Button({
                 classes("btn", "sm", "txt")
                 attr("type", "button")
                 onClick {
                     projectFilter = ""
                     assigneeFilter = ""
+                    fromDate = defaultFrom
+                    toDate = defaultTo
                 }
             }) {
                 Icon("close", "s")
@@ -771,7 +772,7 @@ private fun TimeExpenditureCard(
                 if (activeRange != null && buckets.isNotEmpty()) {
                     val bStart = buckets[activeRange.first.coerceIn(0, buckets.lastIndex)]
                     val bEnd = buckets[activeRange.last.coerceIn(0, buckets.lastIndex)]
-                    val spanLbl = if (bStart.date == bEnd.endDate) bStart.fullLabel else formatPeriodLabel(bStart.date, bEnd.endDate)
+                    val spanLbl = formatPeriodLabel(bStart.date, bEnd.endDate)
                     E("span", "pill line") {
                         T("$spanLbl · ${formatExpenditureHours(totalShownHours)}")
                     }
@@ -1178,7 +1179,7 @@ private fun ActivityTooltip(
     }
     E("div", if (at > 0.5) "act-tip left" else "act-tip", "--at:${r1(at * 100)}%") {
         E("div", "act-tip-head row sp") {
-            E("span") { T(bucket.fullLabel) }
+            E("span") { T(bucket.period) }
             E("span", "num") { T(formatExpenditureHours(rows.sumOf { it.second })) }
         }
         shown.forEach { (s, hours) ->
@@ -1293,12 +1294,12 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, periodKey: String)
         E("section", "card flow-chart-card") {
             E("div", "row sp wrap", "gap:8px;margin-bottom:10px") {
                 E("div", "row wrap", "gap:10px;align-items:center") {
-                    E("h3", style = "margin:0;font-size:15px;font-weight:600") { T("Task flow") }
+                    E("h3") { T("Task flow") }
                     E("span", "small mut") {
-                        T("${readoutBucket.fullLabel}  ·  +${readoutBucket.created}  ·  −${readoutBucket.closed}  ·  ${readoutBucket.open} open")
+                        T("${readoutBucket.period}  ·  +${readoutBucket.created}  ·  −${readoutBucket.closed}  ·  ${readoutBucket.open} open")
                     }
                 }
-                E("div", "flow-legend row wrap", "gap:6px") {
+                E("div", "flow-legend row wrap", "gap:16px") {
                     FlowSeries.entries.forEach { s ->
                         val active = hoveredSeries == s
                         val dimmed = hoveredSeries != null && !active
@@ -1310,7 +1311,7 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, periodKey: String)
                             onMouseEnter { hoveredSeries = s }
                             onMouseLeave { if (hoveredSeries == s) hoveredSeries = null }
                         }) {
-                            E("i", "flow-leg-sw" + if (s == FlowSeries.OPEN) " area" else "", "background:${s.colorVar}")
+                            E("i", "flow-leg-sw", "background:${s.colorVar}")
                             E("span") { T(s.label) }
                         }
                     }
@@ -1566,7 +1567,7 @@ private fun FlowChartAndPanel(series: List<FlowPeriodBucket>, periodKey: String)
                             },
                         ) {
                             SvgEl("title") {
-                                Text("${bucket.fullLabel}: ${bucket.created} created, ${bucket.closed} closed, ${bucket.open} open at midnight")
+                                Text("${bucket.period}: ${bucket.created} created, ${bucket.closed} closed, ${bucket.open} open at midnight")
                             }
                         }
                     }
@@ -1629,7 +1630,7 @@ private fun FlowDayDetailPanel(bucket: FlowPeriodBucket) {
     E("section", "card flow-day-panel") {
         E("div", "flow-day-head") {
             E("div", "row sp wrap", "gap:6px") {
-                E("h3", style = "margin:0;font-size:15px;font-weight:600") { T(bucket.fullLabel) }
+                E("h3", style = "margin:0") { T(bucket.period) }
                 E("div", "row", "gap:5px") {
                     E("span", "pill ok num", title = "Created in period") { T("+${bucket.created}") }
                     E("span", "pill err num", title = "Closed in period") { T("−${bucket.closed}") }
@@ -1691,7 +1692,7 @@ private fun FlowDaySection(
     E("div", "flow-day-sec") {
         E("div", "flow-sec-head row sp") {
             E("div", "row", "gap:7px") {
-                E("span", "flow-sec-ic", "color:$color") { Icon(icon, "s", fill = true) }
+                E("span", "flow-sec-ic", "color:$color") { Icon(icon, "s") }
                 E("span", style = "font-size:13px;font-weight:600;color:$color") { T(title) }
                 E("span", "small mut num") { T(totalCount.toString()) }
             }

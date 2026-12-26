@@ -14,6 +14,8 @@ import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import space.ditto.web.ui.E
+import space.ditto.web.ui.T
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.StateIcon
@@ -108,13 +110,10 @@ fun Palette(board: BoardState) {
                     }
                     ref { el -> el.focus(); onDispose { } }
                 }
-                Span({ classes("hide-c") }) { Kbd("Esc") }
                 Button({ classes("ib", "only-c"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
             }
             Div({ classes("cmdk-list"); id("cmdk-list"); attr("role", "listbox") }) {
-                var last = ""
                 shown.forEachIndexed { i, c ->
-                    if (c.group != last) { last = c.group; Div({ classes("pgh") }) { Text(c.group) } }
                     Div({
                         classes("pr"); if (i == sel) classes("on"); attr("role", "option"); attr("aria-selected", (i == sel).toString())
                         onClick { run(c) }
@@ -123,7 +122,8 @@ fun Palette(board: BoardState) {
                         Span({ classes("pi") }) { if (c.itemState != null) StateIcon(c.itemState) else Icon(c.icon ?: "bolt") }
                         if (c.itemId != null) Span({ classes("key") }) { Text(c.itemId) }
                         Span({ classes("pl") }) { Marked(c.label, needle) }
-                        if (c.sub.isNotEmpty()) Span({ classes("ps") }) { Text(c.sub) }
+                        val sub = c.sub.ifEmpty { if (c.group == "Go to") c.group else "" }
+                        if (sub.isNotEmpty()) Span({ classes("ps") }) { Text(sub) }
                         Span({ classes("ph") }) {
                             if (c.keys.isNotEmpty()) Kbd(*c.keys.toTypedArray())
                             KIND_OF_GROUP[c.group]?.let { Span({ classes("pk") }) { Text(it) } }
@@ -133,18 +133,18 @@ fun Palette(board: BoardState) {
                 if (shown.isEmpty()) Div({ classes("cmdk-none") }) { Icon("search", "l"); Span { Text("Nothing found") } }
             }
             Div({ classes("cmdk-foot", "hide-c") }) {
-                Span { Kbd("↑", "↓"); Text("Choose") }
-                Span { Kbd("↵"); Text("Open") }
+                Span { Span({ classes("kbds") }) { Kbd("↑", "↓") }; Text("choose") }
+                Span { Kbd("Enter"); Text("open") }
+                Span { Kbd("Esc"); Text("close") }
                 Span { Kbd(">"); Text("Actions") }
                 Span { Kbd("#"); Text("Items") }
-                Span({ classes("end") }) { Kbd("Ctrl", "Space") }
             }
         }
     }
 }
 
-/** What a hit is, at the end of its row. The group above says it too, but that can be scrolled away. */
-private val KIND_OF_GROUP = mapOf("Actions" to "Action", "Go to" to "Page", "Items" to "Item", "Wiki" to "Wiki")
+/** What a hit is, at the end of its row. */
+private val KIND_OF_GROUP = mapOf("Actions" to "Command", "Go to" to "Command", "Items" to "Item", "Wiki" to "Wiki")
 
 /** [text] with the typed words in it marked. */
 @Composable
@@ -170,25 +170,16 @@ private fun Marked(text: String, query: String) {
 @Composable
 fun KeysSheet() {
     if (!Ui.keys) return
-    Div({ classes("cmdk", "keys"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "Keyboard shortcuts"); onClick { if (it.target == it.currentTarget) Ui.keys = false } }) {
-        Div({ classes("cmdk-box") }) {
-            Div({ classes("cmdk-in") }) {
-                Icon("keyboard")
-                B({ style { property("font-size", "18px"); property("flex", "1") } }) { Text("Keyboard shortcuts") }
-                Button({ classes("ib"); attr("aria-label", "Close"); onClick { Ui.keys = false } }) { Icon("close") }
-            }
-            Div({ classes("cmdk-list", "keys-grid") }) {
-                Hotkeys.CHEAT.forEach { (group, entries) ->
-                    Div {
-                        Div({ classes("pgh") }) { Text(group) }
-                        entries.forEach { e ->
-                            Div({ classes("pr", "static") }) {
-                                Span({ classes("pl") }) { Text(e.label) }
-                                Span({ classes("ph") }) { Kbd(*e.keys.toTypedArray()) }
-                            }
-                        }
-                    }
-                }
+    E("div", "itemscrim", onClick = { Ui.keys = false })
+    E("div", "itemmodal dsdlg keys", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Keyboard shortcuts")) {
+        E("div", "imbar") {
+            E("h3") { T("Keyboard shortcuts") }
+            E("button", "ib end", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.keys = false }) { Icon("close") }
+        }
+        E("div", "imbody col dlgkeys") {
+            Hotkeys.CHEAT.forEach { (group, entries) ->
+                E("h4") { T(group) }
+                entries.forEach { e -> E("div") { E("span") { T(e.label) }; E("span", "kbds") { Kbd(*e.keys.toTypedArray()) } } }
             }
         }
     }

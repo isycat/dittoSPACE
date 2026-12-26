@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.ui.formatPeriodLabel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -158,14 +159,15 @@ data class FlowPeriodBucket(
     val date: String,
     val endDate: String,
     val label: String,
-    val fullLabel: String,
     val created: Int,
     val closed: Int,
     val open: Int,
     val createdItems: List<FlowBucketItem>,
     val closedItems: List<FlowBucketItem>,
     val openItems: List<FlowBucketItem>,
-)
+) {
+    val period: String get() = formatPeriodLabel(date, endDate.ifEmpty { date })
+}
 
 data class PhaseTimeData(
     val range: String,
@@ -298,7 +300,6 @@ fun parsePhaseTime(o: dynamic): PhaseTimeData {
             date = s(b.date),
             endDate = s(b.end_date),
             label = s(b.label),
-            fullLabel = s(b.full_label),
             created = n(b.created),
             closed = n(b.closed),
             open = n(b.open),

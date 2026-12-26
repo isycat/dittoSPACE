@@ -143,12 +143,12 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
         is BoardState.Error -> Div({ classes("banner", "err"); attr("role", "alert") }) {
-            Icon("error", fill = true)
+            Icon("error")
             Span({ classes("grow") }) { Text(if (board.code == "permission-denied") "This account can't read the board." else "Board unavailable: ${board.message}") }
         }
         is BoardState.Ready -> when {
             doneMode && DoneItems.error != null && DoneItems.project != Config.project -> Div({ classes("banner", "err"); attr("role", "alert") }) {
-                Icon("error", fill = true); Span({ classes("grow") }) { Text("Could not load done items: ${DoneItems.error}") }
+                Icon("error"); Span({ classes("grow") }) { Text("Could not load done items: ${DoneItems.error}") }
             }
             doneMode && DoneItems.project != Config.project -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading done items…") } }
             doneMode && shown.isEmpty() -> Div({ classes("card", "empty") }) { P({ classes("mut") }) { Text(if (filter.isEmpty) "Nothing is done yet." else "No done item matches this filter.") } }
@@ -169,7 +169,7 @@ private fun FilterInput() {
     Div({ classes("inp", "finp") }) {
         Icon("search")
         Input(InputType.Search) {
-            id("backlog-filter"); placeholder(if (Features.ai) "Filter: priority:P0..P1 model:opus tag:login" else "Filter: priority:P0..P1 tag:login")
+            id("backlog-filter"); placeholder(if (Ui.compact()) "Filter" else if (Features.ai) "Filter: priority:P0..P1 model:opus tag:login" else "Filter: priority:P0..P1 tag:login")
             attr("autocomplete", "off"); attr("spellcheck", "false"); attr("aria-label", "Filter the backlog")
             value(BacklogPrefs.filter)
             onInput { BacklogPrefs.setFilter(it.value) }
@@ -197,7 +197,7 @@ private fun SortMenu() {
 @Composable
 private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
     val ok = rows.filter { it.invalid == null }
-    Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 4px 14px"); property("gap", "6px") } }) {
+    Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
         PriorityMenu(ok, filter)
         // A real toggle (the old pill only looked like a filter): which items the list shows.
         val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
@@ -353,7 +353,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
     val people = LocalPeople.current
     if (r.invalid != null) {
         Div({ classes("it", "bad"); attr("data-row", r.id); if (focused) classes("kf") }) {
-            Span({ classes("kind", "bug") }) { Icon("error", fill = true) }
+            Span({ classes("kind", "bug") }) { Icon("error") }
             Div({ classes("ttl") }) { Span({ classes("mono") }) { Text(r.path ?: r.id) }; Span({ classes("pill", "err") }) { Text("Can't read") } }
             Div({ classes("meta"); style { property("color", "var(--err)") } }) { Text(r.invalid) }
             Div({ classes("side") }) {
@@ -396,7 +396,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean) {
         }
         Div({ classes("side") }) {
             if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
-            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
+            r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
             r.pr?.let { Span({ classes("cnt"); attr("title", "Pull request #$it") }) { Icon("merge", "s"); Text(it.toString()) } }
             r.issue?.let { Span({ classes("cnt"); attr("title", "GitHub issue #$it") }) { Icon("adjust", "s"); Text(it.toString()) } }
             if (r.approvals > 0) Span({ classes("cnt"); attr("title", "Approvals") }) { Text("👍${r.approvals}") }
@@ -757,11 +757,11 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                                     Span({ classes("end") }) { Prio(r.priority, label = false) }
                                 }
                                 Div({ classes("ttl") }) { Text(r.title) }
-                                r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock", fill = true); Text(cn) } }
+                                r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
                                 if (hasFooter) {
-                                    Footer({ style { property("align-items", "flex-end"); property("gap", "6px") } }) {
+                                    Footer {
                                         if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
-                                            Div({ classes("tags"); style { property("flex", "1 1 0%"); property("min-width", "0") } }) {
+                                            Div({ classes("tags") }) {
                                                 if (r.deadline.isNotBlank()) {
                                                     val (dLabel, dTone) = deadlineDisplay(r.deadline)
                                                     Span({
@@ -773,11 +773,9 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                                                 Tags(r.enumTags, r.tags)
                                             }
                                         }
-                                        Div({ classes("row", "end"); style { property("gap", "6px"); property("flex", "none"); property("align-items", "center") } }) {
-                                            r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text("#$it") } }
+                                                                                    r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text(it.toString()) } }
                                             if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                                            AssignButton(r.id, r.assignees)
-                                        }
+                                            Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
                                     }
                                 } else {
                                     Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
@@ -960,10 +958,8 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
                 open = !open
             }
         }) {
-            Text("Priority:")
-            if (on.isEmpty()) {
-                B { Text("all") }
-            } else {
+            Text("Priority")
+            if (on.isNotEmpty()) {
                 on.forEachIndexed { idx, p ->
                     if (idx > 0) Span({ classes("mut") }) { Text(",") }
                     Prio(p)
