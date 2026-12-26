@@ -197,7 +197,6 @@ details.howto[open] > summary::before, details.wtheirs[open] > summary::before {
 .lane > header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 2px 0 4px; }
 .tc { background: var(--sc-h); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; color: inherit; text-decoration: none !important; cursor: grab; transition: border-radius .3s var(--spring), transform .2s var(--spring), box-shadow .2s, background .2s; }
 .tc:hover { background: var(--sc-hh); }
-.tc.drag { opacity: .4; }
 .tc .ttl { font-size: 14px; line-height: 20px; }
 .tc > .row { gap: 6px; } :is(.tc, .chip) .kind { width: 16px; height: 16px; background: none; } :is(.tc, .chip) .kind .i { width: 16px; height: 16px; }
 .tc .av.s { width: 22px; height: 22px; font-size: 10px; }

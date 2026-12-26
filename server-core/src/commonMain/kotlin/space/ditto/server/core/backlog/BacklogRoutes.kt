@@ -90,6 +90,8 @@ private data class PatchItemReq(
     val roadmap: String? = null,
     val deadline: String? = null,
     @SerialName("body_md") val bodyMd: String? = null,
+    @SerialName("rank_before") val rankBefore: String? = null,
+    @SerialName("rank_after") val rankAfter: String? = null,
 )
 
 @Serializable
@@ -392,6 +394,8 @@ class BacklogRoutes(
                         roadmap = req.roadmap,
                         deadline = req.deadline,
                         bodyMd = req.bodyMd,
+                        rankBefore = req.rankBefore,
+                        rankAfter = req.rankAfter,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }

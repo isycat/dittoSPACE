@@ -220,7 +220,7 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
         Div({ classes("rmlist") }) { d.entries.forEach { EntryCard(it, true, d) } }
         return
     }
-    Div({ classes("rmlist"); ref { el -> val end = sortByDragging(el, ::dropEntry); onDispose { end() } } }) {
+    Div({ classes("rmlist"); ref { el -> val end = sortByDragging(el, cards = true, onDrop = ::dropEntry); onDispose { end() } } }) {
         d.sections.forEach { sec ->
             val es = d.entries.filter { it.section == sec }
             if (es.isEmpty()) return@forEach

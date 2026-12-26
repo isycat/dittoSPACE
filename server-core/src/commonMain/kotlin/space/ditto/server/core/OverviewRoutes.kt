@@ -296,17 +296,11 @@ class OverviewRoutes(
             return clean.toIntOrNull()?.coerceIn(0, 4) ?: 2
         }
 
-        fun itemOrderKey(item: ItemRecord): Pair<String, Int> {
-            val rank = item.rank.trim()
-            val num = item.id.substringAfterLast('-', "").toIntOrNull() ?: Int.MAX_VALUE
-            return (if (rank.isNotEmpty()) "0:$rank" else "1:${item.id.uppercase()}") to num
-        }
-
         /**
          * Core high-priority comparator matching the specification:
          * 1. A deadline today or tomorrow (or already overdue) comes BEFORE any priority.
          * 2. Priority (`P0` before `P1` before `P2` ...).
-         * 3. Task order (`rank` if present, then item numeric sequence / id).
+         * 3. Task order ([ItemRecord.orderKey]).
          */
         fun highPriorityComparator(todayDays: Long): Comparator<ItemRecord> = Comparator { a, b ->
             val da = urgentDeadlineBucket(a.deadline, todayDays)
@@ -321,11 +315,8 @@ class OverviewRoutes(
             val pa = priorityRank(a.priority)
             val pb = priorityRank(b.priority)
             if (pa != pb) return@Comparator pa.compareTo(pb)
-            val (ra, na) = itemOrderKey(a)
-            val (rb, nb) = itemOrderKey(b)
-            val cmpRank = ra.compareTo(rb)
-            if (cmpRank != 0) return@Comparator cmpRank
-            if (na != nb) return@Comparator na.compareTo(nb)
+            val byOrder = a.orderKey.compareTo(b.orderKey)
+            if (byOrder != 0) return@Comparator byOrder
             a.id.compareTo(b.id, ignoreCase = true)
         }
 

@@ -1,0 +1,186 @@
+// Moves cards, rows and roadmap entries by dragging, with a mouse and with a finger, on a laptop that has both, and checks
+// what the server is asked and that everything stays where it was dropped, also after a reload.
+//   node web/test/drag.mjs [picture-directory]
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { answer, project } from "./data.mjs";
+import { inTab, sleep, startChrome, startSite } from "./site.mjs";
+
+const LIMIT_MS = 2 * 60_000;
+const pictures = process.argv[2];
+
+/** A server that keeps the order: items as [id, state, priority], and roadmap entries as [slug, section]. */
+function vault() {
+  const row = ([id, state, priority]) => ({ id, project, title: `Task ${id}`, kind: "task", state, priority, assignees: [], updated: new Date().toISOString() });
+  const entry = ([slug, section]) => ({ slug, title: `Entry ${slug}`, section, state: "planned", sha: "s", progress: { total: 0 }, items: [] });
+  const v = {
+    requests: [], refuse: false,
+    items: [["A-1", "inbox", "P2"], ["A-2", "inbox", "P3"], ["B-1", "ready", "P1"], ["B-2", "ready", "P2"], ["B-3", "ready", "P2"], ["B-4", "ready", "P2"], ["C-1", "in_progress", "P2"]].map(row),
+    entries: [["one", "Now"], ["two", "Now"], ["three", "Later"], ["four", "Later"]].map(entry),
+  };
+  const place = (list, key, id, body) => {
+    const at = list.findIndex((x) => x[key] === id);
+    const [moved] = list.splice(at, 1);
+    const beside = body.rank_before ?? body.rank_after;
+    list.splice(beside ? list.findIndex((x) => x[key] === beside) + (body.rank_before ? 0 : 1) : at, 0, moved);
+    return moved;
+  };
+  v.api = async (method, path, text) => {
+    const [kind, , id] = path.split("/");
+    if (method === "PATCH") {
+      const body = JSON.parse(text);
+      v.requests.push({ id, ...body });
+      await sleep(150);
+      if (v.refuse) return null;
+      const { rank_before, rank_after, base_sha, ...fields } = body;
+      if (kind === "items") return Object.assign(place(v.items, "id", id, body), fields, { updated: new Date().toISOString() });
+      return Object.assign(place(v.entries, "slug", id, body), fields);
+    }
+    // The website sorts by rank, so the server's order is sent as ranks.
+    if (path === "items") return { items: v.items.map((x, i) => ({ ...x, rank: String(i).padStart(3, "0") })) };
+    if (kind === "items") return { front: v.items.find((x) => x.id === id) ?? v.items[0], log: [] };
+    if (kind === "roadmap") return { project, sections: ["Now", "Later"], entries: v.entries };
+    return answer(path);
+  };
+  return v;
+}
+
+const LANES = `[...document.querySelectorAll("#root .board > .lane")].map((l) => [...l.querySelectorAll(".tc")].map((c) => c.dataset.row).join(" ")).join(" | ")`;
+const GROUPS = `[...document.querySelectorAll("#root .igroup")].map((l) => [...l.querySelectorAll(".it")].map((c) => c.dataset.row).join(" ")).join(" | ")`;
+const ENTRIES = `[...document.querySelectorAll("#root .rmsec")].map((l) => [...l.querySelectorAll(".rmentry")].map((c) => c.dataset.slug).join(" ")).join(" | ")`;
+
+/** Every move: the row, the row it is dropped at and where on it (0 is its upper edge), then the order and the request. */
+const VIEWS = {
+  board: {
+    path: `/p/${project}/board`, order: LANES, row: (id) => `.tc[data-row="${id}"]`, start: "A-1 A-2 | B-1 B-2 B-3 B-4 | C-1 |  |  | ",
+    moves: [
+      { name: "to another lane, between two cards", from: "A-1", to: "B-3", at: 0.2, order: "A-2 | B-1 B-2 A-1 B-3 B-4 | C-1 |  |  | ", asks: { id: "A-1", state: "ready", rank_before: "B-3" } },
+      { name: "inside its lane", from: "B-4", to: "B-2", at: 0.2, order: "A-2 | B-1 B-4 B-2 A-1 B-3 | C-1 |  |  | ", asks: { id: "B-4", rank_before: "B-2" } },
+      { name: "above a higher priority", from: "B-3", to: "B-1", at: 0.2, order: "A-2 | B-3 B-1 B-4 B-2 A-1 | C-1 |  |  | ", asks: { id: "B-3", priority: "P1", rank_before: "B-1" } },
+      { name: "below the last card", from: "A-2", to: "C-1", at: 0.9, order: " | B-3 B-1 B-4 B-2 A-1 | C-1 A-2 |  |  | ", asks: { id: "A-2", state: "in_progress" } },
+    ],
+  },
+  backlog: {
+    path: `/p/${project}/items`, order: GROUPS, row: (id) => `.it[data-row="${id}"]`, start: "A-1 A-2 | B-1 B-2 B-3 B-4 | C-1",
+    moves: [
+      { name: "inside its group", from: "B-4", to: "B-2", at: 0.1, order: "A-1 A-2 | B-1 B-4 B-2 B-3 | C-1", asks: { id: "B-4", rank_before: "B-2" } },
+      { name: "to another group", from: "A-1", to: "C-1", at: 0.95, order: "A-2 | B-1 B-4 B-2 B-3 | C-1 A-1", asks: { id: "A-1", state: "in_progress", rank_after: "C-1" } },
+      { name: "by its title, a link", grab: " a.t", from: "B-3", to: "B-4", at: 0.1, order: "A-2 | B-1 B-3 B-4 B-2 | C-1 A-1", asks: { id: "B-3", rank_before: "B-4" } },
+    ],
+  },
+  roadmap: {
+    path: `/p/${project}/roadmap`, order: ENTRIES, row: (id) => `.rmentry[data-slug="${id}"]`, start: "one two | three four",
+    moves: [
+      { name: "inside its section", from: "two", to: "one", at: 0, order: "two one | three four", asks: { id: "two", rank_before: "one", base_sha: "s" } },
+      { name: "to another section", from: "two", to: "four", at: 0, order: "one | three two four", asks: { id: "two", rank_before: "four", section: "Later", base_sha: "s" } },
+    ],
+  },
+};
+
+const LAPTOP = { width: 1440, height: 900, mobile: false };
+/** High enough to show every row. */
+const PHONE = { width: 390, height: 1300, mobile: true };
+
+const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome, screen, async ({ tab, run, shows, open, problems }) => {
+  const view = VIEWS[name];
+  const expect = (what, is, should) => { if (JSON.stringify(is) !== JSON.stringify(should)) problems.push(`${what}: ${JSON.stringify(is)} instead of ${JSON.stringify(should)}`); };
+  const box = (selector) => run(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+  const pointer = (type, x, y) => finger
+    ? tab("Input.dispatchTouchEvent", { type: { down: "touchStart", move: "touchMove", up: "touchEnd" }[type], touchPoints: type === "up" ? [] : [{ x, y }] })
+    : tab("Input.dispatchMouseEvent", { type: { down: "mousePressed", move: "mouseMoved", up: "mouseReleased" }[type], x, y, button: "left", buttons: type === "up" ? 0 : 1, clickCount: 1 });
+  const carry = async (from, to) => {
+    if (!finger) await tab("Input.dispatchMouseEvent", { type: "mouseMoved", ...from });
+    await pointer("down", from.x, from.y);
+    if (finger) await sleep(350);
+    const steps = quick ? 2 : 8;
+    for (let i = 1; i <= steps; i++) {
+      await pointer("move", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+      if (!quick) await sleep(20);
+    }
+  };
+  const spots = async (move) => {
+    const a = await box(view.row(move.from) + (move.grab ?? "")), b = await box(view.row(move.to));
+    const from = { x: a.x + Math.min(60, a.w / 2), y: a.y + a.h / 2 };
+    return { from, to: { x: name === "board" ? b.x + 60 : from.x, y: b.y + b.h * move.at } };
+  };
+  const picture = async (file) => writeFileSync(join(pictures, file), Buffer.from((await tab("Page.captureScreenshot", { format: "png" })).data, "base64"));
+
+  await open(origin + view.path);
+  if (finger) await tab("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await shows(name === "roadmap" ? "Entry one" : "Task A-1");
+  await sleep(300);
+  expect("at the start", await run(view.order), view.start);
+
+  // Escape puts it back, and the click that follows opens nothing.
+  if (!finger) {
+    const { from, to } = await spots(view.moves[0]);
+    await carry(from, to);
+    await sleep(100);
+    expect("carried", await run("document.querySelectorAll('.lifted').length"), 1);
+    if (pictures && !quick) await picture(`${name}.png`);
+    await tab("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape" });
+    await pointer("up", to.x, to.y);
+    await sleep(100);
+    expect("after Escape", [await run(view.order), await run("document.querySelectorAll('.lifted, .tc-drop, .dropline').length"), await run("location.search"), server.requests.length], [view.start, 0, "", 0]);
+  }
+  for (const move of view.moves) {
+    server.requests.length = 0;
+    const { from, to } = await spots(move);
+    await carry(from, to);
+    if (!quick) await sleep(60);
+    if (pictures && finger && !quick && move === view.moves[0]) await picture(`${name}-touch-${screen.width}.png`);
+    await pointer("up", to.x, to.y);
+    await sleep(80);
+    expect(`${move.name}, at once`, await run(view.order), move.order);
+    await sleep(500);
+    expect(`${move.name}, saved`, await run(view.order), move.order);
+    const sorted = (o) => Object.fromEntries(Object.entries(o ?? {}).sort());
+    expect(`${move.name}, requests`, server.requests.map(sorted), [sorted(move.asks)]);
+    expect(`${move.name}, opened`, await run("location.pathname + location.search"), view.path);
+  }
+  // The only row of its group finds its way back.
+  if (name === "backlog") {
+    server.requests.length = 0;
+    const { from, to } = await spots({ from: "A-2", to: "A-2", at: 0.8 });
+    await carry(from, to);
+    await pointer("up", to.x, to.y);
+    await sleep(300);
+    expect("a row put back", [await run(view.order), server.requests.length], [view.moves.at(-1).order, 0]);
+  }
+  await open("about:blank");
+  await open(origin + view.path);
+  await shows(name === "roadmap" ? "Entry one" : "Task A-1");
+  await sleep(300);
+  expect("after a reload", await run(view.order), view.moves.at(-1).order);
+
+  // A move that the server refuses goes back.
+  if (name === "board") {
+    server.refuse = true;
+    const { from, to } = await spots({ from: "C-1", to: "B-1", at: 0.2 });
+    await carry(from, to);
+    await pointer("up", to.x, to.y);
+    await sleep(700);
+    expect("after a refusal", await run(view.order), view.moves.at(-1).order);
+  }
+});
+
+const chrome = await startChrome();
+setTimeout(async () => { console.error("stopped: not finished after 2 minutes"); await chrome.stop(); process.exit(1); }, LIMIT_MS).unref();
+let failed = 0, total = 0;
+try {
+  const jobs = Object.keys(VIEWS).flatMap((name) => [
+    [name, "mouse", LAPTOP], [name, "quick mouse", LAPTOP], [name, "finger", LAPTOP], ...(name === "board" ? [] : [[name, "finger", PHONE]]),
+  ]);
+  await Promise.all(jobs.map(async ([name, hand, screen]) => {
+    const server = vault();
+    const { origin, stop } = await startSite({ local: true, firebase: {} }, server.api);
+    const problems = await checkView(origin, server, name, hand === "finger", screen, hand.startsWith("quick"));
+    stop();
+    total++;
+    if (problems.length) { failed++; console.error(`${name}, ${hand}, ${screen.width} wide: ${problems.slice(0, 3).join("; ")}`); }
+  }));
+} finally {
+  await chrome.stop();
+}
+console.log(`${total - failed} of ${total} drag checks are fine`);
+process.exit(failed || !total ? 1 : 0);

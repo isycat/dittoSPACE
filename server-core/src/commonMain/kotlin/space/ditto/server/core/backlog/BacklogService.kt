@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import space.ditto.core.ChatMentions
 import space.ditto.core.ProjectDto
+import space.ditto.core.TaskOrder
 import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.LoggedCause
 import space.ditto.server.core.SecurityValidators
@@ -76,6 +77,9 @@ data class ItemRecord(
     /** Front matter lines the server does not use (`area`, `done_when`, ...), written back as they were. */
     @Transient val extraFront: List<String> = emptyList(),
 ) {
+    /** Its place among the items with the same priority. */
+    val orderKey: String get() = TaskOrder.key(id, rank)
+
     companion object {
         /** The first reports from outside were saved without an author. */
         private fun isReportFromOutside(createdBy: String, tags: List<String>): Boolean =
@@ -661,6 +665,9 @@ class BacklogService(
         deadline: String? = null,
         bodyMd: String? = null,
         actorRole: String = "owner",
+        /** Puts the item right before or after this item, in the order of the items with the same state and priority. */
+        rankBefore: String? = null,
+        rankAfter: String? = null,
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val (cur, next) = changing(project) {
@@ -721,11 +728,13 @@ class BacklogService(
             } else {
                 cur.phaseHistory
             }
+            val nextPriority = priority?.lowercase() ?: cur.priority
             val next = cur.copy(
                 title = nextTitle,
                 state = nextState,
                 kind = kind ?: cur.kind,
-                priority = priority?.lowercase() ?: cur.priority,
+                priority = nextPriority,
+                rank = placeBeside(cur, nextState, nextPriority, rankBefore, rankAfter) ?: cur.rank,
                 assignees = nextAssignees,
                 tags = nextTags,
                 enumTags = nextEnumTags,
@@ -750,6 +759,30 @@ class BacklogService(
         val assigned = next.assignees.filterNot { it in cur.assignees }
         notify("updated", next, actorId, newMentions, "${next.id}: ${next.title}", actorRole, assigned)
         return next
+    }
+
+    /**
+     * The rank that puts [moved] right before item [before], or right after item [after], among the items in [state] with
+     * [priority]. Other items get a new rank only when two of them share one. Null when neither is given.
+     */
+    private suspend fun placeBeside(moved: ItemRecord, state: String, priority: String, before: String?, after: String?): String? {
+        val anchor = (before?.trim().orEmpty().ifEmpty { after?.trim().orEmpty() }).ifEmpty { return null }
+        val others = store.listItems(moved.project)
+            .filter { it.id != moved.id && (it.id.equals(anchor, ignoreCase = true) || it.state == state && it.priority.equals(priority, ignoreCase = true)) }
+            .sortedWith(compareBy<ItemRecord> { it.orderKey }.thenBy { it.id })
+        val at = others.indexOfFirst { it.id.equals(anchor, ignoreCase = true) }
+        if (at < 0) throw BacklogException("not_found", "item ${moved.project}/$anchor not found")
+        val index = if (before.isNullOrBlank()) at + 1 else at
+        val above = others.getOrNull(index - 1)?.orderKey
+        val twins = others.drop(index).takeWhile { it.orderKey == above }
+        val below = others.getOrNull(index + twins.size)?.orderKey
+        val rank = TaskOrder.between(above, below)
+        var last = rank
+        for (twin in twins) {
+            last = TaskOrder.between(last, below)
+            store.saveItem(twin.copy(rank = last, sha = "v-${formatEpochMillisIso(nowMillis())}-${twin.comments.size}"))
+        }
+        return rank
     }
 
     suspend fun deleteItem(

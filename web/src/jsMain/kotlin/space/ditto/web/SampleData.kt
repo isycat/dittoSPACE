@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.core.TaskOrder
 import kotlin.js.Date
 
 /**
@@ -49,6 +50,7 @@ object SampleData : DataSource {
 
     private val items: MutableMap<String, Item> = seeds.associate { s -> s.id to seedItem(s) }.toMutableMap()
     private val extras = seeds.associateBy { it.id }
+    private val ranks = mutableMapOf<String, String>()
     private var boardListeners = listOf<(Board?) -> Unit>()
     private var itemListeners = mapOf<String, List<(Item?) -> Unit>>()
 
@@ -89,7 +91,7 @@ object SampleData : DataSource {
             id = i.id, kind = i.kind, title = i.title, state = i.state, priority = i.priority, assignees = i.assignees, area = i.area,
             updated = i.updated, claim = i.claim, invalid = null, enumTags = i.enumTags, tags = i.tags,
             comments = maxOf(x?.comments ?: 0, i.log.count { it.bodyHtml != null }), approvals = if (rx > 0) rx else x?.approvals ?: 0,
-            pr = x?.pr, issue = x?.issue, deadline = i.deadline,
+            pr = x?.pr, issue = x?.issue, deadline = i.deadline, rank = ranks[i.id],
         )
     }
 
@@ -202,6 +204,12 @@ object SampleData : DataSource {
         val rem = (body.tags_remove as? Array<String>)?.toSet().orEmpty()
         if (add.isNotEmpty() || rem.isNotEmpty()) {
             next = next.copy(tags = (next.tags.filter { it !in rem } + add).distinct())
+        }
+        ((body.rank_before ?: body.rank_after) as? String)?.let { beside ->
+            val keys = items.values.filter { it.id != itemId && it.state == next.state && it.priority == next.priority }.associate { TaskOrder.key(it.id, ranks[it.id]) to it.id }
+            val order = keys.keys.sorted()
+            val at = order.indexOfFirst { keys[it] == beside } + if (body.rank_before != null) 0 else 1
+            ranks[itemId] = TaskOrder.between(order.getOrNull(at - 1), order.getOrNull(at))
         }
         items[itemId] = next
         changed(itemId)

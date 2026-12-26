@@ -92,6 +92,8 @@ class BacklogView internal constructor(
         roadmap: String? = null,
         deadline: String? = null,
         bodyMd: String? = null,
+        rankBefore: String? = null,
+        rankAfter: String? = null,
     ): ItemRecord {
         getItem(project, id)
         return service.updateItem(
@@ -114,6 +116,8 @@ class BacklogView internal constructor(
             deadline = deadline,
             bodyMd = bodyMd,
             actorRole = actorRole,
+            rankBefore = rankBefore,
+            rankAfter = rankAfter,
         )
     }
 
