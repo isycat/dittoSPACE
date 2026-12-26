@@ -22,6 +22,12 @@ export function loadSettings(file) {
   return { path, values, need };
 }
 
+/** In GitHub Actions, replaces these values with *** in the job's log, which anyone can read in a public repository. */
+export function hideInLog(...values) {
+  if (process.env.GITHUB_ACTIONS !== "true") return;
+  for (const v of new Set(values)) if (v?.length > 3) console.log(`::add-mask::${v}`);
+}
+
 /**
  * Runs named steps. Each prints a line when it starts and ends, and a sign of life in between. A step that runs over
  * its limit is stopped with everything it started. Output of other programs goes to the log only.

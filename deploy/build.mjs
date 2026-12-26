@@ -86,8 +86,8 @@ try {
       const full = join(web, "out/web", f);
       writeFileSync(`${full}.gz`, gzipSync(readFileSync(full), { level: 9 }));
     }
-    await run("docker", ["buildx", "build", "--progress", "plain", "--platform", "linux/amd64", "--provenance=false", "--network", "host",
-      "-f", "Dockerfile.kotlin", "--target", "runtime", "--build-context", `native-builder=${native}`, "--build-context", `web-builder=${web}`,
+    await run("docker", ["buildx", "build", "--progress", "plain", "--platform", "linux/amd64", "--provenance=false",
+      "--network", "host", "--allow", "network.host", "-f", "Dockerfile.kotlin", "--target", "runtime", "--build-context", `native-builder=${native}`, "--build-context", `web-builder=${web}`,
       "--output", `type=oci,tar=false,dest=${image}`, "."], { cwd: root });
   });
 

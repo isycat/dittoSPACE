@@ -53,6 +53,31 @@ node deploy/deploy.mjs up build/deploy/package <sha256>
 It starts the new server without visitors, checks that it answers, sends the visitors over and publishes the website.
 `node deploy/deploy.mjs back` undoes that. The comments at the top of both files tell the rest.
 
+## Deploy from GitHub with a tag
+
+`.github/workflows/deploy.yml` runs both commands when you push a tag such as `release-1.2.0` on a commit of `main`:
+```bash
+git tag release-1.2.0 origin/main && git push origin release-1.2.0
+```
+When the new version is live, it also publishes the server image as `ghcr.io/<owner>/<repository>:1.2.0`. It leaves the
+companion out, because its signing key belongs on your own computer. To undo a deploy, run `deploy.mjs back` yourself.
+
+GitHub signs in to Google with Workload Identity Federation, so no key is stored. Set it up once:
+1. Make a service account for deploys, with these roles and no others: Cloud Run Developer on the `dittospace` service,
+   Service Account User on the account the service runs as, Artifact Registry Writer on the repository with the server's
+   image, and on the project a custom role with `firebasehosting.sites.get`, `firebasehosting.sites.update`,
+   `firebase.clients.get` and `serviceusage.services.use`.
+2. Make a workload identity pool with an OIDC provider for `https://token.actions.githubusercontent.com`, the mapping
+   `google.subject=assertion.sub,attribute.repository_id=assertion.repository_id`, and this condition with your
+   repository's number (`gh api repos/<owner>/<repository> --jq .id`):
+   ```
+   assertion.repository_id == '<number>' && assertion.event_name == 'push' && assertion.ref_type == 'tag' && assertion.ref.startsWith('refs/tags/release-') && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
+   ```
+3. Give `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/attribute.repository_id/<number>`
+   the role Workload Identity User on that service account.
+4. In the repository's Actions secrets, save `DEPLOY_YAML` (the whole file), `GCP_WORKLOAD_IDENTITY_PROVIDER`
+   (`projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) and `GCP_SERVICE_ACCOUNT` (its e-mail address).
+
 ## Companion self-update
 
 Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and

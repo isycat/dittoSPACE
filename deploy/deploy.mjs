@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { loadSettings, sha256, Steps } from "./common.mjs";
+import { hideInLog, loadSettings, sha256, Steps } from "./common.mjs";
 
 const SERVICE = "dittospace";
 const TAG = "next"; // the new revision's own address, until it has the visitors
@@ -37,6 +37,9 @@ if (!((command === "up" && args.length === 2) || (command === "companion" && arg
 
 const settings = loadSettings();
 const project = settings.need("gcp_project"), region = settings.need("region"), site = settings.need("hosting_site");
+const hostOf = (url) => (URL.canParse(url) ? new URL(url).hostname : undefined);
+hideInLog(...[project, site, settings.values.state_bucket, settings.values.data_repo].filter((v) => v !== SERVICE),
+  ...["web_url", "public_url", "mcp_url"].map((k) => hostOf(settings.values[k])));
 const where = [`--project=${project}`, `--region=${region}`];
 /** A fresh token for each use, because a deploy can outlast one. It is never logged. */
 const accessToken = async (run) => (await run("gcloud", ["auth", "print-access-token"], { secret: true })).trim();
@@ -46,6 +49,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** The service, and the revision that has all visitors. */
 async function readService(run) {
   const service = JSON.parse(await run("gcloud", ["run", "services", "describe", SERVICE, ...where, "--format=json"], { secret: true }));
+  hideInLog(service.metadata.namespace, hostOf(service.status.url)); // the project's number, and the run.app address
   const serving = service.status.traffic.filter((t) => t.percent > 0);
   if (serving.length !== 1) throw new Error(`visitors are split over ${serving.length} revisions; send them all to one first`);
   const name = serving[0].revisionName;
