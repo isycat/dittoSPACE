@@ -5,9 +5,6 @@ name: Deploy
 #
 # Only the deploy job can sign in to Google, and Google accepts it only for a release tag of this repository, so pull
 # requests and forks can't. The companion is not in here: its signing key stays off GitHub.
-#
-# A private repository can name its own runners in the variable DEPLOY_RUNNER, as a JSON list of labels. A public one
-# never uses them, because strangers' code must not reach them.
 on:
   push:
     tags:
@@ -21,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ fromJSON(github.event.repository.private && vars.DEPLOY_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -60,7 +57,7 @@ jobs:
 
   deploy:
     needs: build
-    runs-on: ${{ fromJSON(github.event.repository.private && vars.DEPLOY_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -99,7 +96,7 @@ jobs:
 
   image:
     needs: deploy
-    runs-on: ${{ fromJSON(github.event.repository.private && vars.DEPLOY_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       packages: write
