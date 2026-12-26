@@ -14,7 +14,6 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.MenuItem
-import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.T
 import kotlin.js.json
 
@@ -137,7 +136,7 @@ fun SourcesSettings() {
     else if (list.isEmpty()) E("p", "mut small") { T("No sources yet.") }
     list?.forEach { s ->
         val seen = s.lastEventAt.isNotEmpty()
-        E("div", "set", menu = if (owner && !s.configured) ({ sourceMenu(s) }) else null) {
+        E("div", "set", attrs = if (owner && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (owner && !s.configured) ({ sourceMenu(s) }) else null) {
             E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
             E("div", "l") {
                 E("b", "mono srcname") { T(s.name) }
@@ -145,7 +144,6 @@ fun SourcesSettings() {
                 E("div") { T(listOf(s.description, used).filter { it.isNotEmpty() }.joinToString(" · ")) }
             }
             E("span", if (seen) "pill" else "pill warn") { T(if (seen) "Last event ${ago(s.lastEventAt)}" else "Waiting for the first event") }
-            if (owner && !s.configured) RowMenuButton("Options for ${s.name}") { sourceMenu(s) }
         }
     }
 }

@@ -21,7 +21,8 @@ private const val SETTLE_MS = 200
 
 /**
  * Reordering a list by dragging. Rows carry `data-drag` (their id) and `data-group`; the whole row is the handle. A
- * mouse lifts it after 8 px, a finger after a short press. A line shows where it lands, the list scrolls near an edge,
+ * mouse lifts it after 8 px, a finger after a short press. A finger that lets go without moving gets the row's menu.
+ * A line shows where it lands, the list scrolls near an edge,
  * and Escape puts the row back.
  *
  * Call it with the element that holds the rows; run the returned function when that element goes away.
@@ -123,7 +124,7 @@ fun sortByDragging(list: HTMLElement, onDrop: (Drop) -> Unit): () -> Unit {
         val at = e.target as? Element
         val r = at?.closest("[data-drag]") as? HTMLElement
         swallowClick = false
-        if (r != null && pointer < 0 && e.button.toInt() == 0 && at.closest("a, input, textarea, .dots, [data-nodrag]") == null) {
+        if (r != null && pointer < 0 && e.button.toInt() == 0 && at.closest("a, input, textarea, [data-nodrag]") == null) {
             row = r; pointer = e.pointerId
             startX = e.clientX.toDouble(); startY = e.clientY.toDouble(); x = startX; y = startY
             if (e.pointerType != "mouse") press = window.setTimeout({
@@ -140,8 +141,11 @@ fun sortByDragging(list: HTMLElement, onDrop: (Drop) -> Unit): () -> Unit {
         }
     }
     val up = { ev: Event ->
-        if ((ev as PointerEvent).pointerId == pointer) {
-            val drop = target
+        val e = ev as PointerEvent
+        if (e.pointerId == pointer) {
+            val still = hypot(x - startX, y - startY) < LIFT_PX
+            val held = row.takeIf { ghost != null && still && e.pointerType != "mouse" }
+            val drop = target.takeIf { !still }
             val mark = line
             val g = ghost
             if (g != null && mark != null && drop != null) {
@@ -155,13 +159,14 @@ fun sortByDragging(list: HTMLElement, onDrop: (Drop) -> Unit): () -> Unit {
             }
             stop()
             if (drop != null) onDrop(drop)
+            if (held != null) askForMenu(held, e.clientX, e.clientY)
         }
     }
     val cancel = { ev: Event -> if ((ev as PointerEvent).pointerId == pointer) stop() }
     val key = { ev: Event -> if (ghost != null && (ev as KeyboardEvent).key == "Escape") { ev.preventDefault(); ev.stopPropagation(); stop() } }
     val touch = { ev: Event -> if (ghost != null) ev.preventDefault() }
     val click = { ev: Event -> if (swallowClick) { swallowClick = false; ev.preventDefault(); ev.stopPropagation() } }
-    // A long press lifts the row, so it must not also open the menu.
+    // A long press lifts the row, so the menu waits until the row is let go in its place.
     val context = { ev: Event -> if (ghost != null) { ev.preventDefault(); ev.stopPropagation() } }
 
     val active = js("({passive:false})")

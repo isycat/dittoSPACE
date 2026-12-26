@@ -23,7 +23,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Md
 import space.ditto.web.ui.Reactions
-import space.ditto.web.ui.RowMenuButton
+import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
 import space.ditto.web.ui.escapeHtml
 import kotlin.js.Date
@@ -178,7 +178,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         if (owner && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
     }
     fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
-    E("nav", "rooms", attrs = mapOf("data-nopop" to "")) {
+    ScrollHints("rooms") {
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
@@ -189,7 +189,6 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
                 Icon("tag"); E("span", if (badge > 0) "unr grow ell" else "grow ell") { T(c.name) }
                 if (badge > 0) E("span", "bdg") { T(badge.toString()) }
-                RowMenuButton("Channel options for ${c.name}") { channelMenu(c) }
             }
         }
         // Each project's main channel, under the project's own tile and name.
@@ -200,7 +199,6 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
                 E("a", "projroom", href = "/chat/${c.id}", title = "#${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { channelMenu(c) }) {
                     ProjectMark(pname, "xs", c.project); E("span", if (c.unread > 0) "unr grow ell" else "grow ell") { T(pname) }
                     if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
-                    RowMenuButton("Channel options for $pname") { channelMenu(c) }
                 }
             }
         }
@@ -214,7 +212,6 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
                 val bot = others.size == 1 && (people[others[0]]?.agent ?: CoordDir.looksLikeCoordinator(others[0]))
                 E("span", listOfNotNull(if (bot) "who bot" else null, if (c.unread > 0) "unr" else null, "grow", "ell").joinToString(" ")) { T(if (others.size == 1) (people[others[0]]?.name ?: others[0]) else c.name) }
                 if (c.unread > 0) E("span", "bdg") { T(c.unread.toString()) }
-                RowMenuButton("Conversation options") { dmMenu(c) }
             }
         }
     }
@@ -311,7 +308,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
         if (!inThread) attr("id", "m-${m.seq}")
         if (m.kind != "system" && m.status == null) {
             onClick { e ->
-                val touchLike = window.matchMedia("(hover: none), (pointer: coarse)").matches || window.innerWidth <= 839
+                val touchLike = Pointer.touch || window.innerWidth <= 839
                 if (!touchLike || ChatUi.editing == "${ch.id}:${m.seq}") return@onClick
                 val sel = window.asDynamic().getSelection()?.toString()
                 if (!sel.isNullOrEmpty()) return@onClick

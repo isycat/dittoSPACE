@@ -2,10 +2,11 @@
 :root {
   --md-sys-color-primary: #bcb1f1;
   --md-sys-color-on-primary: #1f1650;
-  --md-sys-color-primary-container: #37364b;
+  --md-sys-color-primary-container: #4a3a6e;
   --md-sys-color-on-primary-container: #e4ddff;
-  --md-sys-color-secondary-container: #37364b;
+  --md-sys-color-secondary-container: #4a3a6e;
   --md-sys-color-on-secondary-container: #e4ddff;
+  --md-sys-color-track: #37364b;
   --md-sys-color-tertiary: #9fd0e0;
   --md-sys-color-tertiary-container: #1e4652;
   --md-sys-color-on-tertiary-container: #c7ecf9;
@@ -116,6 +117,7 @@
   --md-sys-color-on-primary-container: #1d1a33;
   --md-sys-color-secondary-container: #e4def6;
   --md-sys-color-on-secondary-container: #1d1a33;
+  --md-sys-color-track: #e4def6;
   --md-sys-color-tertiary: #2e6574;
   --md-sys-color-tertiary-container: #c7ecf9;
   --md-sys-color-on-tertiary-container: #001f27;
@@ -187,13 +189,12 @@
   color-scheme: light;
 }
 
-@media (pointer: coarse) {
-  :root {
-    --ctl: 40px;
-    --ctl-pad: 18px;
-    --ctl-s: 40px;
-    --field: 48px;
-    --menu-row: 48px;
-    --list-row: 48px;
-  }
+/* [data-touch]: a finger is in use, see Pointer.kt. */
+:root:where([data-touch]) {
+  --ctl: 40px;
+  --ctl-pad: 18px;
+  --ctl-s: 40px;
+  --field: 48px;
+  --menu-row: 48px;
+  --list-row: 48px;
 }

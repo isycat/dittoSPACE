@@ -19,7 +19,6 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.Drop
 import space.ditto.web.ui.Icon
-import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.rowMenu
 import space.ditto.web.ui.sortByDragging
@@ -264,7 +263,6 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
             }
                 if (e.invalid != null) Span({ classes("pill", "err"); attr("title", e.invalid) }) { Text("Can't read") }
             }
-            RowMenuButton("Entry actions") { entryMenu(e) }
         }
         ProgressBar(p)
         Div({ classes("small", "mut", "rmcount") }) {

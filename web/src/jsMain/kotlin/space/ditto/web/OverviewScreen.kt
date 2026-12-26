@@ -294,7 +294,7 @@ private val PROJECTS = listOf(
     Proj("C", "Example IDE", "var(--tile-violet)", 24, listOf(4, 3, 2, 0, 15), "code-coord", "Idle", ""),
     Proj("[]", "Example Web", null, 29, listOf(5, 4, 2, 1, 17), "dsp-coord", "Idle", ""),
 )
-private val SPLIT = listOf("var(--ter)" to "Ready", "var(--pri)" to "In progress", "var(--warn)" to "In review", "var(--err)" to "Blocked", "var(--sec-c)" to "Backlog")
+private val SPLIT = listOf("var(--ter)" to "Ready", "var(--pri)" to "In progress", "var(--warn)" to "In review", "var(--err)" to "Blocked", "var(--track)" to "Backlog")
 
 @Composable
 private fun Projects() {
@@ -379,7 +379,7 @@ private fun Devices() {
 // ---------------------------------------------------------------- live (GET /api/overview)
 
 private val STATE_COLOR = mapOf(
-    "inbox" to "var(--mut)", "backlog" to "var(--sec-c)", "ready" to "var(--ter)", "in_progress" to "var(--pri)",
+    "inbox" to "var(--mut)", "backlog" to "var(--track)", "ready" to "var(--ter)", "in_progress" to "var(--pri)",
     "review" to "var(--warn)", "blocked" to "var(--err)",
 )
 

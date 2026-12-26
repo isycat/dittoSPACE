@@ -18,7 +18,7 @@ fun E(
     href: String? = null,
     attrs: Map<String, String> = emptyMap(),
     onClick: (() -> Unit)? = null,
-    /** The menu a right click on it opens. Pair it with a [RowMenuButton] inside, for phones. */
+    /** The menu a right click on it opens. Something in it must take the focus, for the keyboard. */
     menu: (() -> List<MenuItem>)? = null,
     content: @Composable () -> Unit = {},
 ) {

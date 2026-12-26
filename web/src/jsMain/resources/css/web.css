@@ -303,7 +303,7 @@ button:disabled { cursor: default; }
 .board .tc.no-foot:hover .tc-asg-float,
 .board .tc.no-foot:focus-within .tc-asg-float { pointer-events: auto; }
 .board .tc.no-foot .tc-asg-float .asgbtn.none { background: color-mix(in srgb, var(--sc-hh) 92%, transparent); }
-@media (hover: none), (pointer: coarse) { .board .tc.no-foot .tc-asg-float { display: none; } }
+:where([data-touch]) .board .tc.no-foot .tc-asg-float { display: none; }
 
 /* Horizontal scroll handles on the board: full-height clickable edge strip + tight fade that never obscures card text. */
 .boardfade {
@@ -357,10 +357,8 @@ button:disabled { cursor: default; }
   .page[data-screen="board"] .board { padding: 0 10px 8px; }
   .boardfade { width: 26px; }
 }
-@media (pointer: coarse) {
-  .boardfade { width: 32px; }
-  .boardarrow { width: 32px; height: 48px; }
-}
+:where([data-touch]) .boardfade { width: 32px; }
+:where([data-touch]) .boardarrow { width: 32px; height: 48px; }
 
 .kind.none { background: none !important; }
 .kind.task.subtle { background: var(--sc-hh); color: var(--mut); }
@@ -528,7 +526,7 @@ a.at { text-decoration: none; }
 .asgbtn:focus-visible { background: var(--sc-hh); outline: 2px solid var(--pri); outline-offset: 2px; }
 .asgbtn.none { color: var(--mut); opacity: 0; transition: opacity .12s; width: 28px; min-width: 28px !important; height: 28px; padding: 0; justify-content: center !important; }
 .it:hover .asgbtn.none, .tc:hover .asgbtn.none, .asgbtn.none:focus-visible { opacity: 1; }
-@media (hover: none) { .asgbtn.none { opacity: 1; } }
+:where([data-touch]) .asgbtn.none { opacity: 1; }
 .sbhead { align-items: center; } .sbhead h4 { margin: 0; }
 .assignpick { position: fixed; z-index: 1200; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .assignpick .aphead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--mut); }
@@ -581,17 +579,15 @@ a.at { text-decoration: none; }
   #s-apps .howto { margin-left: 0; }
 }
 /* Touch: tap targets at least 40-44px, hover-only controls always reachable. */
-@media (pointer: coarse) {
-  .send .picstrip .pic .ib, .rooms .h .ib, .ftag .ib, .ftag .ib.s { min-width: 0; min-height: 0; }
-  .top .top-create { min-width: 40px; min-height: 40px; }
-  .asgbtn { min-height: 40px; min-width: 40px; justify-content: center; }
-  .asgbtn.none { opacity: 1; }
-  .rx button, .rxrow .rx button { min-height: 36px; min-width: 40px; }
-  .linkbtn { min-height: 36px; }
-  .follows .chip .x { width: 32px; height: 32px; }
-  .msg .rxrow .rx button.addrx { opacity: .8; }
-  input.inp, .apsearch { font-size: 16px; } /* iOS: no zoom-in on focus */
-}
+:where([data-touch]) .send .picstrip .pic .ib, :where([data-touch]) .rooms .h .ib, :where([data-touch]) .ftag .ib, :where([data-touch]) .ftag .ib.s { min-width: 0; min-height: 0; }
+:where([data-touch]) .top .top-create { min-width: 40px; min-height: 40px; }
+:where([data-touch]) .asgbtn { min-height: 40px; min-width: 40px; justify-content: center; }
+:where([data-touch]) .asgbtn.none { opacity: 1; }
+:where([data-touch]) .rx button, :where([data-touch]) .rxrow .rx button { min-height: 36px; min-width: 40px; }
+:where([data-touch]) .linkbtn { min-height: 36px; }
+:where([data-touch]) .follows .chip .x { width: 32px; height: 32px; }
+:where([data-touch]) .msg .rxrow .rx button.addrx { opacity: .8; }
+:where([data-touch]) input.inp, :where([data-touch]) .apsearch { font-size: 16px; } /* iOS: no zoom-in on focus */
 /* Phone in landscape (short screens): rail scrolls and drops its labels, bars get shorter, chat shows only the conversation. */
 @media (max-height: 500px) and (min-width: 600px) {
   .rail { overflow-y: auto; scrollbar-width: none; gap: 4px; padding: 6px 0; }
@@ -641,7 +637,7 @@ a.at { text-decoration: none; }
   .dg.dlg > .r > :nth-child(7):empty { display: none; }
 }
 /* Touch screens have no keyboard shortcuts: hide the key hints. */
-@media (pointer: coarse) and (max-width: 839px) { .palette kbd, .palette .kbds, .pop .mi kbd, .searchbar .kbds { display: none !important; } }
+@media (max-width: 839px) { :where([data-touch]) .palette kbd, :where([data-touch]) .palette .kbds, :where([data-touch]) .pop .mi kbd, :where([data-touch]) .searchbar .kbds { display: none !important; } }
 /* Chat views (/chat/threads, /chat/mentions, /chat/announcements): one card-less row per hit. */
 .chat .inbox .inboxrow { display: flex; gap: 10px; padding: 8px 16px; color: inherit; text-decoration: none; cursor: pointer; border-radius: 12px; }
 .chat .inbox div.inboxrow:not(.link) { cursor: default; }
@@ -740,7 +736,7 @@ a.at { text-decoration: none; }
 .rmbar { display: flex; gap: 3px; height: 6px; }
 .rmbar > i { display: block; border-radius: 5px; min-width: 6px; flex-basis: 0; transition: flex-grow .6s var(--spring); }
 .rmbar > i.done { background: var(--ok); } .rmbar > i.wip { background: var(--pri); } .rmbar > i.blocked { background: var(--err); }
-.rmbar > i.rest { flex-grow: 1; background: var(--sec-c); }
+.rmbar > i.rest { flex-grow: 1; background: var(--track); }
 .rmcount { font-variant-numeric: tabular-nums; } .rmcount .warnt { color: var(--warn); }
 .rmitems { margin: 2px 0 0; animation: rmin .3s var(--spring); }
 .rmitems > .it { grid-template-columns: 24px minmax(0, 1fr) auto; min-height: 36px; padding: 6px 12px; background: var(--sc); }
@@ -1165,7 +1161,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .vibe[aria-pressed=true] { background: var(--sec-c); }
 .vibe:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 .vibe.apart { margin-left: 12px; }
-@media (pointer: coarse) { .vibe { width: 48px; height: 48px; border-radius: 24px; font-size: 26px; } .vibe.apart { margin-left: 0; } }
+:where([data-touch]) .vibe { width: 48px; height: 48px; border-radius: 24px; font-size: 26px; } :where([data-touch]) .vibe.apart { margin-left: 0; }
 .vibe.more { width: auto; padding: 0 8px; grid-auto-flow: column; color: var(--mut); }
 .vibes > span { margin-left: 8px; }
 .mentionpick .pickh { padding: 6px 10px 4px; font-size: 12px; font-weight: 600; color: var(--mut); }

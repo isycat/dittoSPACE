@@ -14,7 +14,6 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
-import space.ditto.web.ui.RowMenuButton
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
 
@@ -275,7 +274,6 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
             }) {
                 Icon(r.actionIcon ?: "send", fill = r.action == "Resume"); T(r.action)
             } else E("button", "ib s", title = "Pause", onClick = { onAction() }) { Icon("pause") }
-            if (r.live) RowMenuButton("More actions for ${r.id}", ::rowActions)
         }
     }
 }
@@ -345,11 +343,10 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
                     if (owner) MenuItem("edit", "Edit…") { editRuntime(r) } else null,
                     if (owner) MenuItem("delete", "Remove…", danger = true) { removeRuntime(r) } else null,
                 )
-                E("div", "card r20 col rtcard", "gap:10px", menu = ::cardActions) {
+                E("div", "card r20 col rtcard", "gap:10px", attrs = mapOf("tabindex" to "0"), menu = ::cardActions) {
                     E("div", "row") {
                         E("span", "av sys") { Icon(if (r.cloud) "cloud" else "computer"); E("i", "st ${r.link.first}") }
                         E("div", "grow") { E("div", style = "font-weight:600") { T(r.name) }; E("div", "small mut mono") { T(r.id) } }
-                        RowMenuButton("More actions for ${r.name}", ::cardActions)
                     }
                     E("div", "row wrap small", "gap:6px") {
                         val (tone, label) = r.link

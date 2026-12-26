@@ -84,7 +84,9 @@ object GdiTheme {
     val surfaceContainer: COLORREF = rgb(0x1D, 0x1C, 0x28)
     val surfaceHigh: COLORREF = rgb(0x24, 0x23, 0x30)
     val surfaceHighest: COLORREF = rgb(0x2B, 0x2A, 0x3A)
-    val selected: COLORREF = rgb(0x37, 0x36, 0x4B)
+    val selected: COLORREF = rgb(0x4A, 0x3A, 0x6E)
+    /** The ground of a switch that is off, and other fills that are not a selection. */
+    val track: COLORREF = rgb(0x37, 0x36, 0x4B)
     val onSurface: COLORREF = rgb(0xEC, 0xEB, 0xF5)
     val onSurfaceVariant: COLORREF = rgb(0xA9, 0xA7, 0xC1)
     val outline: COLORREF = rgb(0x7E, 0x7C, 0x96)
@@ -291,12 +293,11 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         val track = when {
             checked && hovered -> GdiTheme.primaryHover
             checked -> GdiTheme.primary
-            hovered -> GdiTheme.selected
-            else -> GdiTheme.surfaceHighest
+            else -> GdiTheme.track
         }
         drawRoundRect(x, y, x + w, y + h, h / 2f, track)
         val cx = if (checked) x + w - sf(12f) else x + sf(12f)
-        fillCircle(cx, y + h / 2f, sf(10f), if (checked) GdiTheme.surfaceHigh else GdiTheme.onSurface)
+        fillCircle(cx, y + h / 2f, sf(10f), if (checked) GdiTheme.track else GdiTheme.onSurface)
     }
 
     /** A box with a check mark, 18x18. */

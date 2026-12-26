@@ -4,7 +4,7 @@ html, body { height: 100%; margin: 0; }
 body {
   --pri: var(--md-sys-color-primary); --on-pri: var(--md-sys-color-on-primary);
   --pri-c: var(--md-sys-color-primary-container); --on-pri-c: var(--md-sys-color-on-primary-container);
-  --sec-c: var(--md-sys-color-secondary-container); --on-sec-c: var(--md-sys-color-on-secondary-container);
+  --sec-c: var(--md-sys-color-secondary-container); --on-sec-c: var(--md-sys-color-on-secondary-container); --track: var(--md-sys-color-track);
   --ter: var(--md-sys-color-tertiary); --ter-c: var(--md-sys-color-tertiary-container); --on-ter-c: var(--md-sys-color-on-tertiary-container);
   --err: var(--md-sys-color-error); --err-c: var(--md-sys-color-error-container); --on-err-c: var(--md-sys-color-on-error-container);
   --warn: var(--md-sys-color-warn); --warn-c: var(--md-sys-color-warn-container);
@@ -145,7 +145,7 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 /* ---------- Progress (expressive: thick track, gap, stop) ---------- */
 .bar { display: flex; gap: 3px; height: 8px; }
 .bar > i { display: block; border-radius: 4px; background: var(--pri); min-width: 4px; }
-.bar > i.rest { flex: 1; background: var(--sec-c); }
+.bar > i.rest { flex: 1; background: var(--track); }
 .bar.warn > i:first-child { background: var(--warn); } .bar.err > i:first-child { background: var(--err); }
 .split { display: flex; gap: 3px; height: 8px; } .split > i { border-radius: 4px; min-width: 4px; }
 
@@ -248,10 +248,10 @@ pre { margin: 0; background: var(--fld); padding: 12px 14px; border-radius: 12px
 .chat { display: grid; grid-template-columns: var(--chatcols, 248px minmax(0, 1fr) 272px); gap: 12px; flex: 1; min-height: 0; }
 .chat > .rooms { background: var(--card); }
 .chat > * { background: none; border-radius: 16px; min-height: 0; }
-.rooms { padding: 8px; overflow: auto; }
+.rooms > .hintlist { padding: 8px; }
 .rooms a { display: flex; align-items: center; gap: 10px; min-height: var(--list-row); padding: 0 12px; margin-bottom: 2px; border-radius: 6px; background: var(--sc); color: var(--ink); font-size: 13px; line-height: 18px; font-weight: 500; text-decoration: none !important; transition: background .15s; }
 .rooms a:hover { background: var(--sc-h); } .rooms a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); border-radius: 12px; }
-.rooms > a:not(a + a), .rooms :not(a) > a:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
+.rooms :not(a) > a:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
 .rooms a:not(:has(+ a)) { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
 .rooms .h { font-size: 11px; line-height: 14px; font-weight: 600; color: var(--mut); padding: 14px 4px 6px 12px; }
 .rooms .h:first-child { padding-top: 4px; }
@@ -448,7 +448,7 @@ pre { margin: 0; background: var(--fld); padding: 12px 14px; border-radius: 12px
 @media (max-width: 839px) {
   .wnarrow-chat { display: inline-flex; align-items: center; justify-content: center; }
   .chat.side-open > .side { display: flex !important; position: fixed; inset: 0; z-index: 86; border-radius: 0; background: var(--bg); padding-bottom: env(safe-area-inset-bottom, 0px); }
-  .chat.rooms-open > .rooms { display: block !important; position: fixed; inset: 0; z-index: 85; border-radius: 0; background: var(--bg); padding-top: 16px; padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .chat.rooms-open > .rooms { display: flex !important; position: fixed; inset: 0; z-index: 85; border-radius: 0; background: var(--bg); padding-top: 16px; padding-bottom: env(safe-area-inset-bottom, 0px); }
   .thread h3 .only-c { display: inline !important; }
 }
 @media (max-width: 599px) {
@@ -676,12 +676,10 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
     min-height: 36px;
   }
 }
-@media (pointer: coarse) {
-  .rme-linkbar .rme-linkinp,
-  .rme-linkbar .btn.sm {
-    height: 40px;
-    min-height: 40px;
-  }
+:where([data-touch]) .rme-linkbar .rme-linkinp,
+:where([data-touch]) .rme-linkbar .btn.sm {
+  height: 40px;
+  min-height: 40px;
 }
 .rme-rich { width: 100%; box-sizing: border-box; padding: 12px 16px; color: var(--ink); font-size: 14px; line-height: 1.5; outline: 0; resize: none; overflow-y: auto; max-height: 60vh; word-break: break-word; }
 .rme-rich:empty::before { content: attr(data-placeholder); color: var(--mut); pointer-events: none; }

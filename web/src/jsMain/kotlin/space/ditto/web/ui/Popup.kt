@@ -143,24 +143,16 @@ fun openMenuAt(e: MouseEvent, items: List<MenuItem>) {
     Ui.popMenu = PopMenu(x, y, y, x, items)
 }
 
-/** Gives a row or card its menu on right click. Shift keeps the browser's own menu within reach. */
+/**
+ * Gives a row or card its menu: right click, a long press by touch ([LongPress]), and the menu key or Shift F10 while the
+ * row or something in it has the focus. Shift with a right click keeps the browser's own menu within reach.
+ */
 fun AttrsScope<Element>.rowMenu(items: () -> List<MenuItem>) {
+    attr("data-menu", "")
     addEventListener("contextmenu") { ev ->
         val e = ev.nativeEvent as MouseEvent
         if (!e.shiftKey) openMenuAt(e, items())
     }
-}
-
-/**
- * The visible way into a row's menu where there is no right click. Hidden for a mouse, where the row itself opens the
- * same menu, but still reached with Tab.
- */
-@Composable
-fun RowMenuButton(label: String, items: () -> List<MenuItem>) {
-    Button({
-        classes("ib", "dots"); attr("type", "button"); attr("title", label); attr("aria-label", label); attr("aria-haspopup", "menu")
-        onClick { e -> e.preventDefault(); e.stopPropagation(); openMenu(e.nativeEvent, items()) }
-    }) { Icon("more_vert") }
 }
 
 /** A field that opens our own list instead of the browser's. [options] are value and label. */
