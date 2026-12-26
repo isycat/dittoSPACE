@@ -72,6 +72,8 @@ try {
 
   await steps.step("Open every page of the website in a browser", 6 * 60, ({ run }) =>
     run(process.execPath, [join(root, "web/test/pages.mjs")], { cwd: root }).then(() => {}));
+  await steps.step("Drag things on the website", 6 * 60, ({ run }) =>
+    run(process.execPath, [join(root, "web/test/drag.mjs")], { cwd: root }).then(() => {}));
 
   if (withCompanion) {
     await steps.step("Build the companion", 30 * 60, ({ run }) =>
