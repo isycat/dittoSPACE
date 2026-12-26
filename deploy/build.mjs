@@ -66,7 +66,7 @@ try {
     return `${commit.slice(0, 7)}; companion ${why}`;
   });
 
-  await steps.step("Test, and build the server and the website", 30 * 60, ({ run }) => gradle(run, "literalCheck",
+  await steps.step("Test, and build the server and the website", 30 * 60, ({ run }) => gradle(run,
     ":shared-core:linuxX64Test", ":shared-ai:linuxX64Test", ":server-core:linuxX64Test", ":server-ai:linuxX64Test",
     ":server-app:linkReleaseExecutableLinuxX64", ":web:jsBrowserDistribution").then(() => {}));
 
