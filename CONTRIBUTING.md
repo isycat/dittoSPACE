@@ -11,7 +11,6 @@ dittoSPACE is a general product for anyone, for people first and robots second. 
 You need JDK 21. The first build downloads the Kotlin/Native compiler.
 
 ```sh
-./gradlew literalCheck                      # no values of one installation in the code
 ./gradlew :server-core:linuxX64Test :server-ai:linuxX64Test       # on Linux
 ./gradlew :server-core:mingwX64Test :server-ai:mingwX64Test :companion:mingwX64Test   # on Windows
 ./gradlew :web:jsBrowserDistribution        # the web app
