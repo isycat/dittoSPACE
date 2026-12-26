@@ -111,19 +111,19 @@ fun WakeSetupDialog(onSaved: () -> Unit) {
                 E("li") { T("Click Edit, then + in the Trigger row → API → Generate token. Claude shows the token only once.") }
                 E("li") { T(if (known != null) "Paste the token here. It goes straight to dittoSPACE and is stored encrypted." else "Paste the URL and the token here. They go straight to dittoSPACE and are stored encrypted.") }
             }
-            if (known == null) E("label", "col", "gap:4px") {
+            if (known == null) E("label", "dlgrow") {
                 E("span", "lab") { T("Trigger URL") }
                 Input(InputType.Url) { classes("inp", "mono"); value(url); attr("placeholder", "https://api.anthropic.com/v1/claude_code/routines/…/fire"); attr("autocomplete", "off"); onInput { url = it.value; err = null } }
                 if (url.isNotBlank() && !urlOk) E("span", "small", "color:var(--warn)") { T("That doesn't look like a routine trigger URL (…/routines/<id>/fire).") }
             }
-            E("label", "col", "gap:4px") {
+            E("label", "dlgrow") {
                 E("span", "lab") { T("Token") }
                 Input(InputType.Password) { classes("inp", "mono"); value(token); attr("autocomplete", "off"); attr("spellcheck", "false"); onInput { token = it.value; err = null }; onKeyDown { if (it.key == "Enter") { it.preventDefault(); save() } }; ref { if (known != null) it.focus(); onDispose { } } }
             }
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
         }
         E("div", "dlgfoot") {
-            E("button", "btn txt", onClick = { close() }) { T("Cancel") }
+            E("button", "btn out", onClick = { close() }) { T("Cancel") }
             E("button", "btn" + if (!ready) " dis" else "", attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { save() }) { T(if (busy) "Saving…" else "Save") }
         }
     }

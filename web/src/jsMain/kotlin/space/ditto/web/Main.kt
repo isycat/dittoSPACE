@@ -27,6 +27,7 @@ fun main() {
     renderComposable(rootElementId = "root") { App() }
     Hotkeys.install()
     space.ditto.web.ui.LongPress.install()
+    space.ditto.web.ui.PressArea.install()
 }
 
 @Composable

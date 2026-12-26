@@ -480,7 +480,7 @@ private fun ChildPages(p: WPage) {
 
 private fun openRaw(p: WPage) {
     // The data repo is private; the backend serves the page file only through the API. Show the markdown instead.
-    Dlg.form("${p.title}: markdown", listOf(Dlg.Field("md", "wiki/${p.space}/${p.path.ifEmpty { "_home" }}.md", value = p.body, multiline = true, required = false, mono = true)),
+    Dlg.form("${p.title}: markdown", listOf(Dlg.Field("md", "wiki/${p.space}/${p.path.ifEmpty { "_home" }}.md", value = p.body, multiline = true, wide = true, required = false, mono = true)),
         "Close", okIcon = null) { }
 }
 

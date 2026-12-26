@@ -193,7 +193,7 @@ fun NewSecretDialog() {
 }
 
 @Composable
-private fun CopyBox(label: String, text: String) = E("div", "field") {
+private fun CopyBox(label: String, text: String) = E("div", "dlgrow") {
     E("span", "lab") { T(label) }
     E("span", "copybox") {
         E("code") { T(text) }

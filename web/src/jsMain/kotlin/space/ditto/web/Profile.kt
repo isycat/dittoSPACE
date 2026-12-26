@@ -169,11 +169,11 @@ fun ProfileDialog(s: SessionState.Member) {
                     if (p?.uploads == true) E("button", "btn out", onClick = { pickFile() }) { Icon("upload"); T("Upload…") }
                 }
             }
-            E("label", "col", "gap:4px") {
+            E("label", "dlgrow") {
                 E("span", "lab") { T("Display name") }
                 Input(InputType.Text) { classes("inp"); value(name); attr("maxlength", "40"); onInput { name = it.value } }
             }
-            E("label", "col", "gap:4px") {
+            E("label", "dlgrow") {
                 E("span", "lab") { T("Handle") }
                 Input(InputType.Text) { classes("inp", "mono"); 
                     if (p?.canChangeHandle == true) {
@@ -185,14 +185,14 @@ fun ProfileDialog(s: SessionState.Member) {
                 }
                 if (newHandle != handle) E("span", "help") { T("What you've written here moves to the new handle.") }
             }
-            E("label", "col", "gap:4px") {
+            E("label", "dlgrow") {
                 E("span", "lab") { T("Status") }
                 Input(InputType.Text) { classes("inp"); value(status); attr("placeholder", "What are you up to?"); attr("maxlength", "80"); onInput { status = it.value } }
             }
-            if (!Config.local) E("div", "col", "gap:4px") {
+            if (!Config.local) E("div", "dlgrow") {
                 E("span", "lab") { T("Sign-in methods") }
                 listOf("Google", "GitHub").forEach { pv ->
-                    E("div", "row", "min-height:24px") {
+                    E("div", "row", "min-height:var(--field)") {
                         E("span", "grow") { T(pv) }
                         if (pv in linked) E("span", "pill ok") { Icon("check_circle"); T("Linked") }
                         else E("span", "small mut") { T("Not linked") }
@@ -201,7 +201,7 @@ fun ProfileDialog(s: SessionState.Member) {
             }
         }
         E("div", "dlgfoot") {
-            E("button", "btn txt", onClick = { Profile.open = false }) { T("Cancel") }
+            E("button", "btn out", onClick = { Profile.open = false }) { T("Cancel") }
             E("button", "btn", onClick = {
                 if (!busy) {
                     busy = true

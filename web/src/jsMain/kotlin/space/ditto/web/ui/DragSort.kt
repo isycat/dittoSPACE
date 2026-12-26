@@ -16,6 +16,8 @@ class Drop(val moved: String, val beside: String, val before: Boolean, val group
 
 private const val LIFT_PX = 8.0
 private const val PRESS_MS = 280
+/** The widest a carried row gets, in px. */
+private const val CARRIED_MAX = 480.0
 private const val EDGE_PX = 64.0
 private const val SETTLE_MS = 200
 private const val ASIDE_PX = 8
@@ -101,14 +103,16 @@ fun carryRows(list: HTMLElement, landing: Landing, card: Boolean): () -> Unit {
     fun lift() {
         val from = row ?: return
         val box = from.getBoundingClientRect()
-        grabX = startX - box.left; grabY = startY - box.top
+        val width = minOf(box.width, CARRIED_MAX)
+        // Held at the same part of its width when it is carried narrower.
+        grabX = (startX - box.left) * width / box.width; grabY = startY - box.top
         // Inside copies of its list's own elements, so that it keeps its look.
         fun shell(of: Element?) = (document.createElement("div") as HTMLElement).also { it.className = of?.className.orEmpty(); it.style.display = "contents" }
         val outer = shell(list); val inner = shell(from.parentElement)
         ghost = (from.cloneNode(true) as HTMLElement).also {
             it.classList.add("lifted")
             it.removeAttribute("data-drag")
-            it.style.width = "${box.width}px"
+            it.style.width = "${width}px"
             it.style.setProperty("transform-origin", "${grabX}px ${grabY}px")
             it.style.height = "${box.height}px"
             inner.appendChild(it); outer.appendChild(inner); document.body?.appendChild(outer)

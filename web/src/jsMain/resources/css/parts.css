@@ -110,14 +110,18 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 /* ---------- Dialogs: 80% with blur over a veil ---------- */
 .itemscrim, .cmdk { background: var(--md-sys-color-veil); backdrop-filter: none; }
 .itemmodal, .cmdk-box { background: var(--md-sys-color-dialog); backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); border-radius: 18px; box-shadow: inset 0 0 0 1px var(--popline), var(--md-sys-elevation-3); }
-.itemmodal.dsdlg { width: min(400px, calc(100vw - 32px)); max-height: 80dvh; }
-.itemmodal.dsdlg[role=alertdialog] { width: min(440px, calc(100vw - 32px)); }
+.itemmodal.dsdlg { width: min(480px, calc(100vw - 32px)); max-height: 80dvh; }
 .itemmodal.dsdlg.wakesetup { width: min(600px, calc(100vw - 32px)); }
 .itemmodal.dsdlg.keys { top: 8vh; max-height: 88dvh; }
 .itemmodal.dsdlg .imbar { min-height: 56px; padding: 0 14px 0 24px; flex: none; }
 .itemmodal.dsdlg .imbar h3 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; }
 .itemmodal.dsdlg .imbody { padding: 2px 24px 4px; gap: 8px; font-size: 14px; line-height: 20px; }
 .itemmodal.dsdlg .imbody > p { margin: 0; }
+:where(html:not([data-touch])) .itemmodal.dsdlg :is(.imbody, .inp, .chip) { font-size: 13px; line-height: 18px; }
+/* A label at the left; the field, and its help under it, at the right. */
+.dlgrow { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 4px 0; align-items: start; }
+.dlgrow > * { grid-column: 2; }
+.dlgrow > .lab { grid-column: 1; grid-row: 1; font-size: 13px; line-height: 18px; padding: calc((var(--field) - 18px) / 2) 8px 0 0; }
 .dlgkeys h4 { margin: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--mut); }
 .dlgkeys h4:not(:first-child) { margin-top: 10px; }
 .dlgkeys > div { display: flex; align-items: center; min-height: 28px; }
@@ -134,12 +138,6 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   :where([data-touch]) :is(.chip, .seg > *) { font-size: 16px; line-height: 24px; }
   :where([data-touch]) .chip { min-height: 36px; }
 }
-/* A touch screen on a wide window: a press just above or below counts too. Nothing shows, moves or covers a neighbour. */
-@media (any-pointer: coarse) {
-  :where(html:not([data-touch])) :is(.btn, .ib:not(.s))::after, :where(html:not([data-touch])) .tg::before { content: ""; position: absolute; inset: -4px 0; }
-}
-/* A finger gets 48 even where the shape is 40. */
-:where([data-touch]) .btn::after { content: ""; position: absolute; inset: -4px; }
 :where([data-touch]) .ib { width: 48px; height: 48px; }
 :where([data-touch]) .ib .i { width: 24px; height: 24px; }
 :where([data-touch]) .tg { width: 52px; height: 32px; border-radius: 16px; }
@@ -153,6 +151,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 @media (max-width: 599px) {
   .itemmodal { border-radius: 0; }
   .itemmodal.dsdlg { width: auto; inset: auto 8px max(8px, env(safe-area-inset-bottom, 0px)); height: auto; max-height: 90dvh; border-radius: 18px; }
+  .dlgrow { grid-template-columns: minmax(0, 1fr); } .dlgrow > * { grid-column: 1; } .dlgrow > .lab { font-size: 11px; line-height: 14px; padding: 0; }
   .itemmodal.dsdlg .imbar { padding: 0 8px 0 16px; }
   .itemmodal.dsdlg .imbody { padding: 0 16px 12px; }
   .dlgfoot { padding: 12px 16px 16px; }
@@ -209,6 +208,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 [data-drag].carried:not(.alone) { display: none; }
 [data-drag].carried.alone { opacity: 0; }
 .lifted { position: fixed !important; left: 0; top: 0; z-index: 210; margin: 0 !important; pointer-events: none; background: var(--md-sys-color-surface-container-highest) !important; box-shadow: var(--md-sys-elevation-3) !important; transition: none; animation: none; }
+.lifted :is(.t, .rmtitle) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lifted .side .tags { display: none; }
 .dropline { position: fixed; z-index: 211; height: 2px; margin-top: -1px; background: linear-gradient(var(--pri), var(--pri)) 8px 0 / 100% 2px no-repeat; pointer-events: none; }
 .dropline::before { content: ""; position: absolute; left: 0; top: -3px; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--pri); }
 .dropgap { position: fixed; z-index: 1; background: var(--pri-c); opacity: .6; pointer-events: none; }

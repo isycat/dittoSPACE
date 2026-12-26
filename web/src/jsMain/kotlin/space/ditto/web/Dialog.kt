@@ -32,6 +32,8 @@ object Dlg {
         val chips: Boolean = false,
         /** Values offered while typing; anything else can be typed too. */
         val suggest: List<String> = emptyList(),
+        /** Under its label over the whole width, for a long text. */
+        val wide: Boolean = false,
     )
     class Spec(
         val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
@@ -76,10 +78,13 @@ fun DialogLayer() {
         }
         E("div", "imbody col") {
             s.body?.let { E("p", "mut") { T(it) } }
+            // The one field of a dangerous step asks for a name to be typed, and says so itself.
+            val confirms = s.danger && s.fields.size == 1
+            if (confirms) s.fields[0].hint?.let { E("p") { T(it) } }
             s.fields.forEachIndexed { i, f ->
                 // A label would pass a click on its text on to the first chip.
-                E(if (f.chips || f.options != null) "div" else "label", "col", "gap:4px") {
-                    E("span", "lab") { T(f.label) }
+                E(if (f.chips || f.options != null) "div" else "label", if (confirms || f.wide) "col" else "dlgrow", if (confirms || f.wide) "gap:4px" else null) {
+                    if (!confirms) E("span", "lab") { T(f.label) }
                     val v = vals[f.key].orEmpty()
                     when {
                         f.options != null && f.multi -> E("div", "row wrap", "gap:6px") {
@@ -106,8 +111,10 @@ fun DialogLayer() {
                             if (i == 0) ref { it.focus(); onDispose { } }
                         }
                         else -> Input(InputType.Text) {
-                            classes("inp"); if (f.mono) classes("mono"); value(v); attr("autocomplete", "off")
-                            if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
+                            classes("inp"); if (f.mono && !confirms) classes("mono"); value(v); attr("autocomplete", "off")
+                            val placeholder = if (confirms) f.label else f.placeholder
+                            if (placeholder.isNotEmpty()) attr("placeholder", placeholder)
+                            if (confirms) attr("aria-label", f.label)
                             onInput { vals = vals + (f.key to it.value); err = null }
                             onKeyDown { e -> if (e.key == "Enter") { e.preventDefault(); go() } }
                             if (f.suggest.isNotEmpty()) attr("list", "dlg-${f.key}")
@@ -115,13 +122,13 @@ fun DialogLayer() {
                         }
                     }
                     if (f.suggest.isNotEmpty()) Datalist({ attr("id", "dlg-${f.key}") }) { f.suggest.forEach { Option(it) } }
-                    f.hint?.let { E("span", "help") { T(it) } }
+                    if (!confirms) f.hint?.let { E("span", "help") { T(it) } }
                 }
             }
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
         }
         E("div", "dlgfoot") {
-            E("button", if (s.danger) "btn out" else "btn txt", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
+            E("button", "btn out", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
             E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
                 attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
                 s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)

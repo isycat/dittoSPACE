@@ -141,6 +141,39 @@ const checkSizes = (origin, last) => inTab(chrome, SCREENS.desktop, async ({ tab
   }
 });
 
+/** A finger hits the Create button up to 24 px from its middle, though it is drawn 32 px high, and no further. */
+const checkPressArea = (origin) => inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
+  const opened = () => run("!!document.querySelector('.newitem')");
+  const tap = async (x, y) => {
+    await tab("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await tab("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await sleep(SETTLE_MS);
+  };
+  await tab("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await open(`${origin}${p}/items`);
+  await shows("One picker for every reference");
+  const { x, y, height } = await run(`(() => { const b = [...document.querySelectorAll(".top button")].find((e) => e.offsetWidth && e.innerText.includes("Create")).getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2, height: b.height }; })()`);
+  if (height !== 32) problems.push(`the Create button is ${height} px high`);
+  await tap(x, y + 22);
+  if (!(await opened())) problems.push("a tap 22 px from the middle of Create does nothing");
+  await open(`${origin}${p}/items`);
+  await shows("One picker for every reference");
+  await tap(x, y + 27);
+  if (await opened()) problems.push("a tap 27 px from the middle of Create opens it");
+});
+
+/** A window under 600 px wide has the finger's sizes, also with a mouse, and keeps them when it grows. */
+const checkNarrow = (origin) => inTab(chrome, { width: 599, height: 900, mobile: false }, async ({ tab, run, shows, open, problems }) => {
+  const larger = () => run("document.documentElement.hasAttribute('data-touch')");
+  await open(`${origin}${p}/items`);
+  await shows("One picker for every reference");
+  if (!(await larger())) problems.push("a window of 599 px has the mouse's sizes");
+  await tab("Emulation.setDeviceMetricsOverride", { ...SCREENS.desktop, deviceScaleFactor: 1 });
+  await sleep(SETTLE_MS);
+  if (!(await larger())) problems.push("sizes change when the window grows");
+});
+
 if (flags["signed-in"]) await fillFirestore();
 const chrome = await startChrome();
 let failed = 0, total = 0;
@@ -151,6 +184,7 @@ try {
     const jobs = Object.keys(SCREENS).flatMap((screen) => Object.entries(PAGES).filter(([id, page]) => (!only.length || only.includes(id)) && (name !== "preview" || page.preview)).map(([id, page]) => ({ id, screen, run: () => check(origin, name, page, screen) })));
     if (name === "local" && (!only.length || only.includes("sizes"))) {
       for (const last of ["", "mouse", "touch"]) jobs.unshift({ id: `sizes (last: ${last || "none"})`, screen: "laptop", run: () => checkSizes(origin, last) });
+      jobs.unshift({ id: "press area", screen: "laptop", run: () => checkPressArea(origin) }, { id: "sizes", screen: "narrow", run: () => checkNarrow(origin) });
     }
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
