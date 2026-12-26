@@ -3,6 +3,8 @@
 //   node web/test/pages.mjs [--signed-in] [page ...]
 // Needs web/build/dist/js/productionExecutable (:web:jsBrowserDistribution), and Chrome (CHROME_BIN when it is not google-chrome).
 //
+// It also checks that a mouse never changes the layout of the page it moves on, on a laptop whose main pointer is touch.
+//
 // It opens them as the local vault, and the ones that differ on a shared server also as the preview. With --signed-in it
 // signs in to Firebase and reads Firestore as on a live site; run `firebase emulators:start --project demo-dittospace` in
 // web/emulator first.
@@ -135,7 +137,8 @@ async function startChrome(onEvent) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const problemsOf = new Map(); // by session
 
-async function check(send, origin, configName, page, screen) {
+/** Opens a page in a tab of its own, hands `look` the tab, and returns the problems found. */
+async function inTab(send, screen, look) {
   const { browserContextId } = await send("Target.createBrowserContext");
   const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -143,34 +146,68 @@ async function check(send, origin, configName, page, screen) {
   problemsOf.set(sessionId, problems);
   const tab = (method, params) => send(method, params, sessionId);
   const run = async (expression) => (await tab("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
-  const showsWithin = async (text) => {
+  const shows = async (text) => {
     for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !problems.length; await sleep(100)) {
       if (await run(`!!document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`)) return;
     }
     if (!problems.length) problems.push(`does not show "${text}", but: ${(await run("document.body.innerText"))?.replace(/\s+/g, " ").slice(0, 300)}`);
   };
-  try {
+  const open = async (url) => {
     await tab("Runtime.enable");
     await tab("Emulation.setDeviceMetricsOverride", { ...SCREENS[screen], deviceScaleFactor: 1 });
     if (screen === "phone") await tab("Emulation.setTouchEmulationEnabled", { enabled: true });
-    await tab("Page.navigate", { url: origin + page.path });
-    if (configName === "signed in") {
-      for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
-      await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
-    }
-    await showsWithin(page.shows);
-    if (page.key && !problems.length) {
-      await tab("Input.dispatchKeyEvent", { type: "keyDown", key: page.key, text: page.key });
-      await tab("Input.dispatchKeyEvent", { type: "keyUp", key: page.key });
-      await showsWithin(page.then);
-    }
-    await sleep(SETTLE_MS);
+    await tab("Page.navigate", { url });
+  };
+  try {
+    await look({ tab, run, shows, open, problems });
   } catch (e) {
     problems.push(e.message);
   }
   await send("Target.disposeBrowserContext", { browserContextId });
   return problems;
 }
+
+const check = (send, origin, configName, page, screen) => inTab(send, screen, async ({ tab, run, shows, open, problems }) => {
+  await open(origin + page.path);
+  if (configName === "signed in") {
+    for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
+    await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
+  }
+  await shows(page.shows);
+  if (page.key && !problems.length) {
+    await tab("Input.dispatchKeyEvent", { type: "keyDown", key: page.key, text: page.key });
+    await tab("Input.dispatchKeyEvent", { type: "keyUp", key: page.key });
+    await shows(page.then);
+  }
+  await sleep(SETTLE_MS);
+});
+
+/** A laptop with a mouse that names touch as its main pointer; `last` is the pointer used there before. */
+const checkPointer = (send, origin, last) => inTab(send, "desktop", async ({ tab, run, shows, open, problems }) => {
+  const expect = (ok, text) => { if (!ok) problems.push(text); };
+  const layout = () => run(`JSON.stringify([...document.querySelectorAll("#root *")].map((e) => e.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height]))`);
+  const fingerSizes = () => run("document.documentElement.hasAttribute('data-touch')");
+  const move = async (x) => { await tab("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 6 }); await sleep(SETTLE_MS); };
+  await tab("Page.enable");
+  await tab("Page.addScriptToEvaluateOnNewDocument", { source: `
+    const real = window.matchMedia.bind(window), laptop = { "(pointer: coarse)": true, "(any-pointer: coarse)": true, "(any-pointer: fine)": true };
+    window.matchMedia = (q) => q in laptop ? { matches: laptop[q], addEventListener() {}, addListener() {} } : real(q);
+    ${last ? `localStorage.setItem("ds-pointer", "${last}");` : ""}` });
+  await open(`${origin}${p}/items`);
+  await shows("One picker for every reference");
+  await sleep(SETTLE_MS);
+  expect(await fingerSizes() === (last === "touch"), `starts with the ${last === "touch" ? "mouse's" : "finger's"} sizes`);
+  const before = await layout();
+  for (const x of [500, 510, 520]) await move(x);
+  expect(await layout() === before, "a mouse move changes the layout");
+  await run(`document.querySelector('a[href$="/board"]').click()`);
+  await sleep(SETTLE_MS);
+  expect(!(await fingerSizes()), "the next page does not get the mouse's sizes");
+  await tab("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 700, y: 6 }] });
+  await tab("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(2 * SETTLE_MS);
+  expect(await fingerSizes(), "a tap does not give the finger's sizes");
+});
 
 if (flags["signed-in"]) await fillFirestore();
 const chrome = await startChrome(({ method, params, sessionId }) => {
@@ -184,11 +221,15 @@ try {
   for (const [name, config] of Object.entries(CONFIGS)) {
     const server = createServer((req, res) => serve(config, req, res).catch((e) => { res.writeHead(500); res.end(e.message); }));
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const jobs = Object.keys(SCREENS).flatMap((screen) => Object.entries(PAGES).filter(([id, page]) => (!only.length || only.includes(id)) && (name !== "preview" || page.preview)).map(([id, page]) => ({ id, page, screen })));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const jobs = Object.keys(SCREENS).flatMap((screen) => Object.entries(PAGES).filter(([id, page]) => (!only.length || only.includes(id)) && (name !== "preview" || page.preview)).map(([id, page]) => ({ id, screen, run: () => check(chrome.send, origin, name, page, screen) })));
+    if (name === "local" && (!only.length || only.includes("pointer"))) {
+      for (const last of ["", "mouse", "touch"]) jobs.push({ id: `pointer (last: ${last || "none"})`, screen: "laptop", run: () => checkPointer(chrome.send, origin, last) });
+    }
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let job; (job = jobs.shift()); ) {
-        const problems = await check(chrome.send, `http://127.0.0.1:${server.address().port}`, name, job.page, job.screen);
+        const problems = await job.run();
         if (!problems.length) continue;
         failed++;
         console.error(`${name}, ${job.screen}, ${job.id}: ${[...new Set(problems)].slice(0, 3).join("; ")}`);

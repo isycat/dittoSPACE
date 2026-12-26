@@ -129,8 +129,11 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .dlgfoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 12px 20px 20px 24px; }
 
 :where([data-touch]) :is(.btn, .tabs > *, .pop .mi) { font-size: 14px; line-height: 20px; }
-:where([data-touch]) :is(.chip, .seg > *, .inp) { font-size: 16px; line-height: 24px; }
-:where([data-touch]) .chip { min-height: 36px; }
+:where([data-touch]) .inp { font-size: 16px; line-height: 24px; }
+@media (max-width: 839px) {
+  :where([data-touch]) :is(.chip, .seg > *) { font-size: 16px; line-height: 24px; }
+  :where([data-touch]) .chip { min-height: 36px; }
+}
 /* A finger gets 48 even where the shape is 40. */
 :where([data-touch]) .btn::after { content: ""; position: absolute; inset: -4px; }
 :where([data-touch]) .ib { width: 48px; height: 48px; }

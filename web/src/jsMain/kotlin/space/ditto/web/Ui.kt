@@ -182,6 +182,7 @@ object Ui {
         window.addEventListener("popstate", {
             if (pushes > 0) pushes--
             val p = currentPath()
+            Pointer.pageOpens()
             applyChatPath(p)
             route = parseRoute(p)
             modalItem = itemParam(); modalPushed = false
@@ -215,6 +216,7 @@ object Ui {
             // Switching channel or view inside chat replaces the entry: one Back leaves chat, not channel by channel.
             if (inChat) window.history.replaceState(null, "", full) else { window.history.pushState(null, "", full); pushes++ }
         }
+        Pointer.pageOpens()
         applyChatPath(p)
         route = parseRoute(p.substringBefore('?'))
         modalItem = null; modalPushed = false
