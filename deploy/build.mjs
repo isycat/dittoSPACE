@@ -1,4 +1,4 @@
-// Builds and tests the checked-out commit on Linux, and packs it for deploy.mjs. Needs JDK 21, Node.js 22 and Docker.
+// Builds and tests the checked-out commit on Linux, and packs it for deploy.mjs. Needs JDK 21, Node.js 22, Docker and Chrome.
 //   node deploy/build.mjs [--companion auto|yes|no]
 // The package lands in build/deploy/package: a manifest and parts of at most 4 MB. The last line printed is the
 // manifest's SHA-256, which deploy.mjs asks for.
@@ -69,6 +69,9 @@ try {
   await steps.step("Test, and build the server and the website", 30 * 60, ({ run }) => gradle(run,
     ":shared-core:linuxX64Test", ":shared-ai:linuxX64Test", ":server-core:linuxX64Test", ":server-ai:linuxX64Test",
     ":server-app:linkReleaseExecutableLinuxX64", ":web:jsBrowserDistribution").then(() => {}));
+
+  await steps.step("Open every page of the website in a browser", 6 * 60, ({ run }) =>
+    run(process.execPath, [join(root, "web/test/pages.mjs")], { cwd: root }).then(() => {}));
 
   if (withCompanion) {
     await steps.step("Build the companion", 30 * 60, ({ run }) =>

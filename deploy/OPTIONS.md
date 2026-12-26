@@ -42,7 +42,7 @@ Make the package public on GitHub, because Google fetches it without signing in.
 ## Deploy your own build with two commands
 
 For an installation with a `deploy.yaml` and Firebase Hosting (see "Your own domain"). The first command needs Linux with
-JDK 21, Node.js 22 and Docker. It tests and builds the pushed commit you are on and prints the SHA-256 of the package:
+JDK 21, Node.js 22, Docker and Chrome. It tests and builds the pushed commit you are on and prints the SHA-256 of the package:
 ```bash
 node deploy/build.mjs
 ```
