@@ -76,6 +76,12 @@ jobs:
         with:
           name: package
           path: ${{ runner.temp }}/build
+      - name: Hide the Google project in the log
+        env:
+          ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          project="${ACCOUNT#*@}"
+          echo "::add-mask::${project%%.*}"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}

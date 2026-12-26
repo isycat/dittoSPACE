@@ -142,7 +142,7 @@ function put(url, bytes, headers, signal, onPercent) {
     req.on("error", reject);
     const CHUNK = 256 * 1024;
     (function send(at) {
-      onPercent(Math.round((at / bytes.length) * 100));
+      onPercent(Math.round(Math.min(at / bytes.length, 1) * 100));
       if (at >= bytes.length) req.end();
       else req.write(bytes.subarray(at, at + CHUNK), (e) => { if (!e) send(at + CHUNK); });
     })(0);
