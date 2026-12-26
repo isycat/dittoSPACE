@@ -217,7 +217,7 @@ fun Prio(p: Int, label: Boolean = true) {
 
 @Composable
 fun KindBadge(kind: String) {
-    Span({ classes("kind", kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment") }
+    Span({ classes("kind"); if (kind in KIND_ICON) classes(kind); attr("title", kind) }) { Icon(KIND_ICON[kind] ?: "assignment") }
 }
 
 /** Row kind mark: consistent 24px leading icon on every row; plain tasks use a subtle neutral tone so bugs/features still stand out. */
@@ -257,10 +257,20 @@ fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean =
 
 internal fun escapeHtml(s: String) = esc(s)
 
+private val RISK_TONES = setOf("low", "med", "medium", "high")
+
 /** Enum tag chip (spec §2.12): the value only, coloured and iconed by key. Priority has its own [Prio] chip. */
 @Composable
 fun EnumTag(key: String, value: String) {
-    Span({ classes("etag", "e-$key"); if (key == "risk") classes(value); attr("title", "$key: $value") }) {
+    // Values come from files people edit, so only the ones with a color of their own become a class.
+    Span({
+        classes("etag")
+        when {
+            key == "cheap" || key == "waiting" -> classes("e-$key")
+            key == "risk" && value in RISK_TONES -> classes(value)
+        }
+        attr("title", "$key: $value")
+    }) {
         Text(if (key == "cheap") (if (value == "yes") "cheap" else "not cheap") else value)
     }
 }

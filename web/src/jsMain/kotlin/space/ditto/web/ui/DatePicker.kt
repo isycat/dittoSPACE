@@ -230,7 +230,7 @@ private fun place(el: HTMLElement, at: DOMRect) {
 fun DateField(day: String, label: String, cls: String = "inp pick", empty: String = "None", onPick: (String) -> Unit) {
     E("span", "datewrap") {
         Button({
-            classes(*cls.split(' ').toTypedArray()); attr("type", "button"); attr("aria-haspopup", "dialog")
+            classes(*cls.split(' ').filter { it.isNotEmpty() }.toTypedArray()); attr("type", "button"); attr("aria-haspopup", "dialog")
             attr("aria-label", if (day.isEmpty()) label else "$label, ${dayLabel(day)}")
             if (day.isNotEmpty()) classes("hasx")
             onClick { e -> e.stopPropagation(); openDatePicker(e.nativeEvent, day, onPick = onPick) }

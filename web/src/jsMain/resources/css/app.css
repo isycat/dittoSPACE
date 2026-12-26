@@ -505,7 +505,7 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 .etag, .ftag { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; line-height: 14px; font-weight: 600; white-space: nowrap; flex: none; background: var(--sc-hh); color: var(--mut); }
 .etag .i { width: 12px; height: 12px; }
 .etag:is(.e-cheap, .low) { background: var(--ok-c); color: var(--ok); }
-.etag.medium { background: var(--warn-c); color: var(--on-warn-c); }
+.etag:is(.med, .medium) { background: var(--warn-c); color: var(--on-warn-c); }
 .etag.high { background: var(--err-c); color: var(--on-err-c); }
 .etag.e-waiting { background: var(--ter-c); color: var(--on-ter-c); }
 .ftag:has(.ftag-x) { padding-right: 6px; gap: 4px; }

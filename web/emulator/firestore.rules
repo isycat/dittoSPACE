@@ -7,6 +7,8 @@ service cloud.firestore {
     match /boards/{id}     { allow read: if member(); }
     match /items/{id}      { allow read: if member(); }
     match /sys/people      { allow read: if member(); }
+    match /chat_state/{id} { allow read: if member(); }
+    match /channels/{path=**} { allow read: if member(); }
     match /{path=**}       { allow write: if false; }
   }
 }

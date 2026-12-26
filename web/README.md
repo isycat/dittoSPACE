@@ -37,6 +37,12 @@ npm run serve                       # http://127.0.0.1:8787  bundle + /api/sessi
 Headless check: `NODE_PATH=$(npm root -g) node proof7.cjs` (Playwright; signs in through the emulator's
 id-token path because the popup loads apis.google.com).
 
+## Page test
+
+After `jsBrowserDistribution`, `node web/test/pages.mjs` opens every page in Chrome on a desktop and a phone screen, with example
+data that has odd values in it (`web/test/data.mjs`), and fails on any error. It needs Node 22 and Chrome, nothing else. With
+`--signed-in` it signs in through the emulators above. A new page or API path goes in there too.
+
 ## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
 
 | Check | Result |

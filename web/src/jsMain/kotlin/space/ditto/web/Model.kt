@@ -88,7 +88,11 @@ fun parsePriority(v: dynamic): Int {
 fun parseEnumTags(o: dynamic): Map<String, List<String>> =
     keys(o).filter { it != "priority" }.associateWith { k ->
         val v = o[k]
-        if (js("Array").isArray(v) as Boolean) strList(v) else listOf(str(v))
+        val values = if (js("Array").isArray(v) as Boolean) strList(v) else str(v).trim().let { s ->
+            // A list in an item's file arrives as the text `[a, b]`.
+            if (s.startsWith('[') && s.endsWith(']')) s.substring(1, s.length - 1).split(',') else listOf(s)
+        }
+        values.map { it.trim().trim('"', '\'') }.filter { it.isNotEmpty() }
     }.filterValues { it.isNotEmpty() }
 
 private fun intOrNull(v: dynamic): Int? = (v as? Number)?.toInt()
