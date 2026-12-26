@@ -7,8 +7,8 @@
 //
 // `up` starts the new server without visitors and switches only when it answers. If it doesn't answer after the
 // switch, the old one gets the visitors back. Running `up` again after a failure picks up where it stopped.
-// It refuses to replace a server whose commit is not part of the new one. For a server that no `up` put there,
-// add --replace <revision> once you have checked that yourself.
+// It refuses to replace a server whose commit is not part of the new one, or not known. After a history rewrite, or for
+// a server that no `up` put there, add --replace <revision> once you have checked that yourself.
 //
 // The companion is signed on Windows, with the key in Credential Manager (companion/scripts/release-key.ps1).
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -158,9 +158,9 @@ async function up([directory, manifestSha]) {
     const { service, live, website } = await steps.step("Check what is live", 120, async ({ run, signal }) => {
       const now = await readService(run);
       const commit = now.live.labels[LABEL.commit];
-      if (commit ? !pack.history.includes(commit) : flags.replace !== now.live.name) {
-        throw new Error(commit ? `${now.live.name} runs commit ${short(commit)}, which is not part of ${short(pack.commit)}`
-          : `${now.live.name} doesn't say which commit it runs; check that ${short(pack.commit)} contains it, then add --replace ${now.live.name}`);
+      if (!pack.history.includes(commit) && flags.replace !== now.live.name) {
+        throw new Error(`${now.live.name} ${commit ? `runs commit ${short(commit)}, which is not part of ${short(pack.commit)}` : "doesn't say which commit it runs"}; `
+          + `check that ${short(pack.commit)} has all of its changes, then add --replace ${now.live.name}`);
       }
       const { releases } = await hosting(run, signal, "GET", "releases?pageSize=1");
       return { ...now, website: releases?.[0]?.version?.name.split("/").at(-1) ?? "" };
