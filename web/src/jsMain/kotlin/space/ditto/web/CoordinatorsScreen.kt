@@ -236,7 +236,12 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
 
 @Composable
 private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: () -> Unit, onAction: () -> Unit, onResend: () -> Unit = {}, onDismiss: () -> Unit = {}, onRemove: () -> Unit = {}, onShow: () -> Unit = {}) {
+    fun fixWakes() = if (r.needsToken) WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) else onShow()
     fun rowActions() = listOfNotNull(
+        MenuItem("forum", "Message") { messageCoordinator(r.id) },
+        if (r.action == "Resend") MenuItem(r.actionIcon ?: "send", "Resend wake") { onResend() } else null,
+        // Without a token, "Wake: paste token" below is the repair.
+        if ((r.wakeTrouble || r.promptTrouble) && !(r.needsToken && r.claude)) MenuItem("alarm", "Fix wakes") { fixWakes() } else null,
         if (r.claude) MenuItem("alarm", "Wake: paste token") { WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) } else null,
         if (owner && r.action == "Resend") MenuItem("close", "Dismiss alert") { onDismiss() } else null,
         MenuItem(if (r.paused) "play_arrow" else "pause", if (r.paused) "Resume" else "Pause") { onAction() },
@@ -257,9 +262,7 @@ private fun AgentLine(r: AgentRow, selected: Boolean, owner: Boolean, onSelect: 
             E("span", "pill $tone") { T(label) }
             hhmm(r.wakeConfirmed).takeIf { it.isNotEmpty() }?.let { E("div", "sub", "margin-top:2px") { T("Confirmed $it") } }
             r.promptNote?.let { E("div", "sub") { T(it) } }
-            if (r.live && (r.wakeTrouble || r.promptTrouble)) E("button", "btn sm tonal", "margin-top:6px", title = "Fix the wakes of ${r.id}", onClick = {
-                if (r.needsToken) WakeSetup.forCoordinator(r.id, Follows.projectName(r.project), r.wakeTrigger) else onShow()
-            }) { Icon("alarm", "s"); T("Fix") }
+            if (r.live && (r.wakeTrouble || r.promptTrouble)) E("button", "btn sm tonal", "margin-top:6px", title = "Fix the wakes of ${r.id}", onClick = { fixWakes() }) { Icon("alarm", "s"); T("Fix") }
         }
         E("div", "end") {
             if (r.action != null) E("button", "btn sm" + if (r.action == "Resume") "" else " tonal", onClick = {
@@ -372,6 +375,14 @@ private fun Runtimes(rts: List<Rt>, onCoord: (String) -> Unit) {
 }
 
 
+/** Opens (or creates) the DM with this coordinator, like the person card does. */
+private fun messageCoordinator(id: String) {
+    if (Config.demo && !Config.demoApi) { notYet("Message $id"); return }
+    kotlinx.coroutines.MainScope().launch {
+        try { Ui.navigate("/chat/" + ApiChat.openDm(id)) } catch (e: Throwable) { Ui.toast("Could not open a message to $id: ${e.message}") }
+    }
+}
+
 @Composable
 private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemove: () -> Unit = {}, onChanged: () -> Unit = {}) {
     E("aside", "card col coaside", "gap:12px") {
@@ -386,13 +397,7 @@ private fun AgentAside(a: AgentRow, owner: Boolean, onPause: () -> Unit, onRemov
             }
         }
         E("div", "row") {
-            // Opens (or creates) the DM with this coordinator, like the person card does.
-            E("button", "btn sm tonal", title = "Direct message ${a.id}", onClick = {
-                if (Config.demo && !Config.demoApi) notYet("Message ${a.id}")
-                else kotlinx.coroutines.MainScope().launch {
-                    try { Ui.navigate("/chat/" + ApiChat.openDm(a.id)) } catch (e: Throwable) { Ui.toast("Could not open a message to ${a.id}: ${e.message}") }
-                }
-            }) { Icon("forum"); T("Message") }
+            E("button", "btn sm tonal", title = "Direct message ${a.id}", onClick = { messageCoordinator(a.id) }) { Icon("forum"); T("Message") }
             E("button", "btn sm out", onClick = { onPause() }) { Icon(if (a.paused) "play_arrow" else "pause"); T(if (a.paused) "Resume" else "Pause") }
         }
         if (a.live) WakeFix(a)

@@ -297,7 +297,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         }
         drawRoundRect(x, y, x + w, y + h, h / 2f, track)
         val cx = if (checked) x + w - sf(12f) else x + sf(12f)
-        fillCircle(cx, y + h / 2f, sf(10f), if (checked) GdiTheme.track else GdiTheme.onSurface)
+        fillCircle(cx, y + h / 2f, sf(10f), if (checked) GdiTheme.surfaceHigh else GdiTheme.onSurface)
     }
 
     /** A box with a check mark, 18x18. */
