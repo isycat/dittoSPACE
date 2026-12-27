@@ -204,7 +204,9 @@ val compileWindowsIconRes by tasks.registering {
     doLast {
         val out = winIconResFile.get().asFile
         out.parentFile.mkdirs()
-        val konanDeps = file("${System.getProperty("user.home")}/.konan/dependencies")
+        val konanHome = System.getenv("KONAN_DATA_DIR")?.takeIf { it.isNotBlank() }
+            ?: "${System.getProperty("user.home")}/.konan"
+        val konanDeps = file("$konanHome/dependencies")
         val windres = konanDeps.listFiles()
             ?.filter { it.isDirectory && it.name.startsWith("msys2-mingw-w64-x86_64") }
             ?.map { it.resolve("bin/windres.exe") }

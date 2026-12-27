@@ -3,11 +3,12 @@ name: Build and deploy
 # Every push to main is tested and built. Nothing else runs for it, and no other branch runs anything.
 #
 # To deploy a commit of main, run the workflow "Tag a release" or push a tag release-<version> (release-1.2.0) yourself.
-# The tag is tested and built, then the server and the website go live, and the server image is published as
-# ghcr.io/<owner>/<repository>:<version>. deploy/OPTIONS.md tells how to set it up.
+# The tag is tested and built, then the server and website go live, the server image is published as
+# ghcr.io/<owner>/<repository>:<version>, and the Windows companion is built, signed, uploaded to GCS, and attached
+# to the GitHub Release for that tag.
 #
-# Only the deploy job can sign in to Google, and Google accepts it only for a release tag of this repository, so pull
-# requests and forks can't. The companion is not in here: its signing key stays off GitHub.
+# Only release-* tags can sign in to Google or read COMPANION_RELEASE_KEY (environment: companion-release), so pull
+# requests and forks can't.
 on:
   push:
     branches: [main]
@@ -16,6 +17,12 @@ on:
   workflow_dispatch: # tag.yml starts it on the tag that it wrote
 
 permissions: {}
+
+# Avoid running duplicate builds on the same commit when pushing main and a release-* tag together.
+# A release-* tag supersedes a plain main build on the same commit; a plain main push never cancels a release.
+concurrency:
+  group: build-${{ github.sha }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/tags/release-') }}
 
 jobs:
   build:
@@ -33,13 +40,22 @@ jobs:
       - name: The commit is on main
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb2551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: gradle-linux-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-linux-
       # Docker's own builder can't write the image as files on every version.
       - run: docker buildx create --use --driver docker-container --buildkitd-flags "--allow-insecure-entitlement network.host"
       - name: Test and build
@@ -119,3 +135,128 @@ jobs:
           command -v skopeo || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends skopeo; }
           printf '%s' "$TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           skopeo copy "oci:$RUNNER_TEMP/build/image" "docker://ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#release-}"
+
+  companion:
+    needs: deploy
+    if: startsWith(github.ref, 'refs/tags/release-')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: companion-release
+    permissions:
+      contents: write # publishes the GitHub Release and attaches dittospace-companion.exe + latest.json
+      id-token: write # uploads signed companion update to gs://<bucket>/companion-releases/
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb2551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: gradle-win-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-win-
+      - name: Build and sign Windows companion
+        id: build_companion
+        shell: pwsh
+        env:
+          COMPANION_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:COMPANION_RELEASE_KEY) { throw 'COMPANION_RELEASE_KEY is not set in environment companion-release' }
+          $public = ($env:COMPANION_RELEASE_KEY | & java tools/release-sign/ReleaseSign.java public).Trim()
+          if ($LASTEXITCODE -ne 0 -or $public.Length -ne 128) { throw 'failed to derive public key from COMPANION_RELEASE_KEY' }
+
+          .\gradlew.bat --no-daemon :web:jsBrowserDistribution -x kotlinStorePackageLock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\gradlew.bat --no-daemon :companion:mingwX64Test :companion:linkReleaseExecutableMingwX64 "-PreleasePublicKey=$public"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
+          $build = (git log -1 --format=%ct).Trim()
+          $short = (git rev-parse --short HEAD).Trim()
+          $version = $env:GITHUB_REF_NAME -replace '^release-', ''
+          $out = 'companion\build\release'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $env:COMPANION_RELEASE_KEY | & java tools/release-sign/ReleaseSign.java sign $exe $short $build windows-amd64 $public "$out\latest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "build=$build" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+      - name: Hide the Google project in the log
+        shell: pwsh
+        env:
+          ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          $project = ($env:ACCOUNT -split '@')[1] -replace '\..*$', ''
+          Write-Host "::add-mask::$project"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Publish companion update to GCS
+        shell: pwsh
+        env:
+          DEPLOY_YAML: ${{ secrets.DEPLOY_YAML }}
+          BUILD: ${{ steps.build_companion.outputs.build }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bucket = $null
+          foreach ($line in ($env:DEPLOY_YAML -split "`r?`n")) {
+            if ($line -match '^\s*state_bucket:\s*"?([^"#\s]+)"?') { $bucket = $Matches[1].Trim() }
+          }
+          if (-not $bucket) {
+            foreach ($line in ($env:DEPLOY_YAML -split "`r?`n")) {
+              if ($line -match '^\s*gcp_project:\s*"?([^"#\s]+)"?') { $bucket = "$($Matches[1].Trim())-dittospace" }
+            }
+          }
+          if (-not $bucket) { throw 'could not find state_bucket or gcp_project in DEPLOY_YAML' }
+          Write-Host "::add-mask::$bucket"
+          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
+          $manifest = 'companion\build\release\latest.json'
+          # Upload the exe first so latest.json never points to a missing file.
+          gcloud storage cp $exe "gs://$bucket/companion-releases/$($env:BUILD)/dittospace-companion.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gcloud storage cp $manifest "gs://$bucket/companion-releases/latest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build_companion.outputs.version }}
+          SHA256: ${{ steps.build_companion.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
+          $manifest = 'companion\build\release\latest.json'
+          $subject = (git log -1 --format=%s).Trim()
+          $notes = @(
+            $subject,
+            '',
+            'Download dittospace-companion.exe and run it. It asks where to keep your work, then opens dittoSPACE in your browser. Windows only so far.',
+            '',
+            "Windows may warn you, because the exe has no code signing certificate. SHA-256: $($env:SHA256)"
+          ) -join "`n"
+          $exists = $false
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          if ($exists) {
+            gh release upload $tag $exe $manifest --clobber
+          } else {
+            gh release create $tag $exe $manifest --title "dittoSPACE $($env:VERSION)" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
