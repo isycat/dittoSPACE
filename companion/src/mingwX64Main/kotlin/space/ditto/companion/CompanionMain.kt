@@ -138,7 +138,6 @@ object CompanionApp : PreferencesCallbacks {
     private var ignoreNextButtonUp = false
     private var stateIcons: Map<TrayBadge, HICON?> = emptyMap()
     private var iconApp: HICON? = null
-    private var iconTray: HICON? = null
 
     fun run(args: Array<String>) {
         // Must run BEFORE any window/UI call so Windows renders at true native DPI (never blurry DWM scaling).
@@ -193,13 +192,12 @@ object CompanionApp : PreferencesCallbacks {
             syncCodexHook()
 
             iconApp = WindowsPlatform.createAppIcon(64, null, tile = true)
-            iconTray = WindowsPlatform.createAppIcon(64, null, tile = false)
             stateIcons = mapOf(
                 TrayBadge.QUIET to 0xC7BEF5,
                 TrayBadge.PAUSED to 0xF2C14E,
                 TrayBadge.OFFLINE to 0x7E7C96,
                 TrayBadge.PROBLEM to 0xF2B8B5,
-            ).mapValues { (_, dot) -> WindowsPlatform.createAppIcon(64, dot, tile = false) }
+            ).mapValues { (_, dot) -> WindowsPlatform.createAppIcon(64, dot, tile = true) }
 
             createTrayHost()
             addTrayIcon()
@@ -225,7 +223,6 @@ object CompanionApp : PreferencesCallbacks {
             activityPlugin.stop()
             PreferencesWindow.close()
             iconApp?.let { DestroyIcon(it) }
-            iconTray?.let { DestroyIcon(it) }
             stateIcons.values.forEach { icon -> icon?.let { DestroyIcon(it) } }
             if (mutex != null) CloseHandle(mutex)
         }
@@ -338,7 +335,7 @@ object CompanionApp : PreferencesCallbacks {
     }
 
     private fun currentTrayIcon(): HICON? =
-        stateIcons[TrayMenuBuilder.badge(config, localServer.lastError, space.ditto.server.core.currentEpochMillis())] ?: iconTray ?: iconApp
+        stateIcons[TrayMenuBuilder.badge(config, localServer.lastError, space.ditto.server.core.currentEpochMillis())] ?: iconApp
 
     /** Quiet mode for a time ends by itself, so the icon has to change then. */
     private fun watchQuietEnd() {
