@@ -320,9 +320,12 @@ object WindowsPlatform {
     }
 
     /**
-     * The `[ ]` icon for the taskbar and the windows, with a dot in its corner if [dotRgb] is given.
+     * Builds a 32-bit BGRA `HICON` from the official dittoSPACE PNG assets:
+     * - [tile] = `true`: `dittoSPACE.png` rounded dark tile (for window titlebars, Alt+Tab, taskbar)
+     * - [tile] = `false`: `dittoSPACE-transparent.png` borderless brackets (for the system tray),
+     *   with an optional status dot badge in the bottom-right corner if [dotRgb] is given.
      */
-    fun createAppIcon(size: Int = 64, dotRgb: Int? = null): HICON? = memScoped {
+    fun createAppIcon(size: Int = 64, dotRgb: Int? = null, tile: Boolean = false): HICON? = memScoped {
         val hdcScreen = GetDC(null) ?: return null
         try {
             val hdr = alloc<BITMAPV5HEADER>()
@@ -364,22 +367,21 @@ object WindowsPlatform {
                     return packArgb((outA * 255f).roundToInt(), or, og, ob)
                 }
 
-                // The two brackets, each a stem and two arms with round ends, on a 128 grid.
-                class Bar(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
-                val bars = listOf(Bar(13f, 11f, 35f, 117f), Bar(13f, 11f, 57f, 33f), Bar(13f, 95f, 57f, 117f))
-                    .flatMap { listOf(it, Bar(128 - it.x1, it.y0, 128 - it.x0, it.y1)) }
-                val grid = size / 128f
-                val r = 10f * grid
+                val src = if (tile) EmbeddedAppIcons.appTile64 else EmbeddedAppIcons.trayMark64
+                val srcSz = EmbeddedAppIcons.SIZE
+                fun readSrc(sx: Int, sy: Int): UInt {
+                    val off = (sy.coerceIn(0, srcSz - 1) * srcSz + sx.coerceIn(0, srcSz - 1)) * 4
+                    val b0 = src[off].toInt() and 0xFF
+                    val b1 = src[off + 1].toInt() and 0xFF
+                    val b2 = src[off + 2].toInt() and 0xFF
+                    val b3 = src[off + 3].toInt() and 0xFF
+                    return (b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)).toUInt()
+                }
                 for (y in 0 until size) {
+                    val sy = if (size == srcSz) y else (y * srcSz) / size
                     for (x in 0 until size) {
-                        val cover = bars.maxOf { b ->
-                            val qx = kotlin.math.abs(x + 0.5f - (b.x0 + b.x1) / 2 * grid) - (b.x1 - b.x0) / 2 * grid + r
-                            val qy = kotlin.math.abs(y + 0.5f - (b.y0 + b.y1) / 2 * grid) - (b.y1 - b.y0) / 2 * grid + r
-                            val ox = maxOf(qx, 0f)
-                            val oy = maxOf(qy, 0f)
-                            0.5f - (sqrt(ox * ox + oy * oy) + minOf(maxOf(qx, qy), 0f) - r)
-                        }
-                        pixels[y * size + x] = blendOver(0u, 0xA2, 0x7B, 0xFF, cover)
+                        val sx = if (size == srcSz) x else (x * srcSz) / size
+                        pixels[y * size + x] = readSrc(sx, sy)
                     }
                 }
 

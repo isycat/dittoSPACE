@@ -1,6 +1,11 @@
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
+import javax.imageio.ImageIO
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -93,6 +98,136 @@ val generateEmbeddedWeb by tasks.registering {
     }
 }
 
+val generatedIconsDir = layout.buildDirectory.dir("generated/embeddedIcons/kotlin")
+
+val generateEmbeddedIcons by tasks.registering {
+    group = "build"
+    description = "Embeds pre-scaled 64x64 ARGB pixels from the official dittoSPACE PNG icons into the native companion."
+    val resDir = project.layout.projectDirectory.dir("src/mingwX64Main/resources")
+    val solidFile = resDir.file("dittoSPACE.png")
+    val transFile = resDir.file("dittoSPACE-transparent.png")
+    inputs.files(solidFile, transFile)
+    outputs.dir(generatedIconsDir)
+
+    doLast {
+        fun scaleTo64Argb(src: BufferedImage, cropAlpha: Boolean): ByteArray {
+            var sx0 = 0
+            var sy0 = 0
+            var sx1 = src.width
+            var sy1 = src.height
+            if (cropAlpha) {
+                var minX = src.width
+                var minY = src.height
+                var maxX = -1
+                var maxY = -1
+                for (y in 0 until src.height) {
+                    for (x in 0 until src.width) {
+                        if (((src.getRGB(x, y) ushr 24) and 0xFF) > 16) {
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                        }
+                    }
+                }
+                if (maxX >= minX && maxY >= minY) {
+                    val bw = maxX - minX + 1
+                    val bh = maxY - minY + 1
+                    val side = maxOf(bw, bh)
+                    val cx = (minX + maxX) / 2.0
+                    val cy = (minY + maxY) / 2.0
+                    val padded = (side * 1.14).toInt()
+                    sx0 = (cx - padded / 2.0).toInt().coerceAtLeast(0)
+                    sy0 = (cy - padded / 2.0).toInt().coerceAtLeast(0)
+                    sx1 = (sx0 + padded).coerceAtMost(src.width)
+                    sy1 = (sy0 + padded).coerceAtMost(src.height)
+                }
+            }
+            val size = 64
+            val dst = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+            val g = dst.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.drawImage(src, 0, 0, size, size, sx0, sy0, sx1, sy1, null)
+            g.dispose()
+            val bb = ByteBuffer.allocate(size * size * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    bb.putInt(dst.getRGB(x, y))
+                }
+            }
+            return bb.array()
+        }
+
+        val solidB64 = Base64.getEncoder().encodeToString(scaleTo64Argb(ImageIO.read(solidFile.asFile), cropAlpha = false))
+        val transB64 = Base64.getEncoder().encodeToString(scaleTo64Argb(ImageIO.read(transFile.asFile), cropAlpha = true))
+        val outFile = generatedIconsDir.get().file("space/ditto/companion/EmbeddedAppIcons.kt").asFile
+        outFile.parentFile.mkdirs()
+        outFile.writeText(
+            buildString {
+                appendLine("package space.ditto.companion")
+                appendLine()
+                appendLine("import kotlin.io.encoding.Base64")
+                appendLine("import kotlin.io.encoding.ExperimentalEncodingApi")
+                appendLine()
+                appendLine("/** Pre-scaled 64x64 BGRA (little-endian ARGB) pixel buffers from the official dittoSPACE PNGs. */")
+                appendLine("object EmbeddedAppIcons {")
+                appendLine("    const val SIZE = 64")
+                appendLine()
+                appendLine("    @OptIn(ExperimentalEncodingApi::class)")
+                appendLine("    val appTile64: ByteArray by lazy { Base64.decode(APP_TILE_B64) }")
+                appendLine()
+                appendLine("    @OptIn(ExperimentalEncodingApi::class)")
+                appendLine("    val trayMark64: ByteArray by lazy { Base64.decode(TRAY_MARK_B64) }")
+                appendLine()
+                appendLine("    private const val APP_TILE_B64 = \"$solidB64\"")
+                appendLine("    private const val TRAY_MARK_B64 = \"$transB64\"")
+                appendLine("}")
+            },
+        )
+    }
+}
+
+val winIconResFile = layout.buildDirectory.file("generated/winres/dittospace.res")
+
+val compileWindowsIconRes by tasks.registering {
+    group = "build"
+    description = "Compiles the Windows .ico resource object so dittospace-companion.exe carries the official icon."
+    dependsOn(tasks.matching { it.name == "downloadKotlinNativeDistribution" })
+    val resDir = project.layout.projectDirectory.dir("src/mingwX64Main/resources")
+    val rcFile = resDir.file("dittospace.rc")
+    val icoFile = resDir.file("dittospace.ico")
+    inputs.files(rcFile, icoFile)
+    outputs.file(winIconResFile)
+
+    doLast {
+        val out = winIconResFile.get().asFile
+        out.parentFile.mkdirs()
+        val konanDeps = file("${System.getProperty("user.home")}/.konan/dependencies")
+        val windres = konanDeps.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("msys2-mingw-w64-x86_64") }
+            ?.map { it.resolve("bin/windres.exe") }
+            ?.firstOrNull { it.isFile }
+        if (windres != null) {
+            val pb = ProcessBuilder(
+                windres.absolutePath,
+                "--use-temp-file",
+                "-I", resDir.asFile.absolutePath,
+                "-i", rcFile.asFile.absolutePath,
+                "-O", "coff",
+                "-o", out.absolutePath,
+            )
+            val env = pb.environment()
+            val curPath = env["PATH"] ?: env["Path"] ?: ""
+            env["PATH"] = "${windres.parentFile.absolutePath};$curPath"
+            val proc = pb.inheritIO().start()
+            val code = proc.waitFor()
+            if (code != 0) throw GradleException("windres failed with exit code $code")
+        }
+    }
+}
+
 val generatedBuildInfoDir = layout.buildDirectory.dir("generated/buildInfo/kotlin")
 
 /**
@@ -148,6 +283,9 @@ kotlin {
                     "-ldwmapi",
                     "-lcomdlg32",
                 )
+                if (System.getProperty("os.name").lowercase().contains("win")) {
+                    linkerOpts(winIconResFile.get().asFile.absolutePath)
+                }
             }
         }
     }
@@ -155,6 +293,7 @@ kotlin {
     sourceSets {
         val commonMain by getting {
             kotlin.srcDir(generatedWebDir)
+            kotlin.srcDir(generatedIconsDir)
             kotlin.srcDir(generatedBuildInfoDir)
             dependencies {
                 implementation(project(":server-core"))
@@ -182,6 +321,9 @@ kotlin {
 
 tasks.configureEach {
     if (name.startsWith("compileKotlin") || name.startsWith("compileTestKotlin")) {
-        dependsOn(generateEmbeddedWeb, generateBuildInfo)
+        dependsOn(generateEmbeddedWeb, generateEmbeddedIcons, generateBuildInfo)
+    }
+    if (name.startsWith("link") && name.contains("ExecutableMingwX64")) {
+        dependsOn(compileWindowsIconRes)
     }
 }
