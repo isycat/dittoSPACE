@@ -112,6 +112,8 @@ data class CompanionConfig(
     @SerialName("ai_enabled") val aiEnabled: Boolean = false,
     /** Launches dittoSPACE companion (and active server if local) on Windows sign-in. Default OFF. */
     @SerialName("launch_on_startup") val launchOnStartup: Boolean = false,
+    /** Shows the inline server switcher in the tray popup menu. Default OFF. */
+    @SerialName("show_servers_in_tray") val showServersInTray: Boolean = false,
     @SerialName("activity_plugin_port") val activityPluginPort: Int = space.ditto.server.core.local.DEFAULT_ACTIVITY_PLUGIN_PORT,
     val ai: AiIntegrationConfig = AiIntegrationConfig(),
 ) {

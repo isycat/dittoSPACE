@@ -442,6 +442,12 @@ object PreferencesWindow {
             cfg.launchOnStartup, outHits,
         ) { cb.updateConfig { it.copy(launchOnStartup = !it.launchOnStartup) } }
 
+        y = drawSwitchRow(
+            c, l, y, "general:tray_servers", "Servers in tray menu",
+            "Show the server switcher directly in the tray popup menu (default off).",
+            cfg.showServersInTray, outHits,
+        ) { cb.updateConfig { it.copy(showServersInTray = !it.showServersInTray) } }
+
         // The active server and where it runs. The buttons keep their place, and a long address is cut before them.
         val text = ctl + c.s(8)
         val local = active?.kind == ServerKind.LOCAL

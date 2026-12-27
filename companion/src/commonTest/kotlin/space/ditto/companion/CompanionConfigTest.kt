@@ -99,7 +99,20 @@ class CompanionConfigTest {
         assertFalse(offLabels.any { it == "Apps" })
         assertFalse(offLabels.any { it.contains("Unpair", ignoreCase = true) })
         assertTrue(offLabels.contains("Preferences…"))
-        assertTrue(offLabels.contains("No active server"))
+        assertFalse(offLabels.contains("No active server"), "server switcher in tray must default to OFF")
+        assertFalse(offLabels.contains("Main Space"))
+
+        val withServersEntries = TrayMenuBuilder.build(
+            config = base.copy(showServersInTray = true),
+            localServerRunning = false,
+            localServerError = null,
+            paired = true,
+            nowEpochMs = 0L,
+            formatClock = { "15:04" },
+        )
+        val withServersLabels = withServersEntries.filterIsInstance<TrayEntry.Row>().map { it.label }
+        assertTrue(withServersLabels.contains("No active server"))
+        assertTrue(withServersLabels.contains("Main Space"))
 
         val header = offEntries.filterIsInstance<TrayEntry.Header>().single()
         assertEquals("Main Space", header.title)

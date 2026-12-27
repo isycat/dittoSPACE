@@ -120,20 +120,22 @@ object TrayMenuBuilder {
             action = if (active != null) TrayAction.OpenActiveServer else TrayAction.OpenPreferences,
         )
 
-        entries += TrayEntry.Separator
-        entries += TrayEntry.Row(
-            label = "No active server",
-            checked = active == null,
-            action = TrayAction.SelectServer(""),
-        )
-        for (srv in config.servers) {
-            val badge = if (srv.kind == ServerKind.LOCAL) "Local" else "Remote"
+        if (config.showServersInTray) {
+            entries += TrayEntry.Separator
             entries += TrayEntry.Row(
-                label = srv.name.ifBlank { srv.id },
-                right = badge,
-                checked = active?.id == srv.id,
-                action = TrayAction.SelectServer(srv.id),
+                label = "No active server",
+                checked = active == null,
+                action = TrayAction.SelectServer(""),
             )
+            for (srv in config.servers) {
+                val badge = if (srv.kind == ServerKind.LOCAL) "Local" else "Remote"
+                entries += TrayEntry.Row(
+                    label = srv.name.ifBlank { srv.id },
+                    right = badge,
+                    checked = active?.id == srv.id,
+                    action = TrayAction.SelectServer(srv.id),
+                )
+            }
         }
 
         // AI-gated section: ONLY shown when AI integration is enabled in companion settings.
