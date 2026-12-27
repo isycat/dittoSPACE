@@ -215,16 +215,19 @@ jobs:
         run: |
           $project = ($env:ACCOUNT -split '@')[1] -replace '\..*$', ''
           Write-Host "::add-mask::$project"
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - name: Authenticate to Google
+        id: gcp_auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+          token_format: access_token
       - name: Publish companion update to GCS
         shell: pwsh
         env:
           DEPLOY_YAML: ${{ secrets.DEPLOY_YAML }}
           BUILD: ${{ steps.build_companion.outputs.build }}
+          ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $bucket = $null
@@ -240,11 +243,23 @@ jobs:
           Write-Host "::add-mask::$bucket"
           $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
           $manifest = 'companion\build\release\latest.json'
+          # Upload via GCS JSON media API directly (needs only storage.objects.create/delete on companion-releases/, no bucket-level list).
           # Upload the exe first so latest.json never points to a missing file.
-          gcloud storage cp $exe "gs://$bucket/companion-releases/$($env:BUILD)/dittospace-companion.exe"
+          $exeName = [Uri]::EscapeDataString("companion-releases/$($env:BUILD)/dittospace-companion.exe")
+          curl.exe -fsS --fail-with-body -X POST `
+            -H "Authorization: Bearer $($env:ACCESS_TOKEN)" `
+            -H "Content-Type: application/octet-stream" `
+            --data-binary "@$exe" `
+            "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&name=$exeName" | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gcloud storage cp $manifest "gs://$bucket/companion-releases/latest.json"
+          $manName = [Uri]::EscapeDataString("companion-releases/latest.json")
+          curl.exe -fsS --fail-with-body -X POST `
+            -H "Authorization: Bearer $($env:ACCESS_TOKEN)" `
+            -H "Content-Type: application/json" `
+            --data-binary "@$manifest" `
+            "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&name=$manName" | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Published companion build $($env:BUILD) to companion-releases/"
       - name: Publish GitHub Release
         shell: pwsh
         env:
