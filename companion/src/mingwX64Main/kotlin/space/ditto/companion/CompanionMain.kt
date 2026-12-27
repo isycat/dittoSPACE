@@ -495,16 +495,15 @@ object CompanionApp : PreferencesCallbacks {
         }
     }
 
-    /** Installs a newer build if the server has one, then starts again. A failed check only skips the update. */
+    /** Installs a newer build from GitHub Releases if available, then starts again. A failed check only skips the update. */
     private fun restart() {
         if (restarting) return
         restarting = true
         refreshTrayIcon()
-        val server = config.updateServer()
         val hwnd = trayHwnd
         restartScope.launch {
             val result = try {
-                if (server == null) "skipped, no remote server" else SelfUpdate.installNewer(server)
+                SelfUpdate.installNewer()
             } catch (e: Exception) {
                 "skipped, ${e.message}"
             }

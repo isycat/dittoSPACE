@@ -157,7 +157,6 @@ jobs:
     environment: companion-release
     permissions:
       contents: write # publishes the GitHub Release and attaches dittospace-companion.exe + latest.json
-      id-token: write # uploads signed companion update to gs://<bucket>/companion-releases/
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -208,58 +207,6 @@ jobs:
           "build=$build" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
           "sha256=$sha256" >> $env:GITHUB_OUTPUT
-      - name: Hide the Google project in the log
-        shell: pwsh
-        env:
-          ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-        run: |
-          $project = ($env:ACCOUNT -split '@')[1] -replace '\..*$', ''
-          Write-Host "::add-mask::$project"
-      - name: Authenticate to Google
-        id: gcp_auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-          token_format: access_token
-      - name: Publish companion update to GCS
-        shell: pwsh
-        env:
-          DEPLOY_YAML: ${{ secrets.DEPLOY_YAML }}
-          BUILD: ${{ steps.build_companion.outputs.build }}
-          ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bucket = $null
-          foreach ($line in ($env:DEPLOY_YAML -split "`r?`n")) {
-            if ($line -match '^\s*state_bucket:\s*"?([^"#\s]+)"?') { $bucket = $Matches[1].Trim() }
-          }
-          if (-not $bucket) {
-            foreach ($line in ($env:DEPLOY_YAML -split "`r?`n")) {
-              if ($line -match '^\s*gcp_project:\s*"?([^"#\s]+)"?') { $bucket = "$($Matches[1].Trim())-dittospace" }
-            }
-          }
-          if (-not $bucket) { throw 'could not find state_bucket or gcp_project in DEPLOY_YAML' }
-          Write-Host "::add-mask::$bucket"
-          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
-          $manifest = 'companion\build\release\latest.json'
-          # Upload via GCS JSON media API directly (needs only storage.objects.create/delete on companion-releases/, no bucket-level list).
-          # Upload the exe first so latest.json never points to a missing file.
-          $exeName = [Uri]::EscapeDataString("companion-releases/$($env:BUILD)/dittospace-companion.exe")
-          curl.exe -fsS --fail-with-body -X POST `
-            -H "Authorization: Bearer $($env:ACCESS_TOKEN)" `
-            -H "Content-Type: application/octet-stream" `
-            --data-binary "@$exe" `
-            "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&name=$exeName" | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $manName = [Uri]::EscapeDataString("companion-releases/latest.json")
-          curl.exe -fsS --fail-with-body -X POST `
-            -H "Authorization: Bearer $($env:ACCESS_TOKEN)" `
-            -H "Content-Type: application/json" `
-            --data-binary "@$manifest" `
-            "https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=media&name=$manName" | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "Published companion build $($env:BUILD) to companion-releases/"
       - name: Publish GitHub Release
         shell: pwsh
         env:

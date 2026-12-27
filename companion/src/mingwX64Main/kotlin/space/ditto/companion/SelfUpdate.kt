@@ -15,20 +15,21 @@ import space.ditto.server.core.writeFileBytes
 /** Downloads a newer build and puts it in place of the running exe. */
 @OptIn(ExperimentalForeignApi::class)
 object SelfUpdate {
-    private const val TIMEOUT_MILLIS = 60_000L
+    private const val TIMEOUT_MILLIS = 120_000L
 
     /** Returns a line for the log. */
     suspend fun installNewer(
-        server: String,
+        baseUrl: String = GITHUB_RELEASES_DOWNLOAD_URL,
         exe: String = WindowsPlatform.currentExecutablePath(),
         build: Long = COMPANION_BUILD,
         publicKey: String = RELEASE_PUBLIC_KEY,
     ): String {
         if (publicKey.isBlank()) return "off, this build has no release key"
         val http = createHttpClient()
+        val root = baseUrl.trimEnd('/')
         try {
             val updater = Updater(build, publicKey) { path, maxBytes ->
-                http.prepareGet(server + path) {
+                http.prepareGet(root + path) {
                     timeout { requestTimeoutMillis = TIMEOUT_MILLIS }
                 }.execute { response ->
                     if (response.status != HttpStatusCode.OK) throw UpdateException("$path: HTTP ${response.status.value}")
