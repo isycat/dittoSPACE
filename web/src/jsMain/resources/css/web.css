@@ -80,8 +80,16 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .inp.finp input::-webkit-search-cancel-button { display: none; }
 
 .chip.static { cursor: default; } .chip.static:hover { background: none; }
+:where(html:not([data-touch])) .chips-x { --ctl-s: 36px; --seg: 36px; }
 .keymenu { left: 0; top: 40px; width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; }
 .keymenu.align-end { left: auto; right: 0; }
+.pop .mi .mi-cnt { font-size: 12px; line-height: 16px; color: var(--mut); margin-left: -2px; flex: none; }
+.pop .mi .kind { width: 22px; height: 22px; border-radius: 7px; flex: none; }
+.pop .mi .kind .i { width: 14px; height: 14px; color: currentColor; }
+.pop .mi.on .kind .i { color: currentColor; }
+.pop .mi .prio .i { width: 16px; height: 16px; color: currentColor; }
+.pop .mi.on .prio .i { color: currentColor; }
+.pop .mi .ftag, .pop .mi .etag { height: 22px; font-size: 12px; }
 /* ---------- Comment composer ---------- */
 textarea.area { display: block; width: 100%; box-sizing: border-box; resize: vertical; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 15px; }
 textarea.area::placeholder { color: var(--mut); }
@@ -179,18 +187,18 @@ button:disabled { cursor: default; }
 
 /* Board: no CSS snap; BoardScreen glides on to a lane once the scroll has come to rest (settleOnLanes). */
 .board, .board > .lane { scroll-snap-type: none !important; scroll-snap-align: none !important; }
-.page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-bottom: 0; }
 /* Only the lanes flex: a shrinking child here gets sliced (the chip row). A screen too short for the lanes scrolls. */
 .page[data-screen="board"] > * { flex-shrink: 0; }
 .boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -24px 0 -8px; }
 .app.rail-closed .boardwrap { margin-left: -24px; }
 .page[data-screen="board"] .boardwrap { flex: 1 1 0; min-height: 220px; }
 .page[data-screen="board"] :is(.boardhead, .chips-x) { max-width: none; }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 1px 8px; box-sizing: border-box; cursor: grab; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 0 8px; box-sizing: border-box; cursor: grab; }
 .page[data-screen="board"] .board.panning, .page[data-screen="board"] .board.panning * { cursor: grabbing !important; user-select: none; }
 .page[data-screen="board"] .board::-webkit-scrollbar { display: none; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 24px; }
-.page[data-screen="board"] .board > .lane { height: 100%; overflow: hidden; }
+.page[data-screen="board"] .board > .lane { height: 100%; overflow: hidden; background: var(--faint-card); border-radius: 16px 16px 0 0; }
 .lane > .hints.lanecards { flex: 1; min-height: 0; }
 .lane > .hints.lanecards > .hintlist { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
 .done-lane-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
@@ -246,7 +254,7 @@ button:disabled { cursor: default; }
 .boardfade {
   position: absolute;
   top: 0;
-  bottom: 8px;
+  bottom: 0;
   width: 28px;
   padding: 0;
   border: 0;
@@ -291,7 +299,7 @@ button:disabled { cursor: default; }
 @media (max-width: 599px) {
   .boardwrap, .app.rail-closed .boardwrap { margin: 0 -12px; }
   .boardhead .finp { flex: 1 1 0; } .boardhead :is(.onerobot, .robotsbtn) { display: none; } /* views, filter and sort share one row */
-  .page[data-screen="board"] .board, .app.rail-closed .page[data-screen="board"] .board { padding: 1px 12px 8px; }
+  .page[data-screen="board"] .board, .app.rail-closed .page[data-screen="board"] .board { padding: 1px 12px 0; }
   .boardfade { width: 26px; }
 }
 :where([data-touch]) .boardfade { width: 32px; }
@@ -303,7 +311,7 @@ button:disabled { cursor: default; }
 
 /* Backlog rows: key, priority and "updated" stay left on line 2; tags join the right-aligned
    meta cluster. The list is capped so the cluster stays near the title on very wide windows. */
-.igroups, .boardhead, .chips-x { max-width: 1320px; }
+.igroups { max-width: 1320px; }
 .it .side .tags { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 360px; }
 
 /* Collapsible state groups: click the subheader; the chevron turns, the list folds with a spring. */
@@ -891,6 +899,7 @@ body {
   --s2: var(--sc-h);
   --surf-hi: var(--sc-hh);
   --sc-hhh: var(--pri-c);
+  --faint-card: var(--md-sys-color-faint-card);
 }
 button, a { -webkit-tap-highlight-color: transparent; }
 .btn, .ib, .chip, .seg > *, .tabs > *, .rx button { user-select: none; }

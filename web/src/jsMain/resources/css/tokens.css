@@ -59,6 +59,7 @@
 
   /* Grounds that let the page show through, and the marks drawn on them */
   --md-sys-color-card: rgba(29, 28, 40, .78);
+  --md-sys-color-faint-card: rgba(29, 28, 40, .27);
   --md-sys-color-field: rgba(0, 0, 0, .3);
   --md-sys-color-raised: rgba(117, 109, 157, .12);
   --md-sys-color-edge: rgba(0, 0, 0, 0);
@@ -180,6 +181,7 @@
   --syn-an: #5a4f9c;
 
   --md-sys-color-card: rgba(240, 236, 246, .78);
+  --md-sys-color-faint-card: rgba(240, 236, 246, .27);
   --md-sys-color-field: rgba(255, 255, 255, .62);
   --md-sys-color-raised: rgba(28, 27, 34, .09);
   --md-sys-color-edge: rgba(28, 27, 34, .1);

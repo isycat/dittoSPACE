@@ -31,7 +31,10 @@ import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.Element
 import org.w3c.dom.asList
 import space.ditto.core.TaskOrder
+import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Avatars
+import space.ditto.web.ui.EnumTag
+import space.ditto.web.ui.FreeTag
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.Landing
@@ -183,7 +186,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         ProjectFollowers(Config.project)
         SortMenu()
     }
-    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, boardScroll)
+    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, me, boardScroll)
     val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
     WaitingCard(Config.project, waiting)
     when (board) {
@@ -245,12 +248,11 @@ private fun SortMenu() {
     }
 }
 
-/** Priority strip with counts (doubles as a filter), then quick chips and per-key menus (spec §2.12). */
+/** Open/Done, Priority, Type, enum tags, Tags, and Assignee filters (with Me first in Assignee). */
 @Composable
-private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, boardScroll: BoardScrollCtrl) {
+private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, boardScroll: BoardScrollCtrl) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
-        PriorityMenu(ok, filter)
         // On List view: a real Open/Done toggle. On Board view: read-only counts with matching width (Done is a column there).
         val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
         if (listView) {
@@ -272,13 +274,13 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
                 }
             }
         }
-        ToggleChip("assignee:me", "Assigned to me", "person")
+        PriorityMenu(ok, filter)
         KeyMenu("type", "Type", ok.map { it.kind })
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags).forEach { spec ->
-            KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() })
+            KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
         }
         KeyMenu("tag", "Tags", ok.flatMap { it.effectiveTags() })
-        KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
+        AssigneeMenu(ok, filter, me)
         if (!listView) {
             Div({ classes("row", "boardtools") }) {
                 BoardColumnsMenu()
@@ -362,17 +364,9 @@ private fun BoardColumnsMenu() {
     }
 }
 
-@Composable
-private fun ToggleChip(term: String, label: String, icon: String?) {
-    val on = Filter(BacklogPrefs.filter).has(term)
-    Button({ classes("chip"); attr("aria-pressed", on.toString()); onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) } }) {
-        icon?.let { Icon(it) }; Text(label)
-    }
-}
-
 /** A chip that opens the values of one key, with counts; picking one toggles `key:value` in the filter. */
 @Composable
-private fun KeyMenu(key: String, label: String, values: List<String>, people: Boolean = false) {
+private fun KeyMenu(key: String, label: String, values: List<String>, enumKey: String? = null) {
     if (values.isEmpty()) return
     var open by remember { mutableStateOf(false) }
     var alignRight by remember { mutableStateOf(false) }
@@ -380,7 +374,6 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
     val counts = values.groupingBy { it }.eachCount().entries.sortedWith(compareBy({ -it.value }, { it.key }))
     val f = Filter(BacklogPrefs.filter)
     val active = counts.count { f.has("$key:${it.key.lowercase()}") }
-    val names = LocalPeople.current
     Div({ classes("anchor") }) {
         Button({
             classes("chip"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
@@ -409,13 +402,22 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
             }) {
                 counts.forEach { (v, n) ->
                     val term = "$key:${v.lowercase()}"
+                    val on = f.has(term)
                     Div({
-                        classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", f.has(term).toString())
+                        classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
-                        Span({ classes("grow") }) { Text(if (people) names[v]?.name ?: v else v) }
-                        if (f.has(term)) Span({ classes("mchk") }) { Icon("check") }
-                        Span({ classes("small", "mut", "num") }) { Text(n.toString()) }
+                        when {
+                            key == "type" -> {
+                                KindBadge(v)
+                                Span({ classes("ell") }) { Text(v.replaceFirstChar { it.uppercase() }) }
+                            }
+                            key == "tag" -> FreeTag(v)
+                            enumKey != null -> EnumTag(enumKey, v)
+                            else -> Span({ classes("ell") }) { Text(v) }
+                        }
+                        Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
+                        if (on) Span({ classes("mchk") }) { Icon("check") }
                     }
                 }
                 if (active > 0) {
@@ -425,6 +427,91 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
                         onClick {
                             var t = BacklogPrefs.filter
                             counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
+                            BacklogPrefs.setFilter(t)
+                        }
+                    }) {
+                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Assignee filter dropdown: always shown, with "Me" on the first line (even with count 0). */
+@Composable
+private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
+    var open by remember { mutableStateOf(false) }
+    var alignRight by remember { mutableStateOf(false) }
+    var clampLeft by remember { mutableStateOf<Int?>(null) }
+    val names = LocalPeople.current
+    val meCount = if (me.isNullOrBlank()) 0 else ok.count { r -> r.assignees.any { it.equals(me, ignoreCase = true) } }
+    val others = ok.flatMap { it.assignees }
+        .filter { me.isNullOrBlank() || !it.equals(me, ignoreCase = true) }
+        .groupingBy { it }.eachCount().entries
+        .sortedWith(compareBy({ -it.value }, { it.key }))
+    val meOn = filter.has("assignee:me")
+    val active = (if (meOn) 1 else 0) + others.count { filter.has("assignee:${it.key.lowercase()}") }
+    Div({ classes("anchor") }) {
+        Button({
+            classes("chip"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            onClick { e ->
+                if (!open) {
+                    val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
+                    val vw = window.innerWidth.toDouble()
+                    if (rect != null && rect.left + 248.0 > vw) {
+                        if (rect.right >= 248.0) { alignRight = true; clampLeft = null }
+                        else { alignRight = false; clampLeft = (8.0 - rect.left).toInt() }
+                    } else {
+                        alignRight = false; clampLeft = null
+                    }
+                }
+                open = !open
+            }
+        }) {
+            Text("Assignee"); if (active > 0) B({ classes("num") }) { Text(" $active") }; Icon("expand_more")
+        }
+        if (open) {
+            Div({ classes("scrim-clear"); onClick { open = false } })
+            Div({
+                classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
+                attr("role", "menu")
+                clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+            }) {
+                Div({
+                    classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString())
+                    onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("assignee:me")) }
+                }) {
+                    Icon("person", "s")
+                    Span { Text("Me") }
+                    Span({ classes("mi-cnt", "num") }) { Text(meCount.toString()) }
+                    if (meOn) Span({ classes("mchk") }) { Icon("check") }
+                }
+                if (others.isNotEmpty()) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    others.forEach { (v, n) ->
+                        val term = "assignee:${v.lowercase()}"
+                        val on = filter.has(term)
+                        val displayName = names[v]?.name ?: v
+                        Div({
+                            classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
+                            onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
+                        }) {
+                            Avatar(v, "xs")
+                            Span({ classes("ell") }) { Text(displayName) }
+                            Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
+                            if (on) Span({ classes("mchk") }) { Icon("check") }
+                        }
+                    }
+                }
+                if (active > 0) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear"); attr("role", "menuitem")
+                        onClick {
+                            var t = BacklogPrefs.filter
+                            if (meOn) t = Filter(t).toggle("assignee:me")
+                            others.filter { filter.has("assignee:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("assignee:${it.key.lowercase()}") }
                             BacklogPrefs.setFilter(t)
                         }
                     }) {
@@ -1294,9 +1381,10 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
                         classes("mi"); if (selected) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", selected.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
-                        Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
+                        Prio(p)
+                        Span({ classes("small", "mut") }) { Text(PRIO_NAME[p]) }
+                        Span({ classes("mi-cnt", "num") }) { Text(ok.count { it.priority == p }.toString()) }
                         if (selected) Span({ classes("mchk") }) { Icon("check") }
-                        Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
                     }
                 }
                 if (on.isNotEmpty()) {

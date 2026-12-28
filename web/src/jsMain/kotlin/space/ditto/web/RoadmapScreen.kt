@@ -152,20 +152,18 @@ object Roadmaps {
 @Composable
 fun RoadmapScreen(project: String) {
     LaunchedEffect(project) { Roadmaps.load(project) }
-    Div({ style { property("max-width", "1080px") } }) {
-        Div({ classes("pagehead"); style { property("gap", "12px") } }) {
-            ProjectViews(Route.Roadmap)
-            Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
-                Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
-                    Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
-                }
-                Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
-                    Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
-                }
+    Div({ classes("pagehead"); style { property("gap", "12px") } }) {
+        ProjectViews(Route.Roadmap)
+        Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
+            Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
+                Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
             }
-            Span({ classes("grow") })
-            Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
+                Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
+            }
         }
+        Span({ classes("grow") })
+        Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
     }
     val data = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
     val err = Roadmaps.error
