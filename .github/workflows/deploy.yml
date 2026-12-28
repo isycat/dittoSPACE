@@ -69,13 +69,16 @@ jobs:
             ~/.gradle/wrapper
             ~/.konan
             ~/.npm
+            build/js/node_modules
           key: gradle-deps-linux-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts', 'web/kotlin-js-store/package-lock.json') }}
           restore-keys: |
             gradle-deps-linux-
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: steps.skip.outputs.redundant != 'true'
         with:
-          path: ~/.gradle/caches/build-cache-1
+          path: |
+            ~/.gradle/caches/build-cache-1
+            build/js/.webpack-cache
           key: gradle-buildcache-linux-${{ github.sha }}
           restore-keys: |
             gradle-buildcache-linux-
