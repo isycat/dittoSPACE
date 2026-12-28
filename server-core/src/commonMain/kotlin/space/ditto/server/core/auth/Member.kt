@@ -16,6 +16,7 @@ import kotlin.concurrent.Volatile
 interface MemberStore {
     suspend fun listMembers(): List<Member>
     suspend fun saveMember(member: Member)
+    suspend fun deleteMember(id: String): Boolean = false
 }
 
 class InMemoryMemberStore : MemberStore {
@@ -24,6 +25,9 @@ class InMemoryMemberStore : MemberStore {
     override suspend fun saveMember(member: Member) {
         stored[member.id.lowercase()] = member
     }
+
+    override suspend fun deleteMember(id: String): Boolean =
+        stored.remove(id.trim().lowercase()) != null
 }
 
 /**
@@ -41,6 +45,17 @@ fun mergeMembers(base: List<Member>, extra: List<Member>): List<Member> {
         if (seen.add(m.id.lowercase())) out += m
     }
     return out
+}
+
+/**
+ * Deletes the stored account of [id] and returns it, or null when there is none that can be deleted here:
+ * somebody in [base] would only come back with the next read of the config. [before] runs first, and when it fails nothing is deleted.
+ */
+suspend fun MemberStore.deleteStored(id: String, base: List<Member>, before: suspend (Member) -> Unit = {}): Member? {
+    if (base.any { it.id.equals(id, ignoreCase = true) }) return null
+    val stored = listMembers().firstOrNull { it.id.equals(id, ignoreCase = true) } ?: return null
+    before(stored)
+    return stored.takeIf { deleteMember(it.id) }
 }
 
 @Serializable

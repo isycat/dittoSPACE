@@ -1,18 +1,28 @@
 package space.ditto.server.core.profile
 
 import io.ktor.http.ContentType
+import io.ktor.http.Cookie
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -28,6 +38,12 @@ import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.backlog.BacklogException
+import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.ItemRecord
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.receiveBoundedText
@@ -66,13 +82,20 @@ private data class AddMemberRequest(
 @Serializable
 private data class PictureRequest(@SerialName("data_url") val dataUrl: String = "")
 
+@Serializable
+private data class DeleteMeRequest(@SerialName("confirm_handle") val confirmHandle: String = "")
+
 private val MEMBER_HANDLE_RE = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
 
 private const val MAX_PICTURE_BYTES = 256 * 1024
 
+/** How many items a data export reads at a time. */
+private const val EXPORT_READS = 8
+
 interface ProfileStore {
     suspend fun getProfile(memberId: String): MemberProfile
     suspend fun saveProfile(memberId: String, profile: MemberProfile)
+    suspend fun deleteProfile(memberId: String): Boolean = false
 }
 
 class InMemoryProfileStore : ProfileStore {
@@ -81,11 +104,13 @@ class InMemoryProfileStore : ProfileStore {
     override suspend fun saveProfile(memberId: String, profile: MemberProfile) {
         profiles[memberId] = profile
     }
+
+    override suspend fun deleteProfile(memberId: String): Boolean = profiles.remove(memberId) != null
 }
 
 /**
- * Core member profile endpoints (`GET /api/me`, `PATCH /api/me`, `GET /api/members`, `POST /api/me/avatar`)
- * with exact JSON schema parity to Go `internal/profile`.
+ * Core member profile endpoints (`GET /api/me`, `PATCH /api/me`, `DELETE /api/me`, `GET /api/me/export`,
+ * `GET /api/members`, `POST /api/members`, `DELETE /api/members/{id}`, `POST /api/me/avatar`, `GET /api/privacy`).
  */
 @OptIn(ExperimentalEncodingApi::class)
 class ProfileRoutes(
@@ -99,13 +124,195 @@ class ProfileRoutes(
     private val accessControl: AccessControl? = null,
     /** Persists a new member to runtime storage (Firestore) and refreshes the live cache (DS-75). */
     private val addMemberHandler: (suspend (Member, authorId: String) -> Member)? = null,
+    /** Removes a member from runtime storage (Firestore) and refreshes the live cache (DS-98). */
+    private val deleteMemberHandler: (suspend (memberId: String, authorId: String) -> Boolean)? = null,
+    /** Optional chat service used for GDPR data export and cursor erasure (DS-98). */
+    private val chat: ChatService? = null,
+    /** Optional backlog service used for GDPR data export (DS-98). */
+    private val backlog: BacklogService? = null,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     fun install(routing: Routing) {
+        routing.get("/api/privacy") {
+            val notice = buildJsonObject {
+                put("product", "dittoSPACE")
+                put("storage", buildJsonObject {
+                    put("personal_data", "Runtime database only (profiles, sign-in emails/identities, chat read cursors). Never committed to the workspace git data repository for regular members.")
+                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials).")
+                    put("cookies", "One HttpOnly Secure session cookie (__session, 14-day lifetime) for authentication. No analytics, advertising, or third-party tracking cookies.")
+                })
+                put("rights", buildJsonObject {
+                    put("access_and_portability", "GET /api/me/export downloads a JSON copy of your account, profile, and authored messages/items/comments.")
+                    put("erasure", "DELETE /api/me permanently deletes your runtime account record, profile, uploaded avatar, chat read cursors, and access role entry, and clears your session cookie.")
+                })
+            }
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=300")
+            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(notice))
+        }
+
         routing.get("/api/me") {
             call.requireMember(verifier) { principal ->
                 val profile = store.getProfile(principal.member.id)
-                val body = buildMeView(principal, profile)
+                val canDelete = canSelfDelete(principal.member)
+                val body = buildMeView(principal, profile, canDelete)
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(body))
+            }
+        }
+
+        routing.get("/api/me/export") {
+            call.requireMember(verifier) { principal ->
+                val m = principal.member
+                val profile = store.getProfile(m.id)
+                val chatMsgs = chat?.exportMessagesByAuthor(m.id, m.role).orEmpty()
+                val authoredItems = mutableListOf<JsonObject>()
+                val authoredComments = mutableListOf<JsonObject>()
+                val bl = backlog
+                if (bl != null) {
+                    for (proj in bl.listProjects()) {
+                        val visible = accessControl == null ||
+                            accessControl.canViewProject(m.id, m.role, proj.id, proj.private)
+                        if (!visible) continue
+                        val canReadUnapproved = accessControl == null ||
+                            accessControl.can(m.id, m.role, Permission.ITEMS_READ_UNAPPROVED, project = proj.id)
+                        // Only trusted people can comment, so of others just their own items are read.
+                        val comments = accessControl == null || accessControl.isTrusted(m.id, m.role, proj.id)
+                        val rows = bl.listItemsWithTotal(
+                            project = proj.id,
+                            limit = Int.MAX_VALUE,
+                            visible = { it.createdBy.equals(m.id, ignoreCase = true) || (comments && (it.approved || canReadUnapproved)) },
+                        ).first
+                        // A row of the board has no text and no comments.
+                        val items = rows.chunked(EXPORT_READS).flatMap { some ->
+                            coroutineScope { some.map { async { fullItem(bl, it) } }.awaitAll() }
+                        }.filterNotNull()
+                        for (item in items) {
+                            if (item.createdBy.equals(m.id, ignoreCase = true)) {
+                                authoredItems += buildJsonObject {
+                                    put("project", item.project)
+                                    put("id", item.id)
+                                    put("title", item.title)
+                                    put("kind", item.kind)
+                                    put("state", item.state)
+                                    put("created_at", item.createdAt)
+                                    put("updated_at", item.updatedAt)
+                                    put("body_md", item.bodyMd)
+                                }
+                            }
+                            for (c in item.comments) {
+                                if (c.author.equals(m.id, ignoreCase = true)) {
+                                    authoredComments += buildJsonObject {
+                                        put("project", item.project)
+                                        put("item_id", item.id)
+                                        put("id", c.id)
+                                        put("at", c.at)
+                                        put("text_md", c.textMd)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val payload = buildJsonObject {
+                    put("schema_version", 1)
+                    put("exported_at", formatEpochMillisIso(nowMillis()))
+                    put("account", buildJsonObject {
+                        put("id", m.id)
+                        put("name", m.name)
+                        put("role", m.role)
+                        put("google", m.google)
+                        put("github_id", m.githubId)
+                        put("github", m.github)
+                        put("emails", buildJsonArray { m.emails.forEach { add(JsonPrimitive(it)) } })
+                        put("firebase_uid", m.firebaseUid)
+                    })
+                    put("profile", buildJsonObject {
+                        put("name", profile.name)
+                        put("status", profile.status)
+                        put("avatar", profile.avatar)
+                        put("photo", safeProviderPhoto(profile.photo))
+                        put("photo_from", profile.photoFrom)
+                        put("has_uploaded_avatar", profile.avatarHash.isNotBlank())
+                    })
+                    put("chat_messages", buildJsonArray {
+                        for ((chId, msg) in chatMsgs) {
+                            add(buildJsonObject {
+                                put("channel", chId)
+                                put("seq", msg.seq)
+                                put("at", msg.at)
+                                put("text", msg.text)
+                                if (msg.editedAt != null) put("edited_at", msg.editedAt)
+                                put("deleted", msg.deleted)
+                            })
+                        }
+                    })
+                    put("backlog_items", buildJsonArray { authoredItems.forEach(::add) })
+                    put("backlog_comments", buildJsonArray { authoredComments.forEach(::add) })
+                }
+                val safeId = SecurityValidators.safePathSegment(m.id) ?: "member"
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.response.header(
+                    HttpHeaders.ContentDisposition,
+                    """attachment; filename="dittospace-data-$safeId.json"""",
+                )
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(payload))
+            }
+        }
+
+        routing.delete("/api/me") {
+            call.requireMember(verifier) { principal ->
+                val handler = deleteMemberHandler
+                if (handler == null) {
+                    call.respondJson(
+                        HttpStatusCode.NotImplemented,
+                        """{"error":{"code":"unavailable","message":"Account deletion is not available on this server."}}""",
+                    )
+                    return@requireMember
+                }
+                val raw = call.receiveBoundedText(4 * 1024)
+                val req = raw?.let { runCatching { CoreJson.decodeFromString<DeleteMeRequest>(it) }.getOrNull() }
+                val confirmed = req?.confirmHandle?.trim()?.removePrefix("@")?.lowercase().orEmpty()
+                if (confirmed != principal.member.id.lowercase()) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"confirm_required","message":"Confirm your handle in confirm_handle to delete your account."}}""",
+                    )
+                    return@requireMember
+                }
+                // One at a time: two owners who leave together must not leave the workspace without one.
+                val removed = erasing.withLock {
+                    if (isLastOwner(principal.member.id)) null
+                    else eraseMemberData(principal.member.id, authorId = principal.member.id, handler = handler)
+                }
+                if (removed == null) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"last_owner","message":"Assign another owner before deleting your account."}}""",
+                    )
+                    return@requireMember
+                }
+                if (!removed) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"static_account","message":"This account is managed by server deployment config and cannot be deleted here."}}""",
+                    )
+                    return@requireMember
+                }
+                call.response.cookies.append(
+                    Cookie(
+                        name = "__session",
+                        value = "",
+                        path = "/",
+                        httpOnly = true,
+                        secure = true,
+                        maxAge = 0,
+                        extensions = mapOf("SameSite" to "Lax"),
+                    ),
+                )
+                val out = buildJsonObject {
+                    put("deleted", true)
+                    put("id", principal.member.id)
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
             }
         }
 
@@ -182,7 +389,7 @@ class ProfileRoutes(
                     photo = nextPhoto,
                 )
                 store.saveProfile(member.id, updated)
-                val body = buildMeView(principal.copy(member = member), updated)
+                val body = buildMeView(principal.copy(member = member), updated, canSelfDelete(member))
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(body))
             }
         }
@@ -290,6 +497,13 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
+                if (accessControl?.isKnownRobotId(cleanId) == true) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"reserved_handle","message":"Handle @$cleanId is already used by a robot."}}""",
+                    )
+                    return@requireMember
+                }
                 if (cleanGoogle.isNotEmpty()) {
                     existing.firstOrNull { m ->
                         m.google.equals(cleanGoogle, ignoreCase = true) ||
@@ -333,6 +547,129 @@ class ProfileRoutes(
                 call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(out))
             }
         }
+
+        routing.delete("/api/members/{id}") {
+            call.requireMember(verifier) { principal ->
+                val allowed = if (accessControl != null) {
+                    accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+                } else {
+                    principal.member.role.equals("owner", ignoreCase = true)
+                }
+                if (!allowed) {
+                    call.respondJson(
+                        HttpStatusCode.Forbidden,
+                        """{"error":{"code":"forbidden","message":"Only owners can remove members."}}""",
+                    )
+                    return@requireMember
+                }
+                val handler = deleteMemberHandler
+                if (handler == null) {
+                    call.respondJson(
+                        HttpStatusCode.NotImplemented,
+                        """{"error":{"code":"unavailable","message":"Removing members is not configured on this server."}}""",
+                    )
+                    return@requireMember
+                }
+                val targetId = SecurityValidators.safePathSegment(call.parameters["id"].orEmpty())?.lowercase()
+                if (targetId == null) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"bad_handle","message":"Invalid member handle."}}""",
+                    )
+                    return@requireMember
+                }
+                if (targetId == principal.member.id.lowercase()) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"self_delete","message":"Use DELETE /api/me to delete your own account."}}""",
+                    )
+                    return@requireMember
+                }
+                val target = membersProvider().firstOrNull { it.id.equals(targetId, ignoreCase = true) }
+                if (target == null) {
+                    call.respondJson(
+                        HttpStatusCode.NotFound,
+                        """{"error":{"code":"not_found","message":"Member @$targetId not found."}}""",
+                    )
+                    return@requireMember
+                }
+                if (isOwner(target)) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"owner_protected","message":"Workspace owners cannot be removed here."}}""",
+                    )
+                    return@requireMember
+                }
+                val removed = eraseMemberData(target.id, authorId = principal.member.id, handler = handler)
+                if (!removed) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"static_account","message":"Member @${target.id} is defined in static deployment config and cannot be removed here."}}""",
+                    )
+                    return@requireMember
+                }
+                val out = buildJsonObject {
+                    put("deleted", true)
+                    put("id", target.id)
+                }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+            }
+        }
+    }
+
+    /** Null when it was deleted meanwhile. */
+    private suspend fun fullItem(items: BacklogService, row: ItemRecord): ItemRecord? = try {
+        items.getItem(row.project, row.id)
+    } catch (e: BacklogException) {
+        if (e.code != "not_found") throw e
+        null
+    }
+
+    private suspend fun isLastOwner(memberId: String): Boolean {
+        val owners = membersProvider().filter { isOwner(it) }
+        return owners.size <= 1 && owners.any { it.id.equals(memberId, ignoreCase = true) }
+    }
+
+    /** By what they may do: Settings can make somebody an owner whose account has another role, and the other way round. */
+    private suspend fun isOwner(member: Member): Boolean =
+        accessControl?.can(member.id, member.role, Permission.ADMIN) ?: member.role.equals("owner", ignoreCase = true)
+
+    private val erasing = Mutex()
+
+    private suspend fun canSelfDelete(member: Member): Boolean =
+        deleteMemberHandler != null && !isLastOwner(member.id)
+
+    private suspend fun eraseMemberData(
+        memberId: String,
+        authorId: String,
+        handler: suspend (memberId: String, authorId: String) -> Boolean,
+    ): Boolean {
+        val removed = handler(memberId, authorId)
+        if (!removed) return false
+        val profile = runCatching { store.getProfile(memberId) }.getOrNull()
+        erase("picture") { deletePicture(memberId, profile?.avatarHash.orEmpty()) }
+        erase("profile") { store.deleteProfile(memberId) }
+        erase("read marks") { chat?.deleteActorCursors(memberId) }
+        erase("roles") { accessControl?.removeActor(memberId, authorId) }
+        return true
+    }
+
+    /** The account is gone already, so the rest is still erased when one part fails. The log says which. */
+    private suspend fun erase(part: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            println("account removal: $part not erased, ${e::class.simpleName}")
+        }
+    }
+
+    /** Deletes an uploaded picture that nobody but [memberId] uses. */
+    private suspend fun deletePicture(memberId: String, hash: String) {
+        val pictures = images ?: return
+        if (hash.isBlank()) return
+        val others = membersProvider().filterNot { it.id.equals(memberId, ignoreCase = true) }
+        if (others.none { store.getProfile(it.id).avatarHash == hash }) pictures.delete(picturePath(hash))
     }
 
     private fun installPictures(routing: Routing, images: ImageStore) {
@@ -356,9 +693,12 @@ class ProfileRoutes(
                 }
                 val hash = Rs256Verifier.sha256(data).toHexString()
                 images.put(picturePath(hash), type, data)
-                val updated = store.getProfile(principal.member.id).copy(avatar = "upload", avatarHash = hash)
+                val before = store.getProfile(principal.member.id)
+                val updated = before.copy(avatar = "upload", avatarHash = hash)
                 store.saveProfile(principal.member.id, updated)
-                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildMeView(principal, updated)))
+                // Uploads have no limit, so only the last picture is kept.
+                if (before.avatarHash != hash) runCatching { deletePicture(principal.member.id, before.avatarHash) }
+                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(buildMeView(principal, updated, canSelfDelete(principal.member))))
             }
         }
 
@@ -386,6 +726,14 @@ class ProfileRoutes(
         val handle = wanted?.trim()?.removePrefix("@")?.lowercase() ?: return member
         if (handle == member.id) return member
         val changer = handles ?: throw HandleException("Handles can't be changed on this server")
+        if (accessControl?.isKnownRobotId(handle) == true) {
+            throw HandleException("Handle @$handle is already taken.")
+        }
+        val isOwner = accessControl?.can(member.id, member.role, Permission.ADMIN)
+            ?: member.role.equals("owner", ignoreCase = true)
+        if (!isOwner && membersProvider().any { it.id.equals(handle, ignoreCase = true) }) {
+            throw HandleException("Handle @$handle is already taken.")
+        }
         return changer.change(member, handle)
     }
 
@@ -428,7 +776,7 @@ class ProfileRoutes(
         }
     }
 
-    private fun buildMeView(principal: MemberPrincipal, p: MemberProfile): JsonObject {
+    private fun buildMeView(principal: MemberPrincipal, p: MemberProfile, canDeleteAccount: Boolean = false): JsonObject {
         val m = principal.member
         val si = principal.signIn
         val base = buildMemberView(m, p)
@@ -455,6 +803,8 @@ class ProfileRoutes(
             })
             put("has_upload", p.avatarHash.isNotBlank())
             put("uploads", images != null)
+            put("can_export_data", true)
+            put("can_delete_account", canDeleteAccount)
             put("editable", buildJsonArray {
                 add(kotlinx.serialization.json.JsonPrimitive("name"))
                 add(kotlinx.serialization.json.JsonPrimitive("status"))

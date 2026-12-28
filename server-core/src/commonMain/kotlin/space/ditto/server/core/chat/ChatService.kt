@@ -106,6 +106,7 @@ interface ChatStore {
 
     suspend fun getCursor(channelId: String, actorId: String): ReadCursorRecord
     suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord)
+    suspend fun deleteActorCursors(actorId: String): Boolean = false
 }
 
 class InMemoryChatStore : ChatStore {
@@ -140,6 +141,12 @@ class InMemoryChatStore : ChatStore {
 
     override suspend fun saveCursor(channelId: String, actorId: String, cursor: ReadCursorRecord) {
         cursors[channelId to actorId] = cursor
+    }
+
+    override suspend fun deleteActorCursors(actorId: String): Boolean {
+        val toRemove = cursors.entries.filter { it.first.second.equals(actorId, ignoreCase = true) }.map { it.first }
+        for (k in toRemove) cursors.remove(k)
+        return toRemove.isNotEmpty()
     }
 }
 
@@ -297,7 +304,7 @@ class ChatService(
         // Robots talk here, also in private channels somebody untrusted was added to.
         if (!accessControl.isTrusted(actorId, actorRole, ch.project.takeIf { it.isNotBlank() })) return false
         if (!ch.public) {
-            return actorId.isNotBlank() && actorId in ch.owners
+            return actorId.isNotBlank() && ch.owners.any { it.equals(actorId, ignoreCase = true) }
         }
         if (ch.project.isNotBlank()) {
             val normProj = ch.project.trim().lowercase()
@@ -566,6 +573,51 @@ class ChatService(
             before.copy(headSeq = stored.seq) to stored
         }
         if (listenerRole != null) notifyPosted(channel, msg, listenerRole)
+        return msg
+    }
+
+    suspend fun deleteActorCursors(actorId: String): Boolean = store.deleteActorCursors(actorId)
+
+    /** Returns messages authored by [actorId] across channels they can access, for GDPR data export. */
+    suspend fun exportMessagesByAuthor(actorId: String, actorRole: String): List<Pair<String, ChatMessageDto>> {
+        val out = mutableListOf<Pair<String, ChatMessageDto>>()
+        for (ch in store.listChannels()) {
+            if (!canAccessChannel(ch, actorId, actorRole)) continue
+            for (m in store.listMessages(ch.id)) {
+                if (m.author.equals(actorId, ignoreCase = true)) {
+                    out += ch.id to m
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Posts a message from an external app (e.g. GitHub webhook). Stored with `kind = "app"`,
+     * no parsed mentions, and without waking listeners, so external text never triggers robots.
+     */
+    suspend fun postAppMessage(
+        channelId: String,
+        author: String,
+        text: String,
+    ): ChatMessageDto {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
+        if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
+        val (_, msg) = channelWrites.withLock(channelId) {
+            val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            val stored = store.appendMessage(channelId) { seq ->
+                ChatMessageDto(
+                    seq = seq,
+                    author = author,
+                    kind = "app",
+                    text = trimmed,
+                    mentions = emptyList(),
+                    at = formatEpochMillisIso(nowMillis()),
+                )
+            }
+            before.copy(headSeq = stored.seq) to stored
+        }
         return msg
     }
 

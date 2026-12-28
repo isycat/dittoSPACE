@@ -207,7 +207,7 @@ class DataRepoSetupRoutes(
         val owner = firstOwner ?: return false
         val quoted = { raw: String -> GitHubBacklogStore.yamlQuoteIfNeeded(raw) }
         val yaml = buildString {
-            appendLine("# Everybody who may sign in. Add a person with their Google account, or their numeric GitHub id as github_id.")
+            appendLine("# Workspace owner bootstrap only. Additional members and personal sign-in data live in runtime storage, not in this repo.")
             appendLine("members:")
             appendLine("  - id: ${owner.id}")
             appendLine("    name: ${quoted(owner.name)}")

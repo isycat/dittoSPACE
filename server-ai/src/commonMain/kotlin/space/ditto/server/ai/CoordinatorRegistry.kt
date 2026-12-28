@@ -1443,7 +1443,7 @@ class CoordinatorRegistry(
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
                     // The robots set as owners. With none set, also when people are, those of the channel's project or subscribed to it.
-                    candidates += channel.owners.filter { it in coordIds }.ifEmpty {
+                    candidates += channel.owners.mapNotNull { coordSnapshot.named(it)?.id }.ifEmpty {
                         coordSnapshot.filter {
                             channel.id in it.subscriptions ||
                                 (channel.project.isNotEmpty() && it.project.equals(channel.project, ignoreCase = true))
@@ -1452,16 +1452,16 @@ class CoordinatorRegistry(
                 }
                 // Everyone in the channel. One without a project, like #general, has no robots of its own.
                 ChatMentions.GROUP_ALL -> candidates += if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
-                    it.id in channel.owners || channel.id in it.subscriptions || it.follows(channel.project)
+                    channel.owners.any { o -> o.equals(it.id, ignoreCase = true) } || channel.id in it.subscriptions || it.follows(channel.project)
                 }.map { it.id }
                 ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
                 else -> {
-                    if (m in coordIds) candidates += m
+                    coordSnapshot.named(m)?.id?.let { candidates += it }
                 }
             }
         }
-        if (channel.isDm) candidates += channel.owners.filter { it in coordIds }
-        candidates.remove(message.author)
+        if (channel.isDm) candidates += channel.owners.mapNotNull { coordSnapshot.named(it)?.id }
+        candidates.removeAll { it.equals(message.author, ignoreCase = true) }
         // Enforce private-channel / DM / private-project visibility for every wake target (never leak previews to unauthorized coordinators).
         val targets = linkedSetOf<String>()
         val isProjPriv = channel.project.isNotBlank() &&
@@ -1534,12 +1534,12 @@ class CoordinatorRegistry(
                 ChatMentions.GROUP_ALL -> candidates += coordSnapshot.filter { it.follows(item.project) }.map { it.id }
                 ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
                 else -> {
-                    if (m in coordIds) candidates += m
+                    coordSnapshot.named(m)?.id?.let { candidates += it }
                 }
             }
         }
-        candidates += assigned.filter { it in coordIds }
-        candidates.remove(actorId)
+        candidates += assigned.mapNotNull { coordSnapshot.named(it)?.id }
+        candidates.removeAll { it.equals(actorId, ignoreCase = true) }
         val isProjPriv = item.project.isNotBlank() &&
             accessControl.isProjectPrivate(item.project, projectPrivateResolver(item.project))
         val targets = linkedSetOf<String>()
@@ -1562,7 +1562,8 @@ class CoordinatorRegistry(
                 heldBack = "${item.id} is not approved, and they may not read unapproved items",
             )
         }
-        val (newlyAssigned, mentioned) = targets.partition { it in assigned }
+        val assignedLower = assigned.map { it.lowercase() }.toSet()
+        val (newlyAssigned, mentioned) = targets.partition { it.lowercase() in assignedLower }
         // A comment is the preview itself. A mention in a task's description needs the description.
         val withBody = if (event == "commented" || item.bodyMd.isBlank()) preview else "$preview\n${item.bodyMd}"
         if (targets.isEmpty() && item.approved && ChatMentions.GROUP_OWNERS in mentions && item.project.isNotBlank()) {
@@ -1597,8 +1598,13 @@ class CoordinatorRegistry(
         }
     }
 
+    /** The robot called [id]. Mentions are in lower case, so case is ignored, but the exact id comes first. */
+    private fun Collection<CoordinatorRecord>.named(id: String): CoordinatorRecord? =
+        firstOrNull { it.id == id } ?: firstOrNull { it.id.equals(id, ignoreCase = true) }
+
     /** A robot signed in as its app may post without naming its coordinator. */
-    private suspend fun isRobotOrApp(id: String): Boolean = id in coordinators || isApp(id)
+    private suspend fun isRobotOrApp(id: String): Boolean =
+        id in coordinators || coordinators.values.any { it.id.equals(id, ignoreCase = true) } || isApp(id)
 
     private fun CoordinatorRecord.follows(project: String): Boolean =
         project.isNotBlank() && (this.project.equals(project, ignoreCase = true) || project in subscriptions)

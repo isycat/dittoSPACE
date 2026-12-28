@@ -513,7 +513,7 @@ class GitHubSyncRoutes(
                         type = "commit",
                         url = url,
                         id = shortSha,
-                        label = firstLine.ifBlank { shortSha },
+                        label = sanitizeExternalText(firstLine, maxLen = 120).ifBlank { shortSha },
                     ),
                 )
             }
@@ -543,7 +543,7 @@ class GitHubSyncRoutes(
                     type = "pr",
                     url = prUrl,
                     id = if (prNumber.isNotBlank()) "#$prNumber" else "",
-                    label = prTitle.ifBlank { "PR #$prNumber" },
+                    label = sanitizeExternalText(prTitle, maxLen = 120).ifBlank { "PR #$prNumber" },
                     status = prStatus,
                 ),
             )
@@ -577,17 +577,17 @@ class GitHubSyncRoutes(
         val channelId = project?.id ?: repoName.substringAfterLast('/').lowercase()
         val safeRepo = SecurityValidators.safeHeaderValue(repoName).replace('`', '\'')
         val safeBranch = SecurityValidators.safeHeaderValue(branch).replace('`', '\'')
-        val safeWorkflow = SecurityValidators.safeHeaderValue(workflowName).replace('*', ' ')
-        val safeCommit = SecurityValidators.safeHeaderValue(commitMsg)
+        val safeWorkflow = sanitizeExternalText(workflowName, maxLen = 80).replace('*', ' ').ifBlank { "CI" }
+        val safeCommit = sanitizeExternalText(commitMsg, maxLen = 120)
         val safeRunUrl = SecurityValidators.safeUrl(runUrl, allowRelative = false)
         val msg = buildString {
             append("CI build failed on `$safeRepo` (`$safeBranch`) — **$safeWorkflow**")
             if (safeCommit.isNotBlank()) append(": $safeCommit")
             if (safeRunUrl != null) append("\n[View workflow run]($safeRunUrl)")
         }
-        // System-initiated CI notification: actorRole="owner" permits posting to private project channels,
-        // while listenerRole="robot" ensures listeners never treat webhook text as owner instructions.
-        runCatching { chatSvc.postMessage(channelId, "github", msg, actorRole = "owner", listenerRole = "robot") }.getOrNull()
+        // External webhook post: stored as kind="app" with no parsed mentions and without notifying listeners,
+        // so text from GitHub (which can come from outside contributors) never wakes robots or impersonates members.
+        runCatching { chatSvc.postAppMessage(channelId, "github", msg) }.getOrNull()
     }
 
     companion object {
@@ -597,6 +597,19 @@ class GitHubSyncRoutes(
         // Branch names are often lowercase (e.g. `feat/ds-31-auto-link` or `refs/heads/fix/code-perf-12`).
         private val BRANCH_ITEM_ID_REGEX =
             Regex("""(?<![A-Za-z0-9])#?([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z][A-Za-z0-9]{1,7})?-\d+)(?![A-Za-z0-9])""")
+        private val EXTERNAL_MENTION_REGEX = Regex("""(?<![A-Za-z0-9._%+-])@+([A-Za-z0-9._-]+)""")
+        private val OWNER_TAG_REGEX = Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE)
+
+        /** Sanitizes untrusted single-line text from GitHub webhooks before displaying in chat or item links. */
+        internal fun sanitizeExternalText(raw: String, maxLen: Int = 120): String {
+            val single = SecurityValidators.safeHeaderValue(raw).trim()
+            if (single.isEmpty()) return ""
+            val defused = OWNER_TAG_REGEX.replace(
+                EXTERNAL_MENTION_REGEX.replace(single, "$1"),
+                "(owner?)",
+            )
+            return if (defused.length > maxLen) defused.take(maxLen - 1).trimEnd() + "…" else defused
+        }
 
         fun isTrackedCiBranch(branch: String, defaultBranch: String = ""): Boolean {
             val b = branch.trim()

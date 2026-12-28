@@ -11,6 +11,7 @@ import space.ditto.server.core.auth.MemberStore
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.firstOwner
+import space.ditto.server.core.auth.deleteStored
 import space.ditto.server.core.auth.mergeMembers
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogRoutes
@@ -197,15 +198,19 @@ class CoreRuntime(
                 emptyList()
             }
             val memberStore: MemberStore = if (fs != null) FirestoreMemberStore(fs) else InMemoryMemberStore()
+            /** The people in the config. They cannot be deleted through the website. */
+            val configMembers: suspend () -> List<Member> = {
+                when {
+                    membersFile.isNotBlank() ->
+                        readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml).orEmpty()
+                    ghClient != null ->
+                        loadMembers(ghClient, dataAppStore, firstOwner).orEmpty()
+                    else -> staticMembers.ifEmpty { listOfNotNull(firstOwner) }
+                }
+            }
             val cachedMembers = CachedMembersProvider(
                 loader = {
-                    val base = when {
-                        membersFile.isNotBlank() ->
-                            readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml).orEmpty()
-                        ghClient != null ->
-                            loadMembers(ghClient, dataAppStore, firstOwner).orEmpty()
-                        else -> staticMembers.ifEmpty { listOfNotNull(firstOwner) }
-                    }
+                    val base = configMembers()
                     val stored = runCatching { memberStore.listMembers() }.getOrDefault(emptyList())
                     mergeMembers(base, stored)
                 },
@@ -264,7 +269,7 @@ class CoreRuntime(
             }
             if (fs != null) {
                 accessControl.addOnConfigChangedListener { cfg ->
-                    fs.patchDocument("sys/access", AccessControl.firestoreAccessFields(cfg))
+                    fs.patchDocument("sys/access", accessControl.liveAccessFields(cfg))
                 }
             }
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
@@ -385,8 +390,20 @@ class CoreRuntime(
                         memberStore.saveMember(newMember)
                         val current = cachedMembers.getMembers()
                         cachedMembers.updateCache(mergeMembers(current, listOf(newMember)))
+                        accessControl.allowLiveAccess(newMember.id)
                         newMember
                     },
+                    deleteMemberHandler = { memberId, _ ->
+                        val removed = memberStore.deleteStored(memberId, configMembers()) { sessionHandler?.forget(it) }
+                        if (removed != null) {
+                            val current = cachedMembers.getMembers()
+                            cachedMembers.updateCache(current.filterNot { it.id.equals(memberId, ignoreCase = true) })
+                            accessControl.endLiveAccess(removed.id)
+                        }
+                        removed != null
+                    },
+                    chat = chatService,
+                    backlog = backlogService,
                 ),
                 chat = chatService,
                 chatExtensions = chatExtensions,

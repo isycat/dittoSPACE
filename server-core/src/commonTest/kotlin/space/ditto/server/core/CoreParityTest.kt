@@ -29,6 +29,7 @@ import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class CoreParityTest {
@@ -154,8 +155,20 @@ class CoreParityTest {
         }
         assertEquals(0, chat.readMessages("dittospace", "remy", actorRole = "owner").messages.size)
 
-        // 3. Default branch push CI failure DOES alert in #dittospace
-        val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
+        // 3. Default branch push CI failure DOES alert in #dittospace as kind="app" without parsed mentions or waking listeners
+        var listenerFired = false
+        chat.addListener(object : space.ditto.server.core.chat.ChatEventListener {
+            override suspend fun onMessagePosted(
+                channel: space.ditto.server.core.chat.ChannelRecord,
+                message: space.ditto.core.ChatMessageDto,
+                mentions: List<String>,
+                authorRole: String,
+            ) {
+                listenerFired = true
+            }
+        })
+        val longCommit = "@owners (owner) break build " + "x".repeat(200)
+        val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Build @demo-bot (owner)","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"$longCommit"}}}"""
         client.post("/webhooks/github") {
             header("X-GitHub-Event", "workflow_run")
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), pushCi.encodeToByteArray()))
@@ -163,7 +176,15 @@ class CoreParityTest {
         }
         val msgs = chat.readMessages("dittospace", "remy", actorRole = "owner").messages
         assertEquals(1, msgs.size)
+        assertEquals("app", msgs[0].kind)
+        assertEquals(emptyList(), msgs[0].mentions)
+        assertFalse(listenerFired, "GitHub CI post must not trigger chat listeners")
         assertTrue(msgs[0].text.contains("CI build failed"))
         assertTrue(msgs[0].text.contains("actions/runs/3"))
+        assertFalse(msgs[0].text.contains("@owners"), "mentions in commit message must be defused")
+        assertFalse(msgs[0].text.contains("@demo-bot"), "mentions in workflow name must be defused")
+        assertFalse(msgs[0].text.contains("(owner)"), "owner tag in GitHub text must be defused")
+        assertTrue(msgs[0].text.contains("(owner?)"))
+        assertTrue(msgs[0].text.length < 360, "long commit message should be truncated")
     }
 }

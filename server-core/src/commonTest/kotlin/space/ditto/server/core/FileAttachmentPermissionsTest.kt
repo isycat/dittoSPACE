@@ -493,4 +493,81 @@ class FileAttachmentPermissionsTest {
         assertEquals(HttpStatusCode.Forbidden, client.get(privWikiUrl) { cookie("__session", "guest") }.status)
         assertTrue(client.get(privWikiUrl) { cookie("__session", "bob") }.bodyAsBytes().contentEquals(validPng))
     }
+
+    @Test
+    fun waitingItemNamingExistingPictureDoesNotHideItFromOthers() = testApplication {
+        val ac = testAccessControl()
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Alpha", "AL")
+        val imageStore = InMemoryImageStore()
+        val images = ImagesRoutes(verifier, imageStore, accessControl = ac, backlog = backlog)
+        application { routing { images.install(this) } }
+
+        // 1. Trusted member uploads an existing project picture.
+        val trustedUp = client.post("/api/images?project=alpha") {
+            cookie("__session", "alice")
+            contentType(ContentType.Image.PNG)
+            setBody(validPng)
+        }
+        assertEquals(HttpStatusCode.Created, trustedUp.status)
+        val trustedUrl = CoreJson.parseToJsonElement(trustedUp.bodyAsText()).jsonObject["url"]!!.jsonPrimitive.content
+
+        // 2. Legacy unscoped picture referenced by an approved item.
+        val legacyPath = "img/2026-legacy123456.png"
+        imageStore.put(legacyPath, "image/png", validPng)
+        backlog.createItem(
+            project = "alpha",
+            title = "Approved item using legacy pic",
+            actorId = "alice",
+            bodyMd = "See ![legacy](/img/2026-legacy123456.png)",
+            actorRole = "contributor",
+        )
+
+        // 3. Untrusted user uploads their own picture and puts both existing pictures + their own into a waiting item.
+        val guestUp = client.post("/api/images?project=alpha") {
+            cookie("__session", "guest")
+            contentType(ContentType.Image.PNG)
+            setBody(validPng)
+        }
+        assertEquals(HttpStatusCode.Created, guestUp.status)
+        val guestUrl = CoreJson.parseToJsonElement(guestUp.bodyAsText()).jsonObject["url"]!!.jsonPrimitive.content
+        backlog.createItem(
+            project = "alpha",
+            title = "Waiting report referencing existing pictures",
+            actorId = "guest",
+            bodyMd = "Existing: $trustedUrl and /img/2026-legacy123456.png and mine: $guestUrl",
+            actorRole = "default",
+        )
+
+        // Existing trusted and legacy approved pictures MUST stay visible to bob (regular contributor).
+        assertEquals(HttpStatusCode.OK, client.get(trustedUrl) { cookie("__session", "bob") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/img/2026-legacy123456.png") { cookie("__session", "bob") }.status)
+        // Untrusted user's own unapproved picture stays hidden (404) from bob, visible to guest (uploader) & erin (owner).
+        assertEquals(HttpStatusCode.NotFound, client.get(guestUrl) { cookie("__session", "bob") }.status)
+        assertEquals(HttpStatusCode.OK, client.get(guestUrl) { cookie("__session", "guest") }.status)
+        assertEquals(HttpStatusCode.OK, client.get(guestUrl) { cookie("__session", "erin") }.status)
+    }
+
+    @Test
+    fun aPictureThatOnlyWaitingItemsShowIsNotOpenedByLookingAtIt() = testApplication {
+        val store = InMemoryImageStore()
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(
+                roles = AccessConfig.DEFAULT.roles + ("reviewer" to setOf(Permission.PROJECTS_READ, Permission.BACKLOG_READ, Permission.ITEMS_READ_UNAPPROVED)),
+                actors = mapOf("alice" to listOf("reviewer")),
+            ),
+        )
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Alpha", "AL")
+        application { routing { ImagesRoutes(verifier, store, accessControl = ac, backlog = backlog).install(this) } }
+        store.put("img/2026-waiting123456.png", "image/png", validPng)
+        repeat(2) {
+            backlog.createItem("alpha", "Waiting $it", bodyMd = "/img/2026-waiting123456.png", actorId = "guest", actorRole = "default")
+        }
+
+        suspend fun seenBy(who: String) = client.get("/img/2026-waiting123456.png") { cookie("__session", who) }.status
+        assertEquals(HttpStatusCode.NotFound, seenBy("bob"))
+        assertEquals(HttpStatusCode.OK, seenBy("alice"))
+        assertEquals(HttpStatusCode.NotFound, seenBy("bob"))
+    }
 }

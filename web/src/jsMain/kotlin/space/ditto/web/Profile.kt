@@ -30,6 +30,8 @@ data class MeInfo(
     val photos: Map<String, String> = emptyMap(),
     /** On your own local vault. Elsewhere, handles are set by whoever runs the server. */
     val canChangeHandle: Boolean = false,
+    /** Whether self-service GDPR account deletion (DELETE /api/me) is available for this member. */
+    val canDeleteAccount: Boolean = false,
 ) {
     /** The avatar picture to show, or null for the initial. */
     val pictureUrl: String? get() = avatarUrl.takeIf { avatarKind != "initial" }?.let { Sanitize.safeImageUrl(it) }
@@ -42,6 +44,7 @@ private fun parseMe(m: dynamic) = MeInfo(
     providerPhoto = (m.provider_photo as String?)?.ifBlank { null }, hasUpload = m.has_upload == true, uploads = m.uploads == true,
     photos = strMap(m.provider_photos),
     canChangeHandle = (m.editable as Array<String>?)?.contains("handle") == true,
+    canDeleteAccount = m.can_delete_account == true,
 )
 
 object Profile {
@@ -76,6 +79,12 @@ object Profile {
 
     suspend fun upload(dataUrl: String) {
         set(parseMe(api("POST", "/api/me/avatar", json("data_url" to dataUrl))))
+    }
+
+    suspend fun deleteAccount(confirmHandle: String) {
+        api("DELETE", "/api/me", json("confirm_handle" to confirmHandle))
+        me = null
+        loaded = false
     }
 }
 
@@ -197,6 +206,56 @@ fun ProfileDialog(s: SessionState.Member) {
                         E("span", "grow") { T(pv) }
                         if (pv in linked) E("span", "pill ok") { Icon("check_circle"); T("Linked") }
                         else E("span", "small mut") { T("Not linked") }
+                    }
+                }
+            }
+            if (!Config.demo || Config.demoApi) E("div", "dlgrow") {
+                E("span", "lab") { T("Data & privacy") }
+                E("span", "help") {
+                    T(
+                        if (Config.local) "Your data stays on this computer in your local vault."
+                        else "Your personal sign-in details stay in runtime storage, never in the workspace repo.",
+                    )
+                }
+                E("div", "row wrap", "gap:8px;margin-top:4px") {
+                    E(
+                        "a",
+                        "btn out",
+                        attrs = mapOf(
+                            "href" to "/api/me/export",
+                            "download" to "dittospace-data-${handle.ifBlank { "member" }}.json",
+                        ),
+                    ) {
+                        Icon("download")
+                        T("Download my data")
+                    }
+                    if (!Config.local && p?.canDeleteAccount == true) {
+                        E("button", "btn danger", attrs = mapOf("type" to "button"), onClick = {
+                            Dlg.form(
+                                title = "Delete account",
+                                fields = listOf(
+                                    Dlg.Field(
+                                        key = "handle",
+                                        label = "Confirm your handle (@$handle)",
+                                        placeholder = handle,
+                                        hint = "Type @$handle to confirm. Permanently deletes your account record, profile, uploaded picture, and read state. Messages and items you wrote keep only your handle.",
+                                        mono = true,
+                                    ),
+                                ),
+                                ok = "Delete account",
+                                okIcon = "delete_forever",
+                                danger = true,
+                            ) { v ->
+                                val typed = v["handle"].orEmpty().trim().removePrefix("@").lowercase()
+                                if (typed != handle.lowercase()) throw Exception("Enter @$handle to confirm.")
+                                Profile.deleteAccount(typed)
+                                Profile.open = false
+                                window.location.reload()
+                            }
+                        }) {
+                            Icon("delete_forever")
+                            T("Delete account")
+                        }
                     }
                 }
             }

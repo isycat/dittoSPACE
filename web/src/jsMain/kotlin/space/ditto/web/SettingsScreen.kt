@@ -567,6 +567,27 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                             }
                                         }
                                     }
+                                    if (canAddMember && !Config.local && !row.isOwner) {
+                                        E(
+                                            "button",
+                                            "ib",
+                                            title = "Remove ${row.displayName}",
+                                            attrs = mapOf("type" to "button", "aria-label" to "Remove ${row.displayName}"),
+                                            onClick = {
+                                                Dlg.confirm(
+                                                    title = "Remove ${row.displayName}?",
+                                                    body = "Removes @${row.actorId}'s account record, profile, uploaded picture, read state, and role overrides. Messages and items they wrote keep only their handle.",
+                                                    ok = "Remove member",
+                                                    danger = true,
+                                                ) {
+                                                    val encId = js("encodeURIComponent")(row.actorId) as String
+                                                    api("DELETE", "/api/members/$encId")
+                                                    onReload()
+                                                    Ui.toast("Removed @${row.actorId}")
+                                                }
+                                            },
+                                        ) { Icon("person_remove") }
+                                    }
                                 } else {
                                     E("span", "set-val") { T(row.effectiveRoles.joinToString(", ") { roleLabel(it) }) }
                                 }
@@ -577,6 +598,9 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
             }
         }
         if (canAddMember && !Config.local) {
+            E("p", "small mut", "margin:8px 0 0") {
+                T("Members and personal sign-in details are kept in runtime storage, never committed to the workspace repo.")
+            }
             E("div", "set-act") {
                 E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(onReload) }) {
                     Icon("person_add")

@@ -1,8 +1,5 @@
 package space.ditto.server.core.images
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.backlog.BacklogService
@@ -190,20 +187,13 @@ object FileAccessPolicy {
 
         val storedMeta = runCatching { store.getMetadata(objectPath) }.getOrNull()
 
-        // Hide files belonging to unapproved reports from callers lacking ITEMS_READ_UNAPPROVED.
+        // Hide files explicitly attached to an unapproved report from callers lacking ITEMS_READ_UNAPPROVED.
+        // Do NOT hide existing trusted project/channel/wiki pictures merely because a waiting item names them (DS-108).
         if (backlog != null) {
             val view = backlog.seenBy(actorId, actorRole)
             val metaProject = storedMeta?.project?.trim()?.takeIf { it.isNotEmpty() }
             val metaItemId = storedMeta?.itemId?.trim()?.takeIf { it.isNotEmpty() }
             if (metaProject != null && metaItemId != null && view.hides(metaProject, metaItemId)) {
-                return FileAccessResult.NOT_FOUND
-            }
-            if (imageIdForUnapprovedCheck != null && view.hidesImage(imageIdForUnapprovedCheck)) {
-                return FileAccessResult.NOT_FOUND
-            }
-            if (metaItemId == null && imageIdForUnapprovedCheck == null &&
-                hidesFileByUnapprovedItem(backlog, accessControl, actorId, actorRole, referenceTokens)
-            ) {
                 return FileAccessResult.NOT_FOUND
             }
         }
@@ -226,6 +216,7 @@ object FileAccessPolicy {
             return if (ok) FileAccessResult.ALLOWED else FileAccessResult.FORBIDDEN
         }
 
+        var hiddenByUnapprovedItem = false
         if (referenceTokens.isNotEmpty()) {
             // 1. Backlog items & comments (covers all projects, including private ones).
             if (backlog != null) {
@@ -235,20 +226,23 @@ object FileAccessPolicy {
                         item.approved || accessControl.can(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = item.project)
                     }
                     if (visibleItems.isEmpty()) {
-                        return FileAccessResult.NOT_FOUND
+                        hiddenByUnapprovedItem = true
+                    } else {
+                        // Backfill with the earliest approved referencing item so a waiting item cannot pin the file.
+                        // With waiting items alone nothing is kept: that would open the file to everybody in the project.
+                        matchedItems.filter { it.approved }.minByOrNull { it.createdAt }?.let { primary ->
+                            recordMetadataSafely(
+                                store,
+                                objectPath,
+                                scope = FileScope(project = primary.project),
+                                itemId = if (matchedItems.size == 1) primary.id else null,
+                            )
+                        }
+                        val ok = visibleItems.any { item ->
+                            canReadProject(actorId, actorRole, item.project, accessControl, backlog)
+                        }
+                        return if (ok) FileAccessResult.ALLOWED else FileAccessResult.FORBIDDEN
                     }
-                    // Backfill with the earliest referencing item's project so future reads are O(1).
-                    val primary = matchedItems.minByOrNull { it.createdAt } ?: matchedItems.first()
-                    recordMetadataSafely(
-                        store,
-                        objectPath,
-                        scope = FileScope(project = primary.project),
-                        itemId = if (matchedItems.size == 1) primary.id else null,
-                    )
-                    val ok = visibleItems.any { item ->
-                        canReadProject(actorId, actorRole, item.project, accessControl, backlog)
-                    }
-                    return if (ok) FileAccessResult.ALLOWED else FileAccessResult.FORBIDDEN
                 }
             }
 
@@ -280,8 +274,8 @@ object FileAccessPolicy {
             }
         }
 
-        // Fail closed: unknown / orphan files with no recorded or derivable place are ADMIN-only.
-        return FileAccessResult.FORBIDDEN
+        // Fail closed: files referenced only by hidden unapproved items return NOT_FOUND; unknown files are ADMIN-only.
+        return if (hiddenByUnapprovedItem) FileAccessResult.NOT_FOUND else FileAccessResult.FORBIDDEN
     }
 
     private suspend fun recordMetadataSafely(
@@ -322,34 +316,6 @@ object FileAccessPolicy {
 
     private fun isTokenContinuationChar(c: Char): Boolean =
         c.isLetterOrDigit() || c == '.' || c == '-' || c == '_' || c == '/'
-
-    private suspend fun hidesFileByUnapprovedItem(
-        backlog: BacklogService,
-        accessControl: AccessControl,
-        actorId: String,
-        actorRole: String,
-        tokens: List<String>,
-    ): Boolean {
-        if (tokens.isEmpty()) return false
-        val unapproved = runCatching { backlog.unapprovedItems() }.getOrDefault(emptyList())
-        val hidden = unapproved.filterNot { item ->
-            accessControl.can(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = item.project)
-        }
-        if (hidden.isEmpty()) return false
-        return hidden.chunked(8).any { batch ->
-            val full = coroutineScope {
-                batch.map { item ->
-                    async {
-                        if (item.bodyMd.isNotEmpty() || item.comments.isNotEmpty()) item
-                        else runCatching { backlog.findItemById(item.id) }.getOrNull() ?: item
-                    }
-                }.awaitAll()
-            }
-            full.any { item ->
-                containsReference(item.bodyMd, tokens) || item.comments.any { containsReference(it.textMd, tokens) }
-            }
-        }
-    }
 
     private suspend fun findReferencingItems(
         backlog: BacklogService,

@@ -149,6 +149,39 @@ class RobotWakeTest {
     }
 
     @Test
+    fun directMentionsAndAssignmentsMatchCoordinatorIdsCaseInsensitively() = robotTest { robots ->
+        val mixedId = "Gamma-codex"
+        robots.register(CoordinatorRecord(id = mixedId, project = "gamma", runtime = "claude-2"))
+        tasks.saveCoordinatorWakeTask(mixedId, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
+
+        assertTrue(say(a, "@gamma-codex please check").endsWith("; woke $mixedId"))
+        val chatWake = robots.pendingFor(mixedId).single()
+        assertEquals(mixedId, chatWake.coordinator)
+        assertEquals("sent", chatWake.state)
+
+        // Backlog item direct mention and assignment with lowercase handle also resolve to mixedId
+        backlog.createItem(
+            project = "alpha",
+            title = "Check mention routing",
+            bodyMd = "@gamma-codex look at this",
+            assignees = listOf("gamma-codex"),
+            actorId = "erin",
+            actorRole = "owner",
+        )
+        val itemWakes = robots.pendingFor(mixedId).filter { it.channel.startsWith("item:alpha/") }
+        assertEquals(1, itemWakes.size)
+        assertEquals(mixedId, itemWakes.single().coordinator)
+    }
+
+    @Test
+    fun ofTwoIdsThatDifferOnlyByCaseTheExactOneIsWoken() = robotTest { robots ->
+        for (id in listOf("beta-codex", "Beta-codex")) robots.register(CoordinatorRecord(id = id, project = "beta", runtime = "claude-2"))
+        say(a, "@beta-codex please check")
+        assertEquals(1, robots.pendingFor("beta-codex").size)
+        assertTrue(robots.pendingFor("Beta-codex").isEmpty())
+    }
+
+    @Test
     fun aRobotsOwnersMentionWakesTheOtherRobotsOfTheProject() = robotTest { robots ->
         val d = "alpha-codex-2"
         robots.register(CoordinatorRecord(id = d, project = "alpha", runtime = "claude-2"))

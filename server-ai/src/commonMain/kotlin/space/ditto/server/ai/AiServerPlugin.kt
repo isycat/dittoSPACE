@@ -92,6 +92,9 @@ class AiServerPlugin(
             accessControl.setProjectRobotsProvider { projId ->
                 coordinators.list().filter { it.project.equals(projId, ignoreCase = true) }.map { it.id }
             }
+            accessControl.setAllRobotsProvider {
+                (coordinators.list().map { it.id } + coordinators.listRuntimes().map { it.id }).distinct()
+            }
             chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
             chatExtensions?.addGroupResolver { g ->
                 val all = coordinators.list().filter { it.enabled }

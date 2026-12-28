@@ -21,7 +21,12 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.gcp.TokenProvider
@@ -263,6 +268,52 @@ class SessionHandler(
             put("role", member.role)
         }
         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(ok))
+    }
+
+    /**
+     * Takes what makes [member] a member out of their sign-in tokens, so a page that is still open loses its live reads.
+     * The Firebase account itself stays: other apps can use the same Firebase project.
+     */
+    suspend fun forget(member: Member) {
+        val token = tokenProvider.accessToken()
+        val base = "${identityToolkitBase.trimEnd('/')}/v1/projects/$projectId"
+        val emails = (member.emails + member.google).map { it.trim() }.filter { '@' in it }.distinct()
+        if (member.firebaseUid.isBlank() && emails.isEmpty() && member.githubId == 0L) return
+        val found = http.post("$base/accounts:lookup") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    if (member.firebaseUid.isNotBlank()) put("localId", buildJsonArray { add(JsonPrimitive(member.firebaseUid)) })
+                    if (emails.isNotEmpty()) put("email", buildJsonArray { emails.forEach { add(JsonPrimitive(it)) } })
+                    if (member.githubId != 0L) {
+                        put(
+                            "federatedUserId",
+                            buildJsonArray {
+                                add(buildJsonObject { put("providerId", "github.com"); put("rawId", member.githubId.toString()) })
+                            },
+                        )
+                    }
+                }.toString(),
+            )
+        }
+        check(found.status == HttpStatusCode.OK) { "the sign-in service answered ${found.status.value} to the lookup" }
+        for (account in CoreJson.decodeFromString<LookupResponse>(found.bodyAsText()).users) {
+            val claims = runCatching { CoreJson.parseToJsonElement(account.customAttributes).jsonObject }.getOrNull() ?: continue
+            val mid = (claims["mid"] as? JsonPrimitive)?.contentOrNull ?: continue
+            if (!mid.equals(member.id, ignoreCase = true)) continue
+            val changed = http.post("$base/accounts:update") {
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody(
+                    buildJsonObject {
+                        put("localId", account.localId)
+                        put("customAttributes", JsonObject(claims - setOf("member", "role", "mid")).toString())
+                    }.toString(),
+                )
+            }
+            check(changed.status == HttpStatusCode.OK) { "the sign-in service answered ${changed.status.value} to the change" }
+        }
     }
 
     companion object {

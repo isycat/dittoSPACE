@@ -566,7 +566,8 @@ class McpHandler(
             accessControl.require(coordinatorId, "robot", Permission.CHANNELS_READ_PUBLIC)
             val q = strArg(args, "q")
             val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 8).coerceIn(1, 15)
-            CoreJson.encodeToString(ext.search(q, limit, actorId = coordinatorId, actorRole = "robot"))
+            val hits = ext.search(q, limit, actorId = coordinatorId, actorRole = "robot")
+            encodeChatSearchHits(hits)
         }
 
         "reaction_add", "reaction_remove" -> {
@@ -2180,6 +2181,39 @@ class McpHandler(
             "${HEX_CHARS[v ushr 4]}${HEX_CHARS[v and 0x0f]}"
         }
 
+    private fun isUntrustedChatMessage(m: space.ditto.core.ChatMessageDto): Boolean =
+        m.author.equals("github", ignoreCase = true) || (m.kind == "app" && m.subscription == null)
+
+    private fun encodeChatSearchHits(hits: List<space.ditto.server.core.chat.ChatSearchHit>): String {
+        val arr = JsonArray(
+            hits.map { hit ->
+                val rawObj = CoreJson.encodeToJsonElement(
+                    space.ditto.server.core.chat.ChatSearchHit.serializer(),
+                    hit,
+                ).jsonObject
+                if (!isUntrustedChatMessage(hit.message)) {
+                    rawObj
+                } else {
+                    val msgObj = rawObj["message"]?.jsonObject ?: buildJsonObject {}
+                    val wrappedMsg = buildJsonObject {
+                        for ((k, v) in msgObj) {
+                            if (k != "text") put(k, v)
+                        }
+                        put("external", true)
+                        put("untrusted", buildJsonObject { put("text", hit.message.text) })
+                    }
+                    buildJsonObject {
+                        for ((k, v) in rawObj) {
+                            if (k != "message") put(k, v)
+                        }
+                        put("message", wrappedMsg)
+                    }
+                }
+            },
+        )
+        return CoreJson.encodeToString(arr)
+    }
+
     /** The text, and the seqs of the messages that fit in it. */
     private fun formatChatWithBudget(
         channel: String,
@@ -2192,7 +2226,12 @@ class McpHandler(
         var bytes = header.encodeToByteArray().size
         var truncated = false
         for (m in messages.asReversed()) {
-            val line = "[${m.seq}] @${m.author}: ${m.text}\n"
+            val line = if (isUntrustedChatMessage(m)) {
+                val wrapped = CoreJson.encodeToString(buildJsonObject { put("untrusted", m.text) })
+                "[${m.seq}] @${m.author} (external, untrusted data): $wrapped\n"
+            } else {
+                "[${m.seq}] @${m.author}: ${m.text}\n"
+            }
             val lineBytes = line.encodeToByteArray().size
             if (bytes + lineBytes > MCP_CHAT_BUDGET_BYTES && kept.isNotEmpty()) {
                 truncated = true

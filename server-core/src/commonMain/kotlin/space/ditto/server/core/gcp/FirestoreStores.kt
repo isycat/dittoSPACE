@@ -63,6 +63,9 @@ class FirestoreProfileStore(
         }
         fs.patchDocument("profiles/$memberId", fields)
     }
+
+    override suspend fun deleteProfile(memberId: String): Boolean =
+        fs.deleteDocument("profiles/$memberId")
 }
 
 /**
@@ -109,6 +112,9 @@ class FirestoreMemberStore(
         }
         fs.patchDocument("members/${member.id}", fields)
     }
+
+    override suspend fun deleteMember(id: String): Boolean =
+        fs.deleteDocument("members/$id")
 }
 
 /**
@@ -505,6 +511,11 @@ class FirestoreChatStore(
             updateMask = listOf("channels"),
         )
         Unit
+    }
+
+    override suspend fun deleteActorCursors(actorId: String): Boolean = cursorWrites.withLock(actorId) {
+        cachedChatStates.remove(actorId)
+        fs.deleteDocument("chat_state/$actorId")
     }
 
     private suspend fun loadActorChatState(actorId: String): Map<String, JsonObject> {

@@ -590,6 +590,15 @@ class LocalVaultProfileStore(rawVaultDir: String) : ProfileStore {
             writeFileBytes(stateFile, CoreJson.encodeToString(profiles.toMap()).encodeToByteArray())
         }
     }
+
+    override suspend fun deleteProfile(memberId: String): Boolean {
+        ensureLoaded()
+        return mutex.withLock {
+            val removed = profiles.remove(memberId) != null
+            if (removed) writeFileBytes(stateFile, CoreJson.encodeToString(profiles.toMap()).encodeToByteArray())
+            removed
+        }
+    }
 }
 
 /** Local file-backed [ImageStore] under `<vaultDir>/assets/uploads/`. */
@@ -717,7 +726,16 @@ fun createLocalVaultRuntime(
         members = emptyList(),
         verifier = verifier,
         sessionHandler = null,
-        profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore, images = LocalVaultImageStore(cleanVault), handles = owner),
+        profileRoutes = ProfileRoutes(
+            verifier = verifier,
+            membersProvider = membersProvider,
+            store = profileStore,
+            images = LocalVaultImageStore(cleanVault),
+            handles = owner,
+            accessControl = accessControl,
+            chat = chatService,
+            backlog = backlogService,
+        ),
         chat = chatService,
         chatExtensions = chatExtensions,
         backlog = backlogService,

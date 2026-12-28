@@ -315,11 +315,27 @@ class AccessControl(
     private val membersProvider: (suspend () -> List<Member>)? = null,
 ) {
     private var projectRobotsProvider: (suspend (projectId: String) -> List<String>)? = null
+    private var allRobotsProvider: (suspend () -> List<String>)? = null
     private val projectAccessListeners = SharedList<suspend (affectedProjects: Set<String>) -> Unit>()
     private val configChangedListeners = SharedList<suspend (AccessConfig) -> Unit>()
 
     fun setProjectRobotsProvider(provider: suspend (projectId: String) -> List<String>) {
         projectRobotsProvider = provider
+    }
+
+    fun setAllRobotsProvider(provider: suspend () -> List<String>) {
+        allRobotsProvider = provider
+    }
+
+    /** True when [id] belongs to a registered robot (or alias) or a configured robot actor in access.yaml. */
+    suspend fun isKnownRobotId(id: String): Boolean {
+        val clean = id.trim().lowercase()
+        if (clean.isEmpty()) return false
+        val registered = allRobotsProvider?.invoke().orEmpty()
+        if (registered.any { it.trim().equals(clean, ignoreCase = true) }) return true
+        val cfg = config()
+        val actorRoles = cfg.actors.entries.firstOrNull { it.key.equals(clean, ignoreCase = true) }?.value.orEmpty()
+        return actorRoles.any { it.equals("robot", ignoreCase = true) || it.equals("dittospace_assistant", ignoreCase = true) }
     }
 
     /**
@@ -400,6 +416,45 @@ class AccessControl(
 
     suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig =
         saveMutex.withLock { saveConfigLocked(newConfig, authorId) }
+
+    /**
+     * People removed since the start. A browser that is still open keeps its sign-in token for up to an hour, and the
+     * live rules would give it the permissions of the role in that token.
+     */
+    private val removedPeople = SharedMap<String, Boolean>()
+
+    /** The fields of `sys/access` for [cfg]: people who were removed get nothing. */
+    fun liveAccessFields(cfg: AccessConfig): JsonObject = firestoreAccessFields(cfg, removedPeople.keys)
+
+    /** Ends the live reads of a removed person right away. */
+    suspend fun endLiveAccess(actorId: String) {
+        removedPeople[actorId] = true
+        syncConfigListeners()
+    }
+
+    /** Lets somebody back in who was removed and added again. */
+    suspend fun allowLiveAccess(actorId: String) {
+        val before = removedPeople.keys.filter { it.equals(actorId, ignoreCase = true) }
+        before.forEach { removedPeople.remove(it) }
+        if (before.isNotEmpty()) syncConfigListeners()
+    }
+
+    /** Removes [actorId] from global and per-project actor overrides (e.g. on GDPR account erasure). */
+    suspend fun removeActor(actorId: String, authorId: String): Boolean = saveMutex.withLock {
+        val clean = actorId.trim()
+        if (clean.isEmpty()) return@withLock false
+        val before = current().config
+        val nextActors = before.actors.filterKeys { !it.equals(clean, ignoreCase = true) }
+        val nextProjects = before.projects.mapValues { (_, map) ->
+            map.filterKeys { !it.equals(clean, ignoreCase = true) }
+        }.filterValues { it.isNotEmpty() }
+        if (nextActors == before.actors && nextProjects == before.projects) return@withLock false
+        saveConfigLocked(
+            before.copy(actors = nextActors, projects = nextProjects),
+            authorId = authorId,
+        )
+        true
+    }
 
     private suspend fun saveConfigLocked(
         newConfig: AccessConfig,
@@ -1057,8 +1112,10 @@ class AccessControl(
         }
 
         /** [firestoreAccessSummary] as the plain fields of `sys/access`; the Firestore client encodes them. */
-        fun firestoreAccessFields(cfg: AccessConfig): JsonObject {
-            val (roles, actors) = firestoreAccessSummary(cfg)
+        fun firestoreAccessFields(cfg: AccessConfig, removed: Collection<String> = emptyList()): JsonObject {
+            val (roles, known) = firestoreAccessSummary(cfg)
+            val nothing = firestoreAccessSummary(AccessConfig(roles = mapOf("none" to emptySet()))).first.getValue("none")
+            val actors = known + removed.associateWith { nothing }
             fun plain(flags: Map<String, Map<String, Boolean>>) =
                 JsonObject(flags.mapValues { (_, own) -> JsonObject(own.mapValues { (_, on) -> JsonPrimitive(on) }) })
             return JsonObject(mapOf("roles" to plain(roles), "actors" to plain(actors)))

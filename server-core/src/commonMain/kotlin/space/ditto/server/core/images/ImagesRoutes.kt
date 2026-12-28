@@ -11,6 +11,7 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import space.ditto.server.core.ActorRateLimiter
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
@@ -54,6 +55,18 @@ class ImagesRoutes(
     private val chat: ChatService? = null,
     private val backlog: BacklogService? = null,
     private val wiki: WikiService? = null,
+    private val untrustedHourlyUploadLimiter: ActorRateLimiter = ActorRateLimiter(
+        windowMillis = 3_600_000L,
+        maxCount = 10,
+        maxBytes = 20L * 1024 * 1024,
+        nowMillis = nowMillis,
+    ),
+    private val untrustedDailyUploadLimiter: ActorRateLimiter = ActorRateLimiter(
+        windowMillis = 86_400_000L,
+        maxCount = 20,
+        maxBytes = 20L * 1024 * 1024,
+        nowMillis = nowMillis,
+    ),
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
@@ -308,7 +321,24 @@ class ImagesRoutes(
         }
         val (ext, mime) = sniffed
         val normScope = scope?.normalized()?.takeIf { it.hasPlace() }
-        val hashInput = (normScope?.hashSalt().orEmpty()).encodeToByteArray() + bytes
+        val trustedUploader = accessControl.isTrusted(principal.member.id, principal.member.role, project = normScope?.project)
+        if (!trustedUploader) {
+            val byteCount = bytes.size.toLong()
+            val waitMs = untrustedHourlyUploadLimiter.tryAcquire(principal.member.id, byteCount).takeIf { it > 0L }
+                ?: untrustedDailyUploadLimiter.tryAcquire(principal.member.id, byteCount)
+            if (waitMs > 0L) {
+                val retryAfterSecs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                call.response.header(HttpHeaders.RetryAfter, retryAfterSecs.toString())
+                call.respondJson(
+                    HttpStatusCode.TooManyRequests,
+                    """{"error":"rate_limited","message":"Upload limit reached. Please try again later."}""",
+                )
+                return
+            }
+        }
+        val salt = normScope?.hashSalt()?.takeIf { it.isNotEmpty() }
+            ?: if (!trustedUploader) "uploader:${principal.member.id}\u0000" else ""
+        val hashInput = salt.encodeToByteArray() + bytes
         val hashHex = Rs256Verifier.sha256(hashInput).take(16).joinToString("") { b ->
             val v = b.toInt() and 0xff
             "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
