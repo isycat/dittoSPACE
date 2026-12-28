@@ -334,7 +334,12 @@ class BacklogRoutes(
                     val project = q["project"]?.takeIf { it.isNotBlank() }
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project)
                     val requestedLimit = q["limit"]?.toIntOrNull() ?: 50
-                    val (items, total) = if (project != null) {
+                    val (items, total) = if (q["approval"] == "waiting") {
+                        if (project == null) throw BacklogException("invalid", "project is required")
+                        requireProjectAccess(p, project)
+                        val projectId = findProject(project)?.id ?: project
+                        itemsFor(p).listUnapproved(projectId).let { it to it.size }
+                    } else if (project != null) {
                         requireProjectAccess(p, project)
                         itemsFor(p).listItemsWithTotal(
                             project = project,

@@ -107,7 +107,7 @@ fun me(s: SessionState.Member): String? {
 @Composable
 private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     val data = LocalData.current
-    val review = if (live.state == WAITING_STATE && canReview(live.project.ifBlank { Config.project })) rememberReview(live) else null
+    val review = if (live.waits && canReview(live.project.ifBlank { Config.project })) rememberReview(live) else null
     // A reviewer reads the copy they approve, not whatever is newest.
     val item = review?.copy?.item ?: live
     val scope = rememberCoroutineScope()
@@ -264,7 +264,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     }
                 }
             }
-            if (item.state == WAITING_STATE) WaitingNotice(item, review)
+            if (item.waits) WaitingNotice(item, review)
             Div({ classes("tl") }) {
                 fun stamp(iso: String): String {
                     val c = clock(iso)

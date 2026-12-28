@@ -189,7 +189,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         SortMenu()
     }
     FilterChips((board as? BoardState.Ready)?.board, rows, filter, listView, me, isOwner, boardScroll)
-    val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
+    val waiting = if (doneMode) emptyList() else shown.filter { it.waits }
     WaitingCard(Config.project, waiting)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
@@ -215,7 +215,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                     .filter { filter.isEmpty || filter.matches(it, me, isOwner) }
                     .sortedByDescending { parseTimestampMillis(it.completedAt.ifBlank { it.updated }).let { t -> if (t.isNaN()) 0.0 else t } }
                     .take(5)
-                LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
+                LanesView(shown - waiting.toSet(), recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
             }
         }
     }

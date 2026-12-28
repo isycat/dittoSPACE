@@ -87,12 +87,48 @@ object FirestoreData : DataSource {
     private val scope = kotlinx.coroutines.MainScope()
     private var itemListeners = mapOf<String, List<(Item?) -> Unit>>()
 
-    override fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (String, String) -> Unit): () -> Unit =
-        onSnapshot(
+    /**
+     * The board document holds approved items only, since everyone who may read the backlog reads it. The server
+     * adds the unapproved ones that this person may read: none for most people.
+     */
+    override fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (String, String) -> Unit): () -> Unit {
+        var board: Board? = null
+        var waiting = emptyList<BoardRow>()
+        var askedFor: String? = null
+        var stopped = false
+        fun show() {
+            val b = board
+            val ids = b?.rows.orEmpty().map { it.id }.toSet()
+            onNext(b?.copy(rows = b.rows + waiting.filter { it.id !in ids }))
+        }
+        val stop = onSnapshot(
             doc(Session.db, "boards", project),
-            { snap -> onNext(if (snap.exists()) parseBoard(project, snap.data()) else null) },
+            { snap ->
+                val next = if (snap.exists()) parseBoard(project, snap.data()) else null
+                board = next
+                show()
+                if (next != null && next.waitingRev != askedFor) {
+                    val rev = next.waitingRev
+                    askedFor = rev
+                    scope.launch {
+                        try {
+                            val d = api("GET", "/api/items?project=$project&approval=waiting")
+                            // A newer change has its own request.
+                            if (!stopped && askedFor == rev) {
+                                waiting = (d.rows as Array<dynamic>).map { parseBoardRow(it) }
+                                show()
+                            }
+                        } catch (e: Throwable) {
+                            console.warn("Could not load the items that wait for approval: ${e.message}")
+                            if (askedFor == rev) askedFor = null // the next board change asks again
+                        }
+                    }
+                }
+            },
             { err -> onError(err.code, err.message) },
         )
+        return { stopped = true; stop() }
+    }
 
     override suspend fun people(): Map<String, Person> {
         val snap = getDoc(doc(Session.db, "sys", "people")).await()

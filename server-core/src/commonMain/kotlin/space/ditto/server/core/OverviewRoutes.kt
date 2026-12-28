@@ -275,7 +275,7 @@ class OverviewRoutes(
             todayDays = todayDays,
         ).copy(
             waitingApproval = openItems
-                .filter { it.state == BacklogService.WAITING_STATE }
+                .filter { !it.approved || it.state == BacklogService.WAITING_STATE }
                 .filter { accessControl.can(p.member.id, p.member.role, Permission.ITEMS_APPROVE, project = it.project) }
                 .sortedBy { it.createdAt },
         )

@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -26,6 +27,7 @@ import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogException
+import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.gcp.FirestoreClient
@@ -266,13 +268,13 @@ class HeldItemsTest {
             store.resyncPaths(listOf("items/demo/$id.md", "items/demo/DEM-1.md"))
             assertEquals("SECRET text", store.getItem("demo", id)!!.bodyMd)
             assertTrue(held(id))
-            assertTrue(id in docs["boards/demo"].toString(), "the website lists it from the board")
+            assertFalse(id in docs["boards/demo"].toString(), "everyone who may read the backlog reads the board")
         }
         val s = store()
         down += "firestore"
         assertTrue(s.resyncAll().errors.isNotEmpty())
         down.remove("firestore")
-        assertTrue(id in docs["boards/demo"].toString())
+        assertTrue("DEM-1" in docs["boards/demo"].toString())
     }
 
     @Test
@@ -322,6 +324,118 @@ class HeldItemsTest {
         val other = client.get("/api/overview") { cookie("__session", "bob") }
         assertEquals(HttpStatusCode.OK, other.status)
         assertFalse("SECRET" in other.bodyAsText() || "DEM-1" in other.bodyAsText())
+    }
+
+    private fun board(world: World) = world.docs["boards/demo"]!!
+    private fun rev(world: World) = board(world)["waiting_rev"].toString()
+
+    private val people = SessionVerifier { id -> MemberPrincipal(Member(id = id, role = if (id == "erin") "owner" else "member")) }
+
+    /** The board document is read straight from Firestore, so it is what a member sees whatever the server says. */
+    @Test
+    fun aMemberCanOpenEveryItemTheBoardAndTheListsShow() = testApplication {
+        val world = World()
+        val s = world.server()
+        world.pushOrdinary(s, "ordinary")
+        s.report()
+        // A member's own new item is unapproved as well, in an ordinary state.
+        val inbox = s.createItem(project = "demo", title = "SECRET inbox", actorId = "bob", actorRole = "member", state = "inbox")
+        assertFalse(inbox.approved)
+        application { routing { BacklogRoutes(people, s).install(this) } }
+
+        suspend fun ids(path: String, who: String) = CoreJson.parseToJsonElement(client.get(path) { cookie("__session", who) }.bodyAsText())
+            .jsonObject["rows"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet()
+
+        assertFalse("SECRET" in board(world).toString() || "triage" in board(world).toString(), "${board(world)}")
+        val onBoard = Regex("DEM-\\d+").findAll(board(world)["rows"].toString()).map { it.value }.toSet()
+        val waiting = "/api/items?project=demo&approval=waiting"
+        assertEquals(setOf("DEM-1"), onBoard)
+        assertEquals(emptySet(), ids(waiting, "carol"))
+        assertEquals(setOf("DEM-2", "DEM-3"), ids(waiting, "erin"))
+        for (who in listOf("carol", "erin")) {
+            val shown = onBoard + ids(waiting, who)
+            assertEquals(shown, ids("/api/items?project=demo", who), who)
+            assertEquals(shown, ids("/api/items", who), who)
+            for (id in listOf("DEM-1", "DEM-2", "DEM-3")) {
+                val expected = if (id in shown) HttpStatusCode.OK else HttpStatusCode.NotFound
+                assertEquals(expected, client.get("/api/items/demo/$id") { cookie("__session", who) }.status, "$who $id")
+            }
+        }
+
+        s.approveItem("demo", "DEM-3", "erin", actorRole = "owner")
+        assertTrue("DEM-3" in board(world)["rows"].toString())
+        assertEquals("inbox", s.getItem("demo", "DEM-3").state)
+        assertEquals(HttpStatusCode.OK, client.get("/api/items/demo/DEM-3") { cookie("__session", "carol") }.status)
+        assertEquals(setOf("DEM-2"), ids(waiting, "erin"))
+    }
+
+    @Test
+    fun theWaitingListOfAPrivateProjectIsRefusedToOutsiders() = testApplication {
+        val world = World()
+        world.files["config/projects.yaml"] = "projects:\n  - id: demo\n    key: DEM\n    name: Demo\n    private: true\n"
+        val s = world.server()
+        s.report()
+        application { routing { BacklogRoutes(people, s).install(this) } }
+        for (path in listOf("/api/items?project=demo&approval=waiting", "/api/items?project=demo", "/api/items/demo/DEM-1")) {
+            val answer = client.get(path) { cookie("__session", "bob") }
+            assertEquals(HttpStatusCode.Forbidden, answer.status, path)
+            assertFalse("SECRET" in answer.bodyAsText(), path)
+        }
+        assertEquals(HttpStatusCode.OK, client.get("/api/items?project=demo&approval=waiting") { cookie("__session", "erin") }.status)
+        assertEquals(HttpStatusCode.BadRequest, client.get("/api/items?approval=waiting") { cookie("__session", "erin") }.status)
+    }
+
+    @Test
+    fun anUnapprovedItemInAnyStateCanBeDismissed() = test {
+        val s = server()
+        val item = s.createItem(project = "demo", title = "SECRET", actorId = "bob", actorRole = "member", state = "inbox")
+        assertEquals("dropped", s.dismissItem("demo", item.id, "erin", actorRole = "owner").state)
+        val ordinary = pushOrdinary(s, "ordinary")
+        assertFailsWith<BacklogException> { s.dismissItem("demo", ordinary.id, "erin", actorRole = "owner") }
+    }
+
+    @Test
+    fun openBoardsAreToldWhenUnapprovedItemsChange() = test {
+        val s = server()
+        val ordinary = pushOrdinary(s, "ordinary")
+        s.updateItem("demo", ordinary.id, "erin", priority = "p1", actorRole = "owner")
+        var last = rev(this)
+        s.updateItem("demo", ordinary.id, "erin", priority = "p0", actorRole = "owner")
+        assertEquals(last, rev(this), "an ordinary change needs no question")
+        suspend fun tells(what: String, change: suspend () -> Unit) {
+            change()
+            assertTrue(rev(this) != last, what)
+            last = rev(this)
+        }
+        tells("sent in") { s.report() }
+        tells("changed") { s.updateItem("demo", "DEM-2", "erin", priority = "p0", actorRole = "owner") }
+        tells("approved") { s.approveItem("demo", "DEM-2", "erin", actorRole = "owner") }
+        tells("sent in") { s.report() }
+        tells("dismissed") { s.dismissItem("demo", "DEM-3", "erin", actorRole = "owner") }
+        tells("deleted") { s.deleteItem("demo", "DEM-3", "erin", actorRole = "owner") }
+    }
+
+    @Test
+    fun rowsThatAnOlderVersionPutOnTheBoardAreRemovedAtTheFirstRead() {
+        for (project in listOf("demo", null)) test {
+            val s = server()
+            pushOrdinary(s, "ordinary")
+            s.report()
+            fun row(id: String, title: String, state: String, approved: Boolean) = buildJsonObject {
+                put("id", id); put("title", title); put("state", state); put("approved", approved); if (!approved) put("held", true)
+            }
+            docs["boards/demo"] = FirestoreClient.encodeFields(buildJsonObject {
+                put("rows", buildJsonArray {
+                    add(row("DEM-1", "ordinary", "backlog", true))
+                    add(row("DEM-2", "SECRET title", "triage", false))
+                })
+            })
+            val restarted = server()
+            assertEquals(2, restarted.listItems(project).size)
+            assertFalse("SECRET" in docs["boards/demo"].toString() || "DEM-2" in docs["boards/demo"].toString())
+            assertTrue("DEM-1" in docs["boards/demo"].toString())
+            assertEquals("SECRET text", server().getItem("demo", "DEM-2").bodyMd)
+        }
     }
 
     @Test

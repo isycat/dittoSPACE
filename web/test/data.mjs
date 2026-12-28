@@ -48,6 +48,12 @@ const items = [
   item("CAD-130", "Holes keep their thread", { state: "done", completed_at: ago(3000) }),
 ];
 
+/** What the server adds for someone who may read unapproved items: they are not in the board document. */
+export const waiting = [
+  item("CAD-152", "The app closes on a large file", { kind: "bug", state: "triage", approved: false, created_by: "anonymous" }),
+  item("CAD-153", "Longer names in the parts list", { state: "inbox", approved: false, created_by: "corin" }),
+];
+
 const markdown = [
   "A panel folds to its header. See CAD-142.", "## What stays visible", "- [x] The plus still works\n- [ ] A gap where it lands",
   "| Key | What it does |\n|---|---|\n| `F` | Folds |", "> Not decided yet.", "```kotlin\nfun fold(panel: Panel) = panel.copy(open = false)\n```",

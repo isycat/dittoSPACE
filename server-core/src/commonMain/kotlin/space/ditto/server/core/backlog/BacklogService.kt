@@ -750,7 +750,7 @@ class BacklogService(
         val (cur, next) = changing(project) {
             val cur = getItem(project, id)
             if (cur.state == "dropped" && !cur.approved) return@changing cur to cur
-            if (cur.state != WAITING_STATE) throw BacklogException("invalid", "${cur.id} is not waiting for approval")
+            if (cur.approved && cur.state != WAITING_STATE) throw BacklogException("invalid", "${cur.id} is not waiting for approval")
             val next = reviewed(cur, approved = false, state = "dropped", actorId = actorId)
             store.saveItem(next)
             cur to next

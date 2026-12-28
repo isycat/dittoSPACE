@@ -74,7 +74,7 @@ class Review(val live: Item, private val data: DataSource, private val scope: Co
         scope.launch {
             try {
                 data.review(project, live.id, true, read.version)
-                Ui.toast("Approved. ${live.id} is in Backlog.")
+                Ui.toast(if (live.state == WAITING_STATE) "Approved. ${live.id} is in Backlog." else "Approved ${live.id}.")
             } catch (e: Throwable) {
                 if ((e as? ApiError)?.status == 409) {
                     changed = true

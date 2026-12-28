@@ -281,7 +281,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 
 | Collection / doc | Shape (main fields) | Readers | TTL |
 |---|---|---|---|
-| `boards/{project}` | `rows[]` (id, kind, title, state, enum_tags, tags[], assignees[], area, updated, claim, invalid), `tag_counts`, `counts` | members | none |
+| `boards/{project}` | `rows[]` (id, kind, title, state, enum_tags, tags[], assignees[], area, updated, claim, invalid), `tag_counts`, `counts`, `waiting_rev` (changes when unapproved items may have changed; those are never in `rows`, the website reads them from `GET /api/items?approval=waiting`) | members | none |
 | `boards/{project}~done-{n}` | done/dropped rows, chunks of 1,000 | members (on demand) | none |
 | `items/{id}` | front matter (incl. `reactions`), `body_html` (sanitized), `body_md`, `log[]` (latest 50), `path`, `blob_sha`, `commit_sha` | members | none |
 | `counters/{project}` | `next` | backend | none |

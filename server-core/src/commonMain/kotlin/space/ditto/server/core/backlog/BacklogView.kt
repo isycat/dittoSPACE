@@ -43,6 +43,12 @@ class BacklogView internal constructor(
         tag: String? = null,
     ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit, tag).first
 
+    /** Open unapproved items of [project] that this actor may read. The live board leaves them out. */
+    suspend fun listUnapproved(project: String): List<ItemRecord> {
+        val ids = service.unapprovedItems(project).filter { it.state !in CLOSED && canSee(it) }.map { it.id }.toSet()
+        return service.listItemsWithTotal(project, limit = 5000) { !it.approved && it.id in ids }.first
+    }
+
     suspend fun getItem(project: String, id: String): ItemRecord =
         service.getItem(project, id).takeIf { canSee(it) }
             ?: throw BacklogException("not_found", "item $project/$id not found")

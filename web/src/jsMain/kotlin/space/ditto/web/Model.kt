@@ -34,9 +34,13 @@ data class BoardRow(
     val completedAt: String = "",
     val linkedProject: String = "",
     val description: String = "",
-)
+    val approved: Boolean = true,
+) {
+    val waits: Boolean get() = invalid == null && (!approved || state == WAITING_STATE)
+}
 
-data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
+/** [waitingRev] changes when the unapproved items may have changed. They are not in the board document. */
+data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int, val waitingRev: String = "")
 
 /** `sys/people`: members and agents in one directory (spec §2.8). */
 data class Person(val id: String, val name: String, val agent: Boolean, val role: String, val project: String = "")
@@ -75,7 +79,10 @@ data class Item(
     val aliases: List<String> = emptyList(),
     val deadline: String = "",
     val linkedProject: String = "",
-)
+    val approved: Boolean = true,
+) {
+    val waits: Boolean get() = !approved || state == WAITING_STATE
+}
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
 private fun strOrNull(v: dynamic): String? = if (v == null || v == undefined) null else v.toString()
@@ -106,7 +113,7 @@ private fun keys(o: dynamic): List<String> = if (o == null || o == undefined) em
 fun parseBoard(project: String, d: dynamic): Board {
     val rows = if (d?.rows == null) emptyList() else (d.rows as Array<dynamic>).map { r -> parseBoardRow(r) }
     // counts.done on the board doc only counts rows on the board, which are open items, so it is always 0: never shown.
-    return Board(project, rows, 0)
+    return Board(project, rows, 0, str(d?.waiting_rev))
 }
 
 /** One row of the board doc, or of GET /api/items (same field names). */
@@ -123,6 +130,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             completedAt = str(r.completed_at, str(r.completedAt)),
             linkedProject = str(r.linked_project).trim().lowercase(),
             description = str(r.description),
+            approved = r.approved != false,
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -172,7 +180,7 @@ val STATES: Map<String, StateInfo> = linkedMapOf(
 /** Where a new item can start. The first is preselected. */
 val NEW_ITEM_STATES = listOf("inbox", "backlog")
 
-/** A report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
+/** The state of a report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
 const val WAITING_STATE = "triage"
 private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn")
 fun stateInfo(s: String) = if (s == WAITING_STATE) WAITING_INFO else STATES[s] ?: StateInfo(s, "help", "line")
@@ -408,6 +416,7 @@ fun parseApiItem(d: dynamic): Item {
         aliases = part("aliases", emptyList()) { strList(f.aliases ?: d.aliases) },
         deadline = str(f.deadline, str(f.due, str(d.deadline))),
         linkedProject = str(f.linked_project, str(d.linked_project)).trim().lowercase(),
+        approved = (f.approved ?: d.approved) != false,
     )
 }
 

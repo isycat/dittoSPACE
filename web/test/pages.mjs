@@ -9,7 +9,7 @@
 // signs in to Firebase and reads Firestore as on a live site; run `firebase emulators:start --project demo-dittospace` in
 // web/emulator first.
 import { parseArgs } from "node:util";
-import { answer, board, channels, messages, people, project, reportToken } from "./data.mjs";
+import { answer, board, channels, messages, people, project, reportToken, waiting } from "./data.mjs";
 import { inTab, sleep, startChrome, startSite } from "./site.mjs";
 
 const { values: flags, positionals: only } = parseArgs({ allowPositionals: true, options: { "signed-in": { type: "boolean" } } });
@@ -47,7 +47,9 @@ const CONFIGS = flags["signed-in"]
   : { local: { local: true, firebase: {} }, preview: { demo: true, demoApi: true, firebase: {} } };
 
 const missing = new Set();
-async function exampleApi(method, path, body) {
+let waitingItems = [];
+async function exampleApi(method, path, body, query) {
+  if (query.get("approval") === "waiting") return { rows: waitingItems };
   if (path === "session" && method === "POST") await makeMember(JSON.parse(body).idToken);
   const data = method === "GET" ? answer(path) : { ok: true, id: "alex", role: "owner" };
   if (!data) missing.add(`${method} /api/${path}`);
@@ -65,8 +67,8 @@ const makeMember = (idToken) => emulator(`${AUTH}/identitytoolkit.googleapis.com
 const stored = (v) => v === null || v === undefined ? { nullValue: null } : typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { booleanValue: v }
   : typeof v === "number" ? { doubleValue: v } : Array.isArray(v) ? { arrayValue: { values: v.map(stored) } } : { mapValue: { fields: fieldsOf(v) } };
 const fieldsOf = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, stored(v)]));
+const put = (path, data) => emulator(`${FIRESTORE}/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/${path}`, "PATCH", { fields: fieldsOf(data) });
 async function fillFirestore() {
-  const put = (path, data) => emulator(`${FIRESTORE}/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/${path}`, "PATCH", { fields: fieldsOf(data) });
   await put(`boards/${project}`, board);
   await put("sys/people", { people });
   await put("chat_state/alex", { channels: { design: { last_read_seq: 1, mentions: 1 } } });
@@ -76,12 +78,35 @@ async function fillFirestore() {
   }
 }
 
+async function signIn(run) {
+  for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
+  await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
+}
+
+/** The board shows the unapproved items that the server gives this person, once, and asks again when `waiting_rev` changes. */
+const checkWaiting = (origin) => inTab(chrome, SCREENS.desktop, async ({ run, shows, open, problems }) => {
+  const times = (title) => run(`document.body.innerText.split(${JSON.stringify(title)}).length - 1`);
+  const expectTimes = async (wanted, when) => {
+    for (const { title } of waiting) {
+      let n;
+      for (const end = Date.now() + PAGE_LIMIT_MS / 2; (n = await times(title)) !== wanted && Date.now() < end; ) await sleep(100);
+      if (n !== wanted) problems.push(`"${title}" shows ${n} times ${when}, not ${wanted}`);
+    }
+  };
+  waitingItems = waiting;
+  await open(`${origin}${p}/board`);
+  await signIn(run);
+  await shows("Waiting for approval");
+  await expectTimes(1, "to a reviewer");
+  waitingItems = [];
+  await put(`boards/${project}`, { ...board, waiting_rev: "next" });
+  await expectTimes(0, "once the server gives none");
+  await shows("Panels fold to their header");
+});
+
 const check = (origin, configName, page, screen) => inTab(chrome, SCREENS[screen], async ({ tab, run, shows, open, problems }) => {
   await open(origin + page.path);
-  if (configName === "signed in") {
-    for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
-    await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
-  }
+  if (configName === "signed in") await signIn(run);
   if (screen === "phone" && page.phoneTap) {
     await shows(page.phoneTap);
     await run(`(() => { const b = [...document.querySelectorAll(".snav-row")].find((e) => e.innerText.includes(${JSON.stringify(page.phoneTap)})); if (b) b.click(); })()`);
@@ -218,6 +243,7 @@ try {
       jobs.unshift({ id: "press area", screen: "laptop", run: () => checkPressArea(origin) }, { id: "sizes", screen: "narrow", run: () => checkNarrow(origin) },
         { id: "top bar", screen: "every width", run: () => checkTopBar(origin) });
     }
+    if (name === "signed in" && (!only.length || only.includes("waiting"))) jobs.push({ id: "waiting", screen: "desktop", run: () => checkWaiting(origin) });
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let job; (job = jobs.shift()); ) {

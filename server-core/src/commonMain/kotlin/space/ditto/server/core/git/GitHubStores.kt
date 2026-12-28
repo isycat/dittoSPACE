@@ -35,6 +35,7 @@ import space.ditto.server.core.wiki.WikiStore
 import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -559,6 +560,7 @@ class GitHubBacklogStore(
                 hydrateAllDoneItemsFromFirestore(fs)
                 allDoneHydrated = true
             }
+            for (doc in docs) removeUnapprovedBoardRows(fs, doc)
             for (doc in docs) hydratedProjects += doc.id
             allBoardsHydrated = true
             return
@@ -575,6 +577,7 @@ class GitHubBacklogStore(
         val doc = if (fs != null) runCatching { fs.getDocument("boards/$project") }.getOrNull() else null
         if (fs != null && doc != null && ingestBoardDoc(doc)) {
             hydrateDoneItemsFromFirestore(fs, project)
+            removeUnapprovedBoardRows(fs, doc)
             hydratedProjects += project
             return
         }
@@ -1071,6 +1074,52 @@ class GitHubBacklogStore(
         return buildJsonObject { counts.forEach { (k, v) -> put(k, v) } }
     }
 
+    private fun isApprovedRow(project: String, row: JsonObject): Boolean {
+        fun str(k: String): String = (row[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return items[project to str("id")]?.approved ?: ItemRecord.readApproved(
+            stored = str("approved"),
+            createdBy = str("reporter").ifBlank { str("created_by") },
+            state = str("state"),
+            tags = (row["tags"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+        )
+    }
+
+    /**
+     * Writes a board document. Everyone who may read the project's backlog reads it straight from Firestore,
+     * so it holds approved items only: the website asks the server for the others, which answers by permission
+     * (`GET /api/items?approval=waiting`). A new [waitingRev] tells open boards to ask again.
+     */
+    private suspend fun writeBoard(fs: FirestoreClient, project: String, rows: List<JsonObject>, waitingRev: String) {
+        val visible = rows.filter { isApprovedRow(project, it) }
+        val (isPriv, allowedMembers) = projectAccessFields(project)
+        val boardFields = buildJsonObject {
+            put("rows", JsonArray(visible))
+            put("counts", computeBoardCounts(visible))
+            put("waiting_rev", waitingRev)
+            put("private", isPriv)
+            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
+        }
+        fs.patchDocument("boards/$project", boardFields)
+    }
+
+    private fun newWaitingRev(): String = Random.nextLong().toString(36)
+
+    /** Boards saved by older versions listed unapproved items too. */
+    private suspend fun removeUnapprovedBoardRows(fs: FirestoreClient, read: FirestoreDocument) {
+        fun rowsOf(doc: FirestoreDocument) = (doc.fields["rows"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val project = read.id
+        if (rowsOf(read).all { isApprovedRow(project, it) }) return
+        try {
+            boardWrites.withLock(project) {
+                val doc = fs.getDocument("boards/$project") ?: return@withLock
+                writeBoard(fs, project, rowsOf(doc), newWaitingRev())
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            println(formatTiming("firestore", "remove unapproved board rows", Duration.ZERO, "failed ${e::class.simpleName}"))
+        }
+    }
+
     private suspend fun syncBoardRowToFirestore(fs: FirestoreClient, item: ItemRecord) {
         val doc = fs.getDocument("boards/${item.project}")
         val existingRows = (doc?.fields?.get("rows") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -1087,14 +1136,9 @@ class GitHubBacklogStore(
         if (isOpenState(item.state)) {
             kept += buildBoardRowJson(item, prevRow)
         }
-        val (isPriv, allowedMembers) = projectAccessFields(item.project)
-        val boardFields = buildJsonObject {
-            put("rows", JsonArray(kept))
-            put("counts", computeBoardCounts(kept))
-            put("private", isPriv)
-            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
-        }
-        fs.patchDocument("boards/${item.project}", boardFields)
+        // An item without a row can be one that was just approved.
+        val rev = if (item.approved && prevRow != null) (doc?.fields?.get("waiting_rev") as? JsonPrimitive)?.contentOrNull else null
+        writeBoard(fs, item.project, kept, rev ?: newWaitingRev())
     }
 
     private suspend fun removeBoardRowFromFirestore(fs: FirestoreClient, project: String, itemId: String) {
@@ -1103,14 +1147,7 @@ class GitHubBacklogStore(
         val kept = existingRows.filterNot { row ->
             (row["id"] as? JsonPrimitive)?.contentOrNull.equals(itemId, ignoreCase = true)
         }
-        val (isPriv, allowedMembers) = projectAccessFields(project)
-        val boardFields = buildJsonObject {
-            put("rows", JsonArray(kept))
-            put("counts", computeBoardCounts(kept))
-            put("private", isPriv)
-            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
-        }
-        fs.patchDocument("boards/$project", boardFields)
+        writeBoard(fs, project, kept, newWaitingRev())
     }
 
     private suspend fun reconcileProjectBoardToFirestore(
@@ -1121,14 +1158,7 @@ class GitHubBacklogStore(
         val openRows = projectItems
             .filter { isOpenState(it.state) }
             .map { buildBoardRowJson(it) }
-        val (isPriv, allowedMembers) = projectAccessFields(project)
-        val boardFields = buildJsonObject {
-            put("rows", JsonArray(openRows))
-            put("counts", computeBoardCounts(openRows))
-            put("private", isPriv)
-            put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
-        }
-        fs.patchDocument("boards/$project", boardFields)
+        writeBoard(fs, project, openRows, newWaitingRev())
     }
 
     /**
