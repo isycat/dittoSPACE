@@ -203,15 +203,19 @@ object DirectoryPickerDialog {
     private const val CLASS_NAME = "DittoSpaceDirPicker"
     private const val WIN_W_DP = 920
     private const val WIN_H_DP = 580
-    private const val TOOLS_H_DP = 44
+    private const val TOOLS_H_DP = 56
     private const val PLACES_W_DP = 196
-    private const val FOOT_H_DP = 60
+    private const val FOOT_H_DP = 64
     private const val COL_HEAD_H_DP = 28
     private const val ROW_H_DP = 28
     private const val ROW_GAP_DP = 2
     private const val DATE_W_DP = 128
     private const val SIZE_W_DP = 76
-    private const val FIELD_DP = 30
+    private const val FIELD_DP = DIALOG_FIELD_DP
+    private const val TOOL_BTN_DP = DIALOG_FIELD_DP
+    private const val TOOL_BTN_STEP_DP = 44
+    private const val TOOL_ICON_SPAN_DP = 2 * TOOL_BTN_STEP_DP + TOOL_BTN_DP
+    private const val ND_RIGHT_DP = 200
     private const val EDIT_INSET_DP = 8
     private const val EDIT_H_DP = 18
 
@@ -358,21 +362,21 @@ object DirectoryPickerDialog {
         val editH = s(EDIT_H_DP, dpi)
         val editY = toolTop + (s(FIELD_DP, dpi) - editH) / 2
 
-        val navEnd = s(12 + 3 * 30 + 6, dpi)
-        val rightIconsW = s(3 * 30 + 16, dpi)
+        val navEnd = s(12 + TOOL_ICON_SPAN_DP, dpi)
+        val rightIconsW = s(TOOL_ICON_SPAN_DP + 12 + 8, dpi)
         val searchW = s(200, dpi)
         val searchR = clientW - rightIconsW
         val searchL = searchR - searchW
-        val pathL = navEnd + s(4, dpi)
-        val pathR = searchL - s(10, dpi)
+        val pathL = navEnd + s(8, dpi)
+        val pathR = searchL - s(8, dpi)
 
-        editPath?.let { MoveWindow(it, pathL + s(24, dpi), editY, maxOf(40, pathR - pathL - s(24, dpi) - inset), editH, 1) }
-        editSearch?.let { MoveWindow(it, searchL + s(24, dpi), editY, maxOf(40, searchW - s(24, dpi) - inset), editH, 1) }
+        editPath?.let { MoveWindow(it, pathL + s(32, dpi), editY, maxOf(40, pathR - pathL - s(32, dpi) - inset), editH, 1) }
+        editSearch?.let { MoveWindow(it, searchL + s(32, dpi), editY, maxOf(40, searchW - s(32, dpi) - inset), editH, 1) }
 
         val placesW = s(PLACES_W_DP, dpi)
         val ndBarY = s(TOOLS_H_DP + 8, dpi)
         val ndL = placesW + s(16, dpi)
-        val ndR = clientW - s(170, dpi)
+        val ndR = clientW - s(ND_RIGHT_DP, dpi)
         editNewDir?.let {
             MoveWindow(it, ndL + inset, ndBarY + (s(FIELD_DP, dpi) - editH) / 2, maxOf(60, ndR - ndL - inset * 2), editH, 1)
             ShowWindow(it, if (creatingDir) SW_SHOW else SW_HIDE)
@@ -774,17 +778,18 @@ object DirectoryPickerDialog {
 
         // ---- Toolbar ----
         val toolTop = (toolsH - c.s(FIELD_DP)) / 2
-        val toolBtnSz = c.s(28)
+        val toolBtnSz = c.s(TOOL_BTN_DP)
         val toolBtnY = (toolsH - toolBtnSz) / 2
+        val toolIconOff = (toolBtnSz - c.sf(20f)) / 2f
         fun toolIcon(x: Int, id: String, icon: String, enabled: Boolean, active: Boolean = false, onClick: () -> Unit) {
             val bg = when {
                 active -> GdiTheme.selected
                 enabled && hoveredId == id -> GdiTheme.surfaceHighest
                 else -> null
             }
-            if (bg != null) c.drawRoundRect(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, c.sf(8f), bg)
+            if (bg != null) c.drawRoundRect(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, c.sf(10f), bg)
             val tint = if (!enabled) GdiTheme.outline else if (active || hoveredId == id) GdiTheme.onSurface else GdiTheme.onSurfaceVariant
-            c.drawIcon(icon, x + c.sf(5f), toolBtnY + c.sf(5f), c.sf(18f), tint)
+            c.drawIcon(icon, x + toolIconOff, toolBtnY + toolIconOff, c.sf(20f), tint)
             if (enabled) out += RectHit(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, id, onClick = onClick)
         }
 
@@ -798,36 +803,37 @@ object DirectoryPickerDialog {
                 navigateTo(prev, pushBack = false)
             }
         }
-        toolIcon(c.s(42), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd) {
+        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd) {
             if (forwardStack.isNotEmpty()) {
                 val next = forwardStack.removeAt(forwardStack.lastIndex)
                 backStack += currentDir
                 navigateTo(next, pushBack = false)
             }
         }
-        toolIcon(c.s(72), "fp:up", MaterialIcons.ARROW_UPWARD, canUp) {
+        toolIcon(c.s(12 + 2 * TOOL_BTN_STEP_DP), "fp:up", MaterialIcons.ARROW_UPWARD, canUp) {
             DirectoryPickerModel.parentOf(currentDir)?.let { navigateTo(it) }
         }
 
-        val navEnd = c.s(12 + 3 * 30 + 6)
-        val rightIconsW = c.s(3 * 30 + 16)
+        val navEnd = c.s(12 + TOOL_ICON_SPAN_DP)
+        val rightIconsW = c.s(TOOL_ICON_SPAN_DP + 12 + 8)
         val searchW = c.s(200)
         val searchR = w - rightIconsW
         val searchL = searchR - searchW
-        val pathL = navEnd + c.s(4)
-        val pathR = searchL - c.s(10)
+        val pathL = navEnd + c.s(8)
+        val pathR = searchL - c.s(8)
         val focus = GetFocus()
+        val fieldIconY = toolTop + (c.s(FIELD_DP) - c.sf(16f)) / 2f
 
         c.drawField(pathL, toolTop, pathR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editPath)
-        c.drawIcon(MaterialIcons.FOLDER, pathL + c.sf(6f), toolTop + c.sf(6f), c.sf(16f), GdiTheme.onSurfaceVariant)
+        c.drawIcon(MaterialIcons.FOLDER, pathL + c.sf(10f), fieldIconY, c.sf(16f), GdiTheme.onSurfaceVariant)
 
         c.drawField(searchL, toolTop, searchR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editSearch)
-        c.drawIcon(MaterialIcons.SEARCH, searchL + c.sf(6f), toolTop + c.sf(6f), c.sf(16f), GdiTheme.onSurfaceVariant)
+        c.drawIcon(MaterialIcons.SEARCH, searchL + c.sf(10f), fieldIconY, c.sf(16f), GdiTheme.onSurfaceVariant)
         if (searchQuery.isEmpty() && focus != editSearch) {
-            c.drawText("Search this directory", searchL + c.s(26), toolTop, searchR - c.s(8), toolTop + c.s(FIELD_DP), GdiTheme.outline, GdiTheme.fontBody(dpi))
+            c.drawText("Search this directory", searchL + c.s(32), toolTop, searchR - c.s(8), toolTop + c.s(FIELD_DP), GdiTheme.outline, GdiTheme.fontBody(dpi))
         }
 
-        val rightX = searchR + c.s(10)
+        val rightX = searchR + c.s(8)
         toolIcon(rightX, "fp:newdir", MaterialIcons.CREATE_NEW_FOLDER, true, active = creatingDir) {
             creatingDir = !creatingDir
             errorText = null
@@ -839,11 +845,11 @@ object DirectoryPickerDialog {
                 }
             }
         }
-        toolIcon(rightX + c.s(30), "fp:hidden", MaterialIcons.VISIBILITY, true, active = showHidden) {
+        toolIcon(rightX + c.s(TOOL_BTN_STEP_DP), "fp:hidden", MaterialIcons.VISIBILITY, true, active = showHidden) {
             showHidden = !showHidden
             applyFilterAndSort()
         }
-        toolIcon(rightX + c.s(60), "fp:refresh", MaterialIcons.REFRESH, true) {
+        toolIcon(rightX + c.s(2 * TOOL_BTN_STEP_DP), "fp:refresh", MaterialIcons.REFRESH, true) {
             reloadEntries()
         }
 
@@ -877,13 +883,13 @@ object DirectoryPickerDialog {
         var contentTop = toolsH + c.s(8)
 
         if (creatingDir) {
-            val ndR = w - c.s(170)
+            val ndR = w - c.s(ND_RIGHT_DP)
             c.drawField(colL, contentTop, ndR, contentTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editNewDir)
             val createL = ndR + c.s(8)
             val createW = c.buttonWidth("Create")
             c.drawButton(createL, contentTop, createL + createW, contentTop + c.s(FIELD_DP), "Create", hoveredId == "fp:nd_ok", ButtonKind.MAIN)
             out += RectHit(createL, contentTop, createL + createW, contentTop + c.s(FIELD_DP), "fp:nd_ok") { createNewDirectory() }
-            val cancelL = createL + createW + c.s(6)
+            val cancelL = createL + createW + c.s(8)
             val cancelW = c.buttonWidth("Cancel")
             c.drawButton(cancelL, contentTop, cancelL + cancelW, contentTop + c.s(FIELD_DP), "Cancel", hoveredId == "fp:nd_cancel", ButtonKind.PLAIN)
             out += RectHit(cancelL, contentTop, cancelL + cancelW, contentTop + c.s(FIELD_DP), "fp:nd_cancel") {
@@ -992,22 +998,23 @@ object DirectoryPickerDialog {
         }
 
         // ---- Footer ----
-        val btnY = bodyB + (footH - c.s(BUTTON_DP)) / 2
+        val btnH = c.s(DIALOG_BUTTON_DP)
+        val btnY = bodyB + (footH - btnH) / 2
         val chooseLabel = "Choose directory"
         val chooseW = c.buttonWidth(chooseLabel)
         val chooseL = w - c.s(20) - chooseW
         val cancelW = c.buttonWidth("Cancel")
-        val cancelL = chooseL - c.s(10) - cancelW
-        c.drawButton(cancelL, btnY, cancelL + cancelW, btnY + c.s(BUTTON_DP), "Cancel", hoveredId == "fp:cancel", ButtonKind.PLAIN)
-        out += RectHit(cancelL, btnY, cancelL + cancelW, btnY + c.s(BUTTON_DP), "fp:cancel") { close(null) }
-        c.drawButton(chooseL, btnY, chooseL + chooseW, btnY + c.s(BUTTON_DP), chooseLabel, hoveredId == "fp:choose", ButtonKind.MAIN)
-        out += RectHit(chooseL, btnY, chooseL + chooseW, btnY + c.s(BUTTON_DP), "fp:choose") { confirmSelection() }
+        val cancelL = chooseL - c.s(8) - cancelW
+        c.drawButton(cancelL, btnY, cancelL + cancelW, btnY + btnH, "Cancel", hoveredId == "fp:cancel", ButtonKind.PLAIN)
+        out += RectHit(cancelL, btnY, cancelL + cancelW, btnY + btnH, "fp:cancel") { close(null) }
+        c.drawButton(chooseL, btnY, chooseL + chooseW, btnY + btnH, chooseLabel, hoveredId == "fp:choose", ButtonKind.MAIN)
+        out += RectHit(chooseL, btnY, chooseL + chooseW, btnY + btnH, "fp:choose") { confirmSelection() }
 
         val status = errorText ?: (selectedPath ?: currentDir)
         val statusTint = if (errorText != null) GdiTheme.error else GdiTheme.onSurfaceVariant
         c.drawText(
             status,
-            c.s(20), btnY, cancelL - c.s(16), btnY + c.s(BUTTON_DP),
+            c.s(20), btnY, cancelL - c.s(16), btnY + btnH,
             statusTint, GdiTheme.fontSmall(dpi),
             DT_LEFT or DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX,
         )

@@ -114,7 +114,7 @@ object ConfirmDialog {
         val screen = GetDC(null) ?: return 160
         try {
             val c = GfxCanvas(screen, dpi)
-            return c.s(8 + 20 + BUTTON_DP + 20) + c.measureHeight(text, GdiTheme.fontBody(dpi), c.s(WIDTH_DP - PAD_DP * 2))
+            return c.s(8 + 20 + DIALOG_BUTTON_DP + 20) + c.measureHeight(text, GdiTheme.fontBody(dpi), c.s(WIDTH_DP - PAD_DP * 2))
         } finally {
             ReleaseDC(null, screen)
         }
@@ -147,7 +147,7 @@ object ConfirmDialog {
         val out = mutableListOf<RectHit>()
         c.fillBox(0, 0, w, h, GdiTheme.surfaceLow)
         c.drawText(
-            text, c.s(PAD_DP), c.s(8), w - c.s(PAD_DP), h - c.s(20 + BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(c.dpi),
+            text, c.s(PAD_DP), c.s(8), w - c.s(PAD_DP), h - c.s(20 + DIALOG_BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(c.dpi),
             DT_LEFT or DT_WORDBREAK or DT_NOPREFIX,
         )
         drawDialogButtons(c, w, h, action, ButtonKind.DANGER, hoveredId, out, ::close, ::confirm)
@@ -191,7 +191,7 @@ internal fun drawDialogButtons(
     onAction: () -> Unit,
 ): Int {
     val b = h - c.s(20)
-    val t = b - c.s(BUTTON_DP)
+    val t = b - c.s(DIALOG_BUTTON_DP)
     val r = w - c.s(20)
     val actionL = r - c.buttonWidth(action)
     val cancelR = actionL - c.s(8)

@@ -94,12 +94,12 @@ object ServerEditorDialog {
     private const val FIELD_L_DP = 234
     private const val FIELD_R_DP = WIDTH_DP - PAD_DP
     private const val PORT_W_DP = 100
-    private const val FIELD_DP = 32
+    private const val FIELD_DP = DIALOG_FIELD_DP
     private const val TYPE_T_DP = 16
-    private const val NAME_T_DP = 56
-    private const val PLACE_T_DP = 96
-    private const val PORT_T_DP = 136
-    private const val WELCOME_DP = 76
+    private const val NAME_T_DP = 64
+    private const val PLACE_T_DP = 112
+    private const val PORT_T_DP = 160
+    private const val WELCOME_DP = 68
     private const val SPIN_TIMER: ULong = 1u
     private const val SPIN_MILLIS = 80u
 
@@ -137,7 +137,7 @@ object ServerEditorDialog {
     private fun s(dp: Int, dpi: Int = currentDpi): Int = (dp * dpi / 96f).roundToInt()
 
     internal fun heightDp(kind: ServerKind, firstRun: Boolean = false): Int =
-        (if (kind == ServerKind.LOCAL) 366 else 216) + (if (firstRun) WELCOME_DP else 0)
+        (if (kind == ServerKind.LOCAL) 400 else 240) + (if (firstRun) WELCOME_DP else 0)
 
     private fun setFirstRun(on: Boolean) {
         firstRun = on
@@ -484,10 +484,10 @@ object ServerEditorDialog {
             return newHits
         }
         if (firstRun) {
-            c.drawText("Welcome to dittoSPACE", l, c.s(8), fieldR, c.s(40), GdiTheme.onSurface, GdiTheme.fontTitle(dpi))
+            c.drawText("Welcome to dittoSPACE", l, c.s(12), fieldR, c.s(34), GdiTheme.onSurface, GdiTheme.fontDialogTitle(dpi))
             c.drawText(
                 "Keep everything on this PC with a local vault, or connect to your team's server.",
-                l, c.s(42), fieldR, c.s(64), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi),
+                l, c.s(38), fieldR, c.s(58), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi),
             )
         }
 
@@ -522,8 +522,9 @@ object ServerEditorDialog {
             val browseId = "ed:browse"
             val browseL = fieldR - c.s(FIELD_DP)
             val browseT = y(PLACE_T_DP)
+            val iconOff = (c.s(FIELD_DP) - c.sf(18f)) / 2f
             c.drawIcon(
-                MaterialIcons.FOLDER_OPEN, browseL + c.sf(7f), browseT + c.sf(7f), c.sf(18f),
+                MaterialIcons.FOLDER_OPEN, browseL + iconOff, browseT + iconOff, c.sf(18f),
                 if (hoveredId == browseId) GdiTheme.onSurface else GdiTheme.onSurfaceVariant,
             )
             newHits += RectHit(browseL, browseT, fieldR, browseT + c.s(FIELD_DP), browseId) {
@@ -534,17 +535,17 @@ object ServerEditorDialog {
             }
             name(PORT_T_DP, "Localhost port (127.0.0.1 only)")
             field(PORT_T_DP, fieldL + c.s(PORT_W_DP), editPort, preview?.port?.toString())
-            c.drawText("No auth · never exposed outside localhost", fieldL, y(170), fieldR, y(188), GdiTheme.success, GdiTheme.fontMicro(dpi))
+            c.drawText("No auth · never exposed outside localhost", fieldL, y(204), fieldR, y(222), GdiTheme.success, GdiTheme.fontMicro(dpi))
 
-            drawModule(c, w, 204, "ed:ai", "AI", "Robots, with their tab, settings and MCP.", aiEnabled, newHits) { aiEnabled = !aiEnabled }
+            drawModule(c, w, 236, "ed:ai", "AI", "Robots, with their tab, settings and MCP.", aiEnabled, newHits) { aiEnabled = !aiEnabled }
             val pushUrl = "http://127.0.0.1:${CompanionApp.currentConfig().activityPluginPort}/mcp"
-            drawModule(c, w, 250, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
+            drawModule(c, w, 282, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
                 activityWatchEnabled = !activityWatchEnabled
             }
         }
 
         val buttonsL = drawDialogButtons(c, w, height, "Save", ButtonKind.MAIN, hoveredId, newHits, ::cancel, ::submit)
-        problem?.let { c.drawText(it, l, height - c.s(20 + BUTTON_DP), buttonsL - c.s(12), height - c.s(20), GdiTheme.error, GdiTheme.fontSmall(dpi)) }
+        problem?.let { c.drawText(it, l, height - c.s(20 + DIALOG_BUTTON_DP), buttonsL - c.s(12), height - c.s(20), GdiTheme.error, GdiTheme.fontSmall(dpi)) }
         return newHits
     }
 

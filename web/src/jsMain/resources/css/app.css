@@ -44,7 +44,8 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 * { scrollbar-width: thin; scrollbar-color: var(--sc-hh) transparent; }
 
 /* ---------- Shell ---------- */
-.app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
+:root { --rail-w: 96px; --page-pad-l: 8px; }
+.app { display: grid; height: 100vh; height: 100dvh; grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0 12px; }
 .mark { width: 44px; height: 44px; border-radius: 22%; background: var(--sc); border: 1px solid var(--line); display: grid; place-items: center; color: var(--pri); flex: none; }
 .mark.pic, .mark.emo { background: transparent; border: 0; border-radius: 0; }
@@ -70,7 +71,7 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 .searchbar { box-shadow: inset 0 0 0 1px var(--edge); }
 .searchbar:hover { box-shadow: inset 0 0 0 1px var(--outline); }
 .searchbar span.grow { font-size: 14px; }
-.page { grid-area: page; overflow: auto; padding: 0 24px 24px 8px; scroll-behavior: smooth; }
+.page { grid-area: page; overflow: auto; padding: 0 24px 24px var(--page-pad-l); scroll-behavior: smooth; }
 .page.flush { padding-bottom: 12px; overflow: hidden; display: flex; flex-direction: column; }
 .pagehead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 44px; margin: 0 0 16px; }
 .pagehead h1 { margin-right: auto; }
@@ -488,8 +489,9 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
   .top > button.mark.logo { display: grid !important; width: 40px; height: 40px; }
   .top .wordmark[data-top-default] { display: none; }
   .top > button.mark.logo .bl { transform: translateX(-1px); } .top > button.mark.logo .br { transform: translateX(1px); }
-  .app.drawer .rail { display: flex; visibility: visible; position: fixed; inset: 0 auto 0 0; width: 104px; z-index: 80; background: var(--sc-l); border-radius: 0 28px 28px 0; padding: 16px 0 12px; animation: drawer .35s var(--spring); }
-  .app.drawer .scrim { display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.5); animation: fade .2s; }
+  .bottom { position: relative; z-index: 81; }
+  .app.drawer .rail { display: flex; visibility: visible; grid-area: page; position: relative; inset: auto; justify-self: start; align-self: stretch; width: 104px; min-height: 0; z-index: 80; background: var(--sc-l); border-radius: 0 28px 28px 0; padding: 0; overflow: hidden; animation: drawer .35s var(--spring); }
+  .app.drawer .scrim { display: block; grid-area: page; position: relative; inset: auto; z-index: 79; background: rgba(0,0,0,.5); animation: fade .2s; }
 }
 @keyframes drawer { from { transform: translateX(-100%); } }
 

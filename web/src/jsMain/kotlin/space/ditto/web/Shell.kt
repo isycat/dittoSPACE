@@ -6,9 +6,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
+import kotlinx.browser.window
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
@@ -21,11 +24,18 @@ import org.jetbrains.compose.web.dom.Nav
 import org.jetbrains.compose.web.dom.P
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import org.w3c.dom.DOMRect
+import org.w3c.dom.Element
+import org.w3c.dom.HTMLElement
+import org.w3c.dom.asList
+import org.w3c.dom.events.Event
+import org.w3c.dom.events.KeyboardEvent
 import space.ditto.web.core.LocalWebPlugins
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.LogoButton
+import space.ditto.web.ui.ScrollHints
 
 /** What the one board listener delivers. */
 sealed interface BoardState {
@@ -126,6 +136,7 @@ fun Workspace(s: SessionState.Member) {
 
 private data class Dest(val route: Route, val icon: String, val label: String, val key: String? = null)
 
+private val HOME_DEST = Dest(Route.Later("overview"), "home", "Home")
 private val CORE_RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
     Dest(Route.Board, "view_kanban", "Board", "G K"),
@@ -136,8 +147,8 @@ private val CORE_RAIL = listOf(
 )
 private val SETTINGS = Dest(Route.Later("settings"), "tune", "Settings")
 private val CORE_BOTTOM = listOf(
-    Dest(Route.Later("overview"), "home", "Home"),
     Dest(Route.Backlog, "list", "Backlog", "G B"),
+    Dest(Route.Wiki(), "menu_book", "Wiki", "G W"),
     Dest(Route.Later("chat"), "forum", "Chat"),
 )
 
@@ -164,9 +175,12 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         if (Ui.toggled) classes("toggled")
     }) {
         Nav({ classes("rail"); attr("aria-label", "Main") }) {
-            rail.forEach { DestLink(it, it.route == navRoute) }
-            Span({ classes("gap") })
-            DestLink(SETTINGS, SETTINGS.route == navRoute)
+            ScrollHints("rail-scroll", nav = false) {
+                DestLink(HOME_DEST, HOME_DEST.route == navRoute, extra = "rail-home")
+                rail.forEach { DestLink(it, it.route == navRoute) }
+                Span({ classes("gap") })
+                DestLink(SETTINGS, SETTINGS.route == navRoute)
+            }
         }
         Div({ classes("scrim"); onClick { Ui.drawer = false } })
         Header({ classes("top") }) {
@@ -229,7 +243,6 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
         }
         Nav({ classes("bottom"); attr("aria-label", "Main") }) {
-            bottom.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
             val moreActive = Ui.drawer || navRoute !in bottomRoutes
             Button({
                 classes("dest")
@@ -239,10 +252,11 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 onClick { Ui.toggleSidebar() }
             }) {
                 Span({ classes("ind") }) {
-                    Icon("more_horiz", "l")
+                    MenuIcon("l")
                 }
                 Span({ classes("dl") }) { Text("More") }
             }
+            bottom.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
         }
     }
 }
@@ -250,9 +264,9 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
 private fun newItem() { Ui.newItem = true }
 
 @Composable
-private fun DestLink(d: Dest, active: Boolean) {
+private fun DestLink(d: Dest, active: Boolean, extra: String = "") {
     A(d.route.path, {
-        classes("dest"); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
+        classes("dest"); if (extra.isNotEmpty()) classes(extra); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
         // On a phone, tapping Chat while a channel is open shows the channel list (the stream only fits one pane).
         if (active && d.route == Route.Later("chat")) onClick { ChatUi.rooms = true }
     }) {
@@ -260,6 +274,28 @@ private fun DestLink(d: Dest, active: Boolean) {
             Icon(d.icon, "l")
         }
         Span({ classes("dl") }) { Text(d.label) }
+    }
+}
+
+private const val MENU_ICON_PATH =
+    "M160-240q-17 0-28.5-11.5T120-280q0-17 11.5-28.5T160-320h640q17 0 28.5 11.5T840-280q0 17-11.5 28.5T800-240H160Z" +
+        "M160-440q-17 0-28.5-11.5T120-480q0-17 11.5-28.5T160-520h640q17 0 28.5 11.5T840-480q0 17-11.5 28.5T800-440H160Z" +
+        "M160-640q-17 0-28.5-11.5T120-680q0-17 11.5-28.5T160-720h640q17 0 28.5 11.5T840-680q0 17-11.5 28.5T800-640H160Z"
+
+@Composable
+private fun MenuIcon(cls: String = "") {
+    Span({ classes("ico"); attr("aria-hidden", "true") }) {
+        DisposableEffect(cls) {
+            while (scopeElement.firstChild != null) scopeElement.removeChild(scopeElement.firstChild!!)
+            val svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+            svg.setAttribute("class", if (cls.isEmpty()) "i" else "i $cls")
+            svg.setAttribute("viewBox", "0 -960 960 960")
+            val path = document.createElementNS("http://www.w3.org/2000/svg", "path")
+            path.setAttribute("d", MENU_ICON_PATH)
+            svg.appendChild(path)
+            scopeElement.appendChild(svg)
+            onDispose { }
+        }
     }
 }
 
@@ -287,8 +323,62 @@ fun ProjectMark(name: String = Config.projectName, size: String = "sm", project:
     }
 }
 
+private fun placeProjectMenu(el: HTMLElement, anchor: DOMRect) {
+    val vw = window.innerWidth.toDouble()
+    val vh = window.innerHeight.toDouble()
+    val edge = 8.0
+    val gap = 4.0
+    val roomBelow = vh - anchor.bottom - gap - edge
+    val roomAbove = anchor.top - gap - edge
+    val w = el.offsetWidth.toDouble()
+    val h = el.offsetHeight.toDouble()
+    val below = h <= roomBelow || roomBelow >= roomAbove
+    val maxCap = minOf(520.0, vh - 24.0)
+    val avail = minOf(maxCap, if (below) roomBelow else roomAbove).coerceAtLeast(120.0)
+    val height = minOf(h, avail)
+    val left = anchor.left.coerceIn(edge, (vw - w - edge).coerceAtLeast(edge))
+    val top = (if (below) anchor.bottom + gap else anchor.top - gap - height).coerceIn(edge, (vh - height - edge).coerceAtLeast(edge))
+    el.style.left = "${left}px"
+    el.style.top = "${top}px"
+    el.style.maxHeight = "${avail}px"
+    el.style.setProperty("transform-origin", if (below) "top left" else "bottom left")
+}
+
+private fun moveProjectMenuFocus(menu: HTMLElement, step: Int?) {
+    val rows = menu.querySelectorAll("[role^=menuitem]").asList().map { it as HTMLElement }
+    if (rows.isEmpty()) return
+    val at = rows.indexOf(document.activeElement)
+    val next = when {
+        step == null -> rows.lastIndex
+        step == 0 -> 0
+        at < 0 -> if (step > 0) 0 else rows.lastIndex
+        else -> (at + step + rows.size) % rows.size
+    }
+    rows[next].focus()
+}
+
 @Composable
 private fun TopLeft(route: Route) {
+    var projMenuRect by remember { mutableStateOf<DOMRect?>(null) }
+    var projMenuSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(route, Config.project) { projMenuRect = null }
+    DisposableEffect(projMenuRect) {
+        if (projMenuRect == null) return@DisposableEffect onDispose { }
+        val onKey: (Event) -> Unit = { e ->
+            if ((e as KeyboardEvent).key == "Escape") {
+                e.preventDefault()
+                e.stopPropagation()
+                projMenuRect = null
+            }
+        }
+        val onResize: (Event) -> Unit = { projMenuRect = null }
+        document.addEventListener("keydown", onKey, true)
+        window.addEventListener("resize", onResize)
+        onDispose {
+            document.removeEventListener("keydown", onKey, true)
+            window.removeEventListener("resize", onResize)
+        }
+    }
     when (route) {
         is Route.Item -> Div({ classes("row"); style { property("gap", "4px") } }) {
             A(Route.Backlog.path, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
@@ -300,23 +390,22 @@ private fun TopLeft(route: Route) {
         }
         Route.Backlog, Route.Board, Route.Roadmap, is Route.Wiki -> {
             val isSharedWiki = route is Route.Wiki && (route.space == "shared" || route.space == "_shared")
+            val menuOpen = projMenuRect != null
             Button({
-                classes("row", "projpill"); attr("title", if (route is Route.Wiki) "Switch space" else "Switch project"); attr("aria-haspopup", "menu")
+                classes("row", "projpill")
+                attr("title", if (route is Route.Wiki) "Switch space" else "Switch project")
+                attr("aria-haspopup", "menu")
+                attr("aria-expanded", menuOpen.toString())
                 onClick { e ->
-                    val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; is Route.Wiki -> "wiki"; else -> "items" }
-                    val projItems = Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }.map { p ->
-                        space.ditto.web.ui.MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = !isSharedWiki && p.id == Config.project) { Ui.navigate("/p/${p.id}/$view") }
+                    if (projMenuRect != null) {
+                        projMenuRect = null
+                    } else {
+                        val btn = (e.nativeEvent.target as? Element)?.closest("button")
+                        if (btn != null) {
+                            projMenuSeq++
+                            projMenuRect = btn.getBoundingClientRect()
+                        }
                     }
-                    val items = if (route is Route.Wiki) {
-                        val sharedItem = space.ditto.web.ui.MenuItem(
-                            "public",
-                            "Shared",
-                            lead = { Span({ classes("mark", "xs", "emo") }) { Text("🌐") } },
-                            checked = isSharedWiki,
-                        ) { Ui.navigate("/wiki/shared") }
-                        listOf(sharedItem) + projItems
-                    } else projItems
-                    space.ditto.web.ui.openMenu(e.nativeEvent, items)
                 }
             }) {
                 if (isSharedWiki) {
@@ -328,6 +417,95 @@ private fun TopLeft(route: Route) {
                     ProjectMark(); ProjectWordmark(Config.projectName)
                 }
                 Icon("expand_more", "s")
+            }
+            val anchorRect = projMenuRect
+            if (anchorRect != null) {
+                val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; is Route.Wiki -> "wiki"; else -> "items" }
+                val projList = Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }
+                Div({ classes("pickscrim"); onClick { projMenuRect = null } })
+                key(projMenuSeq) {
+                    Div({
+                        classes("pop", "popmenu", "projmenu")
+                        attr("role", "menu")
+                        attr("tabindex", "-1")
+                        onKeyDown { e ->
+                            val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                            when (e.key) {
+                                "ArrowDown" -> { e.preventDefault(); moveProjectMenuFocus(menu, 1) }
+                                "ArrowUp" -> { e.preventDefault(); moveProjectMenuFocus(menu, -1) }
+                                "Home" -> { e.preventDefault(); moveProjectMenuFocus(menu, 0) }
+                                "End" -> { e.preventDefault(); moveProjectMenuFocus(menu, null) }
+                                "Tab" -> { e.preventDefault(); projMenuRect = null }
+                                "Escape" -> { e.preventDefault(); projMenuRect = null }
+                                "Enter", " " -> (document.activeElement as? HTMLElement)?.takeIf { it !== menu }?.let { e.preventDefault(); it.click() }
+                            }
+                            e.stopPropagation()
+                        }
+                        ref { el ->
+                            val before = document.activeElement as? HTMLElement
+                            placeProjectMenu(el, anchorRect)
+                            el.focus()
+                            onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                        }
+                        onMouseMove { e ->
+                            val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                            val active = document.activeElement as? HTMLElement
+                            if (active != null && active !== menu && menu.contains(active)) menu.focus()
+                        }
+                        onMouseLeave { e ->
+                            val menu = e.currentTarget as? HTMLElement ?: return@onMouseLeave
+                            val active = document.activeElement as? HTMLElement
+                            if (active != null && active !== menu && menu.contains(active)) menu.focus()
+                        }
+                        addEventListener("contextmenu") { it.preventDefault() }
+                    }) {
+                        ScrollHints("projmenu-scroll", nav = false) {
+                            if (route is Route.Wiki) {
+                                Div({
+                                    classes("mi"); if (isSharedWiki) classes("on")
+                                    attr("role", "menuitemradio")
+                                    attr("aria-checked", isSharedWiki.toString())
+                                    if (isSharedWiki) attr("aria-current", "true")
+                                    attr("tabindex", "-1")
+                                    onClick { projMenuRect = null; Ui.navigate("/wiki/shared") }
+                                }) {
+                                    Span({ classes("mark", "xs", "emo") }) { Text("🌐") }
+                                    Span({ classes("grow", "ell") }) { Text("Shared") }
+                                    if (isSharedWiki) Span({ classes("mchk") }) { Icon("check") }
+                                }
+                            }
+                            projList.forEach { p ->
+                                val checked = !isSharedWiki && p.id == Config.project
+                                Div({
+                                    classes("mi"); if (checked) classes("on")
+                                    attr("role", "menuitemradio")
+                                    attr("aria-checked", checked.toString())
+                                    if (checked) attr("aria-current", "true")
+                                    attr("tabindex", "-1")
+                                    onClick { projMenuRect = null; Ui.navigate("/p/${p.id}/$view") }
+                                }) {
+                                    ProjectMark(p.name, "xs", p.id)
+                                    Span({ classes("grow", "ell") }) { Text(p.name) }
+                                    if (checked) Span({ classes("mchk") }) { Icon("check") }
+                                }
+                            }
+                        }
+                        if (Permissions.can("PROJECTS_WRITE")) {
+                            Div({ classes("projmenu-foot") }) {
+                                Div({ classes("mdiv"); attr("role", "separator") })
+                                Div({
+                                    classes("mi")
+                                    attr("role", "menuitem")
+                                    attr("tabindex", "-1")
+                                    onClick { projMenuRect = null; newProjectDialog() }
+                                }) {
+                                    Icon("add")
+                                    Span({ classes("grow") }) { Text("New project") }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         else -> {}

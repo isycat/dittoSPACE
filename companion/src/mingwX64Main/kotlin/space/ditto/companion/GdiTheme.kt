@@ -143,6 +143,7 @@ object GdiTheme {
     }
 
     fun fontTitle(dpi: Int): HFONT? = font(dpi, 22, FW_SEMIBOLD)
+    fun fontDialogTitle(dpi: Int): HFONT? = font(dpi, 16, FW_SEMIBOLD)
     fun fontBody(dpi: Int): HFONT? = font(dpi, 13, FW_NORMAL)
     fun fontMedium(dpi: Int): HFONT? = font(dpi, 13, FW_MEDIUM)
     fun fontBold(dpi: Int): HFONT? = font(dpi, 13, FW_SEMIBOLD)
@@ -462,6 +463,8 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
 }
 
 const val BUTTON_DP = 32
+const val DIALOG_BUTTON_DP = 40
+const val DIALOG_FIELD_DP = 40
 const val SWITCH_W = 44
 const val SWITCH_H = 24
 const val CHECKBOX = 18

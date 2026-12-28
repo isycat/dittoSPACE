@@ -236,7 +236,7 @@ fun AnnounceView(s: SessionState.Member) {
                                     Avatar(p.id, "s")
                                     E("span", "grow" + if (p.agent) " who bot" else "", "font-weight:500") { T(p.name) }
                                     if (on) E("span", "mchk") { Icon("check") }
-                                    E("span", "end small mut hide-c") { T(sub) }
+                                    if (sub.isNotBlank()) E("span", "end small mut hide-c") { T(sub) }
                                 }
                             }
                         }

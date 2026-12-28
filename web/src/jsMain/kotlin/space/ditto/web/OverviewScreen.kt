@@ -746,7 +746,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 MenuItem(
                                     icon = "folder",
                                     label = "All projects",
-                                    hint = baseNames.size.toString(),
+                                    count = baseNames.size,
                                     checked = selectedTags.isEmpty(),
                                 ) { selectedTags = emptySet() },
                             )
@@ -763,7 +763,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                                 style { property("--tag-h", tagHue(tag).toString()) }
                                             })
                                         },
-                                        hint = count.toString(),
+                                        count = count,
                                         checked = on,
                                         dividerBefore = idx == 0,
                                     ) {

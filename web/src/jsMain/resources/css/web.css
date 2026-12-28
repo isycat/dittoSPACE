@@ -26,14 +26,20 @@
 .searchbar > .ico { display: contents !important; }
 
 /* ---------- Shell: the top bar never rearranges ----------
-   The [ ] mark and the wordmark sit in one fixed spot at the left of the top bar, centred over the rail
-   column. Opening or closing the sidebar only springs the bracket gap and slides the rail below the bar;
-   nothing in the bar moves. The mockup put the mark in the rail when open; this overrides that. */
-@media (min-width: 600px) { .app { grid-template-areas: "top top" "rail page"; } }
-.app .top, .app.rail-closed .top { padding-left: 26px; }
+   The [ ] mark stays centred over the rail column (--rail-w / 2), and when the rail is open the wordmark
+   starts at var(--rail-w) + var(--page-pad-l), aligned with the page content under it on every screen.
+   With the rail closed or on mobile (<600px), the bar keeps its existing layout. */
+@media (min-width: 600px) {
+  .app { grid-template-areas: "top top" "rail page"; }
+  .app .top, .app.rail-closed .top { padding-left: calc(var(--rail-w) / 2 - 22px); }
+  .app:not(.rail-closed) .top > .brand { margin-left: calc(var(--rail-w) / 2 - 22px + var(--page-pad-l) - 12px); }
+}
 .top > button.mark.logo, .app.rail-closed .top > button.mark.logo { display: grid !important; animation: none; }
 
-.rail { padding-top: 8px; overflow-y: auto; scrollbar-width: none; }
+.rail { padding: 0; overflow: hidden; }
+.rail > .hints.rail-scroll { flex: 1 1 0; min-height: 0; width: 100%; }
+.rail > .hints.rail-scroll > .hintlist { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0 12px; }
+.rail .rail-home { display: none; }
 .rail .dest { flex-shrink: 0; }
 /* plain mark: one thin [ ] with a clear empty space, no tile ever */
 button.mark.logo, button.mark.logo:hover, button.mark.logo:active { background: transparent !important; border-color: transparent !important; border-radius: 12px; }
@@ -50,8 +56,10 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .toggled.rail-closed .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
 .toggled.rail-closed .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
 @media (max-width: 599px) {
+  .app.rail-closed { grid-template-columns: minmax(0, 1fr); }
   .app .top, .app.rail-closed .top { padding-left: 12px; }
   .top { position: relative; z-index: 81; background: var(--bg); }
+  .bottom { position: relative; z-index: 81; }
   /* phone: the drawer is the sidebar; the mark stays put and follows the drawer state */
   .app .top > button.mark.logo .bl { transform: translateX(-1px); animation: none; }
   .app .top > button.mark.logo .br { transform: translateX(1px); animation: none; }
@@ -61,8 +69,10 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
   .app.toggled.drawer .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .bl { animation: bl-shut .6s ease-out; }
   .app.toggled:not(.drawer) .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
-  .app.drawer .rail { top: 60px; border-radius: 0 28px 28px 0; padding: 12px 0 calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; }
-  .app.drawer .scrim { top: 60px; }
+  .rail .rail-home { display: flex; }
+  .app.drawer .rail, .app.rail-closed.drawer .rail { display: flex; visibility: visible; opacity: 1; transform: none; transition: none; grid-area: page; position: relative; inset: auto; justify-self: start; align-self: stretch; width: 104px; min-height: 0; z-index: 80; background: var(--sc-l); border-radius: 0 28px 28px 0; padding: 0; overflow: hidden; animation: drawer .35s var(--spring); }
+  .app.drawer .rail > .hints.rail-scroll > .hintlist { padding: 12px 0; }
+  .app.drawer .scrim { display: block; grid-area: page; position: relative; inset: auto; z-index: 79; }
 }
 .card.empty.later { gap: 12px; min-height: 280px; align-content: center; justify-items: center; }
 .card.empty.later .big-kind { margin-bottom: 0; }
@@ -156,7 +166,11 @@ button:disabled { cursor: default; }
 .msg .msgtools { display: none; position: absolute; top: -14px; right: 8px; z-index: 6; gap: 2px; padding: 3px; border-radius: 10px; background: var(--sc-h); box-shadow: var(--md-sys-elevation-2); transform-origin: bottom right; }
 .msg .msgtools::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 6px; z-index: -1; }
 .msg:hover .msgtools, .msg:focus-within .msgtools, .msg.hov .msgtools { display: flex; animation: pop .2s var(--spring); }
-.pop:not(.rxpick):not(.assignpick) { max-height: min(520px, calc(100dvh - 24px)); max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.pop:not(.rxpick):not(.assignpick):not(.projmenu) { max-height: min(520px, calc(100dvh - 24px)); max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.pop.popmenu.projmenu { display: flex; flex-direction: column; max-height: min(520px, calc(100dvh - 24px)); max-width: min(360px, calc(100vw - 16px)); overflow: hidden; }
+.pop.popmenu.projmenu > .hints.projmenu-scroll { flex: 0 1 auto; min-height: 0; }
+.pop.popmenu.projmenu > .hints.projmenu-scroll > .hintlist { flex: 0 1 auto; min-height: 0; }
+.pop.popmenu.projmenu > .projmenu-foot { flex: none; }
 
 /* Slack-style compact stream: no bubbles, square-rounded small avatar, name + time on one line,
    text right under it, tight spacing; follow-ups from the same author within 5 min fold under one header. */
@@ -206,11 +220,11 @@ button:disabled { cursor: default; }
 .page[data-screen="board"] { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto; padding-bottom: 0; }
 /* Only the lanes flex: a shrinking child here gets sliced (the chip row). A screen too short for the lanes scrolls. */
 .page[data-screen="board"] > * { flex-shrink: 0; }
-.boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -24px 0 -8px; }
+.boardwrap { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0 -24px 0 calc(-1 * var(--page-pad-l)); }
 .app.rail-closed .boardwrap { margin-left: -24px; }
 .page[data-screen="board"] .boardwrap { flex: 1 1 0; min-height: 220px; }
 .page[data-screen="board"] :is(.boardhead, .chips-x) { max-width: none; }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 0 8px; box-sizing: border-box; cursor: grab; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 0 var(--page-pad-l); box-sizing: border-box; cursor: grab; }
 .page[data-screen="board"] .board.panning, .page[data-screen="board"] .board.panning * { cursor: grabbing !important; user-select: none; }
 .page[data-screen="board"] .board::-webkit-scrollbar { display: none; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 24px; }
@@ -536,7 +550,7 @@ a.at { text-decoration: none; }
 :where([data-touch]) input.inp, :where([data-touch]) .apsearch { font-size: 16px; } /* iOS: no zoom-in on focus */
 /* Phone in landscape (short screens): rail scrolls and drops its labels, bars get shorter, chat shows only the conversation. */
 @media (max-height: 500px) and (min-width: 600px) {
-  .rail { overflow-y: auto; scrollbar-width: none; gap: 4px; padding: 6px 0; }
+  .rail > .hints.rail-scroll > .hintlist { gap: 4px; padding: 6px 0; }
   .rail .dest .dl { display: none; }
 
   .top { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }

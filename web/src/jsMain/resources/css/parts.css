@@ -21,8 +21,9 @@
 .btn:is(.dng, .danger):hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
 .btn:is(:disabled, .dis) { opacity: .38; cursor: default; pointer-events: none; }
 
-/* Small windows and side panes hold the smaller set. */
-:where(html:not([data-touch])) :is(.pop, .itemmodal.dsdlg, .cmdk-box) { --ctl-s: 32px; --seg: 32px; --field: 32px; }
+/* Popups, menus and quick search hold the smaller set; dialogs use 40px controls. */
+:where(html:not([data-touch])) :is(.pop, .cmdk-box) { --ctl-s: 32px; --seg: 32px; --field: 32px; }
+:where(html:not([data-touch])) .itemmodal.dsdlg { --ctl: 40px; --ctl-pad: 18px; --ctl-s: 40px; --seg: 40px; --field: 40px; }
 :where(html:not([data-touch])) .chat > .side .chip { min-height: 28px; }
 
 /* Icon button */
@@ -88,7 +89,7 @@ textarea.inp { display: block; box-sizing: border-box; resize: vertical; padding
 .cb:checked::after { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--on-pri); border-bottom: 2px solid var(--on-pri); transform: rotate(-45deg) translate(1px, -1px); }
 
 kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 5px; border-radius: 4px; background: var(--sc-hh); border: 0; font: 500 11px/14px var(--md-sys-typescale-mono); color: var(--mut); white-space: nowrap; }
-.kbds { gap: 3px !important; }
+.kbds { display: inline-flex; align-items: center; gap: 3px !important; }
 
 /* ---------- Menus and small windows: 90%, a thin line, no blur ---------- */
 .pop { position: absolute; z-index: 40; background: var(--popbg); border-radius: 16px; box-shadow: inset 0 0 0 1px var(--popline), var(--md-sys-elevation-3); padding: 4px; min-width: 200px; font-size: 13px; line-height: 18px; transform-origin: top; animation: pop .22s var(--spring); }
@@ -102,11 +103,13 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .pop .mi.on :is(.i, .mut) { color: inherit; }
 .pop .mi.danger, .pop .mi.danger .i { color: var(--err); }
 .pop .mchk { width: 18px; height: 18px; display: inline-grid; place-items: center; flex: none; color: inherit; margin-left: auto; }
-.pop .mi .mchk + .end { margin-left: 0; }
+.pop .mi .mi-cnt { font-size: 12px; line-height: 16px; color: var(--mut); margin-left: -2px; flex: none; }
 .pop .mdiv { height: 1px; background: var(--popline); margin: 3px 10px; }
 .pop .mi.mclear { color: var(--mut); }
 .pop .mh { padding: 8px 12px 4px; font-size: 11px; line-height: 14px; font-weight: 600; color: var(--mut); }
-.pop .mi .end { margin-left: auto; font-size: 12px; color: var(--mut); }
+.pop .mi .end { margin-left: auto; font-size: 12px; color: var(--mut); flex: none; }
+.pop .mi > :is(.kbds, kbd) { margin-left: auto; flex: none; }
+.pop .mi .mchk + :is(.end, .kbds, kbd) { margin-left: 0; }
 
 /* ---------- Dialogs: 80% with blur over a veil ---------- */
 .itemscrim, .cmdk { background: var(--md-sys-color-veil); backdrop-filter: none; }
@@ -116,11 +119,13 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .itemmodal.dsdlg.wakesetup { width: min(600px, calc(100vw - 32px)); }
 .itemmodal.dsdlg.keys { top: 8vh; max-height: 88dvh; }
 .itemmodal.dsdlg .imbar { min-height: 56px; padding: 0 14px 0 24px; flex: none; }
-.itemmodal.dsdlg .imbar h3 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; }
+.itemmodal.dsdlg .imbar :is(h2, h3, .dsdlg-title) { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .itemmodal.dsdlg .imbody { padding: 2px 24px 4px; gap: 8px; font-size: 14px; line-height: 20px; overflow-x: hidden; min-width: 0; }
 .itemmodal.dsdlg .imbody > p { margin: 0; }
 .itemmodal.dsdlg .chip { max-width: 100%; overflow: hidden; }
 .itemmodal.dsdlg .chip > .ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.itemmodal.dsdlg .copybox { min-height: var(--field); padding: 0 4px 0 10px; }
+:where(html:not([data-touch])) .itemmodal.dsdlg .copybox .ib { width: 32px; height: 32px; }
 .hints.dlgchips { max-height: 220px; min-width: 0; }
 .hints.dlgchips > .hintlist { padding: 2px 0; overflow-x: hidden; }
 :where(html:not([data-touch])) .itemmodal.dsdlg :is(.imbody, .inp, .chip) { font-size: 13px; line-height: 18px; }
@@ -136,7 +141,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .howsteps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 18px; }
 .howsteps > li { position: relative; padding: 2px 0 2px 32px; min-height: 22px; counter-increment: how; }
 .howsteps > li::before { content: counter(how); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--sc-hh); font-size: 12px; font-weight: 600; }
-.dlgfoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 12px 20px 20px 24px; }
+.dlgfoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 12px 20px 20px 24px; flex: none; }
 
 :where([data-touch]) :is(.btn, .tabs > *, .pop .mi) { font-size: 14px; line-height: 20px; }
 :where([data-touch]) .inp { font-size: 16px; line-height: 24px; }

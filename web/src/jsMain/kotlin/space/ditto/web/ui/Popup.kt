@@ -115,12 +115,16 @@ class MenuItem(
     val lead: (@Composable () -> Unit)? = null,
     /** Drawn instead of [label] text when set (e.g. a styled wordmark). */
     val labelContent: (@Composable () -> Unit)? = null,
-    /** Greyed text at the right end, such as a shortcut. */
+    /** Greyed text at the right end, such as a shortcut or trailing detail. */
     val hint: String? = null,
-    /** The current choice: filled, with a check mark in front. */
+    /** The current choice: filled, with a check mark at the right (before any shortcut or detail). */
     val checked: Boolean = false,
     /** Renders a subtle horizontal divider right above this menu item. */
     val dividerBefore: Boolean = false,
+    /** Optional count shown straight after the label, 8px apart. */
+    val count: Int? = null,
+    /** Optional keyboard shortcut keys shown at the right end, after any check mark. */
+    val keys: List<String> = emptyList(),
     val action: () -> Unit,
 )
 
@@ -256,10 +260,22 @@ fun MenuLayer() {
                 ) {
                     val lead = item.lead
                     if (lead != null) lead() else if (item.icon.isNotEmpty()) Icon(item.icon)
+                    val rowCount = item.count?.toString()
+                        ?: item.hint?.takeIf { choice && it.isNotEmpty() && it.all(Char::isDigit) }
+                    val rowHint = if (rowCount != null && item.count == null) null else item.hint
                     val labelContent = item.labelContent
-                    if (labelContent != null) labelContent() else E("span", "grow") { T(item.label) }
+                    if (rowCount != null) {
+                        if (labelContent != null) labelContent() else E("span", "ell") { T(item.label) }
+                        E("span", "mi-cnt num") { T(rowCount) }
+                    } else {
+                        if (labelContent != null) labelContent() else E("span", "grow") { T(item.label) }
+                    }
                     if (item.checked) E("span", "mchk") { Icon("check") }
-                    item.hint?.let { E("span", "end") { T(it) } }
+                    if (item.keys.isNotEmpty()) {
+                        E("span", "end kbds") { Kbd(*item.keys.toTypedArray()) }
+                    } else {
+                        rowHint?.let { E("span", "end") { T(it) } }
+                    }
                 }
             }
         }
