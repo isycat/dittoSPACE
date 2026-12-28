@@ -25,6 +25,9 @@
 :where(html:not([data-touch])) :is(.pop, .cmdk-box:not(.newitem)) { --ctl-s: 32px; --seg: 32px; --field: 32px; }
 :where(html:not([data-touch])) :is(.itemmodal.dsdlg, .cmdk-box.newitem) { --ctl: 40px; --ctl-pad: 18px; --ctl-s: 40px; --seg: 40px; --field: 40px; }
 :where(html:not([data-touch])) .chat > .side .chip { min-height: 28px; }
+@media (min-width: 600px) {
+  :where(html:not([data-touch])) .sb .inp.pick { --field: 28px; min-height: 28px; height: 28px; border-radius: 8px; gap: 6px; font-size: 13px; line-height: 18px; }
+}
 
 /* Icon button */
 .ib { width: var(--ctl-s); height: var(--ctl-s); border-radius: 12px; display: inline-grid; place-items: center; color: var(--mut); flex: none; position: relative; user-select: none; transition: background .15s, color .15s; }

@@ -310,6 +310,19 @@ fun deadlineDisplay(deadline: String, daysOverride: Int? = null): Pair<String, S
     }
 }
 
+/** Relative-only countdown for places where the date itself is already shown beside it. */
+fun deadlineRelative(deadline: String, daysOverride: Int? = null): Pair<String, String>? {
+    val days = daysOverride ?: deadlineDaysUntil(deadline) ?: return null
+    return when {
+        days < -1 -> "Overdue ${-days}d" to "err"
+        days == -1 -> "Yesterday" to "err"
+        days == 0 -> "Due today" to "err"
+        days == 1 -> "Tomorrow" to "warn"
+        days <= 7 -> "In ${days}d" to "pri"
+        else -> "In ${days}d" to ""
+    }
+}
+
 fun clock(iso: String): String {
     val t = parseTimestampMillis(iso)
     if (t.isNaN()) return ""

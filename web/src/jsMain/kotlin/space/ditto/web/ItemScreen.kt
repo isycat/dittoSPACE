@@ -599,11 +599,12 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                         Span { Text(item.deadline) }
                     }
                     if (item.deadline.isNotBlank()) {
-                        val (dLabel, dTone) = deadlineDisplay(item.deadline)
-                        Span({
-                            classes("pill", "due-chip")
-                            if (dTone.isNotEmpty()) classes(dTone)
-                        }) { Text(dLabel) }
+                        deadlineRelative(item.deadline)?.let { (dLabel, dTone) ->
+                            Span({
+                                classes("pill", "due-chip")
+                                if (dTone.isNotEmpty()) classes(dTone)
+                            }) { Text(dLabel) }
+                        }
                     }
                 }
                 allEnums.forEach { spec ->
