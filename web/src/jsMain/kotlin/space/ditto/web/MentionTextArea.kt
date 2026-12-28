@@ -11,15 +11,10 @@ import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.attributes.rows
 import org.jetbrains.compose.web.dom.TextArea
 import org.w3c.dom.HTMLTextAreaElement
-import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
-import space.ditto.web.ui.LocalPeople
-import space.ditto.web.ui.T
-
-private val AT_TOKEN = Regex("(^|[\\s(\\[{,;:])@([A-Za-z0-9._-]*)\$")
 
 /**
- * TextArea with Slack-style `@mention` autocomplete (people + coordinators)
+ * TextArea with Slack-style autocomplete (`@` people + coordinators, `[[` the given [pages])
  * and Markdown keyboard shortcuts (`Ctrl/Cmd+B/I/E/K`).
  */
 @Composable
@@ -36,35 +31,25 @@ fun MentionTextArea(
     onSubmit: (() -> Unit)? = null,
     onEscape: (() -> Unit)? = null,
     onTextareaRef: ((HTMLTextAreaElement?) -> Unit)? = null,
+    pages: List<PageRef> = emptyList(),
+    pickStyle: String? = null,
+    onSave: (() -> Unit)? = null,
 ) {
-    val people = LocalPeople.current
-    val cands = remember(people) {
-        people.values
-            .sortedWith(compareBy<Person> { it.agent }.thenBy { it.name.lowercase() })
-            .map { p -> MentionCand("@", p.id, p.name.ifBlank { p.id }, p.agent || CoordDir.looksLikeCoordinator(p.id)) }
-    }
+    val picker = rememberTextPicker(pages)
     var caret by remember { mutableStateOf(value.length) }
     var pickIdx by remember { mutableStateOf(0) }
     var pickOff by remember { mutableStateOf(false) }
     var elRef by remember { mutableStateOf<HTMLTextAreaElement?>(null) }
 
     val safeCaret = caret.coerceIn(0, value.length)
-    val tok = AT_TOKEN.find(value.take(safeCaret))
-    val q = tok?.groupValues?.get(2)?.lowercase() ?: ""
-    val matches = if (tok == null || pickOff) emptyList() else cands.filter {
-        it.id.lowercase().startsWith(q) ||
-            it.label.lowercase().split(' ').any { w -> w.startsWith(q) } ||
-            (q.length >= 2 && it.id.lowercase().contains(q))
-    }.take(8)
+    val pick = if (pickOff) null else picker(value.take(safeCaret))
+    val matches = pick?.options.orEmpty()
 
-    fun accept(c: MentionCand) {
-        val m = tok ?: return
-        val start = m.range.first + m.groupValues[1].length
-        val before = value.substring(0, start)
+    fun accept(o: PickOption) {
+        val before = value.substring(0, pick?.start ?: return)
         val after = value.substring(safeCaret)
-        val ins = "@${c.id} "
-        onValue(before + ins + after.trimStart())
-        val pos = before.length + ins.length
+        onValue(before + o.insert + if (o.insert.endsWith(" ")) after.trimStart() else after)
+        val pos = before.length + o.insert.length
         caret = pos
         pickIdx = 0
         pickOff = false
@@ -119,19 +104,11 @@ fun MentionTextArea(
                     }
                 }
                 if (MarkdownShortcuts.handle(e, value, onValue)) return@onKeyDown
+                if (onSave != null && e.key == "s" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onSave(); return@onKeyDown }
                 if (e.key == "Escape" && onEscape != null) { e.preventDefault(); onEscape(); return@onKeyDown }
                 if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && onSubmit != null) { e.preventDefault(); onSubmit() }
             }
         }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to Features.people().replaceFirstChar { it.uppercase() })) {
-            matches.forEachIndexed { i, c ->
-                E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
-                    Avatar(c.id, "s")
-                    E("span", if (c.bot) "who bot" else "who") { T(c.label) }
-                    if (c.label != c.id) E("span", "small mut mono") { T("@${c.id}") }
-                    if (c.bot) E("span", "small mut end") { T("Coordinator") }
-                }
-            }
-        }
+        if (matches.isNotEmpty()) TextPickList(matches, pickIdx.coerceIn(0, matches.size - 1), pickStyle) { accept(it) }
     }
 }

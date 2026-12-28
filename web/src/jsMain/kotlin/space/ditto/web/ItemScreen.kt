@@ -130,12 +130,40 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     var editTitle by remember(item.id, item.title) { mutableStateOf(item.title) }
     var editBody by remember(item.id, item.bodyMd) { mutableStateOf(item.bodyMd) }
     var saving by remember(item.id) { mutableStateOf(false) }
+    /** Whether the edit was started at the description, which then gets the caret instead of the title. */
+    var editFromBody by remember(item.id) { mutableStateOf(false) }
+    // Boxes ticked in the description but not saved yet, with the text they were ticked in.
+    var ticked by remember(item.id) { mutableStateOf(item.bodyMd to emptyMap<Int, Boolean>()) }
+    val ticks = remember(ticked, item.bodyMd) { TaskBoxes.carry(ticked.first, ticked.second, item.bodyMd) }
+    fun startEdit(fromBody: Boolean) {
+        editTitle = item.title
+        editBody = TaskBoxes.apply(item.bodyMd, ticks)
+        editFromBody = fromBody
+        editing = true
+    }
+    fun saveTicks() {
+        if (saving) return
+        saving = true
+        val from = item.bodyMd
+        scope.launch {
+            try {
+                var lost = 0
+                data.editBody(item.id) { latest ->
+                    lost = TaskBoxes.lost(from, ticks, latest)
+                    TaskBoxes.apply(latest, TaskBoxes.carry(from, ticks, latest))
+                }
+                ticked = from to emptyMap()
+                Ui.toast(if (lost == 0) "${item.id} updated" else "The description was changed meanwhile, and $lost of your ticks no longer had a place in it")
+            } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") } finally { saving = false }
+        }
+    }
     fun saveEdit() {
         if ((!isProject && editTitle.isBlank()) || saving) return
         saving = true
         scope.launch {
             try {
                 data.edit(item.id, editTitle.trim(), editBody)
+                ticked = item.bodyMd to emptyMap()
                 editing = false
                 Ui.toast("${item.id} updated")
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not save") } finally { saving = false }
@@ -146,7 +174,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
         Div {
             Div({ style { property("margin", "4px 0 14px") } }) {
                 if (editing && canWrite) {
-                    Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
+                    Div({ style { property("margin-bottom", "14px") } }) {
                         Input(InputType.Text) {
                             classes("inp")
                             placeholder(if (isProject) "Optional — uses ${targetName.ifBlank { "project name" }}" else "Title")
@@ -158,25 +186,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                                 if (e.key == "Escape") { e.preventDefault(); editing = false }
                                 if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
                             }
-                        }
-                        RichMarkdownEditor(
-                            value = editBody,
-                            onValue = { editBody = it },
-                            placeholderText = if (isProject) "Optional — uses project description" else "Description",
-                            ariaLabel = "Edit description",
-                            minHeight = "140px",
-                            rowCount = 8,
-                            allowImages = true,
-                            onSubmit = { saveEdit() },
-                            onEscape = { editing = false },
-                        )
-                        Div({ classes("row"); style { property("gap", "8px") } }) {
-                            Button({ classes("btn", "sm"); if ((!isProject && editTitle.isBlank()) || saving) attr("disabled", ""); onClick { saveEdit() } }) {
-                                Text(if (saving) "Saving…" else "Save changes")
-                            }
-                            Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
-                                Text("Cancel")
-                            }
+                            if (!editFromBody) ref { it.focus(); onDispose { } }
                         }
                     }
                 } else {
@@ -203,7 +213,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                         if (canWrite) Button({
                             classes("btn", "sm", "tonal")
                             attr("title", "Edit title and description"); attr("aria-label", "Edit")
-                            onClick { editTitle = item.title; editBody = item.bodyMd; editing = true }
+                            onClick { startEdit(fromBody = false) }
                         }) { Icon("edit", "s"); Span({ classes("hide-c") }) { Text("Edit") } }
                         Button({
                             classes("ib", "s")
@@ -216,7 +226,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                                     e.nativeEvent,
                                     listOfNotNull(
                                         if (canWrite) space.ditto.web.ui.MenuItem("edit", "Edit") {
-                                            editTitle = item.title; editBody = item.bodyMd; editing = true
+                                            startEdit(fromBody = false)
                                         } else null,
                                         space.ditto.web.ui.MenuItem("link", "Copy link") {
                                             Hotkeys.copyLink(item.id)
@@ -275,7 +285,31 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     item.reporter, stamp(item.created), shownBodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
                     isAuthor = true,
                     inheritedFrom = inheritedFrom,
-                    onEdit = if (canWrite) ({ editTitle = item.title; editBody = item.bodyMd; editing = true }) else null,
+                    onEdit = if (canWrite && !editing) ({ startEdit(fromBody = true) }) else null,
+                    ticks = ticks,
+                    onTick = if (canWrite && !saving && inheritedDesc.isBlank()) ({ line, on -> ticked = item.bodyMd to ticks + (line to on) }) else null,
+                    editor = if (!editing || !canWrite) null else ({
+                        RichMarkdownEditor(
+                            value = editBody,
+                            onValue = { editBody = it },
+                            placeholderText = if (isProject) "Optional — uses project description" else "Description",
+                            ariaLabel = "Edit description",
+                            minHeight = "140px",
+                            rowCount = 8,
+                            allowImages = true,
+                            autofocus = editFromBody,
+                            onSubmit = { saveEdit() },
+                            onEscape = { editing = false },
+                        )
+                    }),
+                    actions = if (!canWrite || (!editing && ticks.isEmpty())) null else ({
+                        if (editing) Button({ classes("btn", "sm", "txt"); onClick { editing = false } }) { Text("Cancel") }
+                        Button({
+                            classes("btn", "sm")
+                            if (saving || (editing && !isProject && editTitle.isBlank())) attr("disabled", "")
+                            onClick { if (editing) saveEdit() else saveTicks() }
+                        }) { Text(if (saving) "Saving…" else "Save changes") }
+                    }),
                     onReact = react("body"),
                 )
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
@@ -330,7 +364,9 @@ private fun confirmDeleteItem(item: Item, data: DataSource, inModal: Boolean) {
 @Composable
 private fun Comment(
     author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
-    isAuthor: Boolean = false, inheritedFrom: String? = null, onEdit: (() -> Unit)? = null, onReact: (String) -> Unit,
+    isAuthor: Boolean = false, inheritedFrom: String? = null, onEdit: (() -> Unit)? = null,
+    ticks: Map<Int, Boolean> = emptyMap(), onTick: ((Int, Boolean) -> Unit)? = null,
+    editor: (@Composable () -> Unit)? = null, actions: (@Composable () -> Unit)? = null, onReact: (String) -> Unit,
 ) {
     val people = LocalPeople.current
     // A thumbs-up from a member (not an agent) is approval (spec §2.7).
@@ -357,12 +393,15 @@ private fun Comment(
             }) { Icon("edit", "s") }
         }
         Div({ classes("body") }) {
-            Md(html)
-            if (inheritedFrom != null) {
+            if (editor != null) editor() else Md(html, ticks = ticks, onTick = onTick)
+            if (editor == null && inheritedFrom != null) {
                 P({ classes("small", "mut", "proj-inherited-note") }) { Text("From $inheritedFrom") }
             }
         }
-        Footer { Reactions(rx, me, onToggle = onReact) }
+        Footer {
+            Reactions(rx, me, onToggle = onReact)
+            if (actions != null) Span({ classes("cmtact") }) { actions() }
+        }
     }
 }
 

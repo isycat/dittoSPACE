@@ -67,14 +67,16 @@ object Sanitize {
         else -> false
     }
 
-    /** The box of a task list item: shown, never clickable. */
+    /** The box of a task list item. */
     private fun isCheckbox(el: Element): Boolean =
         el.tagName.uppercase() == "INPUT" && el.getAttribute("type")?.lowercase() == "checkbox"
 
-    private fun cleanCheckbox(from: Element): Element {
+    /** Not clickable unless [clickable]: who shows the text decides whether its boxes can be ticked. */
+    private fun cleanCheckbox(from: Element, clickable: Boolean = false): Element {
         val box = document.createElement("input")
         box.setAttribute("type", "checkbox")
-        box.setAttribute("disabled", "")
+        if (!clickable) box.setAttribute("disabled", "")
+        from.getAttribute(Markdown.TASK_LINE)?.takeIf { SAFE_INT_RE.matches(it) }?.let { box.setAttribute(Markdown.TASK_LINE, it) }
         if (from.hasAttribute("checked")) box.setAttribute("checked", "")
         return box
     }
@@ -259,7 +261,7 @@ object Sanitize {
         val el = node as Element
         val tag = el.tagName.uppercase()
         if (isCheckbox(el)) {
-            parent.replaceChild(cleanCheckbox(el), el)
+            parent.replaceChild(cleanCheckbox(el, clickable = true), el)
             return
         }
         if (tag in DROP_SUBTREE_TAGS) {

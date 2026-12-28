@@ -210,7 +210,8 @@ details.howto[open] > summary::before, details.wtheirs[open] > summary::before {
 .cmt { background: var(--sc); border-radius: 14px; padding: 8px 14px 12px; position: relative; }
 .cmt > header { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 4px; flex-wrap: wrap; }
 .cmt > .body { font-size: 14px; line-height: 20px; }
-.cmt > footer { padding-top: 8px; }
+.cmt > footer { padding-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cmtact { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 .cmt.me-agent { box-shadow: inset 0 0 0 1px var(--line); }
 pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px; overflow: auto; font: 12px/18px var(--md-sys-typescale-mono); }
 .tl { position: relative; padding-left: 44px; display: flex; flex-direction: column; gap: 14px; }
@@ -691,7 +692,8 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
 .rme-rich code { font-family: var(--md-sys-typescale-mono); font-size: .88em; background: var(--sc-h); padding: 1px 5px; border-radius: 5px; }
 .rme-rich pre { margin: 0 0 8px; padding: 10px 12px; border-radius: 12px; background: var(--sc-lo); overflow-x: auto; }
 .rme-rich li > ul, .rme-rich li > ol { margin: 2px 0 0; }
-.rme-rich li:has(> input[type=checkbox]) { list-style: none; } .rme-rich li > input[type=checkbox] { margin: 0 6px 0 -1.4em; }
+.rme-rich li:has(> input[type=checkbox], > p:first-child > input[type=checkbox]:first-child) { list-style: none; }
+.rme-body { position: relative; }
 .rme-rich table { border-collapse: collapse; margin: 0 0 8px; } .rme-rich :is(th, td) { border: 1px solid var(--line); padding: 4px 10px; }
 .rme-rich pre code { background: none; padding: 0; }
 .rme-rich a { color: var(--pri); text-decoration: underline; }

@@ -35,6 +35,8 @@ object Dlg {
         val suggest: List<String> = emptyList(),
         /** Under its label over the whole width, for a long text. */
         val wide: Boolean = false,
+        /** With [multiline]: the text is markdown, edited in the markdown editor. */
+        val markdown: Boolean = false,
         /** Optional warning note shown in yellow inside the field description underneath. */
         val warn: String? = null,
     )
@@ -86,8 +88,8 @@ fun DialogLayer() {
             if (confirms) s.fields[0].hint?.let { E("p") { T(it) } }
             s.fields.forEachIndexed { i, f ->
                 val fullWidth = confirms || f.wide || (f.options != null && f.multi && f.options.size > 6)
-                // A label would pass a click on its text on to the first chip.
-                E(if (f.chips || f.options != null) "div" else "label", if (fullWidth) "col" else "dlgrow", if (fullWidth) "gap:4px;min-width:0" else "min-width:0") {
+                // A label would pass a click on its text on to the first chip or toolbar button.
+                E(if (f.chips || f.options != null || f.markdown) "div" else "label", if (fullWidth) "col" else "dlgrow", if (fullWidth) "gap:4px;min-width:0" else "min-width:0") {
                     if (!confirms) E("span", "lab") { T(f.label) }
                     val v = vals[f.key].orEmpty()
                     when {
@@ -111,6 +113,15 @@ fun DialogLayer() {
                             }
                         }
                         f.options != null -> PickField(v, f.options, f.label, autofocus = i == 0) { vals = vals + (f.key to it); err = null }
+                        f.multiline && f.markdown -> RichMarkdownEditor(
+                            value = v,
+                            onValue = { vals = vals + (f.key to it); err = null },
+                            placeholderText = f.placeholder,
+                            ariaLabel = f.label,
+                            minHeight = "96px",
+                            autofocus = i == 0,
+                            onSubmit = { go() },
+                        )
                         f.multiline -> TextArea(v) {
                             classes("inp"); attr("rows", "4"); if (f.placeholder.isNotEmpty()) attr("placeholder", f.placeholder)
                             onInput { vals = vals + (f.key to it.value); err = null }

@@ -419,7 +419,7 @@ private fun entryFields(e: RoadmapEntry?, d: RoadmapData?): List<Dlg.Field> = li
         mono = true,
     ),
     Dlg.Field("target", "Target", e?.target.orEmpty(), "Version or date, e.g. 0.9", required = false),
-    Dlg.Field("body", "What it delivers", "", "What this delivers, in plain words. Done when …", multiline = true, required = false),
+    Dlg.Field("body", "What it delivers", "", "What this delivers, in plain words. Done when …", multiline = true, markdown = true, wide = true, required = false),
 )
 
 private fun newEntry() {

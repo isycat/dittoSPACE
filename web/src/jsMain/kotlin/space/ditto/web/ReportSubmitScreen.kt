@@ -598,14 +598,13 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                         // Description
                         Div({ classes("col"); style { property("gap", "4px") } }) {
                             Span({ classes("lab") }) { Text("Description") }
-                            TextArea {
-                                classes("inp")
-                                attr("rows", "5")
-                                attr("aria-label", "Feedback description")
-                                placeholder(descriptionHint(chosenType))
-                                value(editedDesc)
-                                onInput { editedDesc = it.value }
-                            }
+                            RichMarkdownEditor(
+                                value = editedDesc,
+                                onValue = { editedDesc = it },
+                                placeholderText = descriptionHint(chosenType),
+                                ariaLabel = "Feedback description",
+                                allowImages = false,
+                            )
                         }
 
                         // Screenshot preview

@@ -51,6 +51,8 @@ interface DataSource {
     suspend fun migrateItem(id: String, roadmap: String): String
     /** Updates an item's title and markdown description. */
     suspend fun edit(itemId: String, title: String, bodyMd: String)
+    /** Changes the newest version of an item's description, so nobody else's edit is undone. */
+    suspend fun editBody(itemId: String, change: (String) -> String)
     /** Patches arbitrary item fields (priority, kind, enum_tags, tags_add, tags_remove). Returns the rank that it has now. */
     suspend fun patch(itemId: String, body: dynamic): String?
     /** Permanently deletes an item from the backlog (remains in data repo git history). */
@@ -69,6 +71,16 @@ val CORE_ENUM_TAGS = listOf(
     space.ditto.web.core.EnumTagSpec("delivery", "Delivery", listOf("local", "pushed", "deployed")),
 )
 
+
+private suspend fun changeBody(path: String, change: (String) -> String) {
+    suspend fun attempt() {
+        val latest = api("GET", path)
+        val body = parseApiItem(latest).bodyMd
+        val next = change(body)
+        if (next != body) api("PATCH", path, json("base_sha" to (latest.sha ?: latest.front?.sha), "body_md" to next))
+    }
+    try { attempt() } catch (e: ApiError) { if (e.status == 409) attempt() else throw e }
+}
 
 object FirestoreData : DataSource {
     override val note: String? = null
@@ -172,6 +184,11 @@ object FirestoreData : DataSource {
 
     override suspend fun edit(itemId: String, title: String, bodyMd: String) {
         api("PATCH", path(itemId), json("title" to title, "body_md" to bodyMd))
+        refresh(itemId)
+    }
+
+    override suspend fun editBody(itemId: String, change: (String) -> String) {
+        changeBody(path(itemId), change)
         refresh(itemId)
     }
 
@@ -331,6 +348,12 @@ object RestData : DataSource {
 
     override suspend fun edit(itemId: String, title: String, bodyMd: String) {
         api("PATCH", path(itemId), json("title" to title, "body_md" to bodyMd))
+        refresh(itemId)
+        refreshBoards(Config.project)
+    }
+
+    override suspend fun editBody(itemId: String, change: (String) -> String) {
+        changeBody(path(itemId), change)
         refresh(itemId)
         refreshBoards(Config.project)
     }

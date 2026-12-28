@@ -3,6 +3,8 @@ package space.ditto.web.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.browser.document
 import org.jetbrains.compose.web.attributes.AttrsScope
 import org.jetbrains.compose.web.dom.H3
@@ -11,6 +13,7 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.TagElement
 import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.HTMLElement
+import org.w3c.dom.HTMLInputElement
 import space.ditto.web.CoordDir
 import space.ditto.web.GROUP_MENTIONS
 import space.ditto.web.KIND_ICON
@@ -67,9 +70,12 @@ fun RawHtml(html: String, attrs: (AttrsScope<HTMLElement>.() -> Unit)? = null) {
     }
 }
 
-/** Rendered markdown ([space.ditto.web.Markdown]): sanitized like [RawHtml], then people, code colours, math and diagrams are filled in. */
+/**
+ * Rendered markdown ([space.ditto.web.Markdown]): sanitized like [RawHtml], then people, code colours, math and diagrams are filled in.
+ * With [onTick] its task boxes can be ticked: it gets the box's line in the text. [ticks] are the boxes that differ from the text.
+ */
 @Composable
-fun Md(html: String, cls: String = "") {
+fun Md(html: String, cls: String = "", ticks: Map<Int, Boolean> = emptyMap(), onTick: ((Int, Boolean) -> Unit)? = null) {
     val people = LocalPeople.current
     val me = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
     val names = if (MarkdownExtras.needsPeople(html)) people to CoordDir.kinds else null
@@ -80,6 +86,19 @@ fun Md(html: String, cls: String = "") {
             MarkdownExtras.enhance(scopeElement, me) { id ->
                 val agent = isCoordinator(id, people)
                 people[id] ?: if (agent || id == me || id in GROUP_MENTIONS) Person(id, id, agent, "") else null
+            }
+            onDispose { }
+        }
+        val tick by rememberUpdatedState(onTick)
+        DisposableEffect(html, names, me, theme, ticks, onTick != null) {
+            val found = scopeElement.querySelectorAll("input[${space.ditto.web.Markdown.TASK_LINE}]")
+            for (i in 0 until found.length) {
+                val box = found.item(i) as HTMLInputElement
+                val line = box.getAttribute(space.ditto.web.Markdown.TASK_LINE)?.toIntOrNull() ?: continue
+                box.disabled = tick == null
+                box.checked = ticks[line] ?: box.defaultChecked
+                box.setAttribute("aria-label", box.parentElement?.textContent.orEmpty().trim().ifEmpty { "Task" })
+                box.onchange = { tick?.invoke(line, box.checked) }
             }
             onDispose { }
         }

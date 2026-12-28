@@ -756,7 +756,7 @@ a.at { text-decoration: none; }
 .lawbook .lawbody > .mdx > ol > li { position: relative; padding: 11px 0; margin: 0; } .lawbook .lawbody > .mdx > ol > li::before { content: counter(list-item) "."; position: absolute; left: -40px; color: var(--pri); font-size: 16px; font-weight: 600; }
 .card.empty.lawbook { gap: 12px; }
 .lawbook.edit { animation: pop .3s var(--spring); }
-.lawbook textarea.lawtext { min-height: 320px; }
+.lawbook .rme-rich { font-size: 15px; line-height: 22px; } .lawbook .rme-rich > ol { padding-left: 40px; } .lawbook .rme-rich > ol > li { padding: 5px 0; }
 .lawbook .lawbar { gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .lawbook .small.err { color: var(--err); }
 /* Roadmap: sections as M3 subheaders, one card per entry with a segmented progress bar; items fold out with a spring. */
@@ -884,9 +884,14 @@ a.wnode { padding-left: 34px; }
 .mdx li + li { margin-top: .2em; } .mdx li:has(> p) + li, .mdx li + li:has(> p) { margin-top: .7em; }
 .mdx ol > li::marker { color: var(--pri); font-weight: 600; }
 .mdx li.mdtask { list-style: none; }
-.mdx li.mdtask input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 2px var(--mut); margin: 0 8px 0 -24px; vertical-align: -3px; display: inline-grid; place-items: center; }
-.mdx li.mdtask input[type=checkbox]:checked { background: var(--pri); box-shadow: none; }
-.mdx li.mdtask input[type=checkbox]:checked::after { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--on-pri); border-bottom: 2px solid var(--on-pri); transform: rotate(-45deg) translate(1px, -1px); }
+:is(.mdx li.mdtask, .rme-rich li) input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 2px var(--mut); margin: 0 8px 0 -24px; vertical-align: -3px; position: relative; }
+:is(.mdx li.mdtask, .rme-rich li) input[type=checkbox]:checked { background: var(--pri); box-shadow: none; }
+:is(.mdx li.mdtask, .rme-rich li) input[type=checkbox]:checked::after { content: ""; position: absolute; left: 3.5px; top: 4px; width: 9px; height: 5px; box-sizing: border-box; border-left: 2px solid var(--on-pri); border-bottom: 2px solid var(--on-pri); transform: rotate(-45deg); }
+.rme-rich li input[type=checkbox] { margin-left: -1.4em; margin-right: calc(1.4em - 16px); }
+:is(.mdx li.mdtask, .rme-rich li) input[type=checkbox]:enabled { cursor: pointer; transition: background .15s, box-shadow .15s; }
+/* A bigger place to press than the box itself. */
+:is(.mdx li.mdtask, .rme-rich li) input[type=checkbox]:enabled::before { content: ""; position: absolute; inset: -4px -8px; }
+.mdx li.mdtask input[type=checkbox]:enabled:not(:checked):hover { box-shadow: inset 0 0 0 2px var(--pri); }
 .mdx dt { font-weight: 600; } .mdx dd { margin: 0 0 .4em 1.5em; }
 .mdx blockquote { border-left: 3px solid var(--line); padding: 0 0 0 14px; color: var(--mut); }
 .mdx code { font-family: var(--md-sys-typescale-mono); font-size: .9em; padding: .1em .35em; border-radius: 6px; }
@@ -952,12 +957,9 @@ a.wnode { padding-left: 34px; }
 .wd-del { background: color-mix(in srgb, var(--err) 16%, transparent); }
 .wd-skip { color: var(--outline); text-align: center; }
 
-/* Editor: source and live preview side by side; tabs on a phone */
+/* Editor */
 .wtitle-in { min-width: 200px; font-weight: 500; }
 .wtags-in { flex: 0 1 260px; min-width: 160px; }
-.wsplit { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-textarea.inp.wsrc { min-height: 60vh; resize: vertical; font-size: 13.5px; line-height: 1.6; }
-.wprev { min-height: 60vh; padding: 8px 20px; overflow: auto; background: none; }
 .wtheirs { padding: 12px 16px; margin-bottom: 12px; border-radius: 20px; }
 .wtheirs summary { cursor: pointer; font-weight: 600; }
 
@@ -968,12 +970,8 @@ textarea.inp.wsrc { min-height: 60vh; resize: vertical; font-size: 13.5px; line-
     border-radius: 0 28px 28px 0; padding: 12px; transform: translateX(-105%); transition: transform .45s var(--spring); box-shadow: var(--md-sys-elevation-3); }
   .wiki.tree-on .wside { transform: none; }
   .wiki.tree-on .wscrim { display: block !important; position: fixed; inset: 0; z-index: 85; background: var(--md-sys-color-scrim); opacity: .32; }
-  .wsplit { grid-template-columns: minmax(0, 1fr); }
-  .wsplit.tab-write .wprev, .wsplit.tab-preview .wsrc { display: none; }
   .wtitle { font-size: 26px; line-height: 32px; }
 }
-.wnarrow { display: none !important; }
-@media (max-width: 839px) { .wnarrow { display: inline-flex !important; } }
 .mdimg { max-width: 100%; max-height: 460px; border-radius: 12px; display: block; margin: 8px 0; }
 .msg .mdimg { max-width: min(360px, 100%); max-height: 280px; }
 .imglink { display: inline-block; max-width: 100%; }

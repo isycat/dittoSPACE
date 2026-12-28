@@ -9,8 +9,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import kotlin.js.json
-import org.jetbrains.compose.web.attributes.placeholder
-import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Md
@@ -91,17 +89,18 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
     if (editing && canEdit) {
         val bytes = js("new TextEncoder()").encode(draft).length as Int
         E("section", "card lawbook edit") {
-            TextArea(draft) {
-                classes("inp", "lawtext"); attr("aria-label", "Laws"); attr("spellcheck", "true")
-                placeholder("1. The first law.\n2. The second law.")
-                onInput { draft = it.value }
-                onKeyDown { e ->
-                    if (MarkdownShortcuts.handle(e, draft) { draft = it }) return@onKeyDown
-                    if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save() }
-                    if (e.key == "Escape" && !saving) { e.preventDefault(); editing = false }
-                }
-                ref { it.focus(); onDispose { } }
-            }
+            RichMarkdownEditor(
+                value = draft,
+                onValue = { draft = it },
+                placeholderText = "1. The first law.\n2. The second law.",
+                ariaLabel = "Laws",
+                minHeight = "320px",
+                rowCount = 14,
+                allowImages = false,
+                autofocus = true,
+                onSubmit = { if (bytes <= MAX_BYTES) save() },
+                onEscape = { if (!saving) editing = false },
+            )
             if (saveErr != null) E("div", "banner err", "margin-top:12px", attrs = mapOf("role" to "alert")) {
                 Icon("error")
                 E("div", "grow") { T(if (stale) "The lawbook was changed somewhere else since you opened it. Copy your text, reload, and edit again." else "Not saved: $saveErr") }
@@ -109,7 +108,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
             }
             E("div", "row lawbar") {
                 E("span", "small " + if (bytes > MAX_BYTES) "err" else "faint") {
-                    T(if (bytes > MAX_BYTES) "Too long: ${bytes / 1024} KB of 16 KB" else "Markdown. Numbered lists work. Ctrl+Enter saves.")
+                    T(if (bytes > MAX_BYTES) "Too long: ${bytes / 1024} KB of 16 KB" else "Ctrl+Enter saves.")
                 }
                 E("span", "grow")
                 E("button", "btn out", onClick = { if (!saving) editing = false }) { T("Cancel") }

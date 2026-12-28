@@ -32,6 +32,9 @@ object Markdown {
     /** Element ids in user text get this prefix, as on GitHub, so they never clash with the app's own. */
     const val ID_PREFIX = "user-content-"
 
+    /** On a task box: the line of the text it stands on, counted from 1. */
+    const val TASK_LINE = "data-task"
+
     private const val CACHE_SIZE = 600
     private val cache = LinkedHashMap<String, Rendered>()
 
@@ -84,6 +87,8 @@ object Markdown {
         enter[BREAK] = handler { c, _ -> c.tag("<br>") }
         enter[LITERAL_BLOCK] = handler { c, _ -> c.lineEndingIfNeeded(); c.tag("<p>") }
         exit[LITERAL_BLOCK] = handler { c, _ -> c.tag("</p>") }
+        // A task box carries the line it stands on, so a tick can be written back to the text (TaskBoxes).
+        enter["taskListCheck"] = handler { c, token -> c.tag("<input type=\"checkbox\" disabled=\"\" $TASK_LINE=\"${token.start.line}\" ") }
         enter[MathSyntax.TOKEN] = handler { c, _ -> c.buffer() }
         exit[MathSyntax.TOKEN] = handler { c, token ->
             c.resume()

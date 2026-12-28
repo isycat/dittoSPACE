@@ -47,6 +47,7 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 and checks what is saved, also with an older server.
 
 `node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in.
+`node web/test/edit.mjs` ticks boxes in an item's description, and edits an item, the laws and a wiki page in the Live editor, and checks what is saved.
 
 `node web/test/scroll.mjs` scrolls every board column, and the board, with the middle mouse button.
 

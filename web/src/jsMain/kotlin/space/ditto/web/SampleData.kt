@@ -200,6 +200,11 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun editBody(itemId: String, change: (String) -> String) {
+        val i = items[itemId] ?: return
+        edit(itemId, i.title, change(i.bodyMd))
+    }
+
     override suspend fun patch(itemId: String, body: dynamic): String? {
         val i = items[itemId] ?: return null
         val at = Date().toISOString()

@@ -619,65 +619,10 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
     var tags by remember(space, path) { mutableStateOf(page?.tags?.joinToString(" ") ?: "") }
     var body by remember(space, path) { mutableStateOf(page?.body ?: "") }
     var base by remember(space, path) { mutableStateOf(if (page?.exists == true) page.sha else "") }
-    var tab by remember { mutableStateOf("write") }
     var busy by remember { mutableStateOf(false) }
-    var uploading by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     var theirs by remember { mutableStateOf<String?>(null) }
-    var caret by remember { mutableStateOf(0) }
-    var acSel by remember { mutableStateOf(0) }
-    var taEl: org.w3c.dom.HTMLTextAreaElement? = null
-    var imgInput: org.w3c.dom.HTMLInputElement? = null
     val scope = rememberCoroutineScope()
-
-    // [[ wiki-link autocomplete based on cursor position in body.
-    val acQuery: Pair<Int, String>? = run {
-        val pos = caret.coerceIn(0, body.length)
-        val before = body.substring(0, pos)
-        val open = before.lastIndexOf("[[")
-        if (open < 0) null
-        else {
-            val sub = before.substring(open + 2)
-            if (sub.contains("]]") || sub.contains('\n') || sub.contains('[')) null else open to sub
-        }
-    }
-    val acMatches: List<WEntry> = if (acQuery == null) emptyList() else {
-        val q = acQuery.second.trim().lowercase()
-        tree.filter { !it.folder && (q.isEmpty() || it.path.lowercase().contains(q) || it.title.lowercase().contains(q)) }.take(8)
-    }
-    if (acSel > acMatches.lastIndex) acSel = acMatches.lastIndex.coerceAtLeast(0)
-
-    fun insertWikiLink(targetPath: String) {
-        val q = acQuery ?: return
-        val end = caret.coerceIn(q.first, body.length)
-        val inserted = "[[$targetPath]]"
-        body = body.substring(0, q.first) + inserted + body.substring(end)
-        val nextPos = q.first + inserted.length
-        caret = nextPos
-        window.setTimeout({ taEl?.let { it.focus(); it.setSelectionRange(nextPos, nextPos) } }, 0)
-    }
-
-    fun uploadWikiImage(files: dynamic) {
-        if (files == null || (files.length as Int) == 0) return
-        val f = files[0]
-        if (!Sanitize.isAllowedUploadMime(f?.type as? String)) return
-        if (Config.demo && !Config.demoApi) { notYet("Attach image"); return }
-        uploading = true
-        scope.launch {
-            try {
-                val url = ChatImages.uploadGeneral(f, space = space, wikiPath = path)
-                val pos = (taEl?.selectionStart ?: body.length).coerceIn(0, body.length)
-                val md = ChatImages.markdown(url)
-                val pre = if (pos > 0 && body[pos - 1] != '\n') "\n" else ""
-                body = body.substring(0, pos) + pre + md + "\n" + body.substring(pos)
-                caret = pos + pre.length + md.length + 1
-            } catch (e: Throwable) {
-                Ui.toast("Image upload failed: ${e.message}")
-            } finally {
-                uploading = false
-            }
-        }
-    }
 
     fun save() {
         if (busy) return
@@ -729,19 +674,6 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 classes("inp", "wtags-in"); value(tags); attr("placeholder", "Tags, separated by spaces"); attr("aria-label", "Tags")
                 onInput { tags = it.value }
             }
-            Input(InputType.File) {
-                attr("accept", "image/png,image/jpeg,image/webp,image/gif")
-                style { property("display", "none") }
-                ref { el -> imgInput = el; onDispose { imgInput = null } }
-                onChange {
-                    val fs = it.target.asDynamic().files
-                    if (fs != null && (fs.length as Int) > 0) uploadWikiImage(fs)
-                    it.target.value = ""
-                }
-            }
-            E("button", "btn tonal", title = "Insert an image (or paste/drop in the editor)", onClick = { imgInput?.click() }) {
-                Icon("image", "s"); T(if (uploading) "Uploading…" else "Image")
-            }
         }
         if (creating) E("div", "small mut", "margin-bottom:8px") { T("New page at ${wikiUrl(space, path)}") }
         err?.let { E("div", "banner err", "margin-bottom:10px", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
@@ -752,78 +684,19 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
                 E("button", "btn txt", onClick = { body = t; theirs = null; err = null }) { Icon("undo"); T("Use theirs instead") }
             }
         }
-        E("div", "seg sm wnarrow", "margin-bottom:8px") {
-            E("button", "", attrs = mapOf("aria-pressed" to (tab == "write").toString()), onClick = { tab = "write" }) { T("Write") }
-            E("button", "", attrs = mapOf("aria-pressed" to (tab == "preview").toString()), onClick = { tab = "preview" }) { T("Preview") }
-        }
-        E("div", "wsplit tab-$tab") {
-            E("div", "col anchor", "min-width:0") {
-                TextArea(body) {
-                    classes("inp", "mono", "wsrc"); attr("aria-label", "Page text (markdown)"); attr("spellcheck", "true")
-                    attr("placeholder", "Write in markdown. Type [[ to link a page, WEB-142 an item, @id a person${if (Features.ai) " or coordinator" else ""}, or paste/drop an image.")
-                    ref { el -> taEl = el; onDispose { taEl = null } }
-                    onInput {
-                        body = it.value
-                        caret = it.target.selectionStart ?: body.length
-                        acSel = 0
-                    }
-                    onClick { caret = taEl?.selectionStart ?: body.length }
-                    onKeyDown { e ->
-                        if (MarkdownShortcuts.handle(e, body) { body = it }) return@onKeyDown
-                    }
-                    onKeyUp { caret = taEl?.selectionStart ?: body.length }
-                    onDragOver { e -> e.preventDefault() }
-                    onDrop { e ->
-                        val dt = e.nativeEvent.asDynamic().dataTransfer
-                        if (dt?.files != null && (dt.files.length as Int) > 0) {
-                            e.preventDefault()
-                            uploadWikiImage(dt.files)
-                        }
-                    }
-                    onPaste { e ->
-                        val items = e.nativeEvent.asDynamic().clipboardData?.items
-                        if (items != null) {
-                            for (i in 0 until (items.length as Int)) {
-                                val it = items[i]
-                                if (Sanitize.isAllowedUploadMime(it.type as? String)) {
-                                    e.preventDefault()
-                                    uploadWikiImage(arrayOf(it.getAsFile()))
-                                    break
-                                }
-                            }
-                        }
-                    }
-                    onKeyDown { e ->
-                        if (acMatches.isNotEmpty()) {
-                            when (e.key) {
-                                "ArrowDown" -> { e.preventDefault(); acSel = (acSel + 1) % acMatches.size; return@onKeyDown }
-                                "ArrowUp" -> { e.preventDefault(); acSel = (acSel - 1 + acMatches.size) % acMatches.size; return@onKeyDown }
-                                "Enter", "Tab" -> { e.preventDefault(); insertWikiLink(acMatches[acSel].path); return@onKeyDown }
-                                "Escape" -> { e.preventDefault(); caret = 0; return@onKeyDown }
-                            }
-                        }
-                        if ((e.ctrlKey || e.metaKey) && e.key == "s") { e.preventDefault(); save() }
-                        if (e.key == "Escape" && body == (page?.body ?: "")) { WikiUi.editing = false }
-                    }
-                }
-                if (acMatches.isNotEmpty()) {
-                    E("div", "mentionpick", "top:44px;bottom:auto;left:8px;right:auto;width:320px;max-width:calc(100vw - 24px);z-index:90;transform-origin:top", attrs = mapOf("role" to "listbox", "aria-label" to "Link a wiki page")) {
-                        acMatches.forEachIndexed { idx, entry ->
-                            E("div", "mi" + if (idx == acSel) " on" else "", attrs = mapOf("role" to "option", "aria-selected" to (idx == acSel).toString()), onClick = { insertWikiLink(entry.path) }) {
-                                Icon(KIND_ICON_W[entry.kind] ?: "article", "s")
-                                E("div", "grow", "flex:1 1 0;min-width:0") {
-                                    E("div", "ell", "font-weight:500") { T(entry.title) }
-                                    E("div", "small mut mono ell") { T(entry.path) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            E("div", "wbody wprev card") {
-                if (body.isBlank()) E("span", "mut") { T("Preview") } else Md(Markdown.render(body, wiki = Markdown.WikiPage(space, path)).html)
-            }
-        }
+        RichMarkdownEditor(
+            value = body,
+            onValue = { body = it },
+            placeholderText = "Type [[ to link a page, WEB-142 an item, @id a person${if (Features.ai) " or coordinator" else ""}, or paste or drop an image.",
+            ariaLabel = "Page text",
+            minHeight = "60vh",
+            asDocument = true,
+            pages = remember(tree) { tree.filter { !it.folder }.map { PageRef(it.path, it.title, KIND_ICON_W[it.kind] ?: "article") } },
+            uploadImage = { ChatImages.uploadGeneral(it, space = space, wikiPath = path) },
+            onSave = { save() },
+            onSubmit = { save() },
+            onEscape = { if (body == (page?.body ?: "")) WikiUi.editing = false },
+        )
     }
 }
 
