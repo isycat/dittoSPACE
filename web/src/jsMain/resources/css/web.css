@@ -555,15 +555,6 @@ a.at { text-decoration: none; }
 /* Confirm and short-form dialog (Dialog.kt): a small M3 dialog, springy like the item modal. */
 .itemmodal.dsdlg { top: 18vh; }
 
-/* Bounded paused-coordinators banner list (5 rows + ScrollHints). */
-.hints.co-paused-scroll { max-height: 244px; margin-bottom: 16px; }
-.hints.co-paused-scroll > .hintlist { flex: 0 1 auto; max-height: 244px; }
-.co-paused-list { display: flex; flex-direction: column; gap: 2px; }
-.banner.co-paused-row { margin: 0; min-height: 44px; padding: 6px 12px; border-radius: 4px; }
-.banner.co-paused-row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
-.banner.co-paused-row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
-.banner.co-paused-row:only-child { border-radius: 12px; }
-
 /* Open / Done toggle on the backlog, and matching-width read-only counts on the board. */
 .seg.openseg > :is(button, span) .num { margin-left: 2px; }
 .seg.openseg.readonly { background: transparent; }

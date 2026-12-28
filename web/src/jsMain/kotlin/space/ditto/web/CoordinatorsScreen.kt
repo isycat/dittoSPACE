@@ -10,14 +10,15 @@ import androidx.compose.runtime.setValue
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import kotlin.js.json
+import org.jetbrains.compose.web.dom.Button
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
-import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
+import space.ditto.web.ui.openMenu
 
 /** One coordinator row: from GET /api/coordinators, or the mockup sample when the API is not there. -1 = not known. */
 private class AgentRow(
@@ -209,6 +210,9 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     }
 
     var newOpen by remember { mutableStateOf(false) }
+    var pauseFilter by remember { mutableStateOf("all") } // "all" | "active" | "paused"
+    var wakeFilter by remember { mutableStateOf("") } // "" | "attention" | wakeShown label
+    var runtimeFilter by remember { mutableStateOf("") } // "" | runtime label
     E("div", "pagehead") {
         E("div", "row wrap", "gap:12px;margin-right:auto") {
             E("h1", style = "margin-right:0") { T("Coordinators") }
@@ -227,28 +231,32 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
         Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
     }
-    val paused = rowsAll.filter { it.paused }
-    if (paused.isNotEmpty()) {
-        ScrollHints("co-paused-scroll", nav = false) {
-            E("div", "co-paused-list") {
-                paused.forEach { p ->
-                    E("div", "banner err co-paused-row") {
-                        Icon("pause")
-                        E("div", "grow", "flex-basis:220px;min-width:0") {
-                            E("b", "who bot") { T(p.id) }
-                            T(" is paused. ${p.note}.")
-                        }
-                        E("button", "btn sm", onClick = { resume(p) }) { T("Resume") }
-                    }
-                }
-            }
-        }
-    }
     if (rowsAll.isEmpty()) {
         E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Use New coordinator above to register one.") } }
         return
     }
     WakeSummary(rowsAll.filter { it.live && !it.paused }, pick)
+    val pausedCount = rowsAll.count { it.paused }
+    val activeCount = rowsAll.size - pausedCount
+    val attentionCount = rowsAll.count { it.wakeTrouble || it.promptTrouble }
+    val wakeCounts = rowsAll.groupingBy { wakeShown(it.wakeState).second }.eachCount()
+    val runtimeCounts = rowsAll.map { it.runtime.ifBlank { "Unknown" } }.groupingBy { it }.eachCount()
+    val filtered = rowsAll.filter { r ->
+        val okPause = when (pauseFilter) {
+            "active" -> !r.paused
+            "paused" -> r.paused
+            else -> true
+        }
+        val okWake = when (wakeFilter) {
+            "" -> true
+            "attention" -> r.wakeTrouble || r.promptTrouble
+            else -> wakeShown(r.wakeState).second == wakeFilter
+        }
+        val okRuntime = runtimeFilter.isEmpty() || r.runtime.ifBlank { "Unknown" } == runtimeFilter
+        okPause && okWake && okRuntime
+    }
+    val hasFilter = pauseFilter != "all" || wakeFilter.isNotEmpty() || runtimeFilter.isNotEmpty()
+
     E("div", "detail co" + if (a == null) " no-aside" else "", "--side:360px") {
         E("div", "col", "gap:16px") {
             if (runtimes is Load.Ready) Runtimes(runtimes.value.map { rt ->
@@ -256,14 +264,91 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                 Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
                     if (mine.any { it.wakesH < 0 }) null else mine.sumOf { it.wakesH }, rt.lastSeen, rt.state)
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
-            rowsAll.groupBy { it.project }.forEach { (project, rows) ->
-            E("section", "card tight") {
-                E("div", "ch codgh") { ProjectMark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "sm", project); E("h3") { T(Projects.list.firstOrNull { it.id == project }?.name ?: project) }; E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
-                E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(130px,1fr) minmax(max-content,auto)") {
-                    E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes", "").forEach { E("span") { T(it) } } }
-                    rows.forEach { r -> AgentLine(r, r.id == a?.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
+
+            E("div", "row wrap co-filters", "gap:8px;align-items:center") {
+                E("div", "seg sm", attrs = mapOf("role" to "group", "aria-label" to "Filter by paused state")) {
+                    listOf(
+                        Triple("all", "All", rowsAll.size),
+                        Triple("active", "Active", activeCount),
+                        Triple("paused", "Paused", pausedCount),
+                    ).forEach { (key, label, n) ->
+                        E("button", attrs = mapOf("type" to "button", "aria-pressed" to (pauseFilter == key).toString()), onClick = { pauseFilter = key }) {
+                            T("$label ")
+                            E("b", "num") { T(n.toString()) }
+                        }
+                    }
+                }
+                Button({
+                    classes("chip")
+                    attr("type", "button")
+                    attr("aria-haspopup", "menu")
+                    attr("aria-pressed", wakeFilter.isNotEmpty().toString())
+                    onClick { ev ->
+                        val items = buildList {
+                            add(MenuItem("", "All wake statuses", hint = rowsAll.size.toString(), checked = wakeFilter.isEmpty()) { wakeFilter = "" })
+                            if (attentionCount > 0) {
+                                add(MenuItem("warning", "Needs attention", hint = attentionCount.toString(), checked = wakeFilter == "attention") { wakeFilter = "attention" })
+                            }
+                            wakeCounts.entries.sortedBy { it.key.lowercase() }.forEach { (label, n) ->
+                                add(MenuItem("", label, hint = n.toString(), checked = wakeFilter == label) { wakeFilter = label })
+                            }
+                        }
+                        openMenu(ev.nativeEvent, items)
+                    }
+                }) {
+                    Icon("alarm", "s")
+                    T(
+                        when (wakeFilter) {
+                            "" -> "Wake status"
+                            "attention" -> "Wake: Needs attention"
+                            else -> "Wake: $wakeFilter"
+                        },
+                    )
+                    Icon("expand_more", "s")
+                }
+                Button({
+                    classes("chip")
+                    attr("type", "button")
+                    attr("aria-haspopup", "menu")
+                    attr("aria-pressed", runtimeFilter.isNotEmpty().toString())
+                    onClick { ev ->
+                        val items = buildList {
+                            add(MenuItem("", "All runtimes", hint = rowsAll.size.toString(), checked = runtimeFilter.isEmpty()) { runtimeFilter = "" })
+                            runtimeCounts.entries.sortedBy { it.key.lowercase() }.forEach { (rtName, n) ->
+                                add(MenuItem("", rtName, hint = n.toString(), checked = runtimeFilter == rtName) { runtimeFilter = rtName })
+                            }
+                        }
+                        openMenu(ev.nativeEvent, items)
+                    }
+                }) {
+                    Icon("computer", "s")
+                    T(if (runtimeFilter.isEmpty()) "Runtime" else "Runtime: $runtimeFilter")
+                    Icon("expand_more", "s")
+                }
+                if (hasFilter) {
+                    E("button", "btn sm txt", attrs = mapOf("type" to "button"), onClick = {
+                        pauseFilter = "all"; wakeFilter = ""; runtimeFilter = ""
+                    }) { Icon("close", "s"); T("Clear") }
                 }
             }
+
+            if (filtered.isEmpty()) {
+                E("section", "card empty") {
+                    E("p", "mut") { T("No coordinators match this filter.") }
+                    E("button", "btn sm tonal", "margin-top:8px", attrs = mapOf("type" to "button"), onClick = {
+                        pauseFilter = "all"; wakeFilter = ""; runtimeFilter = ""
+                    }) { T("Clear filters") }
+                }
+            } else {
+                filtered.groupBy { it.project }.forEach { (project, rows) ->
+                E("section", "card tight") {
+                    E("div", "ch codgh") { ProjectMark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "sm", project); E("h3") { T(Projects.list.firstOrNull { it.id == project }?.name ?: project) }; E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
+                    E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(130px,1fr) 108px") {
+                        E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes", "").forEach { E("span") { T(it) } } }
+                        rows.forEach { r -> AgentLine(r, r.id == a?.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
+                    }
+                }
+                }
             }
         }
         a?.let { AgentAside(it, owner, { if (it.paused) resume(it) else pause(it) }, { removeCoord(it) }, { reload++ }) }
