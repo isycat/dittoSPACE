@@ -155,6 +155,9 @@ button:disabled { cursor: default; }
 
 /* Tables: nothing truncates or overlaps. Cells keep their text on one line, the detail aside drops
    below the table before the table gets too narrow, and the table scrolls sideways as a last resort. */
+/* Big state pills keep balanced leading padding when they start with an icon. */
+.pill.big:has(> .ico:first-child, > .i:first-child, > .dot:first-child) { padding-left: 12px; }
+
 .dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
 .dg .pill { max-width: none; overflow: visible; }
 .dg > .r > * { min-width: 0; overflow: hidden; }
@@ -682,7 +685,7 @@ a.at { text-decoration: none; }
 .wrow .snip { line-height: 18px; }
 
 .wiki { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; align-items: start; }
-.wside { position: sticky; top: 76px; max-height: calc(100vh - 92px); overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 16px; border-radius: 16px; background: var(--card); }
+.wside { position: sticky; top: 16px; max-height: calc(100vh - 96px); overflow: auto; display: flex; flex-direction: column; gap: 2px; padding: 16px; border-radius: 16px; background: var(--card); }
 
 .wtree { display: flex; flex-direction: column; }
 .wnode { display: flex; align-items: center; gap: 6px; min-height: max(36px, var(--list-row)); padding: 0 4px 0 6px; border-radius: 12px; color: var(--ink); font-size: 14px; line-height: 20px; text-decoration: none; }
@@ -705,7 +708,7 @@ a.at { text-decoration: none; }
 }
 a.cmtlink { color: var(--mut); text-decoration: none; transition: color .15s; }
 a.cmtlink:hover { color: var(--pri); text-decoration: underline; text-underline-offset: 2px; }
-a.wnode { padding-left: 32px; }
+a.wnode { padding-left: 34px; }
 .wtw .i { width: 14px; height: 14px; }
 .wtw { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; color: inherit; flex: none; cursor: pointer; transition: transform .35s var(--spring); }
 .wtw.open { transform: rotate(90deg); }
@@ -724,7 +727,7 @@ a.wnode { padding-left: 32px; }
 :where(html:not([data-touch])) .wmeta .chip { min-height: 28px; }
 .chip.wst-accepted { background: var(--ok-c); color: var(--ok); border-color: transparent; }
 .chip.wst-superseded { text-decoration: line-through; }
-.wtoc { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; border-left: 1px solid var(--line); padding-left: 12px; }
+.wtoc { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; border-left: 1px solid var(--line); padding-left: 12px; }
 .wtoc .lab { margin-bottom: 6px; color: var(--mut); font-weight: 600; }
 .wtoc a { color: var(--mut); font-weight: 400; padding: 3px 0; }
 .wtoc a:hover { color: var(--ink); }
@@ -807,7 +810,7 @@ a.wnode { padding-left: 32px; }
 
 /* History */
 .wcols:has(.whist) { grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); }
-.card.whist { position: sticky; top: 76px; max-height: calc(100vh - 92px); overflow: auto; padding: 12px; border-radius: 16px; }
+.card.whist { position: sticky; top: 16px; max-height: calc(100vh - 96px); overflow: auto; padding: 12px; border-radius: 16px; }
 .whc { display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 12px; color: inherit; cursor: pointer; transition: background .15s; }
 .whc:hover, .whc.on { background: var(--sc-h); }
 .wdiff { font: 12.5px/1.55 var(--md-sys-typescale-mono); background: var(--sc-lo); border-radius: 14px; padding: 8px 0; margin: 6px 0 10px; overflow: auto; white-space: pre-wrap; max-height: 60vh; }
