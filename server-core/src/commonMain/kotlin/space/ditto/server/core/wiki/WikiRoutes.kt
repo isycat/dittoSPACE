@@ -388,7 +388,7 @@ class WikiRoutes(
 
         suspend fun handleDeletePage(call: ApplicationCall, p: MemberPrincipal, space: String, rawPath: String) {
             requireSpaceAccess(p, space)
-            accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
+            accessControl.require(p.member.id, p.member.role, Permission.WIKI_DELETE, project = projectScope(space))
             val baseSha = call.request.queryParameters["base_sha"]
             service.deletePage(space, rawPath, baseSha)
             call.respondJson(HttpStatusCode.OK, """{"deleted":true}""")
@@ -417,7 +417,7 @@ class WikiRoutes(
                 runWiki(call) {
                     val space = call.parameters["space"].orEmpty()
                     requireSpaceAccess(p, space)
-                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_WRITE, project = projectScope(space))
+                    accessControl.require(p.member.id, p.member.role, Permission.WIKI_MOVE, project = projectScope(space))
                     val req = decode<MoveWikiPageReq>(call)
                     val moved = service.movePage(space, req.path, req.newPath, p.member.id, req.baseSha)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(moved))

@@ -123,10 +123,10 @@ private fun mentionWords(mention: String) = if (mention.isEmpty()) "Mentions nob
 @Composable
 fun SourcesSettings() {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
-    val isAdmin = Permissions.can("ADMIN")
+    val canWriteSources = Permissions.can("SOURCES_WRITE")
     E("div", "sechead") {
         E("div", "lab") { T("Sources") }
-        if (isAdmin) E("button", "btn sm tonal", onClick = { addSource() }) { Icon("add"); T("Add source") }
+        if (canWriteSources) E("button", "btn sm tonal", onClick = { addSource() }) { Icon("add"); T("Add source") }
     }
     E("p", "mut small secnote") {
         T("A source sends events here, such as a new release of a package. In any channel, type "); E("code", "cmd") { T(SubscriptionCommands.SUBSCRIBE) }; T(" to follow one.")
@@ -136,7 +136,7 @@ fun SourcesSettings() {
     else if (list.isEmpty()) E("p", "mut small") { T("No sources yet.") }
     list?.forEach { s ->
         val seen = s.lastEventAt.isNotEmpty()
-        E("div", "set", attrs = if (isAdmin && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (isAdmin && !s.configured) ({ sourceMenu(s) }) else null) {
+        E("div", "set", attrs = if (canWriteSources && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (canWriteSources && !s.configured) ({ sourceMenu(s) }) else null) {
             E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
             E("div", "l") {
                 E("b", "mono srcname") { T(s.name) }
@@ -213,7 +213,7 @@ fun ChannelSubscriptions(ch: ChatChannel) {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
     val people = LocalPeople.current
     val list = Subscriptions.of(ch.id)
-    val canEditSubs = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
+    val canEditSubs = Permissions.can("SUBSCRIPTIONS_MANAGE")
     E("div", "lab") { T("Subscriptions") }
     if (list == null) E("p", "mut") { T("Loading…") }
     else if (list.isEmpty()) E("p", "mut") { T("This channel follows nothing yet.") }
@@ -313,7 +313,8 @@ suspend fun runSubscriptionCommand(channel: String, text: String): Boolean {
 /** Suggestions for the command typed so far in [channel], or null. */
 @Composable
 fun subscriptionSuggestions(channel: String, text: String): SubscriptionCommands.Suggestions? {
-    val typing = text.startsWith('/')
+    val canManageSubs = Permissions.can("SUBSCRIPTIONS_MANAGE")
+    val typing = canManageSubs && text.startsWith('/')
     LaunchedEffect(typing, channel) { if (typing) { Subscriptions.loadSources(); Subscriptions.load(channel) } }
     if (!typing) return null
     return SubscriptionCommands.suggest(

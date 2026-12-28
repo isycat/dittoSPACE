@@ -63,10 +63,10 @@ class SubscriptionTest {
     private val toolkit = SubscriptionCommand.Subscribe("repo.example", "org.example:toolkit")
 
     private suspend fun posts(channel: String = "releases"): List<ChatMessageDto> =
-        chat.readMessages(channel, "alex", limit = 200, markRead = false).messages
+        chat.readMessages(channel, "alex", limit = 200, markRead = false, actorRole = "owner").messages
 
     private suspend fun setUp(vararg channels: String = arrayOf("releases")): String {
-        for (c in channels) chat.createChannel(c)
+        for (c in channels) chat.createChannel(c, actorRole = "owner")
         return service.addSource(alex, "repo.example", "Our packages").second
     }
 
@@ -137,7 +137,7 @@ class SubscriptionTest {
         val dir = "build/subscription-test"
         val file = "$dir/.dittospace-local/subscriptions.json"
         try {
-            chat.createChannel("releases")
+            chat.createChannel("releases", actorRole = "owner")
             val first = SubscriptionService(LocalVaultSubscriptionStore(dir), chat, members = { people })
             val (_, secret) = first.addSource(alex, "repo.example", "")
             first.subscribe(alex, "releases", toolkit)
@@ -172,7 +172,7 @@ class SubscriptionTest {
         val two = "e8c7363a61dc9928778024152240c54673e347f6779facd1aa807953dffcd3e0"
         fun start(config: String) =
             SubscriptionService(store, chat, members = { people }, nowMillis = { now }, configured = SubscriptionService.parseConfigured(config))
-        chat.createChannel("releases")
+        chat.createChannel("releases", actorRole = "owner")
         val first = start(" Repo.Example=$one ; broken ; owners=$one ; short=abc ")
         assertEquals(listOf("repo.example"), first.listSources(alex).map { it.name })
         assertTrue(first.authenticate("repo.example", "made-up-secret-1"))
@@ -211,7 +211,7 @@ class SubscriptionTest {
     fun deletingAChannelRemovesItsSubscriptions() = runTest {
         setUp()
         service.subscribe(mina, "releases", toolkit)
-        chat.deleteChannel("releases", actorId = "alex")
+        chat.deleteChannel("releases", actorRole = "owner", actorId = "alex")
         assertEquals(emptyList(), store.load().channels)
         assertEquals(0, service.receive("repo.example", "org.example:toolkit", "1.0.0", "").posted)
     }
@@ -259,7 +259,7 @@ class SubscriptionTest {
     @Test
     fun privateChannelsAndDirectMessagesStayClosed() = runTest {
         service.addSource(alex, "repo.example", "")
-        chat.createChannel("secret", public = false, owners = listOf("alex"), actorId = "alex")
+        chat.createChannel("secret", public = false, owners = listOf("alex"), actorId = "alex", actorRole = "owner")
         assertEquals("forbidden", assertFailsWith<ChatException> { service.subscribe(mina, "secret", toolkit) }.code)
         assertEquals("forbidden", assertFailsWith<ChatException> { service.listSubscriptions(mina, "secret") }.code)
         service.subscribe(alex, "secret", toolkit)
@@ -282,8 +282,8 @@ class SubscriptionTest {
         service.subscribe(mina, "releases", toolkit)
         service.receive("repo.example", "org.example:toolkit", "1.0.0", "")
         val post = posts().last()
-        assertFailsWith<ChatException> { chat.editMessage("releases", post.seq, "repo.example", "changed") }
-        assertEquals(listOf("mina"), chat.toggleReaction("releases", post.seq, "mina", "+1", true).reactions["+1"])
+        assertFailsWith<ChatException> { chat.editMessage("releases", post.seq, "repo.example", "changed", actorRole = "member") }
+        assertEquals(listOf("mina"), chat.toggleReaction("releases", post.seq, "mina", "+1", true, actorRole = "member").reactions["+1"])
     }
 
     @Test
@@ -351,7 +351,7 @@ class SubscriptionTest {
     fun overHttpFromAddingASourceToTheFirstPost() = testApplication {
         val verifier = SessionVerifier { id -> people.firstOrNull { it.id == id }?.let { MemberPrincipal(it) } }
         application { routing { SubscriptionRoutes(verifier, service, "https://space.example").install(this) } }
-        chat.createChannel("releases")
+        chat.createChannel("releases", actorRole = "owner")
         suspend fun HttpResponse.obj(): JsonObject = CoreJson.parseToJsonElement(bodyAsText()).jsonObject
         suspend fun HttpClient.send(address: String, secret: String, body: String) = post(address) {
             if (secret.isNotEmpty()) bearerAuth(secret)

@@ -270,6 +270,8 @@ private fun WikiSearchResults(q: String, space: String?) {
 private fun WikiSpaceView(space: String, path: String) {
     val sp = WikiUi.spaces.firstOrNull { it.id == space }
     val canWrite = Permissions.can("WIKI_WRITE", space)
+    val canMove = Permissions.can("WIKI_MOVE", space)
+    val canDelete = Permissions.can("WIKI_DELETE", space)
     var treeOpen by remember { mutableStateOf(false) }
     var q by remember(space) { mutableStateOf("") }
     val tree = useApi("/api/wiki/$space/tree", WikiUi.reload) { (it.pages as Array<dynamic>).map(::parseEntry) }
@@ -321,7 +323,7 @@ private fun WikiSpaceView(space: String, path: String) {
                 PageLoad.Loading -> E("div", "card empty") { E("span", "mut") { T("Loading…") } }
                 is PageLoad.Failed -> E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(l.message) } }
                 PageLoad.Missing -> if (canWrite && WikiUi.editing) WikiEditor(space, path, null, treeList) else MissingPage(space, path, canWrite)
-                is PageLoad.Ready -> if (canWrite && WikiUi.editing) WikiEditor(space, path, l.page, treeList) else WikiPageView(sp, l.page, canWrite)
+                is PageLoad.Ready -> if (canWrite && WikiUi.editing) WikiEditor(space, path, l.page, treeList) else WikiPageView(sp, l.page, canWrite, canMove, canDelete)
             }
         }
     }
@@ -390,7 +392,7 @@ private fun MissingPage(space: String, path: String, canWrite: Boolean) {
 }
 
 @Composable
-private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean) {
+private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Boolean, canDelete: Boolean) {
     val people = LocalPeople.current
     if (!p.exists) {
         // A directory: child pages but no page of its own, or a space without a home page.
@@ -419,9 +421,9 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean) {
                                 window.navigator.clipboard.writeText(window.location.origin + wikiUrl(p.space, p.path)); Ui.toast("Link copied")
                             })
                             if (canWrite) add(MenuItem("add", "New child page") { newPage(p.space, p.path, emptyList()) })
-                            if (canWrite && p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p) })
+                            if (canMove && p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p) })
                             add(MenuItem("open_in_new", "View the file in git") { openRaw(p) })
-                            if (canWrite) add(MenuItem("delete", "Delete", danger = true) { deletePage(p) })
+                            if (canDelete) add(MenuItem("delete", "Delete", danger = true) { deletePage(p) })
                         })
                     } }) { Icon("more_vert") }
                 }

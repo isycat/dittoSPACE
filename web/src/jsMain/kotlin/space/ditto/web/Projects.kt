@@ -235,9 +235,9 @@ fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}
 
 /** Pick a project and edit its custom properties (launched from the Overview Columns menu). */
 fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
-    val visible = Projects.list.filter { !it.hidden }
+    val visible = Projects.list.filter { !it.hidden && Permissions.can("PROJECTS_WRITE", it.id) }
     if (visible.isEmpty()) {
-        Ui.toast("No projects yet")
+        Ui.toast("No editable projects")
         return
     }
     if (visible.size == 1) {

@@ -144,14 +144,14 @@ class UnapprovedReportsTest {
         for (id in listOf(picture, "/img/$picture", "/img/${picture.replaceFirst('-', '/')}")) {
             assertTrue("not found" in call("image_get", "id" to id), id)
         }
-        backlog.approveItem("alpha", "AL-1", "erin")
+        backlog.approveItem("alpha", "AL-1", "erin", actorRole = "owner")
         assertTrue("data_base64" in call("image_get", "id" to picture))
     }
 
     @Test
     fun aRobotIsNotWokenWithIt() = reportTest {
-        backlog.updateItem("alpha", "AL-1", "erin", assignAdd = listOf(bot))
-        backlog.addComment("alpha", "AL-1", "erin", "@$bot see the SECRET")
+        backlog.updateItem("alpha", "AL-1", "erin", assignAdd = listOf(bot), actorRole = "owner")
+        backlog.addComment("alpha", "AL-1", "erin", "@$bot see the SECRET", actorRole = "owner")
         assertTrue(fired.isEmpty(), "$fired")
         val held = robots.pendingFor(bot)
         assertEquals(listOf("failed", "failed"), held.map { it.state })
@@ -187,7 +187,7 @@ class UnapprovedReportsTest {
 
     @Test
     fun approvedItIsAnOrdinaryTaskAndRobotTasksNeedNoApproval() = reportTest {
-        backlog.approveItem("alpha", "AL-1", "erin")
+        backlog.approveItem("alpha", "AL-1", "erin", actorRole = "owner")
         assertEquals(CoreJson.encodeToString(ItemRecord.serializer(), backlog.getItem("alpha", "AL-1")), call("task_get", "id" to "AL-1"))
         assertTrue("AL-1" in call("task_list", "state" to "backlog"))
 

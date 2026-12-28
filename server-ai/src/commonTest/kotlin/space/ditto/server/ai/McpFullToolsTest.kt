@@ -22,6 +22,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.CoreServerConfig
+import space.ditto.server.core.auth.AccessConfig
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.backlog.RoadmapService
@@ -100,10 +103,22 @@ class McpFullToolsTest {
     @OptIn(ExperimentalEncodingApi::class)
     @Test
     fun allRoadmapWikiLinksAgentStatusImagesClaimsChatJoinAndWakeErrorToolsWork() = testApplication {
+        val accessControl = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(
+                roles = AccessConfig.DEFAULT.roles + (
+                    "full-robot" to (
+                        AccessConfig.DEFAULT.roles["robot"].orEmpty() +
+                            Permission.WIKI_DELETE +
+                            Permission.PROJECT_ICON_WRITE
+                        )
+                    ),
+                actors = mapOf("ds-ag" to listOf("full-robot")),
+            ),
+        )
         val chatStore = InMemoryChatStore()
-        val chat = ChatService(chatStore)
-        val chatExt = ChatExtensions(chat, chatStore)
-        val backlog = BacklogService(InMemoryBacklogStore())
+        val chat = ChatService(chatStore, accessControl = accessControl)
+        val chatExt = ChatExtensions(chat, chatStore, accessControl = accessControl)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = accessControl)
         backlog.createProject("dittoSPACE", "DS")
         val roadmap = RoadmapService()
         val wiki = WikiService(InMemoryWikiStore())
@@ -136,6 +151,7 @@ class McpFullToolsTest {
             imageStore = imageStore,
             publicOrigin = "https://dittospace.example.com",
             http = mockHttp,
+            accessControl = accessControl,
             dnsResolver = { host -> if (host == "cdn.example.com") listOf("93.184.216.34") else emptyList() },
         )
         plugin.coordinators.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
@@ -387,8 +403,8 @@ class McpFullToolsTest {
         assertEquals("true", iconRes["ok"]?.jsonPrimitive?.content)
         assertEquals("🚀", iconRes["icon"]?.jsonPrimitive?.content)
 
-        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"))
-        chat.postMessage("dittospace", "remy", "@ds-ag check this")
+        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"), actorRole = "owner")
+        chat.postMessage("dittospace", "remy", "@ds-ag check this", actorRole = "owner")
         val pendingWake = plugin.coordinators.pendingFor("ds-ag").single()
         val wakeErr = CoreJson.parseToJsonElement(
             mcpCall(

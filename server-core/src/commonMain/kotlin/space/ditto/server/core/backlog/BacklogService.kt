@@ -361,6 +361,7 @@ class BacklogService(
         name: String? = null,
         repos: List<String>? = null,
         private: Boolean? = null,
+        icon: String? = null,
         status: String? = null,
         customFields: Map<String, String>? = null,
         description: String? = null,
@@ -374,6 +375,20 @@ class BacklogService(
                 if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
             } ?: existing.name
             val nextRepos = repos?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing.repos
+            val nextIcon = if (icon != null) {
+                val cleanIcon = icon.trim()
+                val lowerIcon = cleanIcon.lowercase()
+                if (lowerIcon.startsWith("data:") || lowerIcon.startsWith("javascript:") ||
+                    lowerIcon.startsWith("vbscript:") || lowerIcon.contains("://") || cleanIcon.startsWith("/")
+                ) {
+                    if (SecurityValidators.safeImageUrl(cleanIcon) == null) {
+                        throw BacklogException("invalid", "unsafe project icon url")
+                    }
+                }
+                cleanIcon
+            } else {
+                existing.icon
+            }
             val nextStatus = if (status != null) sanitizeProjectStatus(status) else existing.status
             val nextCustom = if (customFields != null) {
                 sanitizeCustomFields(customFields)
@@ -386,6 +401,7 @@ class BacklogService(
                 name = nextName,
                 repos = nextRepos,
                 private = private ?: existing.private,
+                icon = nextIcon,
                 status = nextStatus,
                 customFields = nextCustom,
                 description = nextDescription,
@@ -551,7 +567,7 @@ class BacklogService(
         assignees: List<String> = emptyList(),
         tags: List<String> = emptyList(),
         bodyMd: String = "",
-        actorRole: String = "owner",
+        actorRole: String,
         roadmap: String = "",
         deadline: String = "",
         linkedProject: String = "",
@@ -627,14 +643,14 @@ class BacklogService(
         roadmap: String? = null,
         explicitPrefix: String? = null,
         actorId: String,
-        actorRole: String = "owner",
+        actorRole: String,
     ): Pair<String, ItemRecord> {
         val proj = store.getProject(project) ?: throw BacklogException("not_found", "project $project not found")
         val cleanExplicit = explicitPrefix?.trim().orEmpty()
         val cleanRoadmap = roadmap?.trim()
         val targetPrefix = when {
             cleanExplicit.isNotEmpty() -> {
-                accessControl.require(actorId, actorRole, Permission.ADMIN, project = proj.id)
+                accessControl.require(actorId, actorRole, Permission.ITEMS_PREFIX_WRITE, project = proj.id)
                 validateMigrationPrefix(cleanExplicit)
             }
             cleanRoadmap != null -> {
@@ -691,7 +707,7 @@ class BacklogService(
         project: String,
         id: String,
         actorId: String,
-        actorRole: String = "owner",
+        actorRole: String,
         /** The [reviewVersion] the person read. Any other version is refused, so nothing unread is approved. */
         version: String? = null,
     ): ItemRecord {
@@ -728,7 +744,7 @@ class BacklogService(
         project: String,
         id: String,
         actorId: String,
-        actorRole: String = "owner",
+        actorRole: String,
     ): ItemRecord {
         requireReviewer(actorId, actorRole, project)
         val (cur, next) = changing(project) {
@@ -775,7 +791,7 @@ class BacklogService(
         roadmap: String? = null,
         deadline: String? = null,
         bodyMd: String? = null,
-        actorRole: String = "owner",
+        actorRole: String,
         /** Puts the item right before or after this item, in the order of the items with the same state and priority. */
         rankBefore: String? = null,
         rankAfter: String? = null,
@@ -920,9 +936,9 @@ class BacklogService(
         project: String,
         id: String,
         actorId: String,
-        actorRole: String = "owner",
+        actorRole: String,
     ): ItemRecord {
-        accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
+        accessControl.require(actorId, actorRole, Permission.ITEMS_DELETE, project = project)
         val cur = changing(project) {
             getItem(project, id).also {
                 if (!store.deleteItem(it.project, it.id)) throw BacklogException("not_found", "item ${it.id} not found")
@@ -937,7 +953,7 @@ class BacklogService(
         id: String,
         actorId: String,
         textMd: String,
-        actorRole: String = "owner",
+        actorRole: String,
     ): ItemRecord {
         accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = project)
         val clean = textMd.trim()
@@ -1034,7 +1050,7 @@ class BacklogService(
         actorId: String,
         mentions: List<String> = emptyList(),
         preview: String = "${item.id}: ${item.title}",
-        actorRole: String = "owner",
+        actorRole: String,
         assigned: List<String> = emptyList(),
     ) {
         // The change is saved: a listener that fails must not make the author do it again.

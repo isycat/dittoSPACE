@@ -33,7 +33,7 @@ fun NewItemDialog(s: SessionState.Member) {
     if (Projects.loaded && Projects.list.none { !it.hidden } && Config.project.isEmpty()) {
         LaunchedEffect(Unit) {
             Ui.newItem = false
-            if (Permissions.can("ADMIN")) newProjectDialog("Create your first project") { Ui.newItem = true }
+            if (Permissions.can("PROJECTS_WRITE")) newProjectDialog("Create your first project") { Ui.newItem = true }
             else Ui.toast("No projects exist yet.")
         }
         return

@@ -181,8 +181,8 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
-    val isAdmin = Permissions.can("ADMIN")
-    val canCreatePublic = Permissions.can("CHANNELS_POST_PUBLIC")
+    val canDeleteChannel = Permissions.can("CHANNELS_DELETE")
+    val canCreatePublic = Permissions.can("CHANNELS_CREATE_PUBLIC")
     val canCreatePrivate = Permissions.can("CHANNELS_CREATE_PRIVATE")
     val canDmHuman = Permissions.can("CHAT_DM_HUMAN")
     val canDmRobot = Permissions.can("CHAT_DM_ROBOT")
@@ -231,7 +231,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
     }
     fun channelMenu(c: ChatChannel) = buildList {
         add(MenuItem("tune", "Channel settings") { open(c.id); ChatUi.side = "details" })
-        if (isAdmin && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
+        if (canDeleteChannel && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
     }
     fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
     val resizeHandle: @Composable () -> Unit = {
@@ -520,7 +520,7 @@ private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
 @Composable
 private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, canPost: Boolean) {
     val target = if (inThread) "thread" else "main"
-    val canDelete = m.author == me || Permissions.can("ADMIN")
+    val canDelete = m.author == me || Permissions.can("MESSAGES_DELETE_OTHERS")
     fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
@@ -733,8 +733,8 @@ private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
                 E("p", "note") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
-                val canManageOwners = Permissions.can("ADMIN") ||
-                    (me in explicitOwners && (!ch.public || Permissions.can("CHANNELS_POST_PUBLIC")))
+                val isChannelOwner = me in explicitOwners
+                val canManageOwners = isChannelOwner || Permissions.can("CHANNELS_OWNERS_WRITE")
                 val projOwn = if (ch.project.isNotEmpty()) {
                     val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
                     if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()

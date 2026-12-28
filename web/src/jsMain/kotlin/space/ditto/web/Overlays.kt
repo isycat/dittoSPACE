@@ -37,7 +37,7 @@ fun Palette(board: BoardState) {
 
     val proj = Config.project
     val canCreateItem = Permissions.can("ITEMS_CREATE", proj)
-    val canPostPublic = Permissions.can("CHANNELS_POST_PUBLIC")
+    val canAnnounce = Permissions.can("ANNOUNCEMENTS_SEND")
     val canOverview = Permissions.can("OVERVIEW_READ")
     val canBacklog = Permissions.can("BACKLOG_READ", proj)
     val canChat = Permissions.can("CHANNELS_READ_PUBLIC")
@@ -49,7 +49,7 @@ fun Palette(board: BoardState) {
             add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
         }
         if (canCreateItem) add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
-        if (canPostPublic) add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
+        if (canAnnounce) add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
         add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
         if (canOverview) add(Cmd("Go to", "home", "Overview") { Ui.go(Route.Later("overview")) })

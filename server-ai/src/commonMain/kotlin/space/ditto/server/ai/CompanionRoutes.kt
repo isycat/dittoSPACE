@@ -3,7 +3,9 @@ package space.ditto.server.ai
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import kotlinx.serialization.SerialName
@@ -46,6 +48,18 @@ data class RuntimeInfo(
 private data class RuntimeWakeTaskReq(
     @SerialName("fire_url") val fireUrl: String = "",
     val token: String = "",
+)
+
+@Serializable
+private data class PatchRuntimeReq(
+    val label: String? = null,
+    val device: String? = null,
+)
+
+@Serializable
+private data class DeviceControlReq(
+    val cmd: String = "",
+    val device: String = "",
 )
 
 @Serializable
@@ -111,40 +125,14 @@ class CompanionRoutes(
     private suspend fun loadRuntimes(): List<RuntimeInfo> {
         runtimesProvider?.let { return it() }
         val gh = github
-        if (yamlRuntimes == null && gh != null && !runtimesLoad.stalledRecently) {
-            runtimesLoad.run(FIRST_LOAD_WAIT) { yamlRuntimes = parseRuntimesYaml(gh.getFile("config/runtimes.yaml")?.content.orEmpty()) }
-        }
-        val base = yamlRuntimes.orEmpty()
-        val coords = coordinators.list()
-        val effective = if (base.isNotEmpty()) {
-            base
-        } else {
-            coords.map { it.runtime }.filter { it.isNotBlank() }.distinct().map { rtId ->
-                val kind = when {
-                    rtId.contains("claude", ignoreCase = true) -> "claude"
-                    rtId.contains("codex", ignoreCase = true) -> "codex-local"
-                    rtId.contains("antigravity", ignoreCase = true) -> "antigravity"
-                    else -> rtId
-                }
-                RuntimeInfo(id = rtId, kind = kind, label = rtId)
+        if (yamlRuntimes == null && !coordinators.hasGitHub && gh != null && !runtimesLoad.stalledRecently) {
+            runtimesLoad.run(FIRST_LOAD_WAIT) {
+                val raw = gh.getFile("config/runtimes.yaml")?.content.orEmpty()
+                yamlRuntimes = parseRuntimesYaml(raw)
+                coordinators.seedRuntimesFromYaml(raw)
             }
         }
-        return effective.map { rt ->
-            val rtCoords = coords.filter { it.runtime.equals(rt.id, ignoreCase = true) }.map { it.id }
-            val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
-            // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
-            val wakeReady = if (isClaude) false else null
-            val used = coordinators.lastUse.ofApp(rt.id)
-            val state = used?.let(coordinators.lastUse::state)
-            rt.copy(
-                device = if (isClaude) null else coordinators.deviceForRuntime(rt.id),
-                connected = state == "connected",
-                coordinators = rtCoords,
-                lastSeen = used?.let(::formatEpochMillisIso),
-                state = state,
-                wakeReady = wakeReady,
-            )
-        }
+        return coordinators.listRuntimes()
     }
 
     fun install(routing: Routing) {
@@ -157,9 +145,95 @@ class CompanionRoutes(
             }
         }
 
+        routing.patch("/api/runtimes/{id}") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty().trim()
+                if (SecurityValidators.safePathSegment(id) == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid runtime id"}""")
+                    return@requireMember
+                }
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
+                val req = runCatching { CoreJson.decodeFromString<PatchRuntimeReq>(raw) }.getOrNull() ?: run {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json","message":"invalid json"}""")
+                    return@requireMember
+                }
+                if (req.label == null && req.device == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"label or device is required"}""")
+                    return@requireMember
+                }
+                if (req.label != null && req.label.trim().isEmpty()) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"label can't be empty"}""")
+                    return@requireMember
+                }
+                val cleanDevice = req.device?.trim()
+                if (cleanDevice != null && cleanDevice.isNotEmpty() && SecurityValidators.safePathSegment(cleanDevice) == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid device id"}""")
+                    return@requireMember
+                }
+                // Ensure any YAML runtimes loaded through CompanionRoutes.github are seeded first.
+                loadRuntimes()
+                val updated = coordinators.updateRuntime(id, label = req.label, device = cleanDevice)
+                if (updated == null) {
+                    call.respondJson(
+                        HttpStatusCode.NotFound,
+                        CoreJson.encodeToString(buildJsonObject {
+                            put("error", "not_found")
+                            put("message", "no runtime $id")
+                        }),
+                    )
+                } else {
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(updated))
+                }
+            }
+        }
+
+        routing.delete("/api/runtimes/{id}") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
+                    return@requireMember
+                }
+                val id = call.parameters["id"].orEmpty().trim()
+                if (SecurityValidators.safePathSegment(id) == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid runtime id"}""")
+                    return@requireMember
+                }
+                loadRuntimes()
+                when (val res = coordinators.deleteRuntime(id)) {
+                    is DeleteRuntimeResult.NotFound -> call.respondJson(
+                        HttpStatusCode.NotFound,
+                        CoreJson.encodeToString(buildJsonObject {
+                            put("error", "not_found")
+                            put("message", "no runtime $id")
+                        }),
+                    )
+                    is DeleteRuntimeResult.InUse -> call.respondJson(
+                        HttpStatusCode.Conflict,
+                        CoreJson.encodeToString(buildJsonObject {
+                            put("error", "in_use")
+                            put("message", "coordinators still use it: ${res.coordinators.joinToString(", ")}. Remove them first.")
+                        }),
+                    )
+                    is DeleteRuntimeResult.Deleted -> call.respondJson(
+                        HttpStatusCode.OK,
+                        CoreJson.encodeToString(buildJsonObject {
+                            put("ok", true)
+                            put("deleted", true)
+                            put("id", res.id)
+                        }),
+                    )
+                }
+            }
+        }
+
         routing.put("/api/runtimes/{id}/wake-task") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_WAKE_WRITE)) {
                     return@requireMember
                 }
                 val store = claudeWakeStore ?: run {
@@ -199,6 +273,63 @@ class CompanionRoutes(
                 }
                 val devs = coordinators.listCompanionDevices()
                 call.respondJson(HttpStatusCode.OK, """{"devices":${CoreJson.encodeToString(devs)}}""")
+            }
+        }
+
+        routing.post("/api/devices/control") {
+            call.requireMember(verifier) { p ->
+                if (!accessControl.can(p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
+                    call.respondJson(
+                        HttpStatusCode.Forbidden,
+                        """{"error":"owner_only","permission":"ROBOTS_MANAGE"}""",
+                    )
+                    return@requireMember
+                }
+                val raw = call.receiveBoundedText(16 * 1024) ?: run {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":"too_large"}""")
+                    return@requireMember
+                }
+                val req = runCatching { CoreJson.decodeFromString<DeviceControlReq>(raw) }.getOrNull() ?: run {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+                    return@requireMember
+                }
+                val cmd = req.cmd.trim()
+                if (cmd !in CONTROL_COMMANDS) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"unknown_cmd"}""")
+                    return@requireMember
+                }
+                val devs = coordinators.listCompanionDevices()
+                val requested = req.device.trim()
+                val targetDevice = when {
+                    requested.isEmpty() && devs.isEmpty() -> {
+                        call.respondJson(HttpStatusCode.Conflict, """{"error":"no_paired_pc"}""")
+                        return@requireMember
+                    }
+                    requested.isEmpty() && devs.size == 1 -> devs[0].id
+                    requested.isEmpty() -> {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"pick_a_device"}""")
+                        return@requireMember
+                    }
+                    else -> {
+                        val safeDev = SecurityValidators.safePathSegment(requested)
+                        val match = safeDev?.let { id -> devs.firstOrNull { it.id == id } }
+                        if (match == null) {
+                            call.respondJson(HttpStatusCode.NotFound, """{"error":"unknown_device"}""")
+                            return@requireMember
+                        }
+                        match.id
+                    }
+                }
+                val delivery = runCatching { coordinators.enqueueControlCommand(targetDevice, cmd) }.getOrElse {
+                    call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"unavailable"}""")
+                    return@requireMember
+                }
+                val out = buildJsonObject {
+                    put("wake_id", delivery.wakeId)
+                    put("device", delivery.device)
+                    put("cmd", delivery.cmd)
+                }
+                call.respondJson(HttpStatusCode.Accepted, CoreJson.encodeToString(out))
             }
         }
 
@@ -276,23 +407,32 @@ class CompanionRoutes(
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid"}""")
                         return@post
                     }
-                    val existing = coordinators.findDelivery(req.wakeId)
-                    if (existing != null) {
-                        val targetCoord = coordinators.get(existing.coordinator)
-                        if (targetCoord != null && !isCoordinatorAccessibleToDevice(targetCoord, safeDevId)) {
+                    val control = coordinators.findControlDelivery(req.wakeId)
+                    if (control != null) {
+                        if (!control.device.equals(safeDevId, ignoreCase = true)) {
                             call.respondJson(HttpStatusCode.Forbidden, """{"error":"not_your_delivery"}""")
                             return@post
                         }
-                    }
-                    if (res == "withdrawn") {
-                        if (existing != null) coordinators.companionWithdrew(existing.id)
+                        coordinators.ackControlDelivery(req.wakeId, res)
                     } else {
-                        coordinators.companionAckWake(
-                            wakeId = req.wakeId,
-                            result = res,
-                            errorMsg = SecurityValidators.safeHeaderValue(req.error),
-                            address = SecurityValidators.safeHeaderValue(req.address),
-                        )
+                        val existing = coordinators.findDelivery(req.wakeId)
+                        if (existing != null) {
+                            val targetCoord = coordinators.get(existing.coordinator)
+                            if (targetCoord != null && !isCoordinatorAccessibleToDevice(targetCoord, safeDevId)) {
+                                call.respondJson(HttpStatusCode.Forbidden, """{"error":"not_your_delivery"}""")
+                                return@post
+                            }
+                        }
+                        if (res == "withdrawn") {
+                            if (existing != null) coordinators.companionWithdrew(existing.id)
+                        } else {
+                            coordinators.companionAckWake(
+                                wakeId = req.wakeId,
+                                result = res,
+                                errorMsg = SecurityValidators.safeHeaderValue(req.error),
+                                address = SecurityValidators.safeHeaderValue(req.address),
+                            )
+                        }
                     }
                     req.presence?.takeIf { it.state.isNotBlank() }?.let { p ->
                         coordinators.recordDevicePresence(
@@ -406,6 +546,15 @@ class CompanionRoutes(
     }
 
     companion object {
+        val CONTROL_COMMANDS: Set<String> = setOf(
+            "connect_apps",
+            "quiet_on",
+            "quiet_off",
+            "pause",
+            "resume",
+            "update",
+        )
+
         /**
          * Strengthened Claude routine relay header (parity with Go commit e6de564):
          * overrides outdated saved trigger prompts so turn-2 payload relays cleanly
@@ -416,15 +565,17 @@ class CompanionRoutes(
             var curId = ""
             var curKind = ""
             var curLabel = ""
+            var curDevice: String? = null
             fun flush() {
                 if (curId.isNotBlank()) {
                     out += RuntimeInfo(
                         id = curId,
                         kind = curKind.ifBlank { curId },
                         label = curLabel.ifBlank { curId },
+                        device = curDevice?.takeIf { it.isNotBlank() },
                     )
                 }
-                curId = ""; curKind = ""; curLabel = ""
+                curId = ""; curKind = ""; curLabel = ""; curDevice = null
             }
             for (line in raw.lineSequence()) {
                 val t = line.trim()
@@ -436,6 +587,8 @@ class CompanionRoutes(
                     curKind = t.removePrefix("kind:").trim().trim('"', '\'')
                 } else if (t.startsWith("label:")) {
                     curLabel = t.removePrefix("label:").trim().trim('"', '\'')
+                } else if (t.startsWith("device:")) {
+                    curDevice = t.removePrefix("device:").trim().trim('"', '\'')
                 }
             }
             flush()

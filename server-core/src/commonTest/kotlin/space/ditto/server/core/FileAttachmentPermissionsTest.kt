@@ -451,7 +451,7 @@ class FileAttachmentPermissionsTest {
         assertEquals(HttpStatusCode.OK, client.get(shotUrl) { cookie("__session", "erin") }.status)
 
         // Approved: readable by member, still forbidden for default role (no BACKLOG_READ)
-        backlog.approveItem("alpha", itemId, "erin")
+        backlog.approveItem("alpha", itemId, "erin", actorRole = "owner")
         assertEquals(HttpStatusCode.OK, client.get(fileUrl) { cookie("__session", "bob") }.status)
         assertEquals(HttpStatusCode.OK, client.get(shotUrl) { cookie("__session", "bob") }.status)
         assertEquals(HttpStatusCode.Forbidden, client.get(fileUrl) { cookie("__session", "guest") }.status)

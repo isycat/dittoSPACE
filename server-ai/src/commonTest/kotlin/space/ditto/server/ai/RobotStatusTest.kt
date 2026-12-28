@@ -76,8 +76,8 @@ class RobotStatusTest {
             contentType(ContentType.Application.Json)
             setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"whoami","arguments":{"coordinator":"alpha-codex"}}}""")
         }
-        chat.createChannel("general", actorId = "erin")
-        chat.postMessage("general", "erin", "@alpha-codex look")
+        chat.createChannel("general", actorId = "erin", actorRole = "owner")
+        chat.postMessage("general", "erin", "@alpha-codex look", actorRole = "owner")
 
         assertEquals("connected", rows("runtimes").getValue("codex-local")("state"))
         val coords = rows("coordinators")

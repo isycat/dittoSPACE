@@ -46,8 +46,8 @@ class RobotIdentityTest {
         startApplication()
         backlog.createProject("alpha", "AL")
         backlog.createProject("host", "HO", shared = true)
-        chat.createChannel("alpha", project = "alpha")
-        chat.createChannel("host", project = "host")
+        chat.createChannel("alpha", project = "alpha", actorRole = "owner")
+        chat.createChannel("host", project = "host", actorRole = "owner")
         robots.register(CoordinatorRecord(id = "alpha-claude-2", project = "alpha", runtime = "claude-2", addressId = "chan_1"))
         robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local", addressKind = "codex-app-server", addressId = "th_1"))
         block()
@@ -220,7 +220,7 @@ class RobotIdentityTest {
         call("claude-2", "chat_post", "channel" to "alpha", "text" to "two")
         assertRefused(call("claude-2", "chat_post", "channel" to "alpha", "text" to "x", "coordinator" to "alpha-codex"), "does not belong")
         assertRefused(call("claude-2", "chat_post", "channel" to "alpha", "text" to "x", "coordinator" to "erin"), "unknown coordinator")
-        val authors = chat.readMessages("alpha", "erin").messages.map { it.author }
+        val authors = chat.readMessages("alpha", "erin", actorRole = "owner").messages.map { it.author }
         assertEquals(listOf("alpha-claude-2", "claude-2"), authors)
     }
 

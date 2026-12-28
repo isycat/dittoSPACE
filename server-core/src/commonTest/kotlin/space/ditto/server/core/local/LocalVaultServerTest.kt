@@ -146,16 +146,16 @@ class LocalVaultServerTest {
             )
             assertEquals(HttpStatusCode.Created, made.status, made.bodyAsText())
             assertEquals("garden", runtime.chat.getChannel("garden")?.project)
-            runtime.chat.postMessage("general", author = "local", text = "note for @local")
-            val dm = runtime.chatExtensions.openDm("local", listOf("sam"))
-            runtime.chat.postMessage(dm.id, author = "sam", text = "hi")
+            runtime.chat.postMessage("general", author = "local", text = "note for @local", actorRole = "owner")
+            val dm = runtime.chatExtensions.openDm("local", listOf("sam"), actorRole = "owner")
+            runtime.chat.postMessage(dm.id, author = "sam", text = "hi", actorRole = "member")
             client.send(HttpMethod.Patch, "/api/me", """{"status":"Digging"}""")
 
             val changed = client.send(HttpMethod.Patch, "/api/me", """{"handle":"@Robin"}""")
             assertEquals(HttpStatusCode.OK, changed.status, changed.bodyAsText())
             assertTrue(changed.bodyAsText().contains("\"handle\":\"robin\""))
             assertTrue(changed.bodyAsText().contains("Digging"))
-            assertEquals(dm.id.replace("local", "robin"), runtime.chatExtensions.openDm("robin", listOf("sam")).id)
+            assertEquals(dm.id.replace("local", "robin"), runtime.chatExtensions.openDm("robin", listOf("sam"), actorRole = "owner").id)
         }
         testApplication {
             val runtime = runtimeFor(vault)
@@ -168,13 +168,13 @@ class LocalVaultServerTest {
             assertEquals("robin", item.createdBy)
             assertEquals("Ask @robin, not `@local`", item.bodyMd.trim())
 
-            val note = runtime.chat.readMessages("general", "robin").messages.single()
+            val note = runtime.chat.readMessages("general", "robin", actorRole = "owner").messages.single()
             assertEquals("robin", note.author)
             assertEquals("note for @robin", note.text)
             assertEquals(listOf("robin"), note.mentions)
-            val dms = runtime.chat.listChannels("robin").filter { it.kind == "dm" }
+            val dms = runtime.chat.listChannels("robin", actorRole = "owner").filter { it.kind == "dm" }
             assertEquals(listOf("robin", "sam"), dms.single().owners)
-            assertEquals("hi", runtime.chat.readMessages(dms.single().id, "robin").messages.single().text)
+            assertEquals("hi", runtime.chat.readMessages(dms.single().id, "robin", actorRole = "owner").messages.single().text)
         }
     }
 
@@ -194,14 +194,14 @@ class LocalVaultServerTest {
     fun theOnlyOwnerInTheMemberListIsTheOwnerOfTheVaultAndGetsWhatLocalWrote() = testApplication {
         val vault = tempVaultDir("owner")
         val before = runtimeFor(vault)
-        before.chat.postMessage("general", author = "local", text = "old note")
+        before.chat.postMessage("general", author = "local", text = "old note", actorRole = "owner")
         val yaml = "# Our team\nmembers:\n  - id: kim\n    role: member\n  - id: robin # me\n    name: Robin\n    role: owner\n"
         writeFileBytes("$vault/config/members.yaml", yaml.encodeToByteArray())
 
         val runtime = runtimeFor(vault)
         application { configureCoreServer(config = runtime.config, runtime = runtime) }
         assertTrue(client.read("/api/me").contains("\"handle\":\"robin\""))
-        assertEquals("robin", runtime.chat.readMessages("general", "robin").messages.single().author)
+        assertEquals("robin", runtime.chat.readMessages("general", "robin", actorRole = "owner").messages.single().author)
         assertEquals(yaml, readFileBytes("$vault/config/members.yaml")?.decodeToString())
 
         client.send(HttpMethod.Patch, "/api/me", """{"handle":"rob"}""")
@@ -215,9 +215,9 @@ class LocalVaultServerTest {
         val vault = tempVaultDir(suffix)
         val old = runtimeFor(vault)
         old.backlog.createProject("Garden")
-        val item = old.backlog.createItem("garden", "Water the plants", actorId = "local")
-        old.backlog.addComment("garden", item.id, "local", "done by @local")
-        old.chat.postMessage("general", author = "local", text = "old note")
+        val item = old.backlog.createItem("garden", "Water the plants", actorId = "local", actorRole = "owner")
+        old.backlog.addComment("garden", item.id, "local", "done by @local", actorRole = "owner")
+        old.chat.postMessage("general", author = "local", text = "old note", actorRole = "owner")
         writeFileBytes("$vault/items/garden/OTHER-1.md", "---\nid: OTHER-1\ntitle: Theirs\ncreated_by: kim\n---\n".encodeToByteArray())
         writeFileBytes("$vault/config/members.yaml", team.encodeToByteArray())
         return vault
@@ -234,7 +234,7 @@ class LocalVaultServerTest {
         val item = runtime.backlog.listItems("garden").single { it.createdBy != "kim" }
         assertEquals("robin", item.createdBy)
         assertEquals(listOf("robin" to "done by @robin"), item.comments.map { it.author to it.textMd })
-        assertEquals("robin", runtime.chat.readMessages("general", "robin").messages.single().author)
+        assertEquals("robin", runtime.chat.readMessages("general", "robin", actorRole = "owner").messages.single().author)
         assertFalse(fileExists("$vault/$copyDir/unfinished.json"))
     }
 
@@ -319,10 +319,10 @@ class LocalVaultServerTest {
 
         val robin = client.send(HttpMethod.Patch, "/api/me", """{"handle":"robin"}""").bodyAsText()
         assertTrue(robin.contains("\"name\":\"Robin\"") && robin.contains("\"role\":\"owner\""), robin)
-        runtime.chat.postMessage("general", author = "robin", text = "mine")
+        runtime.chat.postMessage("general", author = "robin", text = "mine", actorRole = "owner")
 
         assertEquals(HttpStatusCode.OK, client.send(HttpMethod.Patch, "/api/me", """{"handle":"kim"}""").status)
-        assertEquals("robin", runtime.chat.readMessages("general", "kim").messages.single().author)
+        assertEquals("robin", runtime.chat.readMessages("general", "kim", actorRole = "owner").messages.single().author)
         assertTrue(client.read("/api/members").let { "\"robin\"" in it && "\"kim\"" in it })
     }
 

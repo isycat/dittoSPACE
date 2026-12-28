@@ -51,8 +51,8 @@ class GitHubAutoLinkAndPrefixTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("dittoSPACE", "DS")
         backlog.createProject("Blaze", "BLA")
-        backlog.createItem("dittospace", "Item 1", "remy") // DS-1
-        backlog.createItem("blaze", "Item 1", "remy") // BLA-1
+        backlog.createItem("dittospace", "Item 1", "remy", actorRole = "owner") // DS-1
+        backlog.createItem("blaze", "Item 1", "remy", actorRole = "owner") // BLA-1
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog)
         application { routing { ghSync.install(this) } }
@@ -103,8 +103,8 @@ class GitHubAutoLinkAndPrefixTest {
         val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("dittoSPACE", "DS")
-        backlog.createItem("dittospace", "Auto-link PRs", "remy") // DS-1
-        backlog.createItem("dittospace", "Branch-only PR ref", "remy") // DS-2
+        backlog.createItem("dittospace", "Auto-link PRs", "remy", actorRole = "owner") // DS-1
+        backlog.createItem("dittospace", "Branch-only PR ref", "remy", actorRole = "owner") // DS-2
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog)
         application { routing { ghSync.install(this) } }

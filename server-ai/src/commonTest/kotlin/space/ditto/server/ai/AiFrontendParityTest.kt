@@ -54,8 +54,8 @@ class AiFrontendParityTest {
         startApplication()
 
         // Trigger a wake delivery
-        chat.createChannel("general", actorId = "erin")
-        chat.postMessage("general", "erin", "Hey @ds-coord check this")
+        chat.createChannel("general", actorId = "erin", actorRole = "owner")
+        chat.postMessage("general", "erin", "Hey @ds-coord check this", actorRole = "owner")
 
         // 1. GET /api/coordinators -> status, runtime_kind, runtime_label, inbox_pending, pending_wake, follows, budget
         val coordsResp = client.get("/api/coordinators") { cookie("__session", "erin") }

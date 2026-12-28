@@ -119,6 +119,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: error("Your member id isn't known yet. Reload and try again.")) } } }
     val itemProject = item.project.ifBlank { Config.project }
     val canWrite = Permissions.can("ITEMS_WRITE", itemProject)
+    val canDelete = Permissions.can("ITEMS_DELETE", itemProject)
     val isProject = item.kind == "project"
     val targetProj = item.linkedProjectInfo()
     val targetName = targetProj?.name ?: item.linkedProject
@@ -220,7 +221,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                                         space.ditto.web.ui.MenuItem("link", "Copy link") {
                                             Hotkeys.copyLink(item.id)
                                         },
-                                        if (canWrite) space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
+                                        if (canDelete) space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
                                             confirmDeleteItem(item, data, inModal)
                                         } else null,
                                     ),
@@ -422,7 +423,9 @@ private fun Event(e: LogEntry) {
 @Composable
 private fun Sidebar(item: Item, inModal: Boolean = false) {
     val people = LocalPeople.current
-    val canWrite = Permissions.can("ITEMS_WRITE", item.project.ifBlank { Config.project })
+    val itemProject = item.project.ifBlank { Config.project }
+    val canWrite = Permissions.can("ITEMS_WRITE", itemProject)
+    val canDelete = Permissions.can("ITEMS_DELETE", itemProject)
     val isProject = item.kind == "project"
     Aside({ classes("card", "r20", "sb"); }) {
         if (!isProject) {
@@ -665,7 +668,7 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 // Raw markdown for robots and agents (spec §11).
                 A(withBasePath("/items/${item.id}.md"), { classes("btn", "sm", "txt"); style { property("margin-left", "-12px") } }) { Icon("description"); Text("Raw markdown") }
                 Button({ classes("btn", "sm", "txt"); attr("title", "Copy item link  Y"); onClick { Hotkeys.copyLink(item.id) } }) { Icon("link"); Text("Copy link") }
-                if (canWrite) Button({
+                if (canDelete) Button({
                     classes("btn", "sm", "txt")
                     style { property("color", "var(--err)") }
                     attr("title", "Delete item")

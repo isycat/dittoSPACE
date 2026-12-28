@@ -48,13 +48,13 @@ object WakeSetup {
 /** The buttons for [fix], the one step that repairs a coordinator's wake task: "token" or "own". */
 @Composable
 fun WakeSteps(id: String, project: String, trigger: String?, fix: String?) {
-    val isAdmin = Permissions.can("ADMIN")
+    val canWakeWrite = Permissions.can("ROBOTS_WAKE_WRITE")
     when (fix) {
-        "token" -> if (isAdmin) E("div", "row wrap", "gap:8px") {
+        "token" -> if (canWakeWrite) E("div", "row wrap", "gap:8px") {
             if (trigger != null) E("a", "btn sm out", href = "https://claude.ai/code/routines/$trigger", attrs = mapOf("target" to "_blank", "rel" to "noopener noreferrer")) { Icon("open_in_new", "s"); T("Open the task") }
             E("button", "btn sm tonal", onClick = { WakeSetup.forCoordinator(id, Follows.projectName(project), trigger) }) { Icon("alarm", "s"); T("Paste token") }
         }
-        "own" -> if (isAdmin) E("div", "row wrap small", "gap:4px 8px") {
+        "own" -> if (canWakeWrite) E("div", "row wrap small", "gap:4px 8px") {
             E("span") { T("Send this in the main chat of ${Follows.projectName(project)}:") }
             CopyLine("/dittospace own $project")
         }
@@ -76,7 +76,7 @@ private val FIRE_URL = Regex("""^https://api\.anthropic\.com/v1/claude_code/rout
 @Composable
 fun WakeSetupDialog(onSaved: () -> Unit) {
     val id = WakeSetup.path ?: return
-    if (!Permissions.can("ADMIN")) return
+    if (!Permissions.can("ROBOTS_WAKE_WRITE")) return
     val scope = rememberCoroutineScope()
     val known = WakeSetup.fireUrl
     var url by remember(id, known) { mutableStateOf(known ?: "") }

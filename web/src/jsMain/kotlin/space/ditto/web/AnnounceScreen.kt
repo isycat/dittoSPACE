@@ -120,12 +120,12 @@ fun AnnounceView(s: SessionState.Member) {
     var sending by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<AnnPreview?>(null) }
 
-    val canPost = Permissions.can("CHANNELS_POST_PUBLIC")
-    val isAdmin = Permissions.can("ADMIN")
+    val canAnnounce = Permissions.can("ANNOUNCEMENTS_SEND")
+    val canManageRobots = Permissions.can("ROBOTS_MANAGE")
 
     // Live dry-run recipient count + paused warning.
-    LaunchedEffect(selUsers, selGroups, canPost) {
-        if (!canPost || (selUsers.isEmpty() && selGroups.isEmpty())) { preview = null; return@LaunchedEffect }
+    LaunchedEffect(selUsers, selGroups, canAnnounce) {
+        if (!canAnnounce || (selUsers.isEmpty() && selGroups.isEmpty())) { preview = null; return@LaunchedEffect }
         if (Config.demo && !Config.demoApi) { preview = null; return@LaunchedEffect }
         delay(150)
         preview = try {
@@ -185,7 +185,7 @@ fun AnnounceView(s: SessionState.Member) {
         }
 
         // --- Composer ---
-        if (canPost) E("div", "col", "padding:0 20px;gap:8px;max-width:900px;box-sizing:border-box") {
+        if (canAnnounce) E("div", "col", "padding:0 20px;gap:8px;max-width:900px;box-sizing:border-box") {
             E("div", "lab") { T("To") }
             E("div", "row wrap", "gap:6px") {
                 selGroups.sorted().forEach { g ->
@@ -404,7 +404,7 @@ fun AnnounceView(s: SessionState.Member) {
                                                 E("span", "grow" + if (Features.ai && r.kind == "coordinator") " who bot" else "", "font-weight:500") { T(canon) }
                                                 if (Features.ai && r.wakeId.isNotEmpty()) E("a", "via hide-c", href = Route.Later("deliveries").path, title = "Open Deliveries") { T(r.wakeId) }
                                                 E("span", "pill $pillCls", title = r.lastError.ifEmpty { null }) { Icon(pillIcon, "s"); T(pillText) }
-                                                if (isAdmin && Features.ai && r.kind == "coordinator" && (r.state == "skipped" || r.state == "queued")) {
+                                                if (canManageRobots && Features.ai && r.kind == "coordinator" && (r.state == "skipped" || r.state == "queued")) {
                                                     E("button", "btn sm tonal", onClick = {
                                                         scope.launch {
                                                             try {

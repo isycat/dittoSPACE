@@ -166,7 +166,7 @@ class GitHubSyncRoutes(
 
         routing.post("/api/github/resync") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.GITHUB_ADMIN)) {
                     return@requireMember
                 }
                 val queryProject = call.request.queryParameters["project"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -231,7 +231,7 @@ class GitHubSyncRoutes(
             )
             return
         }
-        if (!accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+        if (!accessControl.can(principal.member.id, principal.member.role, Permission.GITHUB_ADMIN)) {
             call.respondGitHubPage(
                 HttpStatusCode.Forbidden,
                 "Owner only",
@@ -289,7 +289,7 @@ class GitHubSyncRoutes(
     private suspend fun handleManifestCallback(call: ApplicationCall) {
         val cookie = call.request.cookies["__session"]
         val principal = if (!cookie.isNullOrBlank()) verifier.verify(cookie) else null
-        if (principal == null || !accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+        if (principal == null || !accessControl.can(principal.member.id, principal.member.role, Permission.GITHUB_ADMIN)) {
             call.respondGitHubPage(HttpStatusCode.Forbidden, "Owner only", """<p class="err">Workspace owner sign-in required.</p>""")
             return
         }
@@ -581,7 +581,9 @@ class GitHubSyncRoutes(
             if (safeCommit.isNotBlank()) append(": $safeCommit")
             if (safeRunUrl != null) append("\n[View workflow run]($safeRunUrl)")
         }
-        runCatching { chatSvc.postMessage(channelId, "github", msg, listenerRole = "robot") }.getOrNull()
+        // System-initiated CI notification: actorRole="owner" permits posting to private project channels,
+        // while listenerRole="robot" ensures listeners never treat webhook text as owner instructions.
+        runCatching { chatSvc.postMessage(channelId, "github", msg, actorRole = "owner", listenerRole = "robot") }.getOrNull()
     }
 
     companion object {

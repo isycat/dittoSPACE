@@ -319,7 +319,7 @@ class OAuthServer(
                     )
                     return@post
                 }
-                if (!accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+                if (!accessControl.can(principal.member.id, principal.member.role, Permission.APPS_APPROVE)) {
                     call.respondConsentPage(
                         status = HttpStatusCode.Forbidden,
                         client = client,
@@ -331,7 +331,7 @@ class OAuthServer(
                         runtimeHint = rawRuntime,
                         principal = principal,
                         signInBackPath = "/oauth/authorize?$backQuery",
-                        errorMsg = "Only a workspace owner can approve MCP clients.",
+                        errorMsg = "You do not have permission to approve connected apps (APPS_APPROVE required).",
                     )
                     return@post
                 }
@@ -364,7 +364,7 @@ class OAuthServer(
             }
 
             call.requireMember(sessionVerifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.APPS_APPROVE)) {
                     return@requireMember
                 }
                 val raw = call.receiveBoundedText(MAX_OAUTH_BODY_BYTES)
@@ -706,7 +706,7 @@ class OAuthServer(
         val signInUrl = "/?next=" + signInBackPath.encodeURLQueryComponent()
         val clientLabel = escapeHtml(client.clientName.ifBlank { "An MCP client" })
         val returnHost = escapeHtml(displayHost(redirectUri))
-        val isOwner = principal != null && accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+        val canApprove = principal != null && accessControl.can(principal.member.id, principal.member.role, Permission.APPS_APPROVE)
         val errHtml = if (!errorMsg.isNullOrBlank()) """<p class="err">${escapeHtml(errorMsg)}</p>""" else ""
         val defaultRuntime = runtimeHint.ifBlank {
             client.clientName.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "mcp" }
@@ -714,15 +714,15 @@ class OAuthServer(
 
         val bodyHtml = when {
             principal == null -> """
-                <p class="mut">Sign in as a dittoSPACE owner to approve <b>$clientLabel</b> (returns to <code>$returnHost</code>).</p>
+                <p class="mut">Sign in to approve <b>$clientLabel</b> (returns to <code>$returnHost</code>).</p>
                 $errHtml
                 <div class="actions">
                   <a class="btn pri" href="${escapeHtml(signInUrl)}">Sign in to dittoSPACE</a>
                   <a class="btn txt" href="${escapeHtml(cancelUrl)}">Cancel</a>
                 </div>
             """.trimIndent()
-            !isOwner -> """
-                <p class="mut">Signed in as <b>@${escapeHtml(principal.member.id)}</b>. Only a workspace owner can approve MCP clients.</p>
+            !canApprove -> """
+                <p class="mut">Signed in as <b>@${escapeHtml(principal.member.id)}</b>. You do not have permission to approve connected apps.</p>
                 $errHtml
                 <div class="actions">
                   <a class="btn txt" href="${escapeHtml(cancelUrl)}">Cancel</a>

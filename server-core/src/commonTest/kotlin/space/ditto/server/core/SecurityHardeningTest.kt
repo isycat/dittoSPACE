@@ -338,7 +338,7 @@ class SecurityHardeningTest {
             backlog.createProject(name = "Evil", key = "EVL", icon = "data:image/svg+xml;base64,PHN2Zz4=")
         }
         backlog.createProject(name = "Safe", key = "SAF", icon = "🚀")
-        val item = backlog.createItem("safe", "Check links", "erin")
+        val item = backlog.createItem("safe", "Check links", "erin", actorRole = "owner")
         assertFailsWith<BacklogException> {
             backlog.addLink("safe", item.id, ItemLink(type = "url", url = "javascript:alert(1)"))
         }
@@ -673,7 +673,7 @@ class SecurityHardeningTest {
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Public", "PUB")
         backlog.createProject("Secret", "SEC")
-        val secretItem = backlog.createItem("secret", "Classified", "erin")
+        val secretItem = backlog.createItem("secret", "Classified", "erin", actorRole = "owner")
         val wiki = WikiService(InMemoryWikiStore())
         val mockHttp = HttpClient(MockEngine { respond("{}", HttpStatusCode.BadRequest) })
         val sessionHandler = SessionHandler(
@@ -764,7 +764,7 @@ class SecurityHardeningTest {
         val chatStore = InMemoryChatStore()
         val chat = ChatService(chatStore, accessControl = ac, projectPrivateResolver = { it == "secret" })
         val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
-        chat.createChannel("secret-chat", project = "secret", owners = listOf("erin"))
+        chat.createChannel("secret-chat", project = "secret", owners = listOf("erin"), actorRole = "owner")
         val dm = chatExt.openDm("erin", listOf("bob"), actorRole = "owner")
         val ann = chatExt.createAnnouncement(
             author = "erin",

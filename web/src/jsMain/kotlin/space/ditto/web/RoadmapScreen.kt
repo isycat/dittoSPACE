@@ -457,7 +457,7 @@ private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
         if (Roadmaps.project == Config.project) Roadmaps.refresh()
         val chosenEntry = es.firstOrNull { it.slug == chosenSlug }
         val sub = chosenEntry?.subPrefix?.trim()?.uppercase().orEmpty()
-        if (sub.isNotEmpty()) {
+        if (sub.isNotEmpty() && Permissions.can("ITEMS_PREFIX_WRITE", item.project.ifBlank { Config.project })) {
             val targetPrefix = "$projKey-$sub"
             val alreadyMatches = Regex("^${Regex.escape(targetPrefix)}-\\d+$", RegexOption.IGNORE_CASE).matches(item.id)
             if (!alreadyMatches) {

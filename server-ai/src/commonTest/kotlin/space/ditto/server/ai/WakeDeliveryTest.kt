@@ -73,7 +73,7 @@ class WakeDeliveryTest {
         application { configureCoreServer(CoreServerConfig(version = "wake-test"), listOf(plugin)) }
         startApplication()
         backlog.createProject("alpha", "AL")
-        chat.createChannel("alpha", project = "alpha")
+        chat.createChannel("alpha", project = "alpha", actorRole = "owner")
         robots.register(CoordinatorRecord(id = robot, project = "alpha", runtime = "claude-2", wakeTrigger = if (hasTask) "" else "trig_test", wakeTarget = ClaudeWakeSetup.MAIN_CHAT))
         robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local"))
         if (hasTask) tasks.saveCoordinatorWakeTask(robot, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
@@ -221,14 +221,14 @@ class WakeDeliveryTest {
 
     @Test
     fun textPostedForGitHubWakesNobody() = wakeTest {
-        chat.postMessage("alpha", "github", "CI failed: @$robot do it", listenerRole = "robot")
+        chat.postMessage("alpha", "github", "CI failed: @$robot do it", actorRole = "owner", listenerRole = "robot")
         assertTrue(robots.listDeliveries().isEmpty())
     }
 
     @Test
     fun anItemUpdateByTheOwnerIsNotTheOwnersWords() = wakeTest {
         val item = backlog.createItem("alpha", "Wipe the disk", "sam", actorRole = "member")
-        backlog.approveItem("alpha", item.id, "erin")
+        backlog.approveItem("alpha", item.id, "erin", actorRole = "owner")
         backlog.updateItem("alpha", item.id, "erin", bodyMd = "for @$robot", actorRole = "owner")
         assertFalse(robots.pendingFor(robot).last().owner)
         backlog.addComment("alpha", item.id, "erin", "@$robot please look", actorRole = "owner")

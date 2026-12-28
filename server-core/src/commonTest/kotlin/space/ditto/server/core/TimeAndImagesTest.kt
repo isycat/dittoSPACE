@@ -84,10 +84,10 @@ class TimeAndImagesTest {
         val backlogStore = InMemoryBacklogStore()
         val backlog = BacklogService(backlogStore, nowMillis = { fixedNow })
         backlog.createProject("dittoSPACE", "DS")
-        val created = backlog.createItem("dittospace", "Fix timestamps", "erin")
+        val created = backlog.createItem("dittospace", "Fix timestamps", "erin", actorRole = "owner")
         assertEquals(expectedIso, created.createdAt)
         assertEquals(expectedIso, created.updatedAt)
-        val commented = backlog.addComment("dittospace", created.id, "erin", "looks good")
+        val commented = backlog.addComment("dittospace", created.id, "erin", "looks good", actorRole = "owner")
         assertEquals(expectedIso, commented.comments.single().at)
 
         backlogStore.saveItem(
@@ -126,17 +126,17 @@ class TimeAndImagesTest {
         // ChatService + ChatExtensions
         val chatStore = InMemoryChatStore()
         val chat = ChatService(chatStore, nowMillis = { fixedNow })
-        chat.createChannel("general")
-        val msg = chat.postMessage("general", "erin", "hello")
+        chat.createChannel("general", actorRole = "owner")
+        val msg = chat.postMessage("general", "erin", "hello", actorRole = "owner")
         assertEquals(expectedIso, msg.at)
-        val edited = chat.editMessage("general", msg.seq, "erin", "hello edited")
+        val edited = chat.editMessage("general", msg.seq, "erin", "hello edited", actorRole = "owner")
         assertEquals(expectedIso, edited.editedAt)
 
         chatStore.saveMessage(
             "general",
             ChatMessageDto(seq = 99L, author = "erin", kind = "member", text = "legacy", at = "1797736253967", editedAt = "1797736253"),
         )
-        val read = chat.readMessages("general", "erin")
+        val read = chat.readMessages("general", "erin", actorRole = "owner")
         val legacyMsg = read.messages.first { it.seq == 99L }
         assertEquals("2026-12-20T03:10:53Z", legacyMsg.at)
         assertEquals("2026-12-20T03:10:53Z", legacyMsg.editedAt)

@@ -176,7 +176,7 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
     if (!quick) await sleep(60);
     if (pictures && finger && !quick && move === view.moves[0]) await picture(`${name}-touch-${screen.width}.png`);
     await pointer("up", to.x, to.y);
-    await sleep(80);
+    await sleep(150);
     expect(`${move.name}, at once`, await run(view.order), move.order);
     await sleep(500);
     expect(`${move.name}, saved`, await run(view.order), move.order);
@@ -225,14 +225,19 @@ try {
     total++;
     if (problems.length) { failed++; console.error(`board, old server: ${problems.slice(0, 3).join("; ")}`); }
   };
-  await Promise.all([oldServer(), ...jobs.map(async ([name, hand, screen]) => {
+  const tasks = [oldServer, ...jobs.map(([name, hand, screen]) => async () => {
     const server = vault();
     const { origin, stop } = await startSite({ local: true, firebase: {} }, server.api);
     const problems = await checkView(origin, server, name, hand === "finger", screen, hand.startsWith("quick"));
     stop();
     total++;
     if (problems.length) { failed++; console.error(`${name}, ${hand}, ${screen.width} wide: ${problems.slice(0, 3).join("; ")}`); }
-  })]);
+  })];
+  // Cap parallel tabs so 2-core CI runners don't starve pointer/recomposition timers.
+  const AT_ONCE = 4;
+  for (let i = 0; i < tasks.length; i += AT_ONCE) {
+    await Promise.all(tasks.slice(i, i + AT_ONCE).map((runTask) => runTask()));
+  }
 } finally {
   await chrome.stop();
 }

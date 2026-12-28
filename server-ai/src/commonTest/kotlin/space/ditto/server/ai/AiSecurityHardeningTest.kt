@@ -178,8 +178,8 @@ class AiSecurityHardeningTest {
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("Public", "PUB")
         backlog.createProject("Secret", "SEC")
-        backlog.createItem("public", "Public item", "erin")
-        val secItem = backlog.createItem("secret", "Secret item", "erin")
+        backlog.createItem("public", "Public item", "erin", actorRole = "owner")
+        val secItem = backlog.createItem("secret", "Secret item", "erin", actorRole = "owner")
         val roadmap = RoadmapService()
         roadmap.create("secret", "secret-plan", "Secret Plan", "Now", "", "", "Classified", "erin")
         val wiki = WikiService(InMemoryWikiStore())
@@ -249,7 +249,7 @@ class AiSecurityHardeningTest {
         startApplication()
 
         // Trigger a wake on secret project for bot-2 after plugin listener is attached
-        chat.createChannel("public", project = "public", owners = listOf("bot-2"))
+        chat.createChannel("public", project = "public", owners = listOf("bot-2"), actorRole = "owner")
         chat.postMessage("public", "erin", "@bot-2 check secret", actorRole = "owner")
         val bot2WakeId = plugin.coordinators.pendingFor("bot-2").single().id
 
@@ -406,7 +406,7 @@ class AiSecurityHardeningTest {
         val regSecret = mcpTool("tok-bot1", "register", buildJsonObject { put("project", "secret") })
         assertTrue(regSecret.startsWith("error:"), "bot-1 must not register onto private project: $regSecret")
 
-        chat.createChannel("secret-room", project = "secret", owners = listOf("erin"))
+        chat.createChannel("secret-room", project = "secret", owners = listOf("erin"), actorRole = "owner")
         val joinSecret = mcpTool("tok-bot1", "chat_join", buildJsonObject { put("channel", "secret-room") })
         assertTrue(joinSecret.startsWith("error:"), "bot-1 must not join private-project channel: $joinSecret")
 
@@ -423,6 +423,18 @@ class AiSecurityHardeningTest {
         val bobCoords = client.get("/api/coordinators") { cookie("__session", "bob") }
         assertEquals(HttpStatusCode.OK, bobCoords.status)
         assertFalse(bobCoords.bodyAsText().contains("bot-2"), "Private-project coordinator must be hidden from bob: ${bobCoords.bodyAsText()}")
+
+        // 13. MCP announcement_ack enforces robot role (non-recipient robot cannot ack another recipient's announcement)
+        val secretAnn = chatExt.createAnnouncement(
+            author = "erin",
+            kind = "info",
+            text = "Only for bot-2",
+            recipients = listOf("bot-2"),
+        )
+        val bot1Ack = mcpTool("tok-bot1", "announcement_ack", buildJsonObject { put("id", secretAnn.id) })
+        assertTrue(bot1Ack.startsWith("error:"), "Non-recipient robot must not ack announcement: $bot1Ack")
+        val bot2Ack = mcpTool("tok-bot2", "announcement_ack", buildJsonObject { put("id", secretAnn.id) })
+        assertEquals("acked ${secretAnn.id}", bot2Ack)
     }
 
     @Test

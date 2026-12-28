@@ -85,7 +85,7 @@ class RobotWakeTest {
         application { configureCoreServer(CoreServerConfig(version = "robot-wake-test"), listOf(plugin)) }
         startApplication()
         backlog.createProject("alpha", "AL")
-        chat.createChannel("alpha", project = "alpha")
+        chat.createChannel("alpha", project = "alpha", actorRole = "owner")
         for (id in listOf(a, b, c)) {
             robots.register(CoordinatorRecord(id = id, project = id.substringBefore('-'), runtime = "claude-2"))
             tasks.saveCoordinatorWakeTask(id, "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
@@ -173,7 +173,7 @@ class RobotWakeTest {
     @Test
     fun aChannelNamedAfterAnAppHasNoImplicitRobotMembership() = robotTest { robots ->
         robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local"))
-        chat.createChannel("claude")
+        chat.createChannel("claude", actorRole = "owner")
         val ownersAnswer = call(a, "chat_post", "channel" to "claude", "text" to "@owners news")
         assertTrue("WOKE NOBODY" in ownersAnswer, ownersAnswer)
         assertTrue(robots.listDeliveries().isEmpty())
@@ -185,7 +185,7 @@ class RobotWakeTest {
 
     @Test
     fun textTheServerPostsForGitHubStillWakesNobody() = robotTest { robots ->
-        chat.postMessage("alpha", "github", "@owners @$b look", listenerRole = "robot")
+        chat.postMessage("alpha", "github", "@owners @$b look", actorRole = "owner", listenerRole = "robot")
         assertTrue(robots.listDeliveries().isEmpty())
     }
 
@@ -320,13 +320,13 @@ class RobotWakeTest {
 
     @Test
     fun assigningWakesTheRobotUnlessItAssignedItself() = robotTest { robots ->
-        val item = backlog.createItem("alpha", "Fix the roof", actorId = "erin", assignees = listOf(b))
+        val item = backlog.createItem("alpha", "Fix the roof", actorId = "erin", assignees = listOf(b), actorRole = "owner")
         assertEquals("Assigned to you: ${item.id}: Fix the roof", robots.pendingFor(b).single().text)
         call(a, "task_assign", "project" to "alpha", "id" to item.id, "assignee" to a)
         assertTrue(robots.pendingFor(a).isEmpty())
         call(a, "task_assign", "project" to "alpha", "id" to item.id, "assignee" to c)
         assertEquals("sent", robots.pendingFor(c).single().state)
-        backlog.updateItem("alpha", item.id, "erin", priority = "P1")
+        backlog.updateItem("alpha", item.id, "erin", priority = "P1", actorRole = "owner")
         assertEquals(1, robots.pendingFor(c).size)
     }
 

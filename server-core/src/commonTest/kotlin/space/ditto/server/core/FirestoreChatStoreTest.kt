@@ -305,15 +305,15 @@ class FirestoreChatStoreTest {
         val before = FirestoreChatStore(server.client())
         before.saveChannel(ChannelRecord(id = "examplecad", name = "examplecad"))
         val chatBefore = ChatService(before)
-        for (n in 1..3) chatBefore.postMessage("examplecad", "erin", "message $n")
+        for (n in 1..3) chatBefore.postMessage("examplecad", "erin", "message $n", actorRole = "owner")
         val stale = server.docs["channels/examplecad"]!!
         server.seed("channels/examplecad", JsonObject(stale + ("seq" to JsonPrimitive(2L))))
 
         // A new server instance reads the stale head.
         val chat = ChatService(FirestoreChatStore(server.client()))
-        assertEquals(3L, chat.readMessages("examplecad", "erin").headSeq)
-        assertEquals(4L, chat.postMessage("examplecad", "erin", "message 4").seq)
-        assertEquals(listOf("message 1", "message 2", "message 3", "message 4"), chat.readMessages("examplecad", "erin").messages.map { it.text })
+        assertEquals(3L, chat.readMessages("examplecad", "erin", actorRole = "owner").headSeq)
+        assertEquals(4L, chat.postMessage("examplecad", "erin", "message 4", actorRole = "owner").seq)
+        assertEquals(listOf("message 1", "message 2", "message 3", "message 4"), chat.readMessages("examplecad", "erin", actorRole = "owner").messages.map { it.text })
         assertEquals(4L, server.docs["channels/examplecad"]!!["seq"]?.jsonPrimitive?.longOrNull)
     }
 
@@ -324,10 +324,10 @@ class FirestoreChatStoreTest {
         store.saveChannel(ChannelRecord(id = "general", name = "general"))
         val chat = ChatService(store)
         server.failCommits = true
-        assertFails { chat.postMessage("general", "erin", "lost") }
+        assertFails { chat.postMessage("general", "erin", "lost", actorRole = "owner") }
         server.failCommits = false
-        assertEquals(1L, chat.postMessage("general", "erin", "kept").seq)
-        assertEquals(listOf("kept"), chat.readMessages("general", "erin").messages.map { it.text })
+        assertEquals(1L, chat.postMessage("general", "erin", "kept", actorRole = "owner").seq)
+        assertEquals(listOf("kept"), chat.readMessages("general", "erin", actorRole = "owner").messages.map { it.text })
     }
 
     @Test

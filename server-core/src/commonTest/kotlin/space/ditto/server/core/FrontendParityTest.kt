@@ -52,7 +52,7 @@ class FrontendParityTest {
     fun wikiFrontendParitySpacesTreePageSearchPreviewAndHistory() = testApplication {
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject(name = "dittoSPACE", key = "DS", icon = "🚀")
-        val item = backlog.createItem(project = "dittospace", title = "Wiki item", actorId = "erin")
+        val item = backlog.createItem(project = "dittospace", title = "Wiki item", actorId = "erin", actorRole = "owner")
         backlog.addLink("dittospace", item.id, ItemLink(type = "wiki", id = "dittospace/arch/design", label = "Design"))
 
         val wiki = WikiService(InMemoryWikiStore())
@@ -258,9 +258,9 @@ class FrontendParityTest {
         assertEquals(1, ann["counts"]!!.jsonObject["sent"]?.jsonPrimitive?.int)
 
         // Chat mentions & threads endpoints
-        chatService.createChannel("general", actorId = "erin")
-        val root = chatService.postMessage("general", "erin", "Hello @erin")
-        chatService.postMessage("general", "erin", "Reply in thread", threadOf = root.seq)
+        chatService.createChannel("general", actorId = "erin", actorRole = "owner")
+        val root = chatService.postMessage("general", "erin", "Hello @erin", actorRole = "owner")
+        chatService.postMessage("general", "erin", "Reply in thread", threadOf = root.seq, actorRole = "owner")
 
         val mentions = client.get("/api/chat/mentions?limit=50") { cookie("__session", "erin") }
         assertEquals(HttpStatusCode.OK, mentions.status)

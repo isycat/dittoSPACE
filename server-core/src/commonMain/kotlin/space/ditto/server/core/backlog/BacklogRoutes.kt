@@ -57,6 +57,9 @@ private data class PatchProjectReq(
     val name: String? = null,
     val repos: List<String>? = null,
     val private: Boolean? = null,
+    val icon: String? = null,
+    @SerialName("icon_kind") val iconKind: String? = null,
+    @SerialName("icon_value") val iconValue: String? = null,
     val status: String? = null,
     @SerialName("custom_fields") val customFields: Map<String, String>? = null,
     val description: String? = null,
@@ -219,12 +222,12 @@ class BacklogRoutes(
 
         routing.post("/api/projects") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.can(p.member.id, p.member.role, Permission.ADMIN)) {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","permission":"ADMIN","message":"owner required"}""")
-                    return@requireMember
-                }
                 runBacklog(call) {
+                    accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_WRITE)
                     val req = decode<CreateProjectReq>(call)
+                    if (req.private) {
+                        accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY)
+                    }
                     val proj = service.createProject(
                         name = req.name,
                         key = req.key,
@@ -246,27 +249,41 @@ class BacklogRoutes(
 
         routing.patch("/api/projects/{id}") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.can(p.member.id, p.member.role, Permission.ADMIN)) {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","permission":"ADMIN","message":"owner required"}""")
-                    return@requireMember
-                }
                 runBacklog(call) {
                     val id = call.parameters["id"].orEmpty()
-                    val existing = findProject(id) ?: throw BacklogException("not_found", "project $id not found")
                     val req = decode<PatchProjectReq>(call)
+                    val scope = id.trim().lowercase().takeIf { it.isNotEmpty() }
+                    val wantsVisibility = req.private != null
+                    val wantsIcon = req.icon != null || req.iconKind != null || req.iconValue != null
+                    val wantsOther = req.name != null || req.repos != null ||
+                        req.status != null || req.customFields != null ||
+                        req.description != null || req.tags != null || req.roadmapEnabled != null
+                    if (wantsVisibility) {
+                        accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY, project = scope)
+                    }
+                    if (wantsIcon) {
+                        accessControl.require(p.member.id, p.member.role, Permission.PROJECT_ICON_WRITE, project = scope)
+                    }
+                    if (wantsOther || (!wantsVisibility && !wantsIcon)) {
+                        accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_WRITE, project = scope)
+                    }
+                    val existing = findProject(id) ?: throw BacklogException("not_found", "project $id not found")
                     if (req.private != null) {
                         accessControl.setProjectPrivate(existing.id, req.private, p.member.id)
                     }
-                    val updated = if (
-                        req.name != null || req.repos != null || req.private != null ||
-                        req.status != null || req.customFields != null ||
-                        req.description != null || req.tags != null || req.roadmapEnabled != null
-                    ) {
+                    val resolvedIcon = when {
+                        req.icon != null -> req.icon
+                        req.iconValue != null -> req.iconValue
+                        req.iconKind?.equals("none", ignoreCase = true) == true -> ""
+                        else -> null
+                    }
+                    val updated = if (wantsOther || wantsVisibility || wantsIcon) {
                         service.updateProject(
                             id = existing.id,
                             name = req.name,
                             repos = req.repos,
                             private = req.private,
+                            icon = resolvedIcon,
                             status = req.status,
                             customFields = req.customFields,
                             description = req.description,

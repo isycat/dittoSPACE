@@ -25,6 +25,7 @@ object Hotkeys {
         val canBacklog = Permissions.can("BACKLOG_READ", proj)
         val canWiki = Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = proj)
         val canChat = Permissions.can("CHANNELS_READ_PUBLIC")
+        val canAnnouncements = Permissions.canAny("CHANNELS_READ_PUBLIC", "ANNOUNCEMENTS_SEND")
         val canCreate = Permissions.can("ITEMS_CREATE", proj)
         return buildList {
             add(
@@ -36,7 +37,7 @@ object Hotkeys {
                     if (canBacklog) Entry(listOf("G", "K"), "Go to Board") else null,
                     if (canBacklog) Entry(listOf("G", "R"), "Go to Roadmap") else null,
                     if (canWiki) Entry(listOf("G", "W"), "Go to Wiki") else null,
-                    if (canChat) Entry(listOf("G", "N"), "Announcements") else null,
+                    if (canAnnouncements) Entry(listOf("G", "N"), "Announcements") else null,
                     Entry(listOf("["), "Toggle the sidebar"),
                     if (canCreate) Entry(listOf("C"), "New item") else null,
                     Entry(listOf("Esc"), "Close dialog or menu"),
@@ -74,7 +75,7 @@ object Hotkeys {
                 "k" -> if (Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Board); e.preventDefault() }
                 "r" -> if (Permissions.can("BACKLOG_READ", Config.project) && Projects.roadmapEnabled(Config.project)) { Ui.go(Route.Roadmap); e.preventDefault() }
                 "w" -> if (Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = Config.project)) { Ui.go(Route.Wiki()); e.preventDefault() }
-                "n" -> if (Permissions.can("CHANNELS_READ_PUBLIC")) { Ui.navigate("/chat/announcements"); e.preventDefault() }
+                "n" -> if (Permissions.canAny("CHANNELS_READ_PUBLIC", "ANNOUNCEMENTS_SEND")) { Ui.navigate("/chat/announcements"); e.preventDefault() }
             }
             return
         }

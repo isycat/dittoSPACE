@@ -420,7 +420,7 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
 @Composable
 private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val isAdmin = Permissions.can("ADMIN")
+    val canManageRobots = Permissions.can("ROBOTS_MANAGE")
     // Only people pause robots (the server never does it by itself), so a paused one needs nothing here.
     val trouble = coords.filter { it.enabled && it.status != "paused" && (it.status in setOf("stale", "not_picked_up") || it.needsWakeTask || it.wakeBroken) }
     val dismissible = trouble.filter { !it.needsWakeTask && !it.wakeBroken }
@@ -432,7 +432,7 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                 val count = trouble.size + (if (failed > 0) 1 else 0) + o.waitingApprovalTotal
                 if (count > 0) E("span", "bdg") { T("$count") }
             }
-            if (isAdmin && dismissible.size >= 2) E("button", "btn sm txt", onClick = {
+            if (canManageRobots && dismissible.size >= 2) E("button", "btn sm txt", onClick = {
                 scope.launch {
                     var ok = 0
                     for (c in dismissible) {
@@ -462,7 +462,7 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                     E("span", "pill $tone") { T(label) }
                     when {
                         c.needsWakeTask || c.wakeBroken -> WakeSteps(c.id, c.project, c.wakeTrigger, c.wakeFix)
-                        isAdmin && c.status == "not_picked_up" -> {
+                        canManageRobots && c.status == "not_picked_up" -> {
                             E("button", "btn sm txt", title = "Dismiss alert", onClick = {
                                 scope.launch {
                                     try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
@@ -476,7 +476,7 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
                                 }
                             }) { Icon("refresh", "s"); T("Resend") }
                         }
-                        isAdmin && c.status == "stale" -> E("button", "btn sm txt", title = "Dismiss alert", onClick = {
+                        canManageRobots && c.status == "stale" -> E("button", "btn sm txt", title = "Dismiss alert", onClick = {
                             scope.launch {
                                 try { api("POST", "/api/coordinators/${c.id}/dismiss", json()); Ui.toast("Dismissed ${c.id}"); onReload() }
                                 catch (e: Throwable) { Ui.toast("Dismiss failed: ${e.message}") }
@@ -496,7 +496,8 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
 
 @Composable
 private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>, onReload: () -> Unit) {
-    val isAdmin = Permissions.can("ADMIN")
+    val canWriteProjects = Permissions.can("PROJECTS_WRITE")
+    val canEditAnyProject = canWriteProjects || Projects.list.any { !it.hidden && Permissions.can("PROJECTS_WRITE", it.id) }
     val pluginCols = LocalWebPlugins.current.overviewProjectColumns
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var colsOpen by remember { mutableStateOf(false) }
@@ -823,7 +824,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 }
                             }
                         }
-                        if (isAdmin) {
+                        if (canEditAnyProject) {
                             E("div", "mdiv", attrs = mapOf("role" to "separator"))
                             Button({
                                 classes("mi")
@@ -840,7 +841,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     }
                 }
             }
-            if (isAdmin) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
+            if (canWriteProjects) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
         }
 
         if (baseNames.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
@@ -943,7 +944,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                             val stRaw = info?.status ?: "active"
                                             val stTone = projectStatusTone(stRaw)
                                             val stLbl = projectStatusLabel(stRaw)
-                                            if (isAdmin && info != null) {
+                                            if (info != null && Permissions.can("PROJECTS_WRITE", info.id)) {
                                                 Button({
                                                     classes("pill")
                                                     if (stTone.isNotEmpty()) classes(stTone)

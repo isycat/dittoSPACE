@@ -151,6 +151,21 @@ private data class WakeTaskReq(
     val token: String = "",
 )
 
+@Serializable
+data class ControlDelivery(
+    @SerialName("wake_id") val wakeId: String,
+    val device: String,
+    val cmd: String,
+    val state: String = "pending",
+    val created: String = "",
+)
+
+sealed class DeleteRuntimeResult {
+    data class Deleted(val id: String) : DeleteRuntimeResult()
+    data object NotFound : DeleteRuntimeResult()
+    data class InUse(val coordinators: List<String>) : DeleteRuntimeResult()
+}
+
 /**
  * Isolated coordinator registry and wake queue in :server-ai.
  * Hooks into core [ChatService] via [ChatEventListener] and [BacklogService] via
@@ -178,6 +193,16 @@ class CoordinatorRegistry(
     private val yamlCoordinatorIds = SharedSet<String>()
     private val yamlRuntimeIds = SharedSet<String>()
     private val deregisteredIds = SharedSet<String>()
+    private val runtimes = SharedMap<String, RuntimeInfo>()
+    private val deletedRuntimeIds = SharedSet<String>()
+    private val savedRuntimeFields = SharedMap<String, Set<String>>()
+
+    /** Explicit device overrides from PATCH /api/runtimes/{id} (empty string means explicitly cleared). */
+    private val runtimeDeviceOverrides = SharedMap<String, String>()
+    private val controlDeliveries = SharedMap<String, ControlDelivery>()
+    private var controlSeq = 0
+
+    internal val hasGitHub: Boolean get() = github != null
 
     /** Per coordinator, the fields its saved record had. The rest come from the config file, which may load later. */
     private val savedFields = SharedMap<String, Set<String>>()
@@ -225,9 +250,9 @@ class CoordinatorRegistry(
         val gh = github
         if (gh != null) {
             val file = gh.getFile(COORDINATORS_YAML_PATH)
-            val runtimes = gh.getFile(RUNTIMES_YAML_PATH)
-            if (runtimes != null) {
-                for (rt in CompanionRoutes.parseRuntimesYaml(runtimes.content)) yamlRuntimeIds += rt.id
+            val runtimesFile = gh.getFile(RUNTIMES_YAML_PATH)
+            if (runtimesFile != null) {
+                applyYamlRuntimes(CompanionRoutes.parseRuntimesYaml(runtimesFile.content))
             }
             if (file != null) {
                 for ((id, budget) in WakeLimits.parseBudgets(file.content)) yamlBudgets[id] = budget
@@ -259,6 +284,35 @@ class CoordinatorRegistry(
             val delivDocs = fs.listDocuments(COLLECTION_DELIVERIES)
             val leaseDocs = fs.listDocuments(COLLECTION_COMPANION_LEASES)
             val deviceDocs = fs.listDocuments(COLLECTION_DEVICES)
+            val runtimeDocs = runCatching { fs.listDocuments(COLLECTION_RUNTIMES) }.getOrDefault(emptyList())
+            for (doc in runtimeDocs) {
+                val f = doc.fields
+                if (f["deleted"]?.jsonPrimitive?.booleanOrNull == true) {
+                    deletedRuntimeIds += doc.id
+                    runtimes.remove(doc.id)
+                    runtimeDeviceOverrides.remove(doc.id)
+                    continue
+                }
+                savedRuntimeFields[doc.id] = f.keys
+                val rtId = f["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: doc.id
+                if ("device" in f) {
+                    runtimeDeviceOverrides[rtId] = f["device"]?.jsonPrimitive?.content.orEmpty().trim()
+                }
+                runtimes.update(rtId) { base ->
+                    val kind = f["kind"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                        ?: base?.kind?.takeIf { it.isNotBlank() }
+                        ?: inferRuntimeKind(rtId)
+                    val label = f["label"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                        ?: base?.label?.takeIf { it.isNotBlank() }
+                        ?: rtId
+                    val device = if ("device" in f) {
+                        f["device"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        base?.device
+                    }
+                    RuntimeInfo(id = rtId, kind = kind, label = label, device = device)
+                }
+            }
             for (doc in coordDocs) {
                 val f = doc.fields
                 if (f["deregistered"]?.jsonPrimitive?.booleanOrNull == true) {
@@ -334,6 +388,7 @@ class CoordinatorRegistry(
         require(!RobotNames.isKnownApp(safeId) && safeId !in yamlRuntimeIds) { "$safeId is an app's name, not a coordinator" }
         val normalized = record.copy(id = safeId)
         deregisteredIds.remove(safeId)
+        if (normalized.runtime.isNotBlank()) deletedRuntimeIds.remove(normalized.runtime)
         savedFields.remove(safeId)
         // The caller may have read its record before [askForCurrentPrompts] marked it: a lost mark means a second wake.
         val saved = coordinators.update(safeId) { cur ->
@@ -517,6 +572,111 @@ class CoordinatorRegistry(
         send(listOf(lead to coord))
     }
 
+    /**
+     * Enqueues a wake delivery for [agentId] for announcement [announcementId] (even if previously
+     * skipped or queued) and returns the receipt JSON object.
+     */
+    suspend fun resendAnnouncementWake(
+        announcementId: String,
+        agentId: String,
+        text: String,
+        author: String,
+    ): JsonObject {
+        ensureLoaded()
+        val cleanAgent = agentId.trim()
+        val cleanAnnId = announcementId.trim()
+        val channel = if (cleanAnnId.startsWith("announcement:")) cleanAnnId else "announcement:$cleanAnnId"
+        val cleanText = text.trim()
+        val cleanAuthor = author.trim().ifBlank { "dittoSPACE" }
+        val coord = coordinators[cleanAgent]
+            ?: coordinators.values.firstOrNull { it.id.equals(cleanAgent, ignoreCase = true) }
+            ?: throw IllegalArgumentException("coordinator $cleanAgent not found")
+        val nowMs = nowMillis()
+        val wakeId = registryMutex.withLock {
+            wakeSeq++
+            val initialState = when {
+                !coord.enabled -> "failed"
+                coord.paused -> "paused"
+                else -> "queued"
+            }
+            val initialErr = when {
+                !coord.enabled -> "${coord.id} is turned off"
+                coord.paused -> "${coord.id} is paused: it gets this when it is resumed"
+                else -> ""
+            }
+            val delivery = WakeDelivery(
+                id = "w_$wakeSeq",
+                coordinator = coord.id,
+                channel = channel,
+                seq = 0L,
+                author = cleanAuthor,
+                preview = cleanText.take(240),
+                state = initialState,
+                createdAt = formatEpochMillisIso(nowMs),
+                text = cleanText,
+                owner = false,
+                lastError = initialErr,
+                byRobot = false,
+                stopped = !coord.enabled,
+            )
+            deliveries += delivery
+            while (deliveries.size > MAX_DELIVERIES) {
+                deliveries.removeAt(0)
+            }
+            if (initialState == "queued") {
+                lastWakeAt[coord.id] = nowMs
+            }
+            delivery.id
+        }
+        persistDelivery(wakeId)
+        if (coord.enabled && !coord.paused) {
+            send(listOf(wakeId to coord))
+        }
+        val after = findDelivery(wakeId)
+        val receiptState = if (after?.state == "sent" || after?.state == "acked") "delivered" else "queued"
+        return buildJsonObject {
+            put("user", coord.id)
+            put("kind", "coordinator")
+            put("state", receiptState)
+            put("wake_id", wakeId)
+        }
+    }
+
+    /**
+     * Adds or removes [project] in [agentId]'s subscriptions and persists the coordinator record
+     * so `follows` stays in sync when a robot is added/removed on a project channel.
+     */
+    suspend fun setChannelSubscription(project: String, agentId: String, follow: Boolean) {
+        ensureLoaded()
+        val cleanProject = project.trim().removePrefix("#")
+        val cleanAgent = agentId.trim()
+        if (cleanProject.isEmpty() || cleanAgent.isEmpty()) return
+        val existing = coordinators[cleanAgent]
+            ?: coordinators.values.firstOrNull { it.id.equals(cleanAgent, ignoreCase = true) }
+            ?: return
+        var changed = false
+        val updated = coordinators.update(existing.id) { cur ->
+            if (cur == null) return@update null
+            val nextSubs = if (follow) {
+                if (cur.subscriptions.any { it.equals(cleanProject, ignoreCase = true) }) {
+                    cur.subscriptions
+                } else {
+                    changed = true
+                    cur.subscriptions + cleanProject
+                }
+            } else {
+                val filtered = cur.subscriptions.filterNot { it.equals(cleanProject, ignoreCase = true) }
+                if (filtered.size != cur.subscriptions.size) changed = true
+                filtered
+            }
+            cur.copy(subscriptions = nextSubs)
+        }
+        if (updated != null && changed) {
+            savedFields.update(existing.id) { cur -> cur?.plus("subscriptions") }
+            persistCoordinator(existing.id)
+        }
+    }
+
     /** Sends [wakeId] again because the owner asked for it, whatever the limits say, unless it is old. Returns why it cannot, or null. */
     suspend fun resend(wakeId: String): String? {
         ensureLoaded()
@@ -573,6 +733,16 @@ class CoordinatorRegistry(
     /** The paired PC that runs [runtime], or null when none is known. */
     suspend fun deviceForRuntime(runtime: String): String? {
         ensureLoaded()
+        return resolveDeviceForRuntime(runtime)
+    }
+
+    private fun resolveDeviceForRuntime(runtime: String): String? {
+        runtimeDeviceOverrides.entries.firstOrNull { (k, _) -> k.equals(runtime, ignoreCase = true) }?.let { (_, dev) ->
+            return dev.ifBlank { null }
+        }
+        runtimes.entries.firstOrNull { (k, _) -> k.equals(runtime, ignoreCase = true) }?.second?.device?.takeIf { it.isNotBlank() }?.let {
+            return it
+        }
         return deviceRuntimes.entries.firstOrNull { (_, rts) -> rts.any { it.equals(runtime, ignoreCase = true) } }?.first
     }
 
@@ -624,13 +794,34 @@ class CoordinatorRegistry(
     suspend fun deviceServesRuntime(deviceId: String, runtime: String): Boolean {
         ensureLoaded()
         if (runtime.isBlank()) return false
+        runtimeDeviceOverrides.entries.firstOrNull { (k, _) -> k.equals(runtime, ignoreCase = true) }?.let { (_, dev) ->
+            return dev.equals(deviceId, ignoreCase = true)
+        }
+        runtimes.entries.firstOrNull { (k, _) -> k.equals(runtime, ignoreCase = true) }?.second?.device?.takeIf { it.isNotBlank() }?.let {
+            return it.equals(deviceId, ignoreCase = true)
+        }
         val rts = deviceRuntimes[deviceId] ?: return false
         return rts.any { it.equals(runtime, ignoreCase = true) }
     }
 
     suspend fun runtimesForDevice(deviceId: String): Set<String> {
         ensureLoaded()
-        return deviceRuntimes[deviceId].orEmpty()
+        val out = linkedSetOf<String>()
+        for (rt in deviceRuntimes[deviceId].orEmpty()) {
+            val assigned = resolveDeviceForRuntime(rt)
+            if (assigned == null || assigned.equals(deviceId, ignoreCase = true)) out += rt
+        }
+        for ((rt, dev) in runtimeDeviceOverrides.entries) {
+            if (dev.equals(deviceId, ignoreCase = true)) out += rt
+        }
+        for ((rt, info) in runtimes.entries) {
+            if (info.device?.equals(deviceId, ignoreCase = true) == true &&
+                runtimeDeviceOverrides.entries.none { (k, _) -> k.equals(rt, ignoreCase = true) }
+            ) {
+                out += rt
+            }
+        }
+        return out
     }
 
     suspend fun companionAckWake(
@@ -989,6 +1180,248 @@ class CoordinatorRegistry(
         ensureLoaded()
         return companionDevices.values
     }
+
+    private fun applyYamlRuntimes(parsed: List<RuntimeInfo>) {
+        for (rt in parsed) {
+            yamlRuntimeIds += rt.id
+            if (rt.id in deletedRuntimeIds) continue
+            val saved = savedRuntimeFields[rt.id]
+            runtimes.update(rt.id) { cur ->
+                when {
+                    rt.id in deletedRuntimeIds -> cur
+                    cur == null -> rt
+                    else -> cur.copy(
+                        kind = if (saved != null && "kind" in saved) cur.kind else rt.kind,
+                        label = if (saved != null && "label" in saved) cur.label else rt.label,
+                        device = if (saved != null && "device" in saved) cur.device else rt.device,
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun seedRuntimesFromYaml(raw: String) {
+        ensureLoaded()
+        applyYamlRuntimes(CompanionRoutes.parseRuntimesYaml(raw))
+    }
+
+    suspend fun registerRuntime(info: RuntimeInfo): RuntimeInfo {
+        ensureLoaded()
+        val safeId = SecurityValidators.safePathSegment(info.id.trim())
+            ?: throw IllegalArgumentException("invalid runtime id")
+        val normalized = info.copy(
+            id = safeId,
+            kind = info.kind.trim().ifBlank { inferRuntimeKind(safeId) },
+            label = info.label.trim().ifBlank { safeId },
+            device = info.device?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        deletedRuntimeIds.remove(safeId)
+        savedRuntimeFields.remove(safeId)
+        runtimes[safeId] = normalized
+        if (normalized.device != null) {
+            runtimeDeviceOverrides[safeId] = normalized.device
+        } else {
+            runtimeDeviceOverrides.remove(safeId)
+        }
+        persistRuntime(safeId, hasDeviceOverride = normalized.device != null)
+        return enrichRuntime(normalized, coordinators.values)
+    }
+
+    suspend fun listRuntimes(): List<RuntimeInfo> {
+        ensureLoaded()
+        val coords = coordinators.values
+        val byId = linkedMapOf<String, RuntimeInfo>()
+        for (rt in runtimes.values) {
+            if (rt.id !in deletedRuntimeIds) byId[rt.id.lowercase()] = rt
+        }
+        for (c in coords) {
+            val rtId = c.runtime.trim()
+            if (rtId.isEmpty() || rtId in deletedRuntimeIds) continue
+            if (rtId.lowercase() !in byId) {
+                byId[rtId.lowercase()] = RuntimeInfo(
+                    id = rtId,
+                    kind = inferRuntimeKind(rtId),
+                    label = rtId,
+                )
+            }
+        }
+        return byId.values.map { enrichRuntime(it, coords) }
+    }
+
+    suspend fun getRuntime(id: String): RuntimeInfo? {
+        ensureLoaded()
+        val clean = id.trim()
+        if (clean.isEmpty()) return null
+        return listRuntimes().firstOrNull { it.id.equals(clean, ignoreCase = true) }
+    }
+
+    suspend fun updateRuntime(
+        id: String,
+        label: String? = null,
+        device: String? = null,
+    ): RuntimeInfo? {
+        ensureLoaded()
+        val cleanId = SecurityValidators.safePathSegment(id.trim()) ?: return null
+        val coords = coordinators.values
+        val existing = runtimes.values.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }
+            ?.takeIf { it.id !in deletedRuntimeIds }
+            ?: coords.firstOrNull { it.runtime.equals(cleanId, ignoreCase = true) }
+                ?.takeIf { it.runtime !in deletedRuntimeIds }
+                ?.let { RuntimeInfo(id = it.runtime, kind = inferRuntimeKind(it.runtime), label = it.runtime) }
+            ?: return null
+
+        val canonicalId = existing.id
+        val isClaude = existing.kind.equals("claude", ignoreCase = true) || canonicalId.contains("claude", ignoreCase = true)
+        val nextLabel = label?.let { SecurityValidators.safeHeaderValue(it).trim().take(120) } ?: existing.label
+        val nextDevice = when {
+            isClaude -> null
+            device != null -> device.trim().takeIf { it.isNotEmpty() }
+            else -> resolveDeviceForRuntime(canonicalId)
+        }
+        val updated = existing.copy(label = nextLabel.ifBlank { canonicalId }, device = nextDevice)
+        deletedRuntimeIds.remove(canonicalId)
+        runtimes[canonicalId] = updated
+        if (!isClaude && device != null) {
+            runtimeDeviceOverrides[canonicalId] = device.trim()
+        }
+        val hadOverride = !isClaude && (device != null || runtimeDeviceOverrides.entries.any { (k, _) -> k.equals(canonicalId, ignoreCase = true) })
+        savedRuntimeFields[canonicalId] = buildSet {
+            add("id"); add("kind"); add("label")
+            if (hadOverride) add("device")
+        }
+        persistRuntime(canonicalId, hasDeviceOverride = hadOverride)
+        return enrichRuntime(updated, coords)
+    }
+
+    suspend fun deleteRuntime(id: String): DeleteRuntimeResult {
+        ensureLoaded()
+        val cleanId = SecurityValidators.safePathSegment(id.trim()) ?: return DeleteRuntimeResult.NotFound
+        val coords = coordinators.values
+        val existing = runtimes.values.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }
+            ?.takeIf { it.id !in deletedRuntimeIds }
+            ?: coords.firstOrNull { it.runtime.equals(cleanId, ignoreCase = true) }
+                ?.takeIf { it.runtime !in deletedRuntimeIds }
+                ?.let { RuntimeInfo(id = it.runtime, kind = inferRuntimeKind(it.runtime), label = it.runtime) }
+            ?: return DeleteRuntimeResult.NotFound
+
+        val canonicalId = existing.id
+        val inUse = coords.filter { it.runtime.equals(canonicalId, ignoreCase = true) }.map { it.id }
+        if (inUse.isNotEmpty()) {
+            return DeleteRuntimeResult.InUse(inUse)
+        }
+        runtimes.remove(canonicalId)
+        runtimeDeviceOverrides.remove(canonicalId)
+        savedRuntimeFields.remove(canonicalId)
+        deletedRuntimeIds += canonicalId
+        val fs = firestore
+        if (fs != null) {
+            persistWrites.withLock("runtime:$canonicalId") {
+                if (canonicalId in yamlRuntimeIds) {
+                    runCatching {
+                        fs.patchDocument(
+                            "$COLLECTION_RUNTIMES/$canonicalId",
+                            buildJsonObject { put("deleted", true) },
+                        )
+                    }
+                } else {
+                    runCatching { fs.deleteDocument("$COLLECTION_RUNTIMES/$canonicalId") }
+                }
+            }
+        }
+        return DeleteRuntimeResult.Deleted(canonicalId)
+    }
+
+    private suspend fun persistRuntime(id: String, hasDeviceOverride: Boolean): Boolean {
+        val fs = firestore ?: return true
+        return persistWrites.withLock("runtime:$id") {
+            val rt = runtimes[id] ?: return@withLock false
+            val fields = buildJsonObject {
+                put("id", rt.id)
+                put("kind", rt.kind)
+                put("label", rt.label)
+                if (hasDeviceOverride) {
+                    put("device", runtimeDeviceOverrides[rt.id].orEmpty())
+                } else if (!rt.device.isNullOrBlank()) {
+                    put("device", rt.device)
+                }
+                put("deleted", false)
+            }
+            runCatching { fs.patchDocument("$COLLECTION_RUNTIMES/${rt.id}", fields) }.isSuccess
+        }
+    }
+
+    private suspend fun enrichRuntime(rt: RuntimeInfo, coords: List<CoordinatorRecord>): RuntimeInfo {
+        val rtCoords = coords.filter { it.runtime.equals(rt.id, ignoreCase = true) }.map { it.id }
+        val isClaude = rt.kind.equals("claude", ignoreCase = true) || rt.id.contains("claude", ignoreCase = true)
+        // Each Claude coordinator needs its own wake task: the account's relay task cannot reach it.
+        val wakeReady = if (isClaude) false else null
+        val used = lastUse.ofApp(rt.id)
+        val state = used?.let(lastUse::state)
+        return rt.copy(
+            label = rt.label.ifBlank { rt.id },
+            device = if (isClaude) null else resolveDeviceForRuntime(rt.id),
+            connected = state == "connected",
+            coordinators = rtCoords,
+            lastSeen = used?.let(::formatEpochMillisIso),
+            state = state,
+            wakeReady = wakeReady,
+        )
+    }
+
+    /**
+     * Enqueues a companion control command (`deliveries/{wakeId}` with `route = "control"` and `cmd = cmd`)
+     * for paired PC [deviceId]. Throws if Firestore persistence fails.
+     */
+    suspend fun enqueueControlCommand(deviceId: String, cmd: String): ControlDelivery {
+        ensureLoaded()
+        val now = nowMillis()
+        val wakeId = registryMutex.withLock {
+            controlSeq++
+            "w_ctl_${now}_$controlSeq"
+        }
+        val createdIso = formatEpochMillisIso(now)
+        val fs = firestore
+        if (fs != null) {
+            val fields = buildJsonObject {
+                put("coordinator", "")
+                put("runtime", "")
+                put("route", "control")
+                put("device", deviceId)
+                put("state", "pending")
+                put("cmd", cmd)
+                put("attempts", 1)
+                put("quiet", false)
+                put("session", "")
+                put("created", createdIso)
+                put("expires", formatEpochMillisIso(now + 30L * DAY_MS))
+            }
+            fs.patchDocument(
+                "$COLLECTION_COMPANION_DELIVERIES/$wakeId",
+                fields,
+                timestampFields = setOf("created", "expires"),
+            )
+        }
+        val rec = ControlDelivery(
+            wakeId = wakeId,
+            device = deviceId,
+            cmd = cmd,
+            state = "pending",
+            created = createdIso,
+        )
+        controlDeliveries[wakeId] = rec
+        return rec
+    }
+
+    fun findControlDelivery(wakeId: String): ControlDelivery? = controlDeliveries[wakeId]
+
+    suspend fun ackControlDelivery(wakeId: String, result: String): ControlDelivery? {
+        val nextState = if (result == "sent") "sent" else "failed"
+        val updated = controlDeliveries.update(wakeId) { it?.copy(state = nextState) }
+        if (updated != null) updateCompanionDeliveryState(wakeId, nextState)
+        return updated
+    }
+
+    fun listControlDeliveries(): List<ControlDelivery> = controlDeliveries.values
 
     override suspend fun onMessagePosted(
         channel: ChannelRecord,
@@ -1367,8 +1800,7 @@ class CoordinatorRegistry(
         val fs = firestore ?: return null
         val route = resolveCompanionRoute(coord)
         if (route.isEmpty()) return "there is no way to wake a robot on ${coord.runtime.ifBlank { "an unknown app" }}"
-        val device = runtimeToDevice[coord.runtime]
-            ?: deviceRuntimes.entries.firstOrNull { (_, rts) -> rts.any { it.equals(coord.runtime, ignoreCase = true) } }?.first
+        val device = resolveDeviceForRuntime(coord.runtime)
             ?: return "no paired PC runs ${coord.runtime}"
         val now = nowMillis()
         val fields = buildJsonObject {
@@ -1561,7 +1993,7 @@ class CoordinatorRegistry(
                             put("project", c.project)
                             put("runtime", c.runtime)
                             put("runtime_kind", rtKind)
-                            put("runtime_label", c.runtime)
+                            put("runtime_label", runtimes[c.runtime]?.label?.ifBlank { null } ?: c.runtime)
                             put("route", RobotNames.route(c.runtime).ifBlank { c.where })
                             put("where", c.where)
                             put("address_kind", c.addressKind)
@@ -1651,7 +2083,7 @@ class CoordinatorRegistry(
 
         routing.post("/api/coordinators/{id}/dismiss") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()
@@ -1669,7 +2101,7 @@ class CoordinatorRegistry(
 
         routing.post("/api/coordinators/{id}/resend") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 val wake = pendingFor(call.parameters["id"].orEmpty()).lastOrNull { it.state == "failed" || it.state == "unread" }
@@ -1679,7 +2111,7 @@ class CoordinatorRegistry(
 
         routing.post("/api/deliveries/{id}/retry") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 call.respondResent(findDelivery(call.parameters["id"].orEmpty())?.id)
@@ -1688,7 +2120,7 @@ class CoordinatorRegistry(
 
         routing.put("/api/coordinators/{id}/wake-task") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_WAKE_WRITE)) {
                     return@requireMember
                 }
                 val store = claudeWakeStore ?: run {
@@ -1726,7 +2158,7 @@ class CoordinatorRegistry(
 
         routing.delete("/api/coordinators/{id}") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()
@@ -1875,7 +2307,15 @@ class CoordinatorRegistry(
         const val COLLECTION_COMPANION_DELIVERIES = "deliveries"
         const val COLLECTION_DEVICES = "devices"
         const val COLLECTION_COMPANION_LEASES = "companion_leases"
+        const val COLLECTION_RUNTIMES = "runtimes"
         const val PROJECT_OWNERS_PREFIX = "owners:"
+
+        private fun inferRuntimeKind(rtId: String): String = when {
+            rtId.contains("claude", ignoreCase = true) -> "claude"
+            rtId.contains("codex", ignoreCase = true) -> "codex-local"
+            rtId.contains("antigravity", ignoreCase = true) -> "antigravity"
+            else -> rtId
+        }
 
         fun projectOwnersTarget(project: String): String = "$PROJECT_OWNERS_PREFIX${project.trim().lowercase()}"
 

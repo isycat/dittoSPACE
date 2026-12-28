@@ -212,8 +212,8 @@ class ProjectOwnersInboxTest {
         assertEquals("@owners top secret task", robots.pendingFor("stealth-codex").single().text)
 
         // DS-82: Creating channels named #codex or #antigravity does NOT auto-join robots on those apps.
-        chat.createChannel("codex")
-        chat.createChannel("antigravity")
+        chat.createChannel("codex", actorRole = "owner")
+        chat.createChannel("antigravity", actorRole = "owner")
         chat.postMessage("codex", "erin", "@owners hello codex?", actorRole = "owner")
         chat.postMessage("antigravity", "erin", "@owners hello agy?", actorRole = "owner")
         assertEquals(1, robots.pendingFor("stealth-codex").size, "#codex @owners must not wake stealth-codex")

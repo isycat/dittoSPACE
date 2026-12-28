@@ -116,7 +116,7 @@ class CoreExtensionsTest {
 
         // Backlog tags endpoint
         backlog.createProject("dittoSPACE", "DS")
-        backlog.createItem("dittospace", "Tag test", "remy", tags = listOf("kotlin", "parity"))
+        backlog.createItem("dittospace", "Tag test", "remy", tags = listOf("kotlin", "parity"), actorRole = "owner")
         val tags = client.get("/api/tags?project=dittospace") { cookie("__session", "remy") }
         assertEquals(HttpStatusCode.OK, tags.status)
         assertEquals(

@@ -62,7 +62,16 @@ private val SYSTEM_ROLES = setOf("owner", "default")
 private val AI_ROLES = setOf("robot", "dittospace assistant")
 
 /** Permissions that only mean something with robots. */
-private val ROBOT_PERMS = setOf("CHAT_DM_ROBOT", "ROBOTS_READ", "ROBOTS_TALK", "ROBOTS_MANAGE", "LAWBOOK_WRITE", "DELIVERIES_READ")
+private val ROBOT_PERMS = setOf(
+    "CHAT_DM_ROBOT",
+    "ROBOTS_READ",
+    "ROBOTS_TALK",
+    "ROBOTS_MANAGE",
+    "ROBOTS_WAKE_WRITE",
+    "APPS_APPROVE",
+    "LAWBOOK_WRITE",
+    "DELIVERIES_READ",
+)
 
 private fun rolesOf(roles: Map<String, List<String>>): List<String> =
     (ROLE_ORDER.filter { it in roles } + roles.keys.filterNot { it in ROLE_ORDER }.sorted())
@@ -80,29 +89,49 @@ private fun hiddenRobot(policy: AccessPolicy, id: String, roles: List<String>?):
 }
 
 private val PERM_LABELS = mapOf(
-    "PROJECTS_READ" to "Projects",
-    "BACKLOG_READ" to "Backlog",
-    "CHANNELS_READ_PUBLIC" to "Public chat",
-    "CHANNELS_POST_PUBLIC" to "Post chat",
-    "CHANNELS_CREATE_PRIVATE" to "Private channels",
-    "CHAT_DM_HUMAN" to "DM people",
-    "CHAT_DM_ROBOT" to "DM coordinators",
-    "ROBOTS_READ" to "View coordinators",
-    "ROBOTS_TALK" to "Talk to coordinators",
-    "ROBOTS_MANAGE" to "Pause/unpause robots",
-    "LAWBOOK_WRITE" to "Edit lawbook",
-    "DELIVERIES_READ" to "Deliveries",
     "OVERVIEW_READ" to "Overview",
+    "PROJECTS_READ" to "Projects",
+    "PROJECTS_WRITE" to "Create & edit projects",
+    "PROJECTS_VISIBILITY" to "Project visibility",
+    "PROJECT_ICON_WRITE" to "Change project icon",
+    "BACKLOG_READ" to "Backlog",
     "ITEMS_CREATE" to "Create items",
     "ITEMS_CREATE_APPROVED" to "Pre-approved items",
     "ITEMS_APPROVE" to "Approve items",
     "ITEMS_COUNT_UNAPPROVED" to "Count unapproved items",
     "ITEMS_READ_UNAPPROVED" to "Read unapproved items",
     "ITEMS_WRITE" to "Edit items",
+    "ITEMS_DELETE" to "Delete items",
+    "ITEMS_PREFIX_WRITE" to "Change item prefix",
+    "ROADMAP_WRITE" to "Edit roadmap",
     "WIKI_READ_PUBLIC" to "Public wiki",
     "WIKI_READ_PRIVATE" to "Private wiki",
     "WIKI_WRITE" to "Edit wiki",
-    "ROADMAP_WRITE" to "Edit roadmap",
+    "WIKI_MOVE" to "Move wiki pages",
+    "WIKI_DELETE" to "Delete wiki pages",
+    "CHANNELS_READ_PUBLIC" to "Public chat",
+    "CHANNELS_POST_PUBLIC" to "Post chat",
+    "CHANNELS_CREATE_PUBLIC" to "Create public channels",
+    "CHANNELS_CREATE_PRIVATE" to "Private channels",
+    "CHANNELS_TOPIC_WRITE" to "Change channel topic",
+    "CHANNELS_PIN" to "Pin messages",
+    "CHANNELS_DELETE" to "Delete channels",
+    "CHANNELS_OWNERS_WRITE" to "Change any channel's owners",
+    "MESSAGES_DELETE_OTHERS" to "Delete others' messages",
+    "ANNOUNCEMENTS_SEND" to "Send announcements",
+    "SUBSCRIPTIONS_MANAGE" to "Follow releases",
+    "SOURCES_WRITE" to "Manage release sources",
+    "CHAT_DM_HUMAN" to "DM people",
+    "CHAT_DM_ROBOT" to "DM coordinators",
+    "ROBOTS_READ" to "View coordinators",
+    "ROBOTS_TALK" to "Talk to coordinators",
+    "ROBOTS_MANAGE" to "Manage robots",
+    "ROBOTS_WAKE_WRITE" to "Set robot wake tasks",
+    "LAWBOOK_WRITE" to "Edit lawbook",
+    "DELIVERIES_READ" to "Deliveries",
+    "APPS_APPROVE" to "Approve connected apps",
+    "GITHUB_ADMIN" to "GitHub setup & resync",
+    "ACCESS_WRITE" to "Change roles & access",
     "ADMIN" to "Admin",
 )
 
@@ -332,9 +361,9 @@ fun SettingsScreen() {
     @Composable
     fun renderSection(id: String) {
         when (id) {
-            "s-people" -> People(access) { accessTick++ }
-            "s-roles" -> Roles(access, onReload = { accessTick++ }, onUndo = { msg, undo -> showUndo(msg, undo) })
-            "s-projects" -> Projects(access, onReload = { accessTick++ }, onUndo = { msg, undo -> showUndo(msg, undo) })
+            "s-people" -> People(access) { accessTick++; Permissions.invalidate() }
+            "s-roles" -> Roles(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
+            "s-projects" -> Projects(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-devices" -> if (showDevices) Devices()
             "s-apps" -> Apps()
             "s-files" -> if (Config.local) VaultFiles()
@@ -441,15 +470,16 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.toList()
-    val owner = Permissions.can("ADMIN")
+    val canAddMember = Permissions.can("ADMIN")
     val policy = (access as? Load.Ready)?.value
+    val canEditAccess = policy != null && policy.canEdit
     var query by remember { mutableStateOf("") }
     var savingActors by remember { mutableStateOf(emptySet<String>()) }
     var optimisticRoles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(policy) { optimisticRoles = emptyMap() }
 
     val knownIds = people.map { it.id }.toSet()
-    val extraActors = if (policy != null && policy.canEdit) {
+    val extraActors = if (canEditAccess) {
         policy.actors.keys.filterNot { it in knownIds || hiddenRobot(policy, it, null) }
     } else emptyList()
 
@@ -507,7 +537,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                         E("span", "set-handle") { T("@${row.actorId}") }
                                     }
                                 }
-                                if (policy != null && policy.canEdit) {
+                                if (canEditAccess) {
                                     SettingsPick(
                                         value = row.primaryRole,
                                         displayText = roleLabel(row.primaryRole),
@@ -547,7 +577,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                 }
             }
         }
-        if (owner && !Config.local) {
+        if (canAddMember && !Config.local) {
             E("div", "set-act") {
                 E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(onReload) }) {
                     Icon("person_add")
@@ -1052,7 +1082,7 @@ private fun Projects(
     onUndo: (String, suspend () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val owner = Permissions.can("ADMIN")
+    val canCreateProject = Permissions.can("PROJECTS_WRITE")
     val peopleById = LocalPeople.current
     val people = peopleById.filter { (k, p) -> k == p.id }.values.toList()
     val policy = (access as? Load.Ready)?.value
@@ -1230,7 +1260,7 @@ private fun Projects(
         }
         when {
             allProjects.isEmpty() -> E("p", "mut small") {
-                T(if (owner) "No projects yet. Use New project below to create one." else "No projects yet.")
+                T(if (canCreateProject) "No projects yet. Use New project below to create one." else "No projects yet.")
             }
             filtered.isEmpty() -> E("div", "set-empty") {
                 E("span") { T("No project matches") }
@@ -1259,6 +1289,8 @@ private fun Projects(
                         }
 
                         if (expanded) {
+                            val canWriteProject = Permissions.can("PROJECTS_WRITE", p.id)
+                            val canChangeVisibility = Permissions.can("PROJECTS_VISIBILITY", p.id)
                             val canEditAccess = policy != null && policy.canEdit
                             val rawAccess = savedRawAccess(policy, p.id)
                             val visibleAccess = optimisticProjAccess[p.id]
@@ -1278,7 +1310,7 @@ private fun Projects(
                                 E("div", "set-prow") {
                                     E("span", "set-plab") { T("Status") }
                                     E("div", "set-pval") {
-                                        if (owner) {
+                                        if (canWriteProject) {
                                             val busy = p.id in savingStatus
                                             SettingsPick(
                                                 value = effStatus,
@@ -1316,7 +1348,7 @@ private fun Projects(
                                 E("div", "set-prow") {
                                     E("span", "set-plab") { T("Visibility") }
                                     E("div", "set-pval") {
-                                        if (owner) {
+                                        if (canChangeVisibility) {
                                             val busy = p.id in savingVisibility
                                             SettingsPick(
                                                 value = if (isPrivate) "private" else "public",
@@ -1362,7 +1394,7 @@ private fun Projects(
                                 E("div", "set-prow") {
                                     E("span", "set-plab") { T("Roadmap") }
                                     E("div", "set-pval") {
-                                        if (owner) {
+                                        if (canWriteProject) {
                                             val busy = p.id in savingRoadmap
                                             SettingsPick(
                                                 value = if (effRoadmap) "enabled" else "disabled",
@@ -1402,7 +1434,7 @@ private fun Projects(
                                     projectId = p.id,
                                     projectName = p.name,
                                     savedValue = effDesc,
-                                    editable = owner,
+                                    editable = canWriteProject,
                                     busy = p.id in savingDesc,
                                 ) { nextDesc, revertDraft ->
                                     val prevOpt = optimisticDesc[p.id]
@@ -1429,7 +1461,7 @@ private fun Projects(
                                     projectId = p.id,
                                     projectName = p.name,
                                     tags = effTags,
-                                    editable = owner,
+                                    editable = canWriteProject,
                                     busy = p.id in savingTags,
                                     onAdd = { added, revertDraft ->
                                         val base = optimisticTags[p.id] ?: Projects.byId(p.id)?.tags ?: p.tags
@@ -1619,7 +1651,7 @@ private fun Projects(
                                 // 5. Properties
                                 E("div", "set-subcap") {
                                     E("span") { T("Properties") }
-                                    if (owner) {
+                                    if (canWriteProject) {
                                         val busyFields = p.id in savingFields
                                         E(
                                             "button",
@@ -1661,7 +1693,7 @@ private fun Projects(
                                     val busyFields = p.id in savingFields
                                     effFields.entries.forEach { (ck, cv) ->
                                         key(ck) {
-                                            if (owner) {
+                                            if (canWriteProject) {
                                                 ProjectPropertyRow(
                                                     projectId = p.id,
                                                     keyName = ck,
@@ -1717,7 +1749,7 @@ private fun Projects(
                 }
             }
         }
-        if (owner) {
+        if (canCreateProject) {
             E("div", "set-act") {
                 E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { newProjectDialog() }) {
                     Icon("add")
@@ -1731,20 +1763,23 @@ private fun Projects(
 @Composable
 private fun Devices() {
     var reload by remember { mutableStateOf(0) }
+    val canManageRobots = Permissions.can("ROBOTS_MANAGE")
     val devs = useApi("/api/devices", reload) { (it.devices as Array<dynamic>).map { d -> (d.id as String) to ((d.name as String?) ?: (d.id as String)) } }
     Sec("s-devices", "Devices", {
-        E("button", "btn", title = "Pair the dittoSPACE companion on this computer", onClick = { connectThisPc() }) { Icon("computer"); T("Connect this PC") }
+        if (canManageRobots) E("button", "btn", title = "Pair the dittoSPACE companion on this computer", onClick = { connectThisPc() }) { Icon("computer"); T("Connect this PC") }
     }) {
         Loaded(devs, "devices") { list ->
-            if (list.isEmpty()) E("p", "mut small") { T("No PC is paired yet. Use Connect this PC on the computer that runs your apps.") }
+            if (list.isEmpty()) E("p", "mut small") { T(if (canManageRobots) "No PC is paired yet. Use Connect this PC on the computer that runs your apps." else "No PC is paired yet.") }
             list.forEach { (id, name) ->
                 E("div", "set") {
                     E("span", "av sys") { Icon("computer") }
                     E("div", "l") { E("b") { T(name) }; E("div", "mono") { T(id) } }
-                    E("button", "btn sm txt", title = "Coordinators keep working but skip heavy local builds", onClick = { control(id, "quiet_on", "Quiet mode on for $name") }) { Icon("bedtime"); T("Quiet") }
-                    E("button", "btn sm txt", onClick = { control(id, "quiet_off", "Quiet mode off for $name") }) { T("Not quiet") }
-                    E("button", "btn sm txt", title = "Cloud coordinators are not affected", onClick = { control(id, "pause", "Local wakes paused on $name") }) { Icon("pause"); T("Pause") }
-                    E("button", "btn sm txt", onClick = { control(id, "resume", "Local wakes resumed on $name") }) { Icon("play_arrow"); T("Resume") }
+                    if (canManageRobots) {
+                        E("button", "btn sm txt", title = "Coordinators keep working but skip heavy local builds", onClick = { control(id, "quiet_on", "Quiet mode on for $name") }) { Icon("bedtime"); T("Quiet") }
+                        E("button", "btn sm txt", onClick = { control(id, "quiet_off", "Quiet mode off for $name") }) { T("Not quiet") }
+                        E("button", "btn sm txt", title = "Cloud coordinators are not affected", onClick = { control(id, "pause", "Local wakes paused on $name") }) { Icon("pause"); T("Pause") }
+                        E("button", "btn sm txt", onClick = { control(id, "resume", "Local wakes resumed on $name") }) { Icon("play_arrow"); T("Resume") }
+                    }
                 }
             }
         }
@@ -1761,7 +1796,7 @@ private fun control(device: String, cmd: String, done: String) {
 
 private fun controlError(e: Throwable, what: String) = when ((e as? ApiError)?.message) {
     "no_paired_pc" -> "Pair this PC first: Settings › Devices › Connect this PC."
-    "owner_only" -> "Only the owner can do that."
+    "owner_only" -> "You don't have permission to do that."
     "unknown_device" -> "That PC isn't paired any more. Pair it again in Settings › Devices."
     "unavailable" -> "dittoSPACE couldn't queue the request. Try again in a moment."
     else -> "Could not send $what: ${e.message}"
@@ -1812,8 +1847,9 @@ private fun parseGhStatus(d: dynamic): GhStatus {
 private fun VaultFiles() {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    val canResync = Permissions.can("GITHUB_ADMIN")
     Sec("s-files", "Files", {
-        E("button", "btn sm tonal", onClick = {
+        if (canResync) E("button", "btn sm tonal", onClick = {
             if (busy) return@E
             busy = true
             scope.launch {
@@ -1837,10 +1873,10 @@ private fun VaultFiles() {
 private fun GitHub() {
     var reload by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
-    val owner = Permissions.can("ADMIN")
+    val canGithubAdmin = Permissions.can("GITHUB_ADMIN")
     val st = useApi("/api/github/status", reload, ::parseGhStatus)
     Sec("s-github", "GitHub", {
-        if (owner) E("button", "btn sm tonal", title = "Reload data repo and scan mapped project repos for missed commits, PRs, and issues", onClick = {
+        if (canGithubAdmin) E("button", "btn sm tonal", title = "Reload data repo and scan mapped project repos for missed commits, PRs, and issues", onClick = {
             if (busy) return@E
             busy = true
             kotlinx.coroutines.MainScope().launch {
@@ -1902,7 +1938,7 @@ private fun GitHub() {
                             E("span", "pill " + if (g.eventsHook) "ok" else "warn") { T(if (g.eventsHook) "Webhook active" else "Webhook secret unset") }
                         }
                     }
-                    if (!g.eventsApp && owner) {
+                    if (!g.eventsApp && canGithubAdmin) {
                         E("div", "set-app-foot") {
                             E("button", "btn sm tonal", attrs = mapOf("type" to "button"), onClick = {
                                 kotlinx.browser.window.location.assign(withBasePath("/github/app-manifest/start"))
@@ -1972,10 +2008,11 @@ private fun Apps() {
 
 @Composable
 private fun ConnectedApps() {
+    val canManageRobots = Permissions.can("ROBOTS_MANAGE")
     val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
     E("div", "sechead", "margin-top:20px") {
         E("div", "lab") { T("Connected apps") }
-        if (!Config.local) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
+        if (!Config.local && canManageRobots) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }
     if (Config.local) E("div", "set") {
         E("div", "l") { E("b") { T("Add an app") }; E("div") { T("Add this MCP server to the app, then sign in from there.") } }
@@ -1999,7 +2036,7 @@ private fun ConnectedApps() {
                         E("span", "pill $tone") { T(label) }
                     }
                 }
-                val showActions = !Config.local && r.state != "connected"
+                val showActions = !Config.local && canManageRobots && r.state != "connected"
                 if (showActions) {
                     E("div", "set-app-foot") {
                         if (cloud) {

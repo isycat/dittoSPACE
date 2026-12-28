@@ -101,6 +101,12 @@ class AiServerPlugin(
                 else -> emptyList()
             }
         }
+        chatExtensions?.setAnnouncementResendHandler { announcementId, agentId, text, author ->
+            coordinators.resendAnnouncementWake(announcementId, agentId, text, author)
+        }
+        chat?.setChannelAgentListener { _, project, agentId, added ->
+            if (project.isNotBlank()) coordinators.setChannelSubscription(project, agentId, added)
+        }
         overview?.addContributor {
             val coords = coordinators.list()
             val delivs = coordinators.wakesWithin(CoordinatorRegistry.DAY_MS)

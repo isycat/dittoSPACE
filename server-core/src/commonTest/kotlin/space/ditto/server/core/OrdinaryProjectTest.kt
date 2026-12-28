@@ -28,7 +28,7 @@ class OrdinaryProjectTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         for (name in listOf("alpha", "other")) {
             backlog.createProject(name)
-            backlog.createItem(name, "Work", "alex", roadmap = "goal")
+            backlog.createItem(name, "Work", "alex", roadmap = "goal", actorRole = "owner")
         }
         roadmap.create(project = "alpha", slug = "goal", title = "Goal", section = "Now", target = "", bodyMd = "", actorId = "alex")
         application {

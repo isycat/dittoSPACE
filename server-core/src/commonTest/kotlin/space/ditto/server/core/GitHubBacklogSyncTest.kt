@@ -429,7 +429,7 @@ class GitHubBacklogSyncTest {
         val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
-        backlog.createItem("dittospace", "Webhook parity", "remy") // DS-1
+        backlog.createItem("dittospace", "Webhook parity", "remy", actorRole = "owner") // DS-1
 
         var lastResyncFilter: String? = "UNSET"
         val dataPushPaths = mutableListOf<List<String>>()
@@ -579,7 +579,7 @@ class GitHubBacklogSyncTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         val chat = ChatService(InMemoryChatStore())
         backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
-        chat.createChannel("dittospace", project = "dittospace")
+        chat.createChannel("dittospace", project = "dittospace", actorRole = "owner")
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, chat = chat)
         application { routing { ghSync.install(this) } }
@@ -603,7 +603,7 @@ class GitHubBacklogSyncTest {
         sendWorkflowRun("""{"action":"in_progress","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/13"}}""")
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"pull_request","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/14"}}""")
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"CI","event":"workflow_dispatch","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/15"}}""")
-        assertEquals(0, chat.readMessages("dittospace", "remy").messages.size)
+        assertEquals(0, chat.readMessages("dittospace", "remy", actorRole = "owner").messages.size)
 
         // Alert 1: main branch push failure
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Kotlin CI","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/20","head_commit":{"message":"Break main build\n\nextra line"}}}""")
@@ -611,7 +611,7 @@ class GitHubBacklogSyncTest {
         // Alert 2: custom default_branch ("trunk") push failure
         sendWorkflowRun("""{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"trunk"},"workflow_run":{"name":"Release","event":"push","conclusion":"failure","head_branch":"trunk","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/21","head_commit":{"message":"Fix trunk deploy"}}}""")
 
-        val msgs = chat.readMessages("dittospace", "remy").messages
+        val msgs = chat.readMessages("dittospace", "remy", actorRole = "owner").messages
         assertEquals(2, msgs.size)
         assertTrue(msgs[0].text.contains("example-org/dittoSPACE"))
         assertTrue(msgs[0].text.contains("main"))
@@ -631,7 +631,7 @@ class GitHubBacklogSyncTest {
         val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("exampleCODE", "CODE", repos = listOf("example-org/exampleCODE"))
-        val item = backlog.createItem("examplecode", "Fix native start", "remy")
+        val item = backlog.createItem("examplecode", "Fix native start", "remy", actorRole = "owner")
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog)
         application { routing { ghSync.install(this) } }

@@ -421,7 +421,7 @@ fun parseAccessPolicy(d: dynamic): AccessPolicy {
         val m = projectsObj[proj]
         keys(m).associateWith { a -> strList(m[a]) }
     }
-    val canEdit = (cfg != null && cfg != undefined) || "ADMIN" in perms
+    val canEdit = "ADMIN" in perms || "ACCESS_WRITE" in perms
     return AccessPolicy(
         actor = str(d?.actor),
         role = str(d?.role, "default"),

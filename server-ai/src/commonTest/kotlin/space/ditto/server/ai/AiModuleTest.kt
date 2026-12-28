@@ -73,12 +73,12 @@ class AiModuleTest {
         assertEquals(HttpStatusCode.OK, lawOk.status)
 
         // 2. Chat wakes: plain message & backtick `@owners` produce 0 wakes; real @owners wakes ds-ag
-        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"))
-        chat.postMessage("dittospace", "remy", "plain info message")
-        chat.postMessage("dittospace", "remy", "example `@owners` in backticks")
+        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"), actorRole = "owner")
+        chat.postMessage("dittospace", "remy", "plain info message", actorRole = "owner")
+        chat.postMessage("dittospace", "remy", "example `@owners` in backticks", actorRole = "owner")
         assertEquals(0, plugin.coordinators.pendingFor("ds-ag").size)
 
-        chat.postMessage("dittospace", "remy", "hey @owners please check this")
+        chat.postMessage("dittospace", "remy", "hey @owners please check this", actorRole = "owner")
         val pending = plugin.coordinators.pendingFor("ds-ag")
         assertEquals(1, pending.size)
         val wakeId = pending[0].id

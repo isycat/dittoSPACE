@@ -128,7 +128,7 @@ class ChatRoutesTest {
         assertEquals(0L, chArr[0].jsonObject["unread_count"]?.jsonPrimitive?.content?.toLong())
 
         // Delete channel: member forbidden, #general refused, owner succeeds
-        service.createChannel("general")
+        service.createChannel("general", actorRole = "owner")
         val delByMember = client.delete("/api/chat/channels/dittospace") {
             cookie("__session", "bob")
             contentType(ContentType.Application.Json)
@@ -177,7 +177,7 @@ class ChatRoutesTest {
         val routes = ChatRoutes(verifier, service, extensions)
         application { routing { routes.install(this) } }
 
-        service.createChannel("general")
+        service.createChannel("general", actorRole = "owner")
         val create = client.post("/api/chat/channels") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)

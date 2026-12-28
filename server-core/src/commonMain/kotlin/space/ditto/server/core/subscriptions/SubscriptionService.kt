@@ -124,7 +124,7 @@ class SubscriptionService(
 
     /** Returns the new source's secret. It is not stored and cannot be shown again. */
     suspend fun addSource(actor: SubscriptionActor, name: String, description: String): Pair<SourceRecord, String> {
-        accessControl.require(actor.id, actor.role, Permission.ADMIN)
+        accessControl.require(actor.id, actor.role, Permission.SOURCES_WRITE)
         val clean = name.trim().lowercase()
         if (!SOURCE_NAME.matches(clean) || SecurityValidators.safePathSegment(clean) == null) {
             throw ChatException("invalid", "A name has up to 64 letters, digits, dots, dashes or underscores, and no spaces")
@@ -150,7 +150,7 @@ class SubscriptionService(
     }
 
     suspend fun renewSecret(actor: SubscriptionActor, name: String): Pair<SourceRecord, String> {
-        accessControl.require(actor.id, actor.role, Permission.ADMIN)
+        accessControl.require(actor.id, actor.role, Permission.SOURCES_WRITE)
         return change {
             val secret = newSecret()
             val record = requireOwnSource(name).copy(secretHash = hash(secret))
@@ -161,7 +161,7 @@ class SubscriptionService(
     }
 
     suspend fun removeSource(actor: SubscriptionActor, name: String) {
-        accessControl.require(actor.id, actor.role, Permission.ADMIN)
+        accessControl.require(actor.id, actor.role, Permission.SOURCES_WRITE)
         change {
             requireOwnSource(name)
             for ((channel, list) in channels.entries) {
@@ -293,7 +293,8 @@ class SubscriptionService(
     }
 
     private suspend fun requireChange(actor: SubscriptionActor, id: String) {
-        if (requireChannel(actor, id).public) accessControl.require(actor.id, actor.role, Permission.CHANNELS_POST_PUBLIC)
+        requireChannel(actor, id)
+        accessControl.require(actor.id, actor.role, Permission.SUBSCRIPTIONS_MANAGE)
     }
 
     private suspend fun resolveMention(raw: String): String {

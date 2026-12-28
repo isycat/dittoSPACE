@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import space.ditto.core.ChatMessageDto
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedList
@@ -61,6 +62,36 @@ class ChatExtensions(
     private val annMutex = Mutex()
     private val groupResolvers = SharedList<suspend (String) -> List<String>>()
     private var annSeq = 0
+    private var announcementResendHandler: (suspend (announcementId: String, agentId: String, text: String, author: String) -> JsonObject?)? = null
+    private var announcementReceiptResolver: (suspend (announcementId: String, target: String) -> String?)? = null
+
+    fun setAnnouncementResendHandler(
+        handler: suspend (announcementId: String, agentId: String, text: String, author: String) -> JsonObject?,
+    ) {
+        announcementResendHandler = handler
+    }
+
+    fun setAnnouncementReceiptResolver(
+        resolver: suspend (announcementId: String, target: String) -> String?,
+    ) {
+        announcementReceiptResolver = resolver
+    }
+
+    fun hasAnnouncementResendHandler(): Boolean = announcementResendHandler != null
+
+    suspend fun invokeAnnouncementResend(
+        announcementId: String,
+        agentId: String,
+        text: String,
+        author: String,
+    ): JsonObject? = announcementResendHandler?.invoke(announcementId, agentId, text, author)
+
+    suspend fun resolveAnnouncementReceiptState(announcementId: String, target: String): String? =
+        announcementReceiptResolver?.invoke(announcementId, target)
+
+    suspend fun findAnnouncement(id: String): AnnouncementRecord? = annMutex.withLock {
+        announcements.firstOrNull { it.id == id }?.let(::normalizeAnnouncement)
+    }
 
     fun addRobotTargetResolver(resolver: suspend (String) -> Boolean) {
         service.addRobotTargetResolver(resolver)
@@ -85,7 +116,7 @@ class ChatExtensions(
 
     suspend fun isRobotTarget(actorId: String): Boolean = service.isRobot(actorId)
 
-    suspend fun openDm(actorId: String, users: List<String>, actorRole: String = "owner"): ChannelRecord {
+    suspend fun openDm(actorId: String, users: List<String>, actorRole: String): ChannelRecord {
         val rawParticipants = (users + actorId).map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (rawParticipants.size < 2) throw ChatException("invalid", "DM requires at least 2 participants")
         val participants = rawParticipants.map { u ->
@@ -111,7 +142,7 @@ class ChatExtensions(
         return service.createIfAbsent(rec).first
     }
 
-    suspend fun search(query: String, limit: Int = 20, actorId: String? = null, actorRole: String = "owner"): List<ChatSearchHit> {
+    suspend fun search(query: String, limit: Int = 20, actorId: String? = null, actorRole: String): List<ChatSearchHit> {
         val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
         var inChannel: String? = null
@@ -168,7 +199,7 @@ class ChatExtensions(
     suspend fun canViewAnnouncement(
         rec: AnnouncementRecord,
         actorId: String,
-        actorRole: String = "default",
+        actorRole: String,
     ): Boolean {
         val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
         return isAnnouncementVisibleTo(rec, actorId, isAdmin)
@@ -178,7 +209,7 @@ class ChatExtensions(
         author: String? = null,
         limit: Int = 25,
         actorId: String? = null,
-        actorRole: String = "default",
+        actorRole: String,
     ): List<AnnouncementRecord> {
         val isAdmin = if (actorId != null) accessControl.can(actorId, actorRole, Permission.ADMIN) else false
         return annMutex.withLock {
@@ -194,7 +225,7 @@ class ChatExtensions(
     suspend fun getAnnouncement(
         id: String,
         actorId: String,
-        actorRole: String = "default",
+        actorRole: String,
     ): AnnouncementRecord {
         val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
         return annMutex.withLock {
@@ -247,7 +278,7 @@ class ChatExtensions(
         id: String,
         actorId: String,
         ack: Boolean,
-        actorRole: String = "owner",
+        actorRole: String,
     ): AnnouncementRecord {
         val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
         return annMutex.withLock {

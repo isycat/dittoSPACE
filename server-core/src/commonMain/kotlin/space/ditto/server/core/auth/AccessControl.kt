@@ -33,20 +33,45 @@ private const val MAX_ACCESS_BODY_BYTES = 256 * 1024
 
 enum class Permission {
     PROJECTS_READ,
+    PROJECTS_WRITE,
+    PROJECTS_VISIBILITY,
+    PROJECT_ICON_WRITE,
     BACKLOG_READ,
     CHANNELS_READ_PUBLIC,
     CHANNELS_POST_PUBLIC,
+    CHANNELS_CREATE_PUBLIC,
     CHANNELS_CREATE_PRIVATE,
+    CHANNELS_TOPIC_WRITE,
+    CHANNELS_PIN,
+    CHANNELS_DELETE,
+    CHANNELS_OWNERS_WRITE,
+    MESSAGES_DELETE_OTHERS,
+    ANNOUNCEMENTS_SEND,
+    SUBSCRIPTIONS_MANAGE,
+    SOURCES_WRITE,
     CHAT_DM_HUMAN,
     CHAT_DM_ROBOT,
     ROBOTS_READ,
     ROBOTS_TALK,
 
-    /** Pause or unpause other robots. Normal robots can only pause or unpause themselves. */
+    /** Pause, resume, resend to, and remove robots (and control paired PCs). Normal robots can only pause/unpause themselves. */
     ROBOTS_MANAGE,
+
+    /** Configure robots' wake tasks and tokens. */
+    ROBOTS_WAKE_WRITE,
+
+    /** Approve OAuth/MCP apps that connect to dittoSPACE. */
+    APPS_APPROVE,
 
     /** Update the workspace lawbook. */
     LAWBOOK_WRITE,
+
+    /** GitHub App setup and resync. */
+    GITHUB_ADMIN,
+
+    /** Change roles and access configuration (subject to non-escalation rules). */
+    ACCESS_WRITE,
+
     DELIVERIES_READ,
     OVERVIEW_READ,
     ITEMS_CREATE,
@@ -59,9 +84,13 @@ enum class Permission {
     /** See unapproved items at all. Without it they do not exist: strangers can send in reports. */
     ITEMS_READ_UNAPPROVED,
     ITEMS_WRITE,
+    ITEMS_DELETE,
+    ITEMS_PREFIX_WRITE,
     WIKI_READ_PUBLIC,
     WIKI_READ_PRIVATE,
     WIKI_WRITE,
+    WIKI_MOVE,
+    WIKI_DELETE,
     ROADMAP_WRITE,
     ADMIN,
 }
@@ -98,6 +127,10 @@ data class AccessConfig(
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_CREATE_PUBLIC,
+                    Permission.CHANNELS_TOPIC_WRITE,
+                    Permission.CHANNELS_PIN,
+                    Permission.SUBSCRIPTIONS_MANAGE,
                     Permission.CHAT_DM_HUMAN,
                     Permission.ROBOTS_READ,
                     Permission.DELIVERIES_READ,
@@ -107,12 +140,17 @@ data class AccessConfig(
                     Permission.WIKI_READ_PUBLIC,
                     Permission.WIKI_READ_PRIVATE,
                     Permission.WIKI_WRITE,
+                    Permission.WIKI_MOVE,
                 ),
                 "robot" to setOf(
                     Permission.PROJECTS_READ,
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_CREATE_PUBLIC,
+                    Permission.CHANNELS_TOPIC_WRITE,
+                    Permission.CHANNELS_PIN,
+                    Permission.SUBSCRIPTIONS_MANAGE,
                     Permission.CHAT_DM_HUMAN,
                     Permission.ROBOTS_READ,
                     Permission.ROBOTS_TALK,
@@ -125,6 +163,7 @@ data class AccessConfig(
                     Permission.WIKI_READ_PUBLIC,
                     Permission.WIKI_READ_PRIVATE,
                     Permission.WIKI_WRITE,
+                    Permission.WIKI_MOVE,
                     Permission.ROADMAP_WRITE,
                 ),
                 "dittospace assistant" to setOf(
@@ -132,6 +171,10 @@ data class AccessConfig(
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_CREATE_PUBLIC,
+                    Permission.CHANNELS_TOPIC_WRITE,
+                    Permission.CHANNELS_PIN,
+                    Permission.SUBSCRIPTIONS_MANAGE,
                     Permission.CHAT_DM_HUMAN,
                     Permission.ROBOTS_READ,
                     Permission.ROBOTS_TALK,
@@ -146,6 +189,7 @@ data class AccessConfig(
                     Permission.WIKI_READ_PUBLIC,
                     Permission.WIKI_READ_PRIVATE,
                     Permission.WIKI_WRITE,
+                    Permission.WIKI_MOVE,
                     Permission.ROADMAP_WRITE,
                 ),
                 "owner" to Permission.entries.toSet(),
@@ -605,7 +649,9 @@ class AccessControl(
             call.requireMember(verifier) { p ->
                 val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
                 val perms = effectivePermissions(p.member.id, p.member.role, project)
-                val isGlobalAdmin = can(p.member.id, p.member.role, Permission.ADMIN, project = null)
+                val isAccessReader = can(p.member.id, p.member.role, Permission.ADMIN, project = null) ||
+                    can(p.member.id, p.member.role, Permission.ACCESS_WRITE, project = null) ||
+                    can(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY, project = null)
                 val fullCfg = config()
                 val out = buildJsonObject {
                     put("actor", p.member.id)
@@ -618,7 +664,7 @@ class AccessControl(
                             put(roleName, buildJsonArray { rolePerms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
                         }
                     })
-                    if (isGlobalAdmin) {
+                    if (isAccessReader) {
                         val cfgJson = encodeConfigJson(fullCfg)
                         put("actors", cfgJson["actors"]!!)
                         put("projects", cfgJson["projects"]!!)
@@ -632,10 +678,12 @@ class AccessControl(
 
         routing.put("/api/access") {
             call.requireMember(verifier) { p ->
-                if (!can(p.member.id, p.member.role, Permission.ADMIN)) {
+                val canWriteAccess = can(p.member.id, p.member.role, Permission.ACCESS_WRITE)
+                val canChangeVisibility = can(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY)
+                if (!canWriteAccess && !canChangeVisibility) {
                     call.respondJson(
                         HttpStatusCode.Forbidden,
-                        """{"error":"forbidden","permission":"ADMIN","message":"ADMIN permission required"}""",
+                        """{"error":"forbidden","permission":"ACCESS_WRITE","message":"ACCESS_WRITE permission required"}""",
                     )
                     return@requireMember
                 }
@@ -650,6 +698,16 @@ class AccessControl(
                     return@requireMember
                 }
                 val cur = config()
+                if (!canWriteAccess) {
+                    // Caller only holds PROJECTS_VISIBILITY: allow modifying private_projects only.
+                    if (!req.yaml.isNullOrBlank() || req.roles != null || req.actors != null || req.projects != null || req.privateProjects == null) {
+                        call.respondJson(
+                            HttpStatusCode.Forbidden,
+                            """{"error":"forbidden","permission":"ACCESS_WRITE","message":"ACCESS_WRITE permission required"}""",
+                        )
+                        return@requireMember
+                    }
+                }
                 val nextConfig = when {
                     !req.yaml.isNullOrBlank() -> {
                         val parsed = parseAccessYaml(req.yaml)
@@ -722,10 +780,127 @@ class AccessControl(
                     call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
                     return@requireMember
                 }
+                val escalationError = checkNoPrivilegeEscalation(
+                    caller = p.member,
+                    before = cur,
+                    after = nextConfig,
+                    knownMembers = knownMembers,
+                )
+                if (escalationError != null) {
+                    val (code, msg) = escalationError
+                    val err = buildJsonObject {
+                        put("error", code)
+                        put("message", msg)
+                    }
+                    call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
+                    return@requireMember
+                }
+                if (cur.privateProjects != nextConfig.privateProjects && !can(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY)) {
+                    call.respondJson(
+                        HttpStatusCode.Forbidden,
+                        """{"error":"forbidden","permission":"PROJECTS_VISIBILITY","message":"PROJECTS_VISIBILITY permission required to change project visibility"}""",
+                    )
+                    return@requireMember
+                }
                 val saved = saveConfig(nextConfig, p.member.id)
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
             }
         }
+    }
+
+    /**
+     * Enforces DS-91 non-escalation: nobody can grant or revoke a permission they do not hold themselves
+     * (via role definitions, global actor role assignments, or project-scoped role assignments), and
+     * non-admins cannot change their own role.
+     */
+    private suspend fun checkNoPrivilegeEscalation(
+        caller: Member,
+        before: AccessConfig,
+        after: AccessConfig,
+        knownMembers: List<Member>,
+    ): Pair<String, String>? {
+        val callerGlobal = effectivePermissions(caller.id, caller.role, project = null)
+        if (Permission.ADMIN in callerGlobal) return null
+
+        fun expand(perms: Set<Permission>): Set<Permission> =
+            if (Permission.ADMIN in perms) Permission.entries.toSet() else perms
+
+        fun permsOfRoles(cfg: AccessConfig, roleNames: List<String>): Set<Permission> {
+            val out = linkedSetOf<Permission>()
+            for (r in roleNames) {
+                val p = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+                out += expand(p)
+            }
+            return out
+        }
+
+        // 1. Non-admins cannot change their own global or project-scoped roles.
+        val prevSelfGlobal = before.actors.entries.firstOrNull { it.key.equals(caller.id, ignoreCase = true) }?.value.orEmpty()
+        val nextSelfGlobal = after.actors.entries.firstOrNull { it.key.equals(caller.id, ignoreCase = true) }?.value.orEmpty()
+        if (prevSelfGlobal != nextSelfGlobal) {
+            return "cannot_change_own_role" to "You cannot change your own role."
+        }
+        val allProjKeys = (before.projects.keys + after.projects.keys).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        for (proj in allProjKeys) {
+            val prevMap = before.projects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty()
+            val nextMap = after.projects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty()
+            val prevSelfProj = prevMap.entries.firstOrNull { it.key.equals(caller.id, ignoreCase = true) }?.value.orEmpty()
+            val nextSelfProj = nextMap.entries.firstOrNull { it.key.equals(caller.id, ignoreCase = true) }?.value.orEmpty()
+            if (prevSelfProj != nextSelfProj) {
+                return "cannot_change_own_role" to "You cannot change your own role on project '$proj'."
+            }
+        }
+
+        // 2. Role definition edits: cannot grant or revoke any permission the caller does not hold.
+        for (roleName in (before.roles.keys + after.roles.keys)) {
+            val b = expand(before.roles[roleName].orEmpty())
+            val a = expand(after.roles[roleName].orEmpty())
+            if (b == a) continue
+            val changed = (b - a) + (a - b)
+            val disallowed = changed.firstOrNull { it !in callerGlobal }
+            if (disallowed != null) {
+                return "privilege_escalation" to "Cannot grant or revoke permission ${disallowed.name} because you do not hold it."
+            }
+        }
+
+        // 3. Global actor role assignments: cannot give or remove a role that changes permissions the caller does not hold.
+        val memberRoles = knownMembers.associate { it.id.lowercase() to it.role.trim().ifEmpty { "default" } }
+        val allActors = (before.actors.keys + after.actors.keys).toSet()
+        for (actorId in allActors) {
+            val prevList = before.actors[actorId].orEmpty()
+            val nextList = after.actors[actorId].orEmpty()
+            if (prevList == nextList) continue
+            val fallback = listOf(memberRoles[actorId.lowercase()] ?: "default")
+            val b = permsOfRoles(before, prevList.ifEmpty { fallback })
+            val a = permsOfRoles(after, nextList.ifEmpty { fallback })
+            val changed = (b - a) + (a - b)
+            val disallowed = changed.firstOrNull { it !in callerGlobal }
+            if (disallowed != null) {
+                return "privilege_escalation" to "Cannot change @$actorId's role: permission ${disallowed.name} cannot be granted or revoked by you."
+            }
+        }
+
+        // 4. Project-scoped actor role assignments.
+        for (proj in allProjKeys) {
+            val prevMap = before.projects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty()
+            val nextMap = after.projects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty()
+            if (prevMap == nextMap) continue
+            val callerProjPerms = effectivePermissions(caller.id, caller.role, project = proj)
+            val allowedSet = if (Permission.ADMIN in callerProjPerms) Permission.entries.toSet() else callerProjPerms
+            for (actorId in (prevMap.keys + nextMap.keys)) {
+                val prevList = prevMap[actorId].orEmpty()
+                val nextList = nextMap[actorId].orEmpty()
+                if (prevList == nextList) continue
+                val b = permsOfRoles(before, prevList)
+                val a = permsOfRoles(after, nextList)
+                val changed = (b - a) + (a - b)
+                val disallowed = changed.firstOrNull { it !in allowedSet }
+                if (disallowed != null) {
+                    return "privilege_escalation" to "Cannot change @$actorId's role on project '$proj': permission ${disallowed.name} cannot be granted or revoked by you."
+                }
+            }
+        }
+        return null
     }
 
     companion object {
@@ -833,6 +1008,7 @@ class AccessControl(
                 .trim()
 
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
+            appendLine("version: 2")
             appendLine("roles:")
             for ((roleName, perms) in cfg.roles) {
                 val safeRole = safeYamlToken(roleName)
@@ -890,6 +1066,7 @@ class AccessControl(
             val projects = linkedMapOf<String, MutableMap<String, MutableList<String>>>()
             val privateProjects = linkedSetOf<String>()
             val revokedProjectRobots = linkedMapOf<String, MutableSet<String>>()
+            var version = 1
             var section = "" // "roles" | "actors" | "projects" | "private_projects" | "revoked_project_robots"
             var currentKey = ""
             var currentProject = ""
@@ -903,6 +1080,11 @@ class AccessControl(
                 val indent = rawLine.takeWhile { it == ' ' }.length
                 if (indent == 0) {
                     when {
+                        trimmed.startsWith("version:") -> {
+                            version = trimmed.removePrefix("version:").trim().toIntOrNull() ?: 1
+                            section = ""; currentKey = ""; currentProject = ""; projectIndent = -1
+                            continue
+                        }
                         trimmed == "roles:" -> { section = "roles"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "actors:" -> { section = "actors"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "projects:" -> { section = "projects"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
@@ -976,6 +1158,20 @@ class AccessControl(
                                 list += parseInlineList(v)
                             }
                         }
+                    }
+                }
+            }
+            if (version < 2) {
+                // Backward compatibility (DS-91): roles saved before granular split keep permissions that used to bundle with WIKI_WRITE / CHANNELS_POST_PUBLIC.
+                for ((_, perms) in roles) {
+                    if (Permission.WIKI_WRITE in perms) {
+                        perms += Permission.WIKI_MOVE
+                    }
+                    if (Permission.CHANNELS_POST_PUBLIC in perms) {
+                        perms += Permission.CHANNELS_CREATE_PUBLIC
+                        perms += Permission.CHANNELS_TOPIC_WRITE
+                        perms += Permission.CHANNELS_PIN
+                        perms += Permission.SUBSCRIPTIONS_MANAGE
                     }
                 }
             }

@@ -114,15 +114,15 @@ class EpicPrefixAndAliasTest {
         )
 
         // 1. Without epic -> CODE-1; with epic sub_prefix = PERF -> CODE-PERF-1, CODE-PERF-2
-        val i1 = backlog.createItem("alphacode", "Baseline task", "alice")
+        val i1 = backlog.createItem("alphacode", "Baseline task", "alice", actorRole = "owner")
         assertEquals("CODE-1", i1.id)
         assertEquals("", i1.roadmap)
 
-        val e1 = backlog.createItem("alphacode", "Perf task 1", "alice", roadmap = "perf-epic")
+        val e1 = backlog.createItem("alphacode", "Perf task 1", "alice", roadmap = "perf-epic", actorRole = "owner")
         assertEquals("CODE-PERF-1", e1.id)
         assertEquals("perf-epic", e1.roadmap)
 
-        val e2 = backlog.createItem("alphacode", "Perf task 2", "alice", roadmap = "perf-epic")
+        val e2 = backlog.createItem("alphacode", "Perf task 2", "alice", roadmap = "perf-epic", actorRole = "owner")
         assertEquals("CODE-PERF-2", e2.id)
         assertEquals("perf-epic", e2.roadmap)
 
@@ -158,11 +158,11 @@ class EpicPrefixAndAliasTest {
         assertNotNull(foundGlobal)
         assertEquals("CODE-PERF-3", foundGlobal.id)
 
-        val updatedViaAlias = backlog.updateItem("alphacode", "CODE-1", "alice", state = "in_progress")
+        val updatedViaAlias = backlog.updateItem("alphacode", "CODE-1", "alice", state = "in_progress", actorRole = "owner")
         assertEquals("CODE-PERF-3", updatedViaAlias.id)
         assertEquals("in_progress", updatedViaAlias.state)
 
-        val commentedViaAlias = backlog.addComment("alphacode", "CODE-1", "alice", "Still works via alias!")
+        val commentedViaAlias = backlog.addComment("alphacode", "CODE-1", "alice", "Still works via alias!", actorRole = "owner")
         assertEquals("CODE-PERF-3", commentedViaAlias.id)
         assertEquals(1, commentedViaAlias.comments.size)
         assertEquals("Still works via alias!", commentedViaAlias.comments.single().textMd)
@@ -173,7 +173,7 @@ class EpicPrefixAndAliasTest {
         assertEquals(setOf("CODE-PERF-1", "CODE-PERF-2", "CODE-PERF-3"), all.map { it.id }.toSet())
 
         // 5. nextSeqForPrefix respects aliases so CODE-1 is NEVER reused after migration
-        val nextPlain = backlog.createItem("alphacode", "Next plain task", "alice")
+        val nextPlain = backlog.createItem("alphacode", "Next plain task", "alice", actorRole = "owner")
         assertEquals("CODE-2", nextPlain.id)
 
         // 6. Direct explicitPrefix migration requires ADMIN permission

@@ -121,8 +121,8 @@ class SharedStateConcurrencyTest {
     fun parallelPostsKeepEveryMessageUnderItsOwnNumber() = runBlocking {
         for (store in listOf(InMemoryChatStore(), FirestoreChatStore(firestore()))) {
             val chat = ChatService(store)
-            chat.createChannel("general")
-            val posted = together(40) { n -> chat.postMessage("general", "erin", "message $n") }
+            chat.createChannel("general", actorRole = "owner")
+            val posted = together(40) { n -> chat.postMessage("general", "erin", "message $n", actorRole = "owner") }
             assertEquals((1L..40L).toList(), posted.map { it.seq }.sorted())
             assertEquals((1..40).map { "message $it" }.toSet(), store.listMessages("general").map { it.text }.toSet())
         }
@@ -132,10 +132,10 @@ class SharedStateConcurrencyTest {
     fun parallelItemsGetDifferentIdsAndKeepEveryComment() = runBlocking {
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("demo", key = "DEMO")
-        val items = together(30) { n -> backlog.createItem(project = "demo", title = "item $n", actorId = "erin") }
+        val items = together(30) { n -> backlog.createItem(project = "demo", title = "item $n", actorId = "erin", actorRole = "owner") }
         assertEquals(30, items.map { it.id }.toSet().size)
         val id = items.first().id
-        together(20) { n -> backlog.addComment("demo", id, "erin", "comment $n") }
+        together(20) { n -> backlog.addComment("demo", id, "erin", "comment $n", actorRole = "owner") }
         val comments = backlog.getItem("demo", id).comments
         assertEquals(20, comments.size)
         assertEquals(20, comments.map { it.id }.toSet().size)
@@ -171,7 +171,7 @@ class SharedStateConcurrencyTest {
         val backlog = BacklogService(store)
         val started = TimeSource.Monotonic.markNow()
         backlog.createProject("demo", key = "DEMO")
-        val items = together(10) { n -> backlog.createItem(project = "demo", title = "item $n", actorId = "erin") }
+        val items = together(10) { n -> backlog.createItem(project = "demo", title = "item $n", actorId = "erin", actorRole = "owner") }
         assertEquals(10, backlog.listItems("demo").size)
         assertEquals(10, items.map { it.id }.toSet().size)
         assertTrue(started.elapsedNow() < 5.seconds, "took ${started.elapsedNow()}")
@@ -196,7 +196,7 @@ class SharedStateConcurrencyTest {
         )
         val backlog = BacklogService(store)
         backlog.createProject("demo", key = "DEMO")
-        val item = backlog.createItem(project = "demo", title = "first", actorId = "erin")
+        val item = backlog.createItem(project = "demo", title = "first", actorId = "erin", actorRole = "owner")
         store.saveItem(store.getItem("demo", item.id)!!.copy(title = "second"))
         delay(300.milliseconds)
         assertEquals(0, contents.size)

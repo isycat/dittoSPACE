@@ -103,7 +103,7 @@ class DataRepoSetupRoutes(
             )
             return false
         }
-        if (!accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)) {
+        if (!accessControl.can(principal.member.id, principal.member.role, Permission.GITHUB_ADMIN)) {
             call.respondGitHubPage(HttpStatusCode.Forbidden, "Owner only", """<p class="err">Only an owner can connect GitHub.</p>""")
             return false
         }

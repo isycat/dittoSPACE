@@ -208,7 +208,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 route is Route.Item || (route is Route.Wiki && route.space == null)
             if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) {
                 Span({ classes("mut") }) { Text(if (Projects.loaded) "There are no projects yet." else "No project open yet.") }
-                if (Projects.loaded && Permissions.can("ADMIN")) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
+                if (Projects.loaded && Permissions.can("PROJECTS_WRITE")) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
             }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
@@ -365,7 +365,7 @@ private fun UserMenu(s: SessionState.Member) {
                 }
                 MenuItem("account_circle", "Edit profile") { Ui.menu = false; Profile.open = true }
                 MenuItem(if (Ui.theme == "dark") "light_mode" else "dark_mode", "Light or dark") { Ui.toggleTheme() }
-                if (Features.ai && !Config.local) MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
+                if (Features.ai && !Config.local && Permissions.can("ROBOTS_MANAGE")) MenuItem("computer", "Connect this PC") { Ui.menu = false; connectThisPc() }
                 MenuItem("keyboard", "Keyboard shortcuts", "?") { Ui.menu = false; Ui.keys = true }
                 MenuItem("logout", "Sign out") { Ui.menu = false; Session.signOutNow() }
             }

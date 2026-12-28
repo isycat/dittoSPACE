@@ -76,6 +76,16 @@ private data class OpenDmReq(
 )
 
 @Serializable
+private data class ChannelAgentReq(
+    val agent: String = "",
+)
+
+@Serializable
+private data class ResendAnnouncementReq(
+    val agent: String = "",
+)
+
+@Serializable
 private data class CreateAnnouncementReq(
     val kind: String = "message",
     val text: String = "",
@@ -167,6 +177,28 @@ class ChatRoutes(
                     val req = decode<PinReq>(call)
                     val pins = service.togglePin(c, req.seq, req.pin, actorId = p.member.id, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, """{"pins":${CoreJson.encodeToString(pins)}}""")
+                }
+            }
+        }
+
+        routing.post("/api/chat/channels/{c}/agents") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val req = decode<ChannelAgentReq>(call)
+                    service.addChannelAgent(c, req.agent, actorId = p.member.id, actorRole = p.member.role)
+                    call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
+                }
+            }
+        }
+
+        routing.delete("/api/chat/channels/{c}/agents/{coord}") {
+            call.requireMember(verifier) { p ->
+                runChat(call) {
+                    val c = call.parameters["c"].orEmpty()
+                    val coord = call.parameters["coord"].orEmpty()
+                    service.removeChannelAgent(c, coord, actorId = p.member.id, actorRole = p.member.role)
+                    call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
                 }
             }
         }
@@ -343,10 +375,11 @@ class ChatRoutes(
                             val state = when {
                                 target in rec.ackedBy -> "acked"
                                 target in rec.readBy -> "read"
-                                else -> "sent"
+                                else -> extensions.resolveAnnouncementReceiptState(rec.id, target)?.takeIf { it.isNotBlank() } ?: "delivered"
                             }
                             val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
                             receiptList += buildJsonObject {
+                                put("user", target)
                                 put("target", target)
                                 put("kind", kind)
                                 put("state", state)
@@ -361,7 +394,7 @@ class ChatRoutes(
             routing.post("/api/announcements") {
                 call.requireMember(verifier) { p ->
                     runChat(call) {
-                        accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_POST_PUBLIC)
+                        accessControl.require(p.member.id, p.member.role, Permission.ANNOUNCEMENTS_SEND)
                         val req = decode<CreateAnnouncementReq>(call)
                         val rawResolved = extensions.resolveAnnouncementRecipients(req.recipients, req.groups)
                         val canReadRobots = accessControl.can(p.member.id, p.member.role, Permission.ROBOTS_READ)
@@ -377,8 +410,10 @@ class ChatRoutes(
                             }
                             val preview = buildJsonObject {
                                 put("recipients", JsonArray(resolved.map { JsonPrimitive(it) }))
+                                put("people", resolved.size - coordCount)
                                 put("coordinators", coordCount)
                                 put("paused", JsonArray(emptyList()))
+                                put("paused_agents", JsonArray(emptyList()))
                                 put("too_many", resolved.size > 100)
                             }
                             call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(preview))
@@ -394,15 +429,46 @@ class ChatRoutes(
                         )
                         val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
                         for (target in rec.recipients) {
+                            val state = extensions.resolveAnnouncementReceiptState(rec.id, target)?.takeIf { it.isNotBlank() } ?: "delivered"
                             val kind = if (extensions.isRobotTarget(target)) "coordinator" else "member"
                             receiptList += buildJsonObject {
+                                put("user", target)
                                 put("target", target)
                                 put("kind", kind)
-                                put("state", "sent")
+                                put("state", state)
                             }
                         }
                         val out = """{"id":${CoreJson.encodeToString(rec.id)},"announcement":${CoreJson.encodeToString(rec)},"receipts":${CoreJson.encodeToString(JsonArray(receiptList))}}"""
                         call.respondJson(HttpStatusCode.Created, out)
+                    }
+                }
+            }
+
+            routing.post("/api/announcements/{id}/resend") {
+                call.requireMember(verifier) { p ->
+                    runChat(call) {
+                        accessControl.require(p.member.id, p.member.role, Permission.ROBOTS_MANAGE)
+                        val id = call.parameters["id"].orEmpty()
+                        val req = decode<ResendAnnouncementReq>(call)
+                        val cleanAgent = req.agent.trim()
+                        if (cleanAgent.isEmpty()) {
+                            throw ChatException("invalid", "agent is required")
+                        }
+                        val rec = extensions.findAnnouncement(id)
+                            ?: throw ChatException("not_found", "announcement $id not found")
+                        val target = rec.recipients.firstOrNull { it.equals(cleanAgent, ignoreCase = true) }
+                            ?: throw ChatException("invalid", "agent $cleanAgent is not a recipient of announcement $id")
+                        if (!extensions.hasAnnouncementResendHandler()) {
+                            call.respondJson(HttpStatusCode.ServiceUnavailable, """{"error":"unavailable"}""")
+                            return@runChat
+                        }
+                        val receipt = extensions.invokeAnnouncementResend(rec.id, target, rec.text, rec.author)
+                            ?: buildJsonObject {
+                                put("ok", true)
+                                put("user", target)
+                                put("state", "delivered")
+                            }
+                        call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(receipt))
                     }
                 }
             }

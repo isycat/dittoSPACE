@@ -570,7 +570,7 @@ class McpHandler(
         "announcement_ack" -> {
             val ext = chatExtensions ?: return "announcements unavailable"
             val id = strArg(args, "id")
-            ext.markAnnouncement(id, coordinatorId, ack = true)
+            ext.markAnnouncement(id, coordinatorId, ack = true, actorRole = "robot")
             "acked $id"
         }
 
@@ -1264,7 +1264,7 @@ class McpHandler(
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
-        accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
+        accessControl.require(coordinatorId, "robot", Permission.WIKI_MOVE, project = space.takeUnless { it == "_shared" })
         val from = optStrArg(args, "from")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "path")
         val to = optStrArg(args, "to")?.takeIf { it.isNotBlank() }
@@ -1285,7 +1285,7 @@ class McpHandler(
         val space = wikiSpaceArg(args)
         if (space.isEmpty()) refuse("space is required")
         requireProjectAccess(coordinatorId, space)
-        accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = space.takeUnless { it == "_shared" })
+        accessControl.require(coordinatorId, "robot", Permission.WIKI_DELETE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
         svc.deletePage(space, path, baseSha = optStrArg(args, "base_sha"))
         return CoreJson.encodeToString(
@@ -1983,7 +1983,7 @@ class McpHandler(
                 it.name.equals(projRef, ignoreCase = true)
         } ?: refuse("project not found", "project $projRef not found")
         requireProjectAccess(coordinatorId, proj.id)
-        accessControl.require(coordinatorId, "robot", Permission.ITEMS_WRITE, project = proj.id)
+        accessControl.require(coordinatorId, "robot", Permission.PROJECT_ICON_WRITE, project = proj.id)
 
         val clear = args["clear"]?.jsonPrimitive?.booleanOrNull ?: false
         val imageB64 = optStrArg(args, "image_base64")?.takeIf { it.isNotBlank() }

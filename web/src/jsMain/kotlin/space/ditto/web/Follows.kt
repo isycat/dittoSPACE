@@ -64,6 +64,7 @@ object Follows {
 @Composable
 fun FollowsEditor(coordId: String, mainProject: String, subs: List<String>, onChanged: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
+    val canManage = Permissions.can("ROBOTS_MANAGE")
     var busy by remember { mutableStateOf(false) }
     fun change(p: String, on: Boolean) {
         if (busy) return
@@ -79,11 +80,11 @@ fun FollowsEditor(coordId: String, mainProject: String, subs: List<String>, onCh
         subs.filter { !it.equals(mainProject, true) }.forEach { p ->
             E("span", "chip") {
                 T(Follows.projectName(p))
-                Button({ classes("x"); attr("title", "Leave ${Follows.projectName(p)}"); attr("aria-label", "Leave ${Follows.projectName(p)}"); onClick { change(p, false) } }) { Icon("close", "s") }
+                if (canManage) Button({ classes("x"); attr("title", "Leave ${Follows.projectName(p)}"); attr("aria-label", "Leave ${Follows.projectName(p)}"); onClick { change(p, false) } }) { Icon("close", "s") }
             }
         }
         val others = Projects.list.filter { pi -> !pi.hidden && !pi.id.equals(mainProject, true) && subs.none { it.equals(pi.id, true) } }
-        if (others.isNotEmpty()) Button({
+        if (canManage && others.isNotEmpty()) Button({
             classes("chip", "add"); attr("aria-haspopup", "menu")
             onClick { e -> openMenu(e.nativeEvent, others.map { pi -> MenuItem("add", pi.name) { change(pi.id, true) } }) }
         }) { Icon("add", "s"); T("Join a project") }
@@ -101,7 +102,7 @@ fun ProjectFollowers(project: String) {
     val owners = Follows.owners(project)
     val fans = Follows.followers(project)
     val total = owners.size + fans.size
-    val isOwner = Permissions.can("ADMIN")
+    val canManage = Permissions.can("ROBOTS_MANAGE")
     fun change(c: String, on: Boolean) = scope.launch {
         try { Follows.set(c, project, on); Ui.toast(if (on) "$c joined ${Follows.projectName(project)}" else "$c left ${Follows.projectName(project)}") }
         catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
@@ -162,7 +163,7 @@ fun ProjectFollowers(project: String) {
                             Avatar(c.id, "xs")
                             E("span", "grow ell who bot") { T(c.id) }
                             E("span", "small mut") { T("owner") }
-                            if (isOwner) Button({
+                            if (canManage) Button({
                                 classes("ib", "s"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}")
                                 onClick { e -> e.stopPropagation(); removeOwner(c.id) }
                             }) { Icon("close", "s") }
@@ -172,13 +173,13 @@ fun ProjectFollowers(project: String) {
                         E("div", "mi", attrs = mapOf("role" to "menuitem")) {
                             Avatar(c.id, "xs")
                             E("span", "grow ell who bot") { T(c.id) }
-                            Button({
+                            if (canManage) Button({
                                 classes("ib", "s"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project")
                                 onClick { e -> e.stopPropagation(); change(c.id, false) }
                             }) { Icon("close", "s") }
                         }
                     }
-                    if (add.isNotEmpty()) {
+                    if (canManage && add.isNotEmpty()) {
                         E("div", "mdiv", attrs = mapOf("role" to "separator"))
                         E("div", "mh") { T("Add robot") }
                         add.forEach { c ->

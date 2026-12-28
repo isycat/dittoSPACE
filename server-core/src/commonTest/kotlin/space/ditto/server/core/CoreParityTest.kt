@@ -105,8 +105,8 @@ class CoreParityTest {
 
         // Overview counts open items
         backlog.createProject("dittoSPACE", "DS")
-        backlog.createItem("dittospace", "Open item", "remy", state = "in_progress")
-        backlog.createItem("dittospace", "Done item", "remy", state = "done")
+        backlog.createItem("dittospace", "Open item", "remy", state = "in_progress", actorRole = "owner")
+        backlog.createItem("dittospace", "Done item", "remy", state = "done", actorRole = "owner")
         val ov = client.get("/api/overview") { cookie("__session", "remy") }
         assertEquals(HttpStatusCode.OK, ov.status)
         assertEquals(1, CoreJson.parseToJsonElement(ov.bodyAsText()).jsonObject["open_total"]?.jsonPrimitive?.content?.toInt())
@@ -120,8 +120,8 @@ class CoreParityTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         val chat = ChatService(InMemoryChatStore())
         backlog.createProject("dittoSPACE", "DS", repos = listOf("example-org/dittoSPACE"))
-        backlog.createItem("dittospace", "Test PR auto-link", "remy")
-        chat.createChannel("dittospace", project = "dittospace")
+        backlog.createItem("dittospace", "Test PR auto-link", "remy", actorRole = "owner")
+        chat.createChannel("dittospace", project = "dittospace", actorRole = "owner")
 
         val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, chat = chat)
         application { routing { ghSync.install(this) } }
@@ -152,7 +152,7 @@ class CoreParityTest {
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), manualCi.encodeToByteArray()))
             setBody(manualCi)
         }
-        assertEquals(0, chat.readMessages("dittospace", "remy").messages.size)
+        assertEquals(0, chat.readMessages("dittospace", "remy", actorRole = "owner").messages.size)
 
         // 3. Default branch push CI failure DOES alert in #dittospace
         val pushCi = """{"action":"completed","repository":{"full_name":"example-org/dittoSPACE","default_branch":"main"},"workflow_run":{"name":"Build","event":"push","conclusion":"failure","head_branch":"main","html_url":"https://github.com/example-org/dittoSPACE/actions/runs/3","head_commit":{"message":"break build"}}}"""
@@ -161,7 +161,7 @@ class CoreParityTest {
             header("X-Hub-Signature-256", "sha256=" + GitHubSyncRoutes.hmacSha256Hex("sec".encodeToByteArray(), pushCi.encodeToByteArray()))
             setBody(pushCi)
         }
-        val msgs = chat.readMessages("dittospace", "remy").messages
+        val msgs = chat.readMessages("dittospace", "remy", actorRole = "owner").messages
         assertEquals(1, msgs.size)
         assertTrue(msgs[0].text.contains("CI build failed"))
         assertTrue(msgs[0].text.contains("actions/runs/3"))

@@ -161,8 +161,8 @@ class UnapprovedItemsTest {
     @Test
     fun aStateChangeIsNoWayAroundApproval() = runTest {
         val s = service()
-        assertFailsWith<BacklogException> { s.updateItem("example3d", "D3D-1", "erin", state = "ready") }
-        assertFalse(s.updateItem("example3d", "D3D-1", "erin", priority = "p1").approved)
+        assertFailsWith<BacklogException> { s.updateItem("example3d", "D3D-1", "erin", state = "ready", actorRole = "owner") }
+        assertFalse(s.updateItem("example3d", "D3D-1", "erin", priority = "p1", actorRole = "owner").approved)
     }
 
     @Test

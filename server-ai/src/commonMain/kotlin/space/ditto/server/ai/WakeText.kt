@@ -62,6 +62,7 @@ object WakeText {
 
     private fun path(d: WakeDelivery): String {
         if (d.channel == SETUP || d.channel == PAUSE) return "/coordinators"
+        if (d.channel.startsWith("announcement:")) return "/announcements"
         val item = itemOf(d) ?: return "/chat/${d.channel}/${d.seq}"
         return "/p/${d.channel.removePrefix("item:").substringBefore('/')}/items/$item"
     }
@@ -87,6 +88,7 @@ object WakeText {
     private fun place(d: WakeDelivery): String = when {
         d.channel == SETUP -> "wake setup"
         d.channel == PAUSE -> "pause"
+        d.channel.startsWith("announcement:") -> "announcement"
         d.channel.startsWith("item:") -> d.channel.substringAfterLast('/')
         d.channel.startsWith("dm~") || d.channel.startsWith("dm-") || d.channel.startsWith("gdm~") -> "DM"
         else -> "#${d.channel}"

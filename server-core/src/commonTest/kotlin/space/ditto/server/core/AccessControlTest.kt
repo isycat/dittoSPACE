@@ -78,7 +78,7 @@ class AccessControlTest {
         val chatStore = InMemoryChatStore()
         val chat = ChatService(chatStore, accessControl = ac)
         val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
-        chat.createChannel("dittospace", project = "dittospace") // defaults public = true
+        chat.createChannel("dittospace", project = "dittospace", actorRole = "owner") // defaults public = true
 
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("dittoSPACE", "DS")
@@ -172,7 +172,7 @@ class AccessControlTest {
         chatExt.addRobotTargetResolver { id -> id.startsWith("ds-") }
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("dittoSPACE", "DS")
-        chat.createChannel("dittospace", project = "dittospace")
+        chat.createChannel("dittospace", project = "dittospace", actorRole = "owner")
 
         // Robot creates pre-approved issue (ITEMS_CREATE_APPROVED)
         val item = backlog.createItem("dittospace", "Automated task", actorId = "ds-ag", actorRole = "robot")
@@ -508,5 +508,156 @@ class AccessControlTest {
             assertEquals(ac.can(actorId, tokenRole, Permission.BACKLOG_READ), evalRules(actorId, tokenRole, "backlog_read"), "BACKLOG_READ for $actorId")
             assertEquals(ac.can(actorId, tokenRole, Permission.CHANNELS_READ_PUBLIC), evalRules(actorId, tokenRole, "channels_read_public"), "CHANNELS_READ_PUBLIC for $actorId")
         }
+    }
+
+    @Test
+    fun createChannelForPrivateProjectEnforcesProjectViewPermission() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val cara = Member(id = "cara", name = "Cara", role = "member")
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "remy" -> MemberPrincipal(remy)
+                "bob" -> MemberPrincipal(bob)
+                "cara" -> MemberPrincipal(cara)
+                else -> null
+            }
+        }
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(
+                privateProjects = setOf("secret"),
+                projects = mapOf("secret" to mapOf("cara" to listOf("member"))),
+            ),
+        )
+        val chatStore = InMemoryChatStore()
+        val chat = ChatService(
+            store = chatStore,
+            accessControl = ac,
+            projectPrivateResolver = { id -> id.equals("secret", ignoreCase = true) },
+        )
+
+        application {
+            routing {
+                ChatRoutes(verifier, chat, accessControl = ac).install(this)
+            }
+        }
+
+        // Direct service calls: non-member and unrelated robot are denied (including mixed-case project name)
+        val bobErr = assertFailsWith<AccessDeniedException> {
+            chat.createChannel("secret-ops", project = "secret", actorId = "bob", actorRole = "member")
+        }
+        assertEquals(Permission.PROJECTS_READ, bobErr.permission)
+        val mixedCaseErr = assertFailsWith<AccessDeniedException> {
+            chat.createChannel("secret-ops-2", project = "Secret", actorId = "bob", actorRole = "member")
+        }
+        assertEquals(Permission.PROJECTS_READ, mixedCaseErr.permission)
+        val robotErr = assertFailsWith<AccessDeniedException> {
+            chat.createChannel("secret-bot", project = "secret", actorId = "bot-1", actorRole = "robot")
+        }
+        assertEquals(Permission.PROJECTS_READ, robotErr.permission)
+
+        // Owner and project-scoped member are allowed, and non-member can still create a public-project channel
+        val ownerCh = chat.createChannel("secret-owner", project = "secret", actorId = "remy", actorRole = "owner")
+        assertEquals("secret", ownerCh.project)
+        val caraCh = chat.createChannel("secret-cara", project = "secret", actorId = "cara", actorRole = "member")
+        assertEquals("secret", caraCh.project)
+        val pubCh = chat.createChannel("pub-room", project = "pub", actorId = "bob", actorRole = "member")
+        assertEquals("pub", pubCh.project)
+
+        // HTTP POST /api/chat/channels enforces the same rule
+        val bobHttp = client.post("/api/chat/channels") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"secret-http-bob","project":"secret"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, bobHttp.status)
+
+        val caraHttp = client.post("/api/chat/channels") {
+            cookie("__session", "cara")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"secret-http-cara","project":"secret"}""")
+        }
+        assertEquals(HttpStatusCode.Created, caraHttp.status)
+
+        val ownerHttp = client.post("/api/chat/channels") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"secret-http-owner","project":"secret"}""")
+        }
+        assertEquals(HttpStatusCode.Created, ownerHttp.status)
+    }
+
+    @Test
+    fun nonOwnerServiceCallersEnforceTheirActualRole() = runTest {
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(
+                privateProjects = setOf("secret"),
+            ),
+        )
+        val chatStore = InMemoryChatStore()
+        val chat = ChatService(
+            store = chatStore,
+            accessControl = ac,
+            projectPrivateResolver = { id -> id.equals("secret", ignoreCase = true) },
+        )
+        val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        backlog.createProject("Alpha", "AL")
+
+        chat.createChannel("general", actorId = "remy", actorRole = "owner")
+        chat.createChannel("secret-room", project = "secret", actorId = "remy", actorRole = "owner")
+        val secretMsg = chat.postMessage("secret-room", "remy", "classified needle", actorRole = "owner")
+
+        // ChatService enforces actual non-owner role across operations
+        assertEquals(false, chat.canAccessChannel(chat.getChannel("secret-room")!!, "bob", actorRole = "member"))
+        assertEquals(listOf("general"), chat.listChannels("bob", actorRole = "member").map { it.id })
+        assertFailsWith<ChatException> { chat.readMessages("secret-room", "bob", actorRole = "member") }
+        assertFailsWith<ChatException> { chat.postMessage("secret-room", "bob", "hi", actorRole = "member") }
+        assertFailsWith<ChatException> { chat.markRead("secret-room", "bob", actorRole = "member") }
+        assertFailsWith<ChatException> { chat.patchChannel("secret-room", "bob", topic = "nope", actorRole = "member") }
+        assertFailsWith<ChatException> { chat.toggleReaction("secret-room", secretMsg.seq, "bob", "+1", true, actorRole = "member") }
+        assertFailsWith<ChatException> { chat.togglePin("secret-room", secretMsg.seq, true, actorId = "bob", actorRole = "member") }
+        assertFailsWith<ChatException> { chat.deleteMessage("secret-room", secretMsg.seq, "bob", actorRole = "member") }
+        val delChErr = assertFailsWith<AccessDeniedException> { chat.deleteChannel("secret-room", actorRole = "member", actorId = "bob") }
+        assertEquals(Permission.CHANNELS_DELETE, delChErr.permission)
+        assertFailsWith<AccessDeniedException> { chat.postMessage("general", "guest1", "nope", actorRole = "default") }
+        assertEquals(listOf(secretMsg.seq), chat.togglePin("secret-room", secretMsg.seq, true, actorId = "remy", actorRole = "owner"))
+
+        // ChatExtensions enforces actual non-owner role across search, DMs, and announcements
+        assertTrue(chatExt.search("needle", actorId = "bob", actorRole = "member").isEmpty())
+        assertEquals(1, chatExt.search("needle", actorId = "remy", actorRole = "owner").size)
+        assertFailsWith<AccessDeniedException> { chatExt.openDm("guest1", listOf("bob"), actorRole = "default") }
+
+        val ann = chatExt.createAnnouncement(author = "remy", kind = "info", text = "Owner only", recipients = listOf("remy"))
+        assertFalse(chatExt.canViewAnnouncement(ann, "bob", actorRole = "member"))
+        assertTrue(chatExt.listAnnouncements(actorId = "bob", actorRole = "member").isEmpty())
+        assertFailsWith<ChatException> { chatExt.getAnnouncement(ann.id, "bob", actorRole = "member") }
+        assertFailsWith<ChatException> { chatExt.markAnnouncement(ann.id, "bob", ack = true, actorRole = "member") }
+        assertEquals(1, chatExt.listAnnouncements(actorId = "remy", actorRole = "owner").size)
+        assertTrue("remy" in chatExt.markAnnouncement(ann.id, "remy", ack = true, actorRole = "owner").ackedBy)
+
+        // BacklogService enforces actual non-owner role across mutations and approvals
+        val report = backlog.createItem("alpha", "Unapproved report", actorId = "guest1", actorRole = "default")
+        assertFalse(report.approved)
+        assertFailsWith<AccessDeniedException> {
+            backlog.updateItem("alpha", report.id, "guest1", priority = "p1", actorRole = "default")
+        }
+        assertFailsWith<AccessDeniedException> {
+            backlog.addComment("alpha", report.id, "guest1", "nope", actorRole = "default")
+        }
+        assertFailsWith<AccessDeniedException> {
+            backlog.deleteItem("alpha", report.id, "guest1", actorRole = "default")
+        }
+        assertFailsWith<AccessDeniedException> {
+            backlog.approveItem("alpha", report.id, "bob", actorRole = "member")
+        }
+        assertFailsWith<AccessDeniedException> {
+            backlog.dismissItem("alpha", report.id, "bob", actorRole = "member")
+        }
+        assertFailsWith<AccessDeniedException> {
+            backlog.migrateItemId("alpha", report.id, explicitPrefix = "AL-X", actorId = "bob", actorRole = "member")
+        }
+        val approved = backlog.approveItem("alpha", report.id, "remy", actorRole = "owner")
+        assertTrue(approved.approved)
     }
 }

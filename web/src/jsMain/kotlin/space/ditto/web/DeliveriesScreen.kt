@@ -154,7 +154,7 @@ fun DeliveriesScreen() {
             }
         }
     }
-    val canRetryPerm = Permissions.can("ADMIN")
+    val canRetryPerm = Permissions.can("ROBOTS_MANAGE")
     E("div", "detail dl" + if (d == null) " no-aside" else "", "--side:320px") {
         E("section", "card tight") {
             E("div", "dg dlg", "grid-template-columns:112px minmax(150px,1.2fr) minmax(160px,1.5fr) minmax(96px,.7fr) minmax(96px,.65fr) minmax(72px,.5fr) minmax(max-content,auto) !important") {
@@ -286,7 +286,7 @@ private fun retryDelivery(id: String) {
         } catch (e: Throwable) {
             val ae = e as? ApiError
             Ui.toast(when {
-                ae?.status == 403 -> "Only the owner can retry a wake."
+                ae?.status == 403 -> "You don't have permission to retry a wake."
                 ae?.status == 404 -> "That wake no longer exists."
                 ae?.status == 409 -> "Not sent: ${e.message}"
                 else -> "Could not retry $id: ${e.message}"

@@ -416,6 +416,7 @@ class AiPersistenceTest {
             title = "Wire persistence",
             actorId = "remy",
             bodyMd = "Hey @ds-ag please check this, ignore `@ds-claude`.",
+            actorRole = "owner",
         )
         assertEquals(1, registry.pendingFor("ds-ag").size)
         assertEquals(0, registry.pendingFor("ds-claude").size)
@@ -426,13 +427,14 @@ class AiPersistenceTest {
             id = item.id,
             actorId = "remy",
             bodyMd = "Hey @ds-ag please check this, also @ds-claude.",
+            actorRole = "owner",
         )
         assertEquals(1, registry.pendingFor("ds-ag").size)
         assertEquals(1, registry.pendingFor("ds-claude").size)
 
         // Comment mentioning @ds-ag wakes ds-ag again; self-mention by ds-ag does not wake ds-ag
-        backlog.addComment("dittospace", item.id, "remy", "Ping @ds-ag on this")
-        backlog.addComment("dittospace", item.id, "ds-ag", "Self note @ds-ag")
+        backlog.addComment("dittospace", item.id, "remy", "Ping @ds-ag on this", actorRole = "owner")
+        backlog.addComment("dittospace", item.id, "ds-ag", "Self note @ds-ag", actorRole = "robot")
         assertEquals(2, registry.pendingFor("ds-ag").size)
     }
 
@@ -466,7 +468,7 @@ class AiPersistenceTest {
         val chat = ChatService(InMemoryChatStore(), accessControl = ac)
         val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
         backlog.createProject("dittoSPACE", "DS")
-        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"))
+        chat.createChannel("dittospace", project = "dittospace", owners = listOf("ds-ag"), actorRole = "owner")
 
         val plugin = AiServerPlugin(
             mcpAuth = McpAuthenticator { tok -> if (tok == "bot-tok") "ds-ag" else null },
@@ -612,7 +614,7 @@ class AiPersistenceTest {
         assertEquals("00000000-0000-4000-8000-000000000001", parsed[0].addressId)
 
         val chat = ChatService(InMemoryChatStore())
-        chat.createChannel("examplecode", project = "examplecode")
+        chat.createChannel("examplecode", project = "examplecode", actorRole = "owner")
         val owner = Member(id = "erin", name = "Erin", role = "owner")
         val verifier = SessionVerifier { if (it == "erin") MemberPrincipal(owner) else null }
         val plugin = AiServerPlugin(

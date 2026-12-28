@@ -144,7 +144,7 @@ class HeldItemsTest {
     private fun test(block: suspend World.() -> Unit) = runBlocking { World().block() }
 
     private suspend fun World.pushOrdinary(s: BacklogService, title: String): ItemRecord {
-        val item = s.createItem(project = "demo", title = title, actorId = "erin")
+        val item = s.createItem(project = "demo", title = title, actorId = "erin", actorRole = "owner")
         until { file(item.id) != null }
         return item
     }
@@ -153,10 +153,10 @@ class HeldItemsTest {
     fun aReportIsNotInTheRepoWhateverHappensToItBeforeApproval() = test {
         val s = server()
         val id = s.report().id
-        s.addComment("demo", id, "erin", "SECRET comment")
-        s.updateItem("demo", id, "erin", priority = "p1")
+        s.addComment("demo", id, "erin", "SECRET comment", actorRole = "owner")
+        s.updateItem("demo", id, "erin", priority = "p1", actorRole = "owner")
         val other = s.report("SECRET other").id
-        s.dismissItem("demo", other, "erin")
+        s.dismissItem("demo", other, "erin", actorRole = "owner")
         // Pushes are made in order, so the earlier ones would be done.
         pushOrdinary(s, "ordinary")
         assertEquals(1, messages.toList().size, "${messages.toList()}")
@@ -168,7 +168,7 @@ class HeldItemsTest {
     fun itSurvivesARestartWhole() = test {
         val first = server()
         val id = first.report().id
-        val before = first.addComment("demo", id, "erin", "a comment")
+        val before = first.addComment("demo", id, "erin", "a comment", actorRole = "owner")
 
         val restarted = server()
         val listed = restarted.listItems("demo").single()
@@ -184,8 +184,8 @@ class HeldItemsTest {
     fun approvalWritesItToTheRepo() = test {
         server().report()
         val s = server()
-        s.addComment("demo", "DEM-1", "erin", "a comment")
-        s.approveItem("demo", "DEM-1", "erin")
+        s.addComment("demo", "DEM-1", "erin", "a comment", actorRole = "owner")
+        s.approveItem("demo", "DEM-1", "erin", actorRole = "owner")
         until { !held("DEM-1") && file("DEM-1") != null }
         val file = GitHubBacklogStore.parseItemMarkdown("demo", "DEM-1", "s", file("DEM-1")!!)
         assertTrue(file.approved)
@@ -194,7 +194,7 @@ class HeldItemsTest {
         assertFalse("file_md" in docs["items/demo~DEM-1"]!!)
         assertFalse("held" in docs["boards/demo"].toString(), "${docs["boards/demo"]}")
         // From here on it is an ordinary item.
-        s.updateItem("demo", "DEM-1", "erin", title = "renamed")
+        s.updateItem("demo", "DEM-1", "erin", title = "renamed", actorRole = "owner")
         until { "renamed" in file("DEM-1")!! }
         assertEquals("renamed", server().getItem("demo", "DEM-1").title)
     }
@@ -204,7 +204,7 @@ class HeldItemsTest {
         val s = server()
         s.report()
         down += "github"
-        s.approveItem("demo", "DEM-1", "erin")
+        s.approveItem("demo", "DEM-1", "erin", actorRole = "owner")
         delay(100)
         assertTrue(held("DEM-1") && file("DEM-1") == null)
         down.remove("github")
@@ -218,7 +218,7 @@ class HeldItemsTest {
         val s = server()
         s.report()
         down += "github"
-        s.approveItem("demo", "DEM-1", "erin")
+        s.approveItem("demo", "DEM-1", "erin", actorRole = "owner")
         delay(100)
         down.remove("github")
         // The push went through, but its answer and the release did not, and then someone edited the file.
@@ -240,7 +240,7 @@ class HeldItemsTest {
         s.report()
         // Neither a change nor an approval counts unless it is stored.
         down += "firestore"
-        assertFailsWith<BacklogException> { s.approveItem("demo", s.listItems("demo").single().id, "erin") }
+        assertFailsWith<BacklogException> { s.approveItem("demo", s.listItems("demo").single().id, "erin", actorRole = "owner") }
         assertFalse(s.listItems("demo").single().approved)
         assertEquals(emptyList(), messages.toList())
     }
@@ -250,9 +250,9 @@ class HeldItemsTest {
         val id = server().report().id
         down += "firestore"
         val s = server()
-        assertFailsWith<Exception> { s.createItem(project = "demo", title = "ordinary", actorId = "erin") }
+        assertFailsWith<Exception> { s.createItem(project = "demo", title = "ordinary", actorId = "erin", actorRole = "owner") }
         down.remove("firestore")
-        assertEquals("DEM-2", s.createItem(project = "demo", title = "ordinary", actorId = "erin").id)
+        assertEquals("DEM-2", s.createItem(project = "demo", title = "ordinary", actorId = "erin", actorRole = "owner").id)
         assertEquals("SECRET text", s.getItem("demo", id).bodyMd)
     }
 
@@ -282,7 +282,7 @@ class HeldItemsTest {
         new.listItems("demo")
         val id = old.report().id
         assertEquals("SECRET text", new.getItem("demo", id).bodyMd)
-        new.approveItem("demo", id, "erin")
+        new.approveItem("demo", id, "erin", actorRole = "owner")
         until { file(id) != null }
     }
 
@@ -290,10 +290,10 @@ class HeldItemsTest {
     fun itCanBeRenumberedAndDeletedWithoutTheRepo() = test {
         val s = server()
         val id = s.report().id
-        val (_, moved) = s.migrateItemId("demo", id, explicitPrefix = "DEM-BUG", actorId = "erin")
+        val (_, moved) = s.migrateItemId("demo", id, explicitPrefix = "DEM-BUG", actorId = "erin", actorRole = "owner")
         assertTrue(held(moved.id) && !held(id))
         assertEquals("SECRET text", server().getItem("demo", moved.id).bodyMd)
-        s.deleteItem("demo", moved.id, "erin")
+        s.deleteItem("demo", moved.id, "erin", actorRole = "owner")
         assertEquals(emptyList(), server().listItems("demo"))
         pushOrdinary(s, "ordinary")
         assertEquals(1, messages.toList().size)
@@ -305,7 +305,7 @@ class HeldItemsTest {
             ItemRecord(id = "DEM-1", project = "demo", title = "old", state = "triage", bodyMd = "Text", approved = false, createdBy = "anonymous"),
         )
         val s = server()
-        s.dismissItem("demo", "DEM-1", "erin")
+        s.dismissItem("demo", "DEM-1", "erin", actorRole = "owner")
         until { "dropped" in file("DEM-1")!! }
         assertFalse(held("DEM-1"))
         assertNotNull(file("DEM-1"))

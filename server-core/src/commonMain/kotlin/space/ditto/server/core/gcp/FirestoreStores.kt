@@ -342,8 +342,8 @@ class FirestoreChatStore(
             channel.project.isNotBlank() -> emptyList()
             else -> prevExtras?.members.orEmpty()
         }
-        val extras = prevExtras?.copy(members = resolvedMembers)
-            ?: ChannelExtras(members = resolvedMembers, wakeOn = "mentions")
+        val extras = prevExtras?.copy(members = resolvedMembers, coordinators = channel.coordinators)
+            ?: ChannelExtras(members = resolvedMembers, coordinators = channel.coordinators, wakeOn = "mentions")
         channelExtras[channel.id] = extras
 
         val fields = buildJsonObject {
@@ -359,7 +359,7 @@ class FirestoreChatStore(
             put("created_by", extras.createdBy)
             put("created_at", extras.createdAt)
             put("wake_on", extras.wakeOn.ifBlank { "mentions" })
-            put("coordinators", JsonArray(extras.coordinators.map(::JsonPrimitive)))
+            put("coordinators", JsonArray(channel.coordinators.map(::JsonPrimitive)))
             put("public", channel.public)
             put("public_visible", publicVisible)
             put("private_project", isPrivProject)
@@ -568,6 +568,7 @@ class FirestoreChatStore(
             project = f["project"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             topic = f["topic"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             owners = owners,
+            coordinators = coordinators,
             headSeq = effectiveHead,
             pins = longList(f["pins"]),
             public = f["public"]?.jsonPrimitive?.booleanOrNull ?: (kind == "channel"),

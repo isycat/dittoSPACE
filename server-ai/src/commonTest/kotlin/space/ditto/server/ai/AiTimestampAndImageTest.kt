@@ -48,8 +48,8 @@ class AiTimestampAndImageTest {
         coords.register(CoordinatorRecord(id = "ds-coord", project = "dittospace", runtime = "antigravity"))
         val chat = ChatService(InMemoryChatStore(), nowMillis = { fixedNow })
         chat.addListener(coords)
-        chat.createChannel("dittospace", project = "dittospace")
-        chat.postMessage("dittospace", "erin", "@ds-coord please check")
+        chat.createChannel("dittospace", project = "dittospace", actorRole = "owner")
+        chat.postMessage("dittospace", "erin", "@ds-coord please check", actorRole = "owner")
 
         val deliveries = coords.listDeliveries("ds-coord")
         assertEquals(1, deliveries.size)

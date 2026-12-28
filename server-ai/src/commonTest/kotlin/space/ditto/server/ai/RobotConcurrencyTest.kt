@@ -106,7 +106,7 @@ class RobotConcurrencyTest {
         val robots = CoordinatorRegistry()
         val chat = ChatService(InMemoryChatStore())
         chat.addListener(robots)
-        chat.createChannel("general")
+        chat.createChannel("general", actorRole = "owner")
         together(30) { n -> robots.register(CoordinatorRecord(id = "bot-$n", project = "demo", runtime = "other")) }
         assertEquals(30, robots.list().size)
         together(30) { n ->

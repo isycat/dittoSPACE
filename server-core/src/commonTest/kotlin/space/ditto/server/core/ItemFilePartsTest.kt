@@ -161,14 +161,14 @@ class ItemFilePartsTest {
         suspend fun texts() = service.getItem("demo", "DEM-1").comments.map { it.textMd }
         val file = listOf("items/demo/DEM-1.md")
 
-        service.createItem(project = "demo", title = "Hinge", actorId = "erin")
-        service.addComment("demo", "DEM-1", "erin", "during the first save")
+        service.createItem(project = "demo", title = "Hinge", actorId = "erin", actorRole = "owner")
+        service.addComment("demo", "DEM-1", "erin", "during the first save", actorRole = "owner")
         firstPut.complete(Unit)
         pushed(2)
         store.resyncPaths(file)
         assertEquals(listOf("during the first save"), texts())
 
-        service.addComment("demo", "DEM-1", "erin", "after it")
+        service.addComment("demo", "DEM-1", "erin", "after it", actorRole = "owner")
         pushed(3)
         store.resyncPaths(file)
         assertEquals(listOf("during the first save", "after it"), texts())
@@ -177,7 +177,7 @@ class ItemFilePartsTest {
         holdRead["on"] = true
         val pull = async { store.resyncPaths(file) }
         withTimeout(10.seconds) { reading.await() }
-        service.addComment("demo", "DEM-1", "erin", "during a pull")
+        service.addComment("demo", "DEM-1", "erin", "during a pull", actorRole = "owner")
         pushed(4)
         finishRead.complete(Unit)
         pull.await()
