@@ -27,6 +27,7 @@ data class ChatChannel(
     val runtime: String = "",
     /** Project/runtime channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
     val wakeOn: String = "all",
+    val public: Boolean = true,
 ) {
     /** True when this channel has subscribers who are woken by plain messages (project or runtime channel). */
     val hasSubscribers: Boolean get() = kind == "channel" && (project.isNotEmpty() || runtime.isNotEmpty())
@@ -86,6 +87,10 @@ interface ChatSource {
     suspend fun markUnread(channel: String, seq: Long)
     /** New public channel; returns its id. */
     suspend fun createChannel(name: String, topic: String): String
+    /** Permanently delete a channel on the server and drop it locally. Throws with the server's reason. */
+    suspend fun deleteChannel(channel: String)
+    /** Hide a conversation locally (e.g. a DM) so it disappears from the list immediately. */
+    fun hideChannel(channel: String) {}
     /** Opens (or finds) the DM with [users] (one person or coordinator, or several for a group); returns its id. */
     suspend fun openDm(users: List<String>): String
     /** Shows messages the server posted on its own, where no listener brings them. */
@@ -183,6 +188,16 @@ object SampleChat : ChatSource {
         val id = name.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
         if (chans.none { it.id == id }) chans = chans + ChatChannel(id, "channel", id, topic)
         version++; return id
+    }
+    override suspend fun deleteChannel(channel: String) {
+        if (channel == "general") error("cannot delete #general")
+        chans = chans.filter { it.id != channel }
+        msgs.remove(channel)
+        version++
+    }
+    override fun hideChannel(channel: String) {
+        chans = chans.filter { it.id != channel }
+        version++
     }
     override suspend fun openDm(users: List<String>): String {
         val id = "dm~" + users.sorted().joinToString("~")

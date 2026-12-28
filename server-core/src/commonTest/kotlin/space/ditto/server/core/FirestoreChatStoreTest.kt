@@ -407,4 +407,59 @@ class FirestoreChatStoreTest {
         assertEquals(0, chans["dittospace"]!!.jsonObject["mentions"]?.jsonPrimitive?.intOrNull)
         assertNotNull(doc["last_mention"])
     }
+
+    @Test
+    fun channelCacheExpiresSoOtherInstancesDropDeletedChannels() = runTest {
+        val server = FakeFirestoreServer()
+        server.seed(
+            "channels/general",
+            buildJsonObject {
+                put("kind", "channel")
+                put("name", "general")
+                put("public", true)
+                put("public_visible", true)
+                put("seq", 1L)
+            },
+        )
+        server.seed(
+            "channels/temp",
+            buildJsonObject {
+                put("kind", "channel")
+                put("name", "temp")
+                put("public", true)
+                put("public_visible", true)
+                put("seq", 2L)
+            },
+        )
+
+        var now = 1_000L
+        val instanceA = FirestoreChatStore(server.client(), channelCacheTtlMillis = 15_000L, nowMillis = { now })
+        val instanceB = FirestoreChatStore(server.client(), channelCacheTtlMillis = 15_000L, nowMillis = { now })
+        val instanceC = FirestoreChatStore(server.client(), channelCacheTtlMillis = 15_000L, nowMillis = { now })
+
+        // All instances warm their caches.
+        assertEquals(setOf("general", "temp"), instanceA.listChannels().map { it.id }.toSet())
+        assertEquals(setOf("general", "temp"), instanceB.listChannels().map { it.id }.toSet())
+        assertEquals(setOf("general", "temp"), instanceC.listChannels().map { it.id }.toSet())
+
+        // Instance A deletes #temp.
+        assertTrue(instanceA.deleteChannel("temp"))
+        assertEquals(listOf("general"), instanceA.listChannels().map { it.id })
+        assertNull(instanceA.getChannel("temp"))
+
+        // Within TTL, instance B hits its cache without extra Firestore GETs.
+        now += 5_000L
+        val getsBefore = server.getCount
+        assertEquals(2, instanceB.listChannels().size)
+        assertEquals(getsBefore, server.getCount)
+
+        // Once TTL expires, instance B refreshes from Firestore and evicts the deleted channel.
+        now += 15_000L
+        assertEquals(listOf("general"), instanceB.listChannels().map { it.id })
+        assertNull(instanceB.getChannel("temp"))
+
+        // Instance C calling getChannel directly after TTL expiry also verifies against Firestore and evicts it.
+        assertNull(instanceC.getChannel("temp"))
+        assertEquals(listOf("general"), instanceC.listChannels().map { it.id })
+    }
 }

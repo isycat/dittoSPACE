@@ -71,6 +71,8 @@ object ApiChat : ChatSource {
     override suspend fun openDm(users: List<String>): String {
         val d = api("POST", "/api/chat/dms", kotlin.js.json("users" to users.toTypedArray()))
         val cid = (d?.id ?: d?.channel?.id) as String
+        recentlyDeleted.remove(cid)
+        unhideChannel(cid)
         loadChannels()
         return cid
     }
@@ -78,8 +80,45 @@ object ApiChat : ChatSource {
     override suspend fun createChannel(name: String, topic: String): String {
         val d = api("POST", "/api/chat/channels", json("name" to name, "topic" to topic))
         val cid = (d?.id ?: d?.channel?.id) as String
+        recentlyDeleted.remove(cid)
+        Follows.invalidateChannels()
         loadChannels()
         return cid
+    }
+
+    override suspend fun deleteChannel(channel: String) {
+        api("DELETE", "/api/chat/channels/$channel")
+        recentlyDeleted[channel] = kotlin.js.Date.now()
+        removeChannel(channel)
+        Follows.invalidateChannels()
+    }
+
+    override fun hideChannel(channel: String) {
+        if (hiddenDms.add(channel)) saveHiddenDms()
+        // Clear any pending unread state for this DM before removing it locally.
+        val c = live[channel] ?: apiChans[channel] ?: chans.firstOrNull { it.id == channel }
+        val head = maxOf(c?.seq ?: 0L, top[channel]?.maxOfOrNull { it.seq } ?: 0L)
+        val read = maxOf(lastRead[channel] ?: 0L, localRead[channel] ?: 0L)
+        if (head > read || (mentions[channel] ?: 0) > 0) {
+            scope.launch {
+                runCatching { api("POST", "/api/chat/channels/$channel/read", json("seq" to head.toDouble())) }
+            }
+        }
+        removeChannel(channel)
+    }
+
+    /** Immediately drops [id] from all local caches, unread state, and active listeners. */
+    fun removeChannel(id: String) {
+        purgeChannelState(id)
+        rebuildChannels()
+    }
+
+    private fun unhideChannel(id: String) {
+        if (hiddenDms.remove(id)) saveHiddenDms()
+    }
+
+    private fun saveHiddenDms() {
+        runCatching { kotlinx.browser.localStorage.setItem("ds-hidden-dms", hiddenDms.joinToString(",")) }
     }
 
     /** Replace a message in every copy this tab holds (the chunk listener confirms it a moment later). */
@@ -101,6 +140,7 @@ object ApiChat : ChatSource {
 
     override suspend fun delete(channel: String, seq: Long) {
         api("DELETE", "/api/chat/channels/$channel/messages/$seq")
+        if (ChatUi.editing == "$channel:$seq") ChatUi.editing = null
         patchLocal(channel, seq) { it.copy(text = "", deleted = true, reactions = emptyMap()) }
     }
 
@@ -118,30 +158,43 @@ object ApiChat : ChatSource {
 
     private suspend fun loadChannels() {
         val d = api("GET", "/api/chat/channels")
-        val api = (d.channels as Array<dynamic>).map { c ->
-            val ch = channelOf(c.id as String, c)
+        pruneRecentlyDeleted()
+        val api = (d.channels as Array<dynamic>).mapNotNull { c ->
+            val id = c.id as String
+            if (id in hiddenDms || id in recentlyDeleted) return@mapNotNull null
+            val ch = channelOf(id, c)
             // The API row carries this member's read state; keep it unless the chat_state listener already has newer.
-            val r = (c.last_read_seq as Number?)?.toLong() ?: (ch.seq - ((c.unread as Number?)?.toLong() ?: 0))
+            val unreadRaw = (c.unread as Number?)?.toLong() ?: (c.unread_count as Number?)?.toLong() ?: 0L
+            val r = (c.last_read_seq as Number?)?.toLong() ?: (ch.seq - unreadRaw)
             if (r > (lastRead[ch.id] ?: -1)) lastRead[ch.id] = r
             (c.unread_mentions as Number?)?.let { mentions[ch.id] = it.toInt() }
             ch
         }
-        // Channels the sidebar listeners already know stay (with their live seq); the API adds the rest.
-        val byId = LinkedHashMap<String, ChatChannel>()
-        api.forEach { byId[it.id] = it }
-        live.forEach { (id, c) -> byId[id] = c }
-        chans = byId.values.map { withUnread(it) }
-        version++
+        val apiIds = api.mapTo(HashSet()) { it.id }
+        apiChans.clear()
+        api.forEach { apiChans[it.id] = it }
+        // Drop stale live entries that the server no longer returns so deleted channels are never resurrected.
+        val staleLive = (livePublic.keys + liveMember.keys + live.keys).filter { it !in apiIds }
+        staleLive.forEach { purgeChannelState(it) }
+        rebuildLiveMap()
+        rebuildChannels()
     }
 
     /** A channel row from the API JSON or a Firestore channel doc (same field names). */
-    private fun channelOf(id: String, c: dynamic) = ChatChannel(
-        id = id, kind = c.kind as String, name = (c.name as String?) ?: id,
-        topic = (c.topic as String?) ?: "", members = strs(c.members), agents = if (Features.ai) strs(c.coordinators ?: c.agents) else emptyList(),
-        owners = strs(c.owners),
-        pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-        project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions", seq = (c.seq as Number?)?.toLong() ?: 0, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
-    )
+    private fun channelOf(id: String, c: dynamic): ChatChannel {
+        val kind = (c.kind as String?) ?: "channel"
+        val seq = (c.seq as Number?)?.toLong() ?: (c.head_seq as Number?)?.toLong() ?: 0L
+        val isPublic = (c.public as? Boolean) ?: (kind == "channel")
+        return ChatChannel(
+            id = id, kind = kind, name = (c.name as String?) ?: id,
+            topic = (c.topic as String?) ?: "", members = strs(c.members), agents = if (Features.ai) strs(c.coordinators ?: c.agents) else emptyList(),
+            owners = strs(c.owners),
+            pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
+            project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions",
+            seq = seq, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
+            public = isPublic,
+        )
+    }
 
     /**
      * Unread state, Slack-style, at one listener per kind instead of one per channel: two queries over the channel docs
@@ -149,12 +202,59 @@ object ApiChat : ChatSource {
      * Firestore read is billed only when one of those docs changes. [localRead] is what this tab has marked read but the
      * server may not have saved yet, so badges clear at once and never come back while the POST is in flight.
      */
+    private val apiChans = LinkedHashMap<String, ChatChannel>()
+    private val livePublic = LinkedHashMap<String, ChatChannel>()
+    private val liveMember = LinkedHashMap<String, ChatChannel>()
+    private var publicLoaded = false
+    private var memberLoaded = false
     private val live = LinkedHashMap<String, ChatChannel>()
+    private val recentlyDeleted = mutableMapOf<String, Double>()
+    private val hiddenDms: MutableSet<String> = runCatching {
+        (kotlinx.browser.localStorage.getItem("ds-hidden-dms") ?: "")
+            .split(',').filter { it.isNotBlank() }.toMutableSet()
+    }.getOrDefault(mutableSetOf())
     private val lastRead = mutableMapOf<String, Long>()
     private val localRead = mutableMapOf<String, Long>()
     private val mentions = mutableMapOf<String, Int>()
     private val chunkOf = mutableMapOf<String, Int>()
     private var sidebarStops = listOf<() -> Unit>()
+
+    private fun pruneRecentlyDeleted() {
+        val now = kotlin.js.Date.now()
+        recentlyDeleted.entries.removeAll { (_, ts) -> now - ts > 5_000.0 }
+    }
+
+    private fun rebuildLiveMap() {
+        live.clear()
+        livePublic.forEach { (id, c) -> live[id] = c }
+        liveMember.forEach { (id, c) -> live[id] = c }
+    }
+
+    private fun purgeChannelState(id: String) {
+        apiChans.remove(id)
+        livePublic.remove(id)
+        liveMember.remove(id)
+        live.remove(id)
+        chunkOf.remove(id)
+        lastRead.remove(id)
+        localRead.remove(id)
+        mentions.remove(id)
+        readJobs.remove(id)?.cancel()
+        top.remove(id)
+        older.remove(id)
+        current.remove(id)
+        sent.remove(id)
+        pending.remove(id)
+        threads.keys.filter { it.first == id }.forEach { threads.remove(it) }
+        if (holdUnread == id) holdUnread = null
+        if (viewed == id) viewed = null
+        if (listening == id) {
+            stop?.invoke(); stop = null
+            stopChunk?.invoke(); stopChunk = null
+            listening = null
+            chunkN = -1
+        }
+    }
 
     private fun withUnread(c: ChatChannel): ChatChannel {
         val read = maxOf(lastRead[c.id] ?: 0, localRead[c.id] ?: 0)
@@ -172,30 +272,63 @@ object ApiChat : ChatSource {
         if (channel != null) markRead(channel)
     }
 
+    private fun rebuildChannels() {
+        val byId = LinkedHashMap<String, ChatChannel>()
+        apiChans.forEach { (id, c) -> if (id !in hiddenDms) byId[id] = c }
+        live.forEach { (id, c) -> if (id !in hiddenDms) byId[id] = c }
+        chans = byId.values.sortedWith(compareBy<ChatChannel> { it.kind != "channel" }.thenBy { it.name.lowercase() }).map { withUnread(it) }
+        version++
+    }
+
     private fun refresh() {
         // New messages in the channel on screen are read as they land, before the badge could ever render.
         viewed?.takeIf { it != holdUnread }?.let { v -> val s = live[v]?.seq ?: 0; if (s > maxOf(lastRead[v] ?: 0, localRead[v] ?: 0)) { markRead(v); return } }
-        val byId = LinkedHashMap<String, ChatChannel>()
-        chans.forEach { byId[it.id] = it }
-        live.forEach { (id, c) -> byId[id] = c }
-        chans = byId.values.sortedWith(compareBy<ChatChannel> { it.kind != "channel" }.thenBy { it.name.lowercase() }).map { withUnread(it) }
-        version++
+        rebuildChannels()
     }
 
     private fun watchSidebar() {
         if (Config.local) return
         val mid = (Session.state as? SessionState.Member)?.mid ?: return
         sidebarStops.forEach { it() }
+        livePublic.clear()
+        liveMember.clear()
+        live.clear()
+        publicLoaded = false
+        memberLoaded = false
         val fail: (space.ditto.web.fb.FirestoreError) -> Unit = { err -> console.error("chat sidebar listener", err) }
         val col = space.ditto.web.fb.collection(Session.db, "channels")
-        val onDocs: (space.ditto.web.fb.QuerySnapshot) -> Unit = { qs ->
+        fun applyQuerySnapshot(
+            bucket: LinkedHashMap<String, ChatChannel>,
+            other: LinkedHashMap<String, ChatChannel>,
+            isPublic: Boolean,
+            qs: space.ditto.web.fb.QuerySnapshot,
+        ) {
+            pruneRecentlyDeleted()
+            val prevIds = bucket.keys.toSet()
+            val next = LinkedHashMap<String, ChatChannel>()
             qs.docs.forEach { d ->
                 val data = d.data() ?: return@forEach
-                live[d.id] = channelOf(d.id, data)
+                if (d.id in recentlyDeleted || d.id in hiddenDms) return@forEach
+                next[d.id] = channelOf(d.id, data)
                 val n = ((data.chunks as Array<dynamic>?)?.lastOrNull()?.n as Number?)?.toInt()
                 if (n != null) chunkOf[d.id] = n
                 if (d.id == listening && n != null && n != chunkN) follow(d.id, n)
             }
+            bucket.clear()
+            bucket.putAll(next)
+            if (isPublic) publicLoaded = true else memberLoaded = true
+            // Remove channels that disappeared from this query and are not present in the other query.
+            val removed = prevIds - next.keys
+            removed.forEach { id -> if (id !in other) purgeChannelState(id) }
+            // Reconcile initial API rows against authoritative Firestore queries (handles deletes before listener attach).
+            apiChans.toList().forEach { (id, c) ->
+                val expectsPublic = c.kind == "channel" && c.project.isEmpty() && c.public
+                val expectsMember = c.kind != "channel"
+                if ((publicLoaded && expectsPublic && id !in livePublic) || (memberLoaded && expectsMember && id !in liveMember)) {
+                    purgeChannelState(id)
+                }
+            }
+            rebuildLiveMap()
             refresh()
         }
         sidebarStops = listOf(
@@ -205,10 +338,14 @@ object ApiChat : ChatSource {
                     space.ditto.web.fb.where("kind", "==", "channel"),
                     space.ditto.web.fb.where("public_visible", "==", true),
                 ),
-                onDocs,
+                { qs -> applyQuerySnapshot(livePublic, liveMember, isPublic = true, qs) },
                 fail,
             ),
-            space.ditto.web.fb.onQuerySnapshot(space.ditto.web.fb.query(col, space.ditto.web.fb.where("members", "array-contains", mid)), onDocs, fail),
+            space.ditto.web.fb.onQuerySnapshot(
+                space.ditto.web.fb.query(col, space.ditto.web.fb.where("members", "array-contains", mid)),
+                { qs -> applyQuerySnapshot(liveMember, livePublic, isPublic = false, qs) },
+                fail,
+            ),
             space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "chat_state", mid), { snap ->
                 val cs = snap.data()?.channels
                 if (cs != null) (js("Object").keys(cs) as Array<String>).forEach { id ->
@@ -292,6 +429,10 @@ object ApiChat : ChatSource {
         // The sidebar listeners already carry this channel's doc (and its chunk list), so no extra listener is needed.
         if (sidebarStops.isNotEmpty() && channel in live) { chunkOf[channel]?.let { follow(channel, it) }; return }
         stop = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel), { snap ->
+            if (!snap.exists()) {
+                removeChannel(channel)
+                return@onSnapshot
+            }
             val n = ((snap.data()?.chunks as Array<dynamic>?)?.lastOrNull()?.n as Number?)?.toInt() ?: return@onSnapshot
             if (n != chunkN) follow(channel, n)
         }, chunkFail(channel))
@@ -327,8 +468,10 @@ object ApiChat : ChatSource {
             chunkN = n
             stopChunk?.invoke()
             stopChunk = space.ditto.web.fb.onSnapshot(space.ditto.web.fb.doc(Session.db, "channels", channel, "chunks", n.toString().padStart(6, '0')), { cs ->
-                current[channel] = chunkMsgs(cs.data())
+                val data = cs.data()
+                current[channel] = chunkMsgs(data)
                 top[channel] = (older[channel].orEmpty() + current[channel].orEmpty()).distinctBy { it.seq }.sortedBy { it.seq }
+                syncThreadsFromChunk(channel, allChunkMsgs(data))
                 problem = null
                 version++
             }, fail)
@@ -345,6 +488,25 @@ object ApiChat : ChatSource {
 
     private fun chunkMsgs(d: dynamic): List<ChatMessage> =
         if (d == null) emptyList() else (d.msgs as Array<dynamic>?).orEmpty().filter { it.in_channel == true || (it.thread_of == null || it.thread_of == 0) }.map { msg(it) }
+
+    private fun allChunkMsgs(d: dynamic): List<ChatMessage> =
+        if (d == null) emptyList() else (d.msgs as Array<dynamic>?).orEmpty().map { msg(it) }
+
+    /** Keep any loaded thread views in sync with edits, deletes, reactions, and replies arriving in the newest chunk. */
+    private fun syncThreadsFromChunk(channel: String, chunkAll: List<ChatMessage>) {
+        if (chunkAll.isEmpty()) return
+        val bySeq = chunkAll.associateBy { it.seq }
+        threads.keys.filter { it.first == channel }.forEach { key ->
+            val root = key.second
+            val existing = threads[key].orEmpty()
+            val merged = LinkedHashMap<Long, ChatMessage>()
+            existing.forEach { m -> merged[m.seq] = bySeq[m.seq] ?: m }
+            chunkAll.forEach { m ->
+                if (m.seq == root || m.threadOf == root) merged[m.seq] = m
+            }
+            threads[key] = merged.values.sortedBy { it.seq }
+        }
+    }
 
     private fun loadThread(channel: String, root: Long) {
         scope.launch {

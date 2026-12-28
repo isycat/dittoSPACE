@@ -33,6 +33,11 @@ object Follows {
 
     private var channels: Map<String, String> = emptyMap()
 
+    /** Clears the cached project-channel map after channels are created or deleted. */
+    fun invalidateChannels() {
+        channels = emptyMap()
+    }
+
     /** The project channel that membership lives on (GET /api/chat/channels, read once). */
     private suspend fun channelOf(project: String): String {
         if (channels.isEmpty()) channels = (api("GET", "/api/chat/channels").channels as Array<dynamic>)

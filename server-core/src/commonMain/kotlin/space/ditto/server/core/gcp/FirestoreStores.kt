@@ -21,6 +21,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
+import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.profile.MemberProfile
 import space.ditto.server.core.profile.ProfileStore
@@ -65,13 +66,17 @@ class FirestoreProfileStore(
  * - Message chunks at `channels/{id}/chunks/{000000}` holding `msgs: [...]` (~200 msgs/chunk)
  * - Read cursors at `chat_state/{actorId}` with nested `channels.{channelId}` map
  *
- * Keeps a write-through in-memory channel & cursor cache to minimize Firestore read costs.
+ * Keeps a short-TTL write-through in-memory channel & cursor cache to minimize Firestore read costs while
+ * converging across multi-instance deployments (e.g. Cloud Run) when another instance creates, edits, or
+ * deletes a channel.
  * Reads never wait for a write: changes to one channel, and to one actor's cursors, run one after the other.
  */
 class FirestoreChatStore(
     private val fs: FirestoreClient,
     private val chunkMaxMessages: Int = DEFAULT_CHUNK_MAX_MESSAGES,
     private val projectAccessResolver: (suspend (String) -> Pair<Boolean, List<String>>)? = null,
+    private val channelCacheTtlMillis: Long = DEFAULT_CHANNEL_CACHE_TTL_MS,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : ChatStore {
     private val channelWrites = KeyedMutex<String>()
     private val cursorWrites = KeyedMutex<String>()
@@ -93,7 +98,9 @@ class FirestoreChatStore(
     private val cachedChannels = SharedMap<String, ChannelRecord>()
 
     @Volatile
-    private var allChannelsCached = false
+    private var channelsCachedAtMillis: Long = Long.MIN_VALUE
+    private val channelCachedAt = SharedMap<String, Long>()
+    private val channelLastWrittenAt = SharedMap<String, Long>()
     private val channelChunks = SharedMap<String, List<ChunkMeta>>()
     private val channelExtras = SharedMap<String, ChannelExtras>()
     private val channelHeadSeqs = SharedMap<String, Long>()
@@ -101,17 +108,48 @@ class FirestoreChatStore(
     /** Per actor, an immutable map that is replaced on every change. */
     private val cachedChatStates = SharedMap<String, Map<String, JsonObject>>()
 
+    private fun isListCacheFresh(now: Long = nowMillis()): Boolean {
+        val cachedAt = channelsCachedAtMillis
+        return cachedAt != Long.MIN_VALUE && channelCacheTtlMillis > 0L && (now - cachedAt) < channelCacheTtlMillis
+    }
+
+    private fun isChannelFresh(id: String, now: Long = nowMillis()): Boolean {
+        val cachedAt = channelCachedAt[id] ?: return false
+        return channelCacheTtlMillis > 0L && (now - cachedAt) < channelCacheTtlMillis
+    }
+
+    private fun evictChannel(id: String) {
+        cachedChannels.remove(id)
+        channelCachedAt.remove(id)
+        channelChunks.remove(id)
+        channelExtras.remove(id)
+        channelHeadSeqs.remove(id)
+    }
+
     override suspend fun listChannels(): List<ChannelRecord> {
-        if (allChannelsCached) return cachedChannels.values
+        val now = nowMillis()
+        if (isListCacheFresh(now)) return cachedChannels.values
+        val fetchStart = now
         val docs = fs.listDocuments("channels")
+        val liveIds = HashSet<String>(docs.size)
         val needsBackfill = mutableListOf<ChannelRecord>()
+        val refreshTime = nowMillis()
         for (doc in docs) {
-            val rec = decodeAndCacheChannelDoc(doc)
+            liveIds += doc.id
+            val locallyWrittenDuringFetch = (channelLastWrittenAt[doc.id] ?: Long.MIN_VALUE) >= fetchStart
+            val rec = decodeAndCacheChannelDoc(doc, overwrite = !locallyWrittenDuringFetch, cachedAt = refreshTime)
             if (doc.fields["public_visible"] == null) {
                 needsBackfill += rec
             }
         }
-        allChannelsCached = true
+        // Evict channels that no longer exist in Firestore (e.g. deleted by another instance),
+        // keeping any channel created locally while this list call was in flight.
+        for (id in cachedChannels.keys) {
+            if (id !in liveIds && (channelLastWrittenAt[id] ?: Long.MIN_VALUE) < fetchStart) {
+                evictChannel(id)
+            }
+        }
+        channelsCachedAtMillis = refreshTime
         // Backfill public_visible & members on legacy channel docs once so strict Firestore rules match immediately.
         for (rec in needsBackfill) {
             runCatching { saveChannel(cachedChannels[rec.id] ?: rec) }
@@ -120,12 +158,23 @@ class FirestoreChatStore(
     }
 
     override suspend fun getChannel(id: String): ChannelRecord? {
-        cachedChannels[id]?.let { return it }
-        if (!allChannelsCached) {
+        val now = nowMillis()
+        if (isChannelFresh(id, now)) {
+            cachedChannels[id]?.let { return it }
+        }
+        if (channelsCachedAtMillis == Long.MIN_VALUE && id !in cachedChannels) {
             return listChannels().firstOrNull { it.id == id }
         }
-        val doc = fs.getDocument("channels/$id") ?: return null
-        return decodeAndCacheChannelDoc(doc)
+        val fetchStart = now
+        val doc = fs.getDocument("channels/$id")
+        if (doc == null) {
+            if ((channelLastWrittenAt[id] ?: Long.MIN_VALUE) < fetchStart) {
+                evictChannel(id)
+            }
+            return cachedChannels[id]
+        }
+        val locallyWrittenDuringFetch = (channelLastWrittenAt[id] ?: Long.MIN_VALUE) >= fetchStart
+        return decodeAndCacheChannelDoc(doc, overwrite = !locallyWrittenDuringFetch, cachedAt = nowMillis())
     }
 
     override suspend fun saveChannel(channel: ChannelRecord) = channelWrites.withLock(channel.id) {
@@ -166,8 +215,11 @@ class FirestoreChatStore(
             put("private_project", isPrivProject)
         }
         fs.patchDocument("channels/${channel.id}", fields)
+        val now = nowMillis()
         channelHeadSeqs.update(channel.id) { maxOf(it ?: 0L, channel.headSeq) }
         cachedChannels[channel.id] = channel
+        channelCachedAt[channel.id] = now
+        channelLastWrittenAt[channel.id] = now
     }
 
     override suspend fun deleteChannel(id: String): Boolean = channelWrites.withLock(id) {
@@ -176,10 +228,8 @@ class FirestoreChatStore(
             runCatching { fs.deleteDocument("channels/$id/chunks/${doc.id}") }
         }
         val deleted = fs.deleteDocument("channels/$id")
-        cachedChannels.remove(id)
-        channelChunks.remove(id)
-        channelExtras.remove(id)
-        channelHeadSeqs.remove(id)
+        evictChannel(id)
+        channelLastWrittenAt.remove(id)
         deleted
     }
 
@@ -328,8 +378,12 @@ class FirestoreChatStore(
         decodeAndCacheChannelDoc(doc)
     }
 
-    /** Keeps what is already cached: a write made while [doc] was being read is newer. Returns the cached record. */
-    private fun decodeAndCacheChannelDoc(doc: FirestoreDocument): ChannelRecord {
+    /** Decodes [doc] into cache; when [overwrite] is false, keeps any newer local entry already cached. */
+    private fun decodeAndCacheChannelDoc(
+        doc: FirestoreDocument,
+        overwrite: Boolean = false,
+        cachedAt: Long = nowMillis(),
+    ): ChannelRecord {
         val f = doc.fields
         val kind = f["kind"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "channel" }
         val owners = stringList(f["owners"])
@@ -339,8 +393,12 @@ class FirestoreChatStore(
             ?: f["head_seq"]?.jsonPrimitive?.longOrNull
             ?: 0L
         val chunks = parseChunks(f["chunks"])
-        channelChunks.putIfAbsent(doc.id, chunks)
-        channelHeadSeqs.update(doc.id) { maxOf(it ?: 0L, headSeq) }
+        if (overwrite) {
+            channelChunks[doc.id] = chunks
+        } else {
+            channelChunks.putIfAbsent(doc.id, chunks)
+        }
+        val effectiveHead = channelHeadSeqs.update(doc.id) { maxOf(it ?: 0L, headSeq) } ?: headSeq
         val extras = ChannelExtras(
             members = members,
             coordinators = coordinators,
@@ -348,7 +406,11 @@ class FirestoreChatStore(
             createdAt = normalizeTimestamp(f["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()),
             wakeOn = f["wake_on"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
-        channelExtras.putIfAbsent(doc.id, extras)
+        if (overwrite) {
+            channelExtras[doc.id] = extras
+        } else {
+            channelExtras.putIfAbsent(doc.id, extras)
+        }
         val rec = ChannelRecord(
             id = doc.id,
             name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { doc.id },
@@ -356,11 +418,17 @@ class FirestoreChatStore(
             project = f["project"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             topic = f["topic"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             owners = owners,
-            headSeq = headSeq,
+            headSeq = effectiveHead,
             pins = longList(f["pins"]),
             public = f["public"]?.jsonPrimitive?.booleanOrNull ?: (kind == "channel"),
         )
-        return cachedChannels.putIfAbsent(doc.id, rec)
+        channelCachedAt[doc.id] = cachedAt
+        return if (overwrite) {
+            cachedChannels[doc.id] = rec
+            rec
+        } else {
+            cachedChannels.putIfAbsent(doc.id, rec)
+        }
     }
 
     private suspend fun appendMessageToChunk(
@@ -445,6 +513,7 @@ class FirestoreChatStore(
 
     companion object {
         const val DEFAULT_CHUNK_MAX_MESSAGES = 200
+        const val DEFAULT_CHANNEL_CACHE_TTL_MS = 15_000L
 
         fun chunkDocId(n: Int): String = n.toString().padStart(6, '0')
 

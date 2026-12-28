@@ -575,7 +575,7 @@ class ChatService(
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         if (existing.author != actorId && !isAdmin) throw ChatException("forbidden", "cannot delete another member's message")
-        val updated = existing.copy(text = "", deleted = true)
+        val updated = existing.copy(text = "", deleted = true, reactions = emptyMap())
         store.saveMessage(channelId, updated)
         updated
     }

@@ -25,15 +25,16 @@ fun InboxView(view: String, chans: List<ChatChannel>) {
             else -> ch.name
         }
     }
+    val chansKey = chans.map { it.id }.joinToString(",")
     val load: Load<List<InboxRow>> = when (view) {
-        "mentions" -> useApi("/api/chat/mentions?limit=50") { r ->
+        "mentions" -> useApi("/api/chat/mentions?limit=50", key = chansKey) { r ->
             (r.hits as? Array<dynamic>).orEmpty().map { h ->
                 val c = h.channel as String; val seq = (h.seq as Number).toLong(); val of = (h.thread_of as? Number)?.toLong() ?: 0
                 InboxRow(h.author as String, c, h.at as String, h.snippet as String,
                     "/chat/$c/${if (of > 0) of else seq}", thread = of)
             }
         }
-        "threads" -> useApi("/api/chat/threads?limit=50") { r ->
+        "threads" -> useApi("/api/chat/threads?limit=50", key = chansKey) { r ->
             (r.threads as? Array<dynamic>).orEmpty().map { t ->
                 val c = t.channel as String; val seq = (t.seq as Number).toLong(); val n = (t.replies as Number).toInt()
                 InboxRow(t.author as String, c, t.last_reply_at as String, t.snippet as String, "/chat/$c/$seq", thread = seq,

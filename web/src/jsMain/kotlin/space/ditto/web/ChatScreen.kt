@@ -84,8 +84,19 @@ fun ChatScreen(s: SessionState.Member) {
     val me = me(s) ?: s.user.uid
     val chans = src.channels()
     if (src === ApiChat && ApiChat.available == null) { E("div", "card empty") { E("span", "mut") { T("Loading chat…") } }; return }
-    val ch = chans.firstOrNull { it.id == ChatUi.channel } ?: chans.firstOrNull { it.kind == "channel" } ?: chans.firstOrNull()
+    val ch = chans.firstOrNull { it.id == ChatUi.channel }
+        ?: chans.firstOrNull { it.id == "general" }
+        ?: chans.firstOrNull { it.kind == "channel" }
+        ?: chans.firstOrNull()
     if (ch == null) { E("div", "card empty") { E("span", "mut") { T("No channels yet.") } }; return }
+    val view = ChatUi.view
+    androidx.compose.runtime.LaunchedEffect(ch.id, ChatUi.channel, view) {
+        if (view == null && ChatUi.channel != ch.id) {
+            ChatUi.thread = 0
+            if (ChatUi.side != null) ChatUi.side = null
+            Ui.navigate("/chat/${ch.id}")
+        }
+    }
     // The open channel stays read while the tab is visible: on open, on every new message, and when the tab comes back.
     var shown by remember { mutableStateOf(kotlinx.browser.document.asDynamic().visibilityState != "hidden") }
     DisposableEffect(Unit) {
@@ -93,7 +104,6 @@ fun ChatScreen(s: SessionState.Member) {
         kotlinx.browser.document.addEventListener("visibilitychange", l)
         onDispose { kotlinx.browser.document.removeEventListener("visibilitychange", l) }
     }
-    val view = ChatUi.view
     DisposableEffect(ch.id, shown, view) { src.viewing(if (shown && view == null) ch.id else null); onDispose { src.viewing(null) } }
     androidx.compose.runtime.LaunchedEffect(ch.id, ch.unread, ch.mentions, shown, view) { if (shown && view == null) src.markRead(ch.id) }
 
@@ -143,21 +153,22 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val owner = (Session.state as? SessionState.Member)?.role == "owner"
     fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; ChatUi.activeMsg = null; if (ChatUi.side == "thread") ChatUi.side = null }
-    var hiddenDms by remember {
-        mutableStateOf(
-            (kotlinx.browser.localStorage.getItem("ds-hidden-dms") ?: "")
-                .split(',').filter { it.isNotBlank() }.toSet(),
-        )
+    fun leaveIfCurrent(id: String) {
+        if (current == id || ChatUi.channel == id) {
+            ChatUi.thread = 0
+            if (ChatUi.side != null) ChatUi.side = null
+            val fallback = src.channels().firstOrNull { it.id == "general" }?.id
+                ?: src.channels().firstOrNull { it.kind == "channel" }?.id
+            if (fallback != null) {
+                if (ChatUi.view == null) Ui.navigate("/chat/$fallback") else ChatUi.channel = fallback
+            }
+        }
     }
     fun hideDm(id: String) {
-        val next = hiddenDms + id
-        hiddenDms = next
-        kotlinx.browser.localStorage.setItem("ds-hidden-dms", next.joinToString(","))
-        if (current == id) Ui.navigate("/chat/general")
-        scope.launch { runCatching { api("POST", "/api/chat/channels/$id/leave", kotlin.js.json()) } }
+        src.hideChannel(id)
+        leaveIfCurrent(id)
         Ui.toast("Direct message hidden")
     }
     fun deleteChannel(c: ChatChannel) {
@@ -176,8 +187,13 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
             danger = true,
         ) { vals ->
             if (vals["confirm"].orEmpty().trim() != c.name) error("Type ${c.name} exactly to confirm")
-            api("DELETE", "/api/chat/channels/${c.id}")
-            if (current == c.id) Ui.navigate("/chat/general")
+            try {
+                src.deleteChannel(c.id)
+            } catch (e: Throwable) {
+                Ui.toast("Could not delete #${c.name}: ${e.message ?: "the server refused"}")
+                throw e
+            }
+            leaveIfCurrent(c.id)
             Ui.toast("Deleted #${c.name}")
         }
     }
@@ -274,7 +290,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
         }
         E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { newMessage(src, ppl, (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id ?: "") }) { Icon("add") } }
         val people = LocalPeople.current
-        chans.filter { it.kind != "channel" && (it.id !in hiddenDms || it.id == current || it.unread > 0) }.forEach { c ->
+        chans.filter { it.kind != "channel" }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
             val others = c.members.filter { it != myId }.map(CoordDir::canon).distinct()
             E("a", href = "/chat/${c.id}", attrs = if (c.id == current) mapOf("aria-current" to "page") else emptyMap(), onClick = { open(c.id) }, menu = { dmMenu(c) }) {

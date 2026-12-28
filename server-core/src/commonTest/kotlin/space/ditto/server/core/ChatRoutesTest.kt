@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatReadResponse
 import space.ditto.server.core.chat.ChatRoutes
 import space.ditto.server.core.chat.ChatService
@@ -157,5 +158,102 @@ class ChatRoutesTest {
         val chIdsAfter = CoreJson.parseToJsonElement(chansAfter.bodyAsText())
             .jsonObject["channels"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
         assertEquals(listOf("general"), chIdsAfter)
+    }
+
+    @Test
+    fun deletingChannelRemovesItFromListMessagesSearchMentionsAndThreads() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val verifier = SessionVerifier { token ->
+            when (token) {
+                "remy" -> MemberPrincipal(remy)
+                "bob" -> MemberPrincipal(bob)
+                else -> null
+            }
+        }
+        val store = InMemoryChatStore()
+        val service = ChatService(store)
+        val extensions = ChatExtensions(service, store)
+        val routes = ChatRoutes(verifier, service, extensions)
+        application { routing { routes.install(this) } }
+
+        service.createChannel("general")
+        val create = client.post("/api/chat/channels") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"temp-room","topic":"Scratch space"}""")
+        }
+        assertEquals(HttpStatusCode.Created, create.status)
+
+        // Post a root message with a mention and a thread reply in temp-room.
+        val rootPost = client.post("/api/chat/channels/temp-room/messages") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"text":"@bob check temp-needle"}""")
+        }
+        assertEquals(HttpStatusCode.Created, rootPost.status)
+        val replyPost = client.post("/api/chat/channels/temp-room/messages") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+            setBody("""{"text":"reply in temp","thread_of":1}""")
+        }
+        assertEquals(HttpStatusCode.Created, replyPost.status)
+
+        // Verify temp-room is visible across list, search, mentions, and threads before deletion.
+        val listBefore = CoreJson.parseToJsonElement(
+            client.get("/api/chat/channels") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["channels"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("general", "temp-room"), listBefore)
+
+        val searchBefore = CoreJson.parseToJsonElement(
+            client.get("/api/chat/search?q=temp-needle") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["hits"]!!.jsonArray
+        assertEquals(1, searchBefore.size)
+
+        val mentionsBefore = CoreJson.parseToJsonElement(
+            client.get("/api/chat/mentions") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["hits"]!!.jsonArray
+        assertEquals(1, mentionsBefore.size)
+
+        val threadsBefore = CoreJson.parseToJsonElement(
+            client.get("/api/chat/threads") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["threads"]!!.jsonArray
+        assertEquals(1, threadsBefore.size)
+
+        // Delete temp-room.
+        val del = client.delete("/api/chat/channels/temp-room") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.OK, del.status)
+
+        // Subsequent reads no longer return temp-room or any of its messages, mentions, or threads.
+        val listAfterOwner = CoreJson.parseToJsonElement(
+            client.get("/api/chat/channels") { cookie("__session", "remy") }.bodyAsText(),
+        ).jsonObject["channels"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(listOf("general"), listAfterOwner)
+
+        val listAfterMember = CoreJson.parseToJsonElement(
+            client.get("/api/chat/channels") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["channels"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertEquals(listOf("general"), listAfterMember)
+
+        val msgsAfter = client.get("/api/chat/channels/temp-room/messages") { cookie("__session", "bob") }
+        assertEquals(HttpStatusCode.NotFound, msgsAfter.status)
+
+        val searchAfter = CoreJson.parseToJsonElement(
+            client.get("/api/chat/search?q=temp-needle") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["hits"]!!.jsonArray
+        assertEquals(0, searchAfter.size)
+
+        val mentionsAfter = CoreJson.parseToJsonElement(
+            client.get("/api/chat/mentions") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["hits"]!!.jsonArray
+        assertEquals(0, mentionsAfter.size)
+
+        val threadsAfter = CoreJson.parseToJsonElement(
+            client.get("/api/chat/threads") { cookie("__session", "bob") }.bodyAsText(),
+        ).jsonObject["threads"]!!.jsonArray
+        assertEquals(0, threadsAfter.size)
     }
 }
