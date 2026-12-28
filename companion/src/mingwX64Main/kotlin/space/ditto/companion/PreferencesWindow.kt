@@ -356,7 +356,7 @@ object PreferencesWindow {
         val l = railW + c.s(PAD_DP)
         val r = minOf(w - c.s(PAD_DP), l + c.s(COLUMN_W_DP))
         when (currentPage) {
-            PrefsPage.GENERAL -> drawGeneralPage(c, l, w - c.s(PAD_DP), h, cb, outHits)
+            PrefsPage.GENERAL -> drawGeneralPage(c, l, r, h, cb, outHits)
             PrefsPage.SERVERS -> drawServersPage(c, l, r, h, cb, outHits)
             PrefsPage.AI -> drawAiPage(c, l, r, cb, outHits)
         }
@@ -485,13 +485,17 @@ object PreferencesWindow {
         }
         y += c.s(BUTTON_DP)
         val detail = when {
-            active == null -> "Pick a server above or add a local vault / remote server in Servers."
+            active == null -> "Pick a server above or add one in Servers."
             error != null -> "Error: $error"
             local -> "Vault: ${active.vaultDir}"
-            else -> "Zero background polling (cloud scales to zero when idle)"
+            else -> null
         }
-        c.drawText(detail, text, y, r, y + c.s(18), if (error != null) GdiTheme.error else GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi))
-        y += c.s(20)
+        if (detail != null) {
+            c.drawText(detail, text, y, r, y + c.s(18), if (error != null) GdiTheme.error else GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi))
+            y += c.s(20)
+        } else {
+            y += c.s(12)
+        }
 
         drawName(c, l, y + c.s((BUTTON_DP - CONTROL_DP) / 2), "Settings & logs directory", null, outHits)
         val dir = CompanionPaths.rootDir()
@@ -517,12 +521,12 @@ object PreferencesWindow {
             if (sel || hoveredId == oid) {
                 c.drawRoundRect(ctl + pad, oy, pickR - pad, oy + itemH, c.sf(12f), if (sel) GdiTheme.selected else GdiTheme.hover)
             }
-            var labelL = ctl + pad + c.s(12)
+            val labelL = ctl + pad + c.s(12)
+            val labelR = if (sel) pickR - pad - c.s(36) else pickR - pad - c.s(12)
+            c.drawText(label, labelL, oy, labelR, oy + itemH, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
             if (sel) {
-                c.drawCheckmark(labelL + c.sf(9f), oy + itemH / 2f, c.sf(12f), GdiTheme.onSurface)
-                labelL += c.s(28)
+                c.drawCheckmark(pickR - pad - c.s(18) + c.sf(0f), oy + itemH / 2f, c.sf(12f), GdiTheme.onSurface)
             }
-            c.drawText(label, labelL, oy, pickR - pad - c.s(12), oy + itemH, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
             outHits += RectHit(ctl + pad, oy, pickR - pad, oy + itemH, oid) {
                 activeDropdownOpen = false
                 cb.updateConfig { it.copy(activeServerId = sid) }
@@ -697,11 +701,6 @@ object PreferencesWindow {
         value("Codex CLI", cfg.ai.codex.exe.ifBlank { "default on PATH" })
         y += c.s(ROW_DP)
         value("Claude dirs", cfg.ai.claudeDirs.size.toString())
-        y += c.s(ROW_DP + 2)
-        c.drawText(
-            "No background phone-home: the companion never contacts remote servers when idle.",
-            l, y, r, y + c.s(18), GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi),
-        )
     }
 
     private fun openServerEditor(initial: ServerProfile, isNew: Boolean, cb: PreferencesCallbacks) {

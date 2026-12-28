@@ -268,58 +268,6 @@ object WindowsPlatform {
     }
 
     /**
-     * Native Windows directory picker invoked with `CREATE_NO_WINDOW` (zero console flash).
-     */
-    fun pickDirectory(initialDir: String): String? = memScoped {
-        val safeInit = initialDir.replace("'", "''").replace('/', '\\')
-        val outFile = "${CompanionPaths.logsDir()}\\.dirpick.tmp"
-        val safeOut = outFile.replace("'", "''")
-        space.ditto.server.core.ensureDir(CompanionPaths.logsDir())
-        space.ditto.server.core.deleteFile(outFile)
-
-        val script = buildString {
-            append("Add-Type -AssemblyName System.Windows.Forms; ")
-            append("\$d = New-Object System.Windows.Forms.OpenFileDialog; ")
-            append("\$d.ValidateNames = \$false; \$d.CheckFileExists = \$false; \$d.CheckPathExists = \$true; ")
-            append("\$d.FileName = 'Select Directory'; \$d.Title = 'Choose local vault directory'; ")
-            if (safeInit.isNotBlank()) {
-                append("if (Test-Path '$safeInit') { \$d.InitialDirectory = '$safeInit' }; ")
-            }
-            append("if (\$d.ShowDialog() -eq 'OK') { [System.IO.File]::WriteAllText('$safeOut', [System.IO.Path]::GetDirectoryName(\$d.FileName)) }")
-        }
-        val cmdLine = "powershell.exe -NoProfile -STA -WindowStyle Hidden -Command \"$script\""
-        val cmdBuf = allocArray<WCHARVar>(cmdLine.length + 1)
-        for (i in cmdLine.indices) cmdBuf[i] = cmdLine[i].code.toUShort()
-        cmdBuf[cmdLine.length] = 0u
-
-        val si = alloc<STARTUPINFOW>()
-        si.cb = sizeOf<STARTUPINFOW>().toUInt()
-        val pi = alloc<PROCESS_INFORMATION>()
-        val created = CreateProcessW(
-            null,
-            cmdBuf,
-            null,
-            null,
-            0,
-            CREATE_NO_WINDOW.toUInt(),
-            null,
-            null,
-            si.ptr,
-            pi.ptr,
-        ) != 0
-        if (!created) return null
-        try {
-            WaitForSingleObject(pi.hProcess, INFINITE)
-        } finally {
-            CloseHandle(pi.hThread)
-            CloseHandle(pi.hProcess)
-        }
-        val picked = space.ditto.server.core.readFileBytes(outFile)?.decodeToString()?.trim()?.takeIf { it.isNotBlank() }
-        space.ditto.server.core.deleteFile(outFile)
-        picked
-    }
-
-    /**
      * Builds a 32-bit BGRA `HICON` from the official dittoSPACE PNG assets:
      * - [tile] = `true`: `dittoSPACE.png` rounded dark tile (for window titlebars, Alt+Tab, taskbar)
      * - [tile] = `false`: `dittoSPACE-transparent.png` borderless brackets (for the system tray),

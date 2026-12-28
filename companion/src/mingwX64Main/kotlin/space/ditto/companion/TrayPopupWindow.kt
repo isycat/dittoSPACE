@@ -529,15 +529,12 @@ object TrayPopupWindow {
                     }
                     var labelL = textL
                     val path = iconPath(e.icon)
-                    if (e.checked) {
-                        c.drawCheckmark(textL + icon / 2f, cy, c.sf(12f), GdiTheme.onSurface)
-                        labelL += c.s(ICON_DP + GAP_DP)
-                    } else if (path != null) {
+                    if (path != null) {
                         c.drawIcon(path, textL.toFloat(), cy - icon / 2f, icon, GdiTheme.onSurfaceVariant)
                         labelL += c.s(ICON_DP + GAP_DP)
                     }
 
-                    // Right text first, so the label is cut before it.
+                    // Right elements first (submenu arrow, right label, checkmark), so the label is cut before them.
                     var labelR = textR
                     if (e.hasSubmenu) {
                         c.drawIcon(MaterialIcons.ARROW_RIGHT, textR - icon, cy - icon / 2f, icon, GdiTheme.onSurface)
@@ -548,6 +545,10 @@ object TrayPopupWindow {
                         val rightL = labelR - c.measureText(e.right, font)
                         c.drawText(e.right, rightL, top, labelR + c.s(2), bot, GdiTheme.onSurfaceVariant, font)
                         labelR = rightL - c.s(12)
+                    }
+                    if (e.checked) {
+                        c.drawCheckmark(labelR - icon / 2f, cy, c.sf(12f), GdiTheme.onSurface)
+                        labelR -= c.s(ICON_DP + GAP_DP)
                     }
                     c.drawText(e.label, labelL, top, labelR + c.s(1), bot, if (e.danger) GdiTheme.error else GdiTheme.onSurface, GdiTheme.fontBody(dpi))
                 }

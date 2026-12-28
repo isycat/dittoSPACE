@@ -528,8 +528,7 @@ object ServerEditorDialog {
             )
             newHits += RectHit(browseL, browseT, fieldR, browseT + c.s(FIELD_DP), browseId) {
                 val cur = readEdit(editLocation).ifBlank { CompanionPaths.homeDir() }
-                val picked = WindowsPlatform.pickDirectory(cur)
-                if (!picked.isNullOrBlank()) {
+                DirectoryPickerDialog.open(dialogHwnd, cur) { picked ->
                     editLocation?.let { SetWindowTextW(it, picked) }
                 }
             }
@@ -542,11 +541,6 @@ object ServerEditorDialog {
             drawModule(c, w, 250, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
                 activityWatchEnabled = !activityWatchEnabled
             }
-        } else {
-            c.drawText(
-                "Zero background phone-home — connects only when you open it.",
-                l, y(134), fieldR, y(152), GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi),
-            )
         }
 
         val buttonsL = drawDialogButtons(c, w, height, "Save", ButtonKind.MAIN, hoveredId, newHits, ::cancel, ::submit)
