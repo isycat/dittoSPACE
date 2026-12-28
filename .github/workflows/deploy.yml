@@ -170,6 +170,22 @@ jobs:
           command -v skopeo || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends skopeo; }
           printf '%s' "$TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           skopeo copy "oci:$RUNNER_TEMP/build/image" "docker://ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#release-}"
+      - name: Prune old server images (keep latest 2)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"
+          pkg="${GITHUB_REPOSITORY#*/}"
+          pkg="${pkg,,}"
+          base="/orgs/${owner}/packages/container/${pkg}"
+          if ! gh api "${base}/versions?per_page=1" >/dev/null 2>&1; then
+            base="/users/${owner}/packages/container/${pkg}"
+          fi
+          ids=$(gh api "${base}/versions?per_page=100" --paginate 2>/dev/null | jq -r -s 'add // [] | sort_by(.updated_at) | reverse | .[2:] | .[].id' || true)
+          for id in $ids; do
+            echo "Deleting old container image version $id"
+            gh api --method DELETE "${base}/versions/${id}" || true
+          done
 
   companion:
     needs: build

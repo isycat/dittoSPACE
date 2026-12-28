@@ -215,9 +215,34 @@ async function up([directory, manifestSha]) {
     state = "The new server and website are live, the companion is not published. Run the same command again.";
 
     if (pack.companion) await steps.step("Publish the companion", 10 * 60, (s) => publishCompanion(s, { service, live }, join(work, "companion")));
+    const repo = live.container.image.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+    const prevDigest = live.container.image.includes("@") ? live.container.image.split("@")[1] : "";
+    await steps.step("Prune old server images (keep latest 2)", 180, (s) => pruneOldImages(s, repo, [pack.image, prevDigest]));
     steps.say(`Done: ${short(pack.commit)} is live. To undo: node deploy/deploy.mjs back`);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+}
+
+async function pruneOldImages({ run }, repository, keepDigests) {
+  try {
+    const out = await run("gcloud", ["artifacts", "docker", "images", "list", repository,
+      "--include-tags", "--sort-by=~UPDATE_TIME", "--format=json"]);
+    const list = JSON.parse(out || "[]");
+    const kept = new Set(keepDigests.filter(Boolean));
+    const toDelete = [];
+    for (const img of list) {
+      const digest = img.version || "";
+      if (!digest) continue;
+      if (kept.has(digest) || kept.size < 2) { kept.add(digest); continue; }
+      toDelete.push(`${repository}@${digest}`);
+    }
+    for (const ref of toDelete) {
+      await run("gcloud", ["artifacts", "docker", "images", "delete", ref, "--delete-tags", "--quiet"]);
+    }
+    return toDelete.length ? `removed ${toDelete.length} old image(s)` : "already <= 2 images";
+  } catch (e) {
+    return `skipped (${e.message})`;
   }
 }
 
