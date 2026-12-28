@@ -99,8 +99,8 @@ object PreferencesWindow {
     private const val COLUMN_W_DP = 640
     private const val NAME_W_DP = 212
     private const val PICKER_W_DP = 280
-    private const val ROW_DP = 32
-    private const val CONTROL_DP = 28
+    private const val ROW_DP = 36
+    private const val CONTROL_DP = 32
     private const val TIP_TIMER: ULong = 1u
     private const val TIP_DELAY_MS = 400u
 
@@ -327,7 +327,7 @@ object PreferencesWindow {
         c.fillBox(railW, 0, w, h, GdiTheme.surface)
 
         var ry = c.s(16)
-        val rowH = c.s(28)
+        val rowH = c.s(32)
         for (page in PrefsPage.entries) {
             val sel = page == currentPage
             val hid = "rail:${page.id}"
@@ -340,7 +340,7 @@ object PreferencesWindow {
                 currentPage = page
                 activeDropdownOpen = false
             }
-            ry += c.s(30)
+            ry += c.s(34)
         }
 
         val note = "Saved for you on this computer, not in any project."

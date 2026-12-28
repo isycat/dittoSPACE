@@ -206,8 +206,8 @@ object DirectoryPickerDialog {
     private const val TOOLS_H_DP = 56
     private const val PLACES_W_DP = 196
     private const val FOOT_H_DP = 64
-    private const val COL_HEAD_H_DP = 28
-    private const val ROW_H_DP = 28
+    private const val COL_HEAD_H_DP = 32
+    private const val ROW_H_DP = 32
     private const val ROW_GAP_DP = 2
     private const val DATE_W_DP = 128
     private const val SIZE_W_DP = 76
@@ -856,7 +856,7 @@ object DirectoryPickerDialog {
         // ---- Left Places Sidebar ----
         var py = toolsH + c.s(12)
         var lastSection = ""
-        val placeRowH = c.s(28)
+        val placeRowH = c.s(32)
         for (pl in places) {
             if (pl.section != lastSection) {
                 if (lastSection.isNotEmpty()) py += c.s(10)
