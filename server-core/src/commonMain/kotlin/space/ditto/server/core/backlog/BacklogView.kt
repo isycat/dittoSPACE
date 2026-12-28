@@ -27,9 +27,10 @@ class BacklogView internal constructor(
         kind: String? = null,
         assignee: String? = null,
         limit: Int = 50,
+        tag: String? = null,
     ): Pair<List<ItemRecord>, Int> {
         val readable = service.unapprovedItems(project).distinctBy { it.project }.filter { canSee(it) }.map { it.project }.toSet()
-        return service.listItemsWithTotal(project, q, state, kind, assignee, limit) { it.approved || it.project in readable }
+        return service.listItemsWithTotal(project, q, state, kind, assignee, limit, tag) { it.approved || it.project in readable }
     }
 
     suspend fun listItems(
@@ -39,7 +40,8 @@ class BacklogView internal constructor(
         kind: String? = null,
         assignee: String? = null,
         limit: Int = 50,
-    ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit).first
+        tag: String? = null,
+    ): List<ItemRecord> = listItemsWithTotal(project, q, state, kind, assignee, limit, tag).first
 
     suspend fun getItem(project: String, id: String): ItemRecord =
         service.getItem(project, id).takeIf { canSee(it) }
@@ -94,6 +96,7 @@ class BacklogView internal constructor(
         bodyMd: String? = null,
         rankBefore: String? = null,
         rankAfter: String? = null,
+        linkedProject: String? = null,
     ): ItemRecord {
         getItem(project, id)
         return service.updateItem(
@@ -118,6 +121,7 @@ class BacklogView internal constructor(
             actorRole = actorRole,
             rankBefore = rankBefore,
             rankAfter = rankAfter,
+            linkedProject = linkedProject,
         )
     }
 

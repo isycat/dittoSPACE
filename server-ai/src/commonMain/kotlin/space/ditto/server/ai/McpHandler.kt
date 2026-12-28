@@ -473,6 +473,7 @@ class McpHandler(
                     kind = optStrArg(args, "kind"),
                     assignee = optStrArg(args, "assignee"),
                     limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 25).coerceIn(1, 100),
+                    tag = optStrArg(args, "tag"),
                 )
                 CoreJson.encodeToString(items)
             } else {
@@ -485,6 +486,7 @@ class McpHandler(
                     kind = optStrArg(args, "kind"),
                     assignee = optStrArg(args, "assignee"),
                     limit = 200,
+                    tag = optStrArg(args, "tag"),
                 ).filter { canViewProject(coordinatorId, it.project) }.take(limit)
                 CoreJson.encodeToString(items)
             }
@@ -573,6 +575,7 @@ class McpHandler(
                 actorRole = "robot",
                 roadmap = strArg(args, "roadmap"),
                 deadline = strArg(args, "deadline"),
+                linkedProject = strArg(args, "linked_project"),
             )
             CoreJson.encodeToString(item)
         }
@@ -653,6 +656,7 @@ class McpHandler(
                 enumTags = enumTags,
                 roadmap = optStrArg(args, "roadmap"),
                 deadline = optStrArg(args, "deadline"),
+                linkedProject = optStrArg(args, "linked_project"),
             )
             CoreJson.encodeToString(item)
         }
@@ -693,7 +697,7 @@ class McpHandler(
         "image_upload_url" -> handleImageUploadUrl(coordinatorId, args)
 
         // --- Misc / Wake ---
-        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","epic","chore","spike","decision"]}"""
+        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","project","epic","chore","spike","decision"]}"""
 
         "wake_relay" -> {
             val wakeId = strArg(args, "wake_id")
@@ -2197,8 +2201,18 @@ class McpHandler(
                 put("type", "object")
                 put("properties", buildJsonObject {
                     put("project", buildJsonObject { put("type", "string") })
-                    put("title", buildJsonObject { put("type", "string") })
-                    put("kind", buildJsonObject { put("type", "string") })
+                    put("title", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Item title. Required except when kind is 'project', where blank falls back to the linked project's name.")
+                    })
+                    put("kind", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Item kind such as task, bug, feature, spec, or project. tag_schema lists them.")
+                    })
+                    put("linked_project", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Target project id when kind is 'project'. Required for project items.")
+                    })
                     put("state", buildJsonObject { put("type", "string") })
                     put("priority", buildJsonObject { put("type", "string") })
                     put("assignees", buildJsonObject {
@@ -2221,7 +2235,6 @@ class McpHandler(
                 })
                 put("required", buildJsonArray {
                     add(JsonPrimitive("project"))
-                    add(JsonPrimitive("title"))
                 })
             }
             "roadmap_set" -> buildJsonObject {

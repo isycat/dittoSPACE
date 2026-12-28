@@ -167,6 +167,9 @@ button:disabled { cursor: default; }
 .dg .who.bot::after { margin-left: 6px !important; }
 .dg.dlg .who > .av { margin-right: 6px; vertical-align: middle; }
 .card.tight:has(> .dg) { overflow-x: auto; }
+@media (min-width: 1440px) { .detail.co > aside { position: sticky; top: 8px; max-height: calc(100vh - 88px); overflow-y: auto; } }
+@media (min-width: 1240px) { .detail.dl > aside { position: sticky; top: 16px; max-height: calc(100vh - 96px); overflow-y: auto; } }
+.co-filters { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 8px 0; margin: -8px 0; }
 @media (max-width: 1439px) { .detail.co { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 1239px) { .detail.dl { grid-template-columns: minmax(0, 1fr); } }
 
@@ -266,6 +269,7 @@ button:disabled { cursor: default; }
 
 .kind.none { background: none !important; }
 .kind.task.subtle { background: var(--sc-hh); color: var(--mut); }
+.kind.project { color: var(--pri); }
 
 /* Backlog rows: key, priority and "updated" stay left on line 2; tags join the right-aligned
    meta cluster. The list is capped so the cluster stays near the title on very wide windows. */
@@ -567,7 +571,9 @@ a.at { text-decoration: none; }
 /* Desktop-only left/right board column equal-paging outlined icon buttons (M3: 12px gap, circular outline, 12% outline / 38% icon disabled). */
 .row.boardnav { margin-left: auto; gap: 12px; }
 .row.boardnav > .ib { width: 32px; height: 32px; border-radius: 50%; background: transparent; border: 1px solid var(--outline, var(--line)); color: var(--ink); }
-.row.boardnav > .ib .i { width: 20px; height: 20px; }
+.row.boardnav > .ib .i { width: 24px; height: 24px; display: block; }
+.row.boardnav > .ib:first-child .i { transform: translateX(-0.75px); }
+.row.boardnav > .ib:last-child .i { transform: translateX(0.75px); }
 .row.boardnav > .ib:hover { background: var(--hov); color: var(--ink); }
 .row.boardnav > .ib:disabled { opacity: 1; cursor: default; border-color: color-mix(in srgb, var(--ink) 12%, transparent); color: color-mix(in srgb, var(--ink) 38%, transparent); }
 .row.boardnav > .ib:disabled:hover { background: transparent; color: color-mix(in srgb, var(--ink) 38%, transparent); }
@@ -1116,7 +1122,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 599px) { .card.report { padding: 16px; } .reportline > * + * { flex: 1 1 220px; } }
 
 .itemtop { gap: 12px; margin-bottom: 14px; }
-.sb .ftag { height: 26px; padding: 0 10px; gap: 6px; border-radius: 8px; background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-size: 14px; line-height: 20px; font-weight: 500; }
+.sb .ftag { height: 26px; padding: 0 10px; gap: 6px; border-radius: 8px; font-size: 13px; line-height: 18px; }
 .ib.s .i.s { width: 14px; height: 14px; }
 .itemtop h1 { margin-bottom: 0; overflow-wrap: anywhere; }
 @media (max-width: 599px) {
@@ -1127,3 +1133,136 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .ov-cols-pop .mi { width: 100%; box-sizing: border-box; text-align: left; }
 .lifted.mi { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: 12px; font-size: 13px; line-height: 18px; font-weight: 500; }
 .lifted .mchk { width: 18px; }
+
+/* ---------- Project items (DS-94): linked projects as board cards, list rows & item detail ---------- */
+.tc.tc-project {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--pri) 26%, var(--sc-h)) 0%,
+    color-mix(in srgb, var(--pri) 8%, var(--sc-h)) 42%,
+    var(--sc-h) 100%
+  );
+}
+.tc.tc-project:hover {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--pri) 31%, var(--sc-hh)) 0%,
+    color-mix(in srgb, var(--pri) 11%, var(--sc-hh)) 42%,
+    var(--sc-hh) 100%
+  );
+}
+[data-theme="light"] .tc.tc-project {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--pri) 16%, var(--sc-h)) 0%,
+    color-mix(in srgb, var(--pri) 5%, var(--sc-h)) 42%,
+    var(--sc-h) 100%
+  );
+}
+[data-theme="light"] .tc.tc-project:hover {
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--pri) 21%, var(--sc-hh)) 0%,
+    color-mix(in srgb, var(--pri) 8%, var(--sc-hh)) 42%,
+    var(--sc-hh) 100%
+  );
+}
+.tc.tc-project.kf {
+  box-shadow: inset 0 0 0 2px var(--pri);
+  border-radius: 22px;
+}
+.tc-proj-head { gap: 6px; min-height: 20px; }
+.tc-proj-head .mark.xs { width: 18px; height: 18px; border-radius: 5px; font-size: 9px; }
+.tc-proj-head .mark.xs.emo { font-size: 13px; }
+.tc-proj-name {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--ink) 88%, var(--mut));
+  min-width: 0;
+  flex: 1 1 0;
+}
+.tc-proj-desc {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.tc-proj-desc.done { -webkit-line-clamp: 2; font-size: 12.5px; color: var(--mut); }
+.tc-proj-foot { align-items: center; }
+.tc-proj-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sc-hh) 88%, transparent);
+  color: color-mix(in srgb, var(--ink) 78%, var(--mut));
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* Backlog list row for a project item */
+.ilist > .it.it-project {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--pri) 14%, var(--card)) 0%,
+    color-mix(in srgb, var(--pri) 5%, var(--card)) 36%,
+    var(--card) 100%
+  );
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--pri) 55%, transparent);
+}
+.ilist > .it.it-project:hover {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--pri) 19%, var(--sc-h)) 0%,
+    color-mix(in srgb, var(--pri) 7%, var(--sc-h)) 36%,
+    var(--sc-h) 100%
+  );
+}
+.ilist > .it.it-project.kf {
+  box-shadow: inset 0 0 0 2px var(--pri);
+}
+.ilist > .it.it-project > .it-proj-mark {
+  grid-row: 1 / span 2;
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+}
+.it-proj-desc {
+  max-width: 360px;
+  color: color-mix(in srgb, var(--ink) 72%, var(--mut));
+}
+
+/* Create item dialog: target project picker */
+.newitem-target { margin-top: 2px; }
+
+/* Full item view: linked project open chip, sidebar link & inherited content hints */
+.proj-open-link { gap: 6px; }
+.proj-open-link .mark.xs { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
+.proj-open-link .mark.xs.emo { font-size: 12px; }
+.proj-open-link > .ico:last-child .i { width: 14px; height: 14px; color: var(--mut); }
+.proj-meta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+.proj-meta-link:hover { color: var(--pri); text-decoration: underline; text-underline-offset: 2px; }
+.proj-meta-link .mark.xs { width: 18px; height: 18px; border-radius: 5px; font-size: 9px; }
+.proj-meta-link .mark.xs.emo { font-size: 13px; }
+.proj-meta-link > .ico:last-child .i { width: 13px; height: 13px; color: var(--mut); }
+.proj-inherited-note { margin-top: 8px; font-style: italic; }
+.ftag-inherited { display: inline-flex; opacity: .78; }

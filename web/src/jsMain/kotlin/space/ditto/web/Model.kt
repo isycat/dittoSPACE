@@ -32,6 +32,8 @@ data class BoardRow(
     val deadline: String = "",
     val reporter: String = "",
     val completedAt: String = "",
+    val linkedProject: String = "",
+    val description: String = "",
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
@@ -72,6 +74,7 @@ data class Item(
     val bodyMd: String = "",
     val aliases: List<String> = emptyList(),
     val deadline: String = "",
+    val linkedProject: String = "",
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -118,6 +121,8 @@ fun parseBoardRow(r: dynamic): BoardRow =
             deadline = str(r.deadline, str(r.due)),
             reporter = str(r.reporter, str(r.created_by)),
             completedAt = str(r.completed_at, str(r.completedAt)),
+            linkedProject = str(r.linked_project).trim().lowercase(),
+            description = str(r.description),
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -146,6 +151,7 @@ fun parseItem(d: dynamic): Item {
         claim = parseClaim(d.claim), claimUntil = parseClaimUntil(d.claim),
         aliases = strList(d.aliases),
         deadline = str(d.deadline, str(d.due)),
+        linkedProject = str(d.linked_project).trim().lowercase(),
     )
 }
 
@@ -175,7 +181,43 @@ val LANE_ORDER = listOf("inbox", "ready", "in_progress", "review", "blocked")
 val PRIO_ICON = listOf("keyboard_double_arrow_up", "keyboard_arrow_up", "drag_handle", "keyboard_arrow_down", "keyboard_arrow_down")
 val PRIO_NAME = listOf("Urgent", "High", "Medium", "Low", "Lowest")
 
-val KIND_ICON = mapOf("bug" to "bug_report", "task" to "assignment", "feature" to "star", "spec" to "description")
+val KIND_ICON = mapOf("bug" to "bug_report", "task" to "assignment", "feature" to "star", "spec" to "description", "project" to "folder")
+
+fun BoardRow.isProjectItem(): Boolean = kind == "project" && linkedProject.isNotBlank()
+
+fun BoardRow.linkedProjectInfo(): ProjectInfo? =
+    if (linkedProject.isNotBlank()) Projects.byId(linkedProject) else null
+
+fun BoardRow.displayTitle(): String =
+    title.ifBlank { linkedProjectInfo()?.name ?: linkedProject.ifBlank { id } }
+
+fun BoardRow.displayDescription(): String =
+    description.ifBlank { linkedProjectInfo()?.description.orEmpty() }
+
+fun BoardRow.effectiveTags(): List<String> {
+    if (kind != "project" || linkedProject.isBlank()) return tags
+    val extra = linkedProjectInfo()?.tags.orEmpty()
+    if (extra.isEmpty()) return tags
+    val seen = mutableSetOf<String>()
+    return buildList {
+        tags.forEach { t -> if (seen.add(t.lowercase())) add(t) }
+        extra.forEach { t -> if (seen.add(t.lowercase())) add(t) }
+    }
+}
+
+fun Item.isProjectItem(): Boolean = kind == "project" && linkedProject.isNotBlank()
+
+fun Item.linkedProjectInfo(): ProjectInfo? =
+    if (linkedProject.isNotBlank()) Projects.byId(linkedProject) else null
+
+fun Item.displayTitle(): String =
+    title.ifBlank { linkedProjectInfo()?.name ?: linkedProject.ifBlank { id } }
+
+fun Item.inheritedProjectTags(): List<String> {
+    if (kind != "project" || linkedProject.isBlank()) return emptyList()
+    val own = tags.map { it.lowercase() }.toSet()
+    return linkedProjectInfo()?.tags.orEmpty().filter { it.lowercase() !in own }
+}
 
 /** GitHub's default reaction row; 👍 from a member is approval (spec §2.7). */
 val REACTIONS = listOf("+1" to "👍", "-1" to "👎", "laugh" to "😄", "hooray" to "🎉", "confused" to "😕", "heart" to "❤️", "rocket" to "🚀", "eyes" to "👀")
@@ -349,6 +391,7 @@ fun parseApiItem(d: dynamic): Item {
         bodyMd = rawBody,
         aliases = part("aliases", emptyList()) { strList(f.aliases ?: d.aliases) },
         deadline = str(f.deadline, str(f.due, str(d.deadline))),
+        linkedProject = str(f.linked_project, str(d.linked_project)).trim().lowercase(),
     )
 }
 

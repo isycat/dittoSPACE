@@ -26,6 +26,10 @@ data class ProjectDto(
     val status: String = "active",
     /** Optional per-project custom metadata/links (e.g. `azure_devops: https://...`) surfaced as user-togglable columns on Overview. */
     @SerialName("custom_fields") val customFields: Map<String, String> = emptyMap(),
+    /** Optional short project description. */
+    val description: String = "",
+    /** Optional project-level tags for categorizing and filtering projects. */
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable

@@ -25,6 +25,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.ProjectTagChip
 import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
@@ -621,6 +622,173 @@ private fun Roles(access: Load<AccessPolicy>) {
 }
 
 @Composable
+private fun ProjectDescriptionRow(
+    projectId: String,
+    projectName: String,
+    savedValue: String,
+    editable: Boolean,
+    busy: Boolean,
+    onSave: (String, () -> Unit) -> Unit,
+) {
+    var draft by remember(projectId, savedValue) { mutableStateOf(savedValue) }
+    val cancelled = remember(projectId) { booleanArrayOf(false) }
+
+    fun commit() {
+        val trimmed = draft.trim()
+        if (trimmed == savedValue) {
+            if (draft != savedValue) draft = savedValue
+            return
+        }
+        onSave(trimmed) { draft = savedValue }
+    }
+
+    E("div", "set-prow") {
+        E("span", "set-plab") { T("Description") }
+        E("div", "set-pval") {
+            if (editable) {
+                Input(InputType.Text) {
+                    classes("inp", "set-inp", "prop")
+                    value(draft)
+                    attr("placeholder", "Short description of this project")
+                    attr("aria-label", "Description for $projectName")
+                    attr("autocomplete", "off")
+                    if (busy) attr("disabled", "")
+                    onInput { draft = it.value }
+                    onBlur {
+                        if (cancelled[0]) {
+                            cancelled[0] = false
+                            return@onBlur
+                        }
+                        commit()
+                    }
+                    onKeyDown { e ->
+                        when (e.key) {
+                            "Enter" -> {
+                                e.preventDefault()
+                                (e.currentTarget as? HTMLElement)?.blur()
+                            }
+                            "Escape" -> {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                cancelled[0] = true
+                                draft = savedValue
+                                (e.currentTarget as? HTMLElement)?.blur()
+                            }
+                        }
+                    }
+                }
+            } else {
+                E("span", "set-ptext" + if (savedValue.isEmpty()) " mut" else "") {
+                    T(savedValue.ifEmpty { "None" })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectTagsRow(
+    projectId: String,
+    projectName: String,
+    tags: List<String>,
+    editable: Boolean,
+    busy: Boolean,
+    onAdd: (List<String>, () -> Unit) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    var draft by remember(projectId) { mutableStateOf("") }
+    val inputEl = remember(projectId) { arrayOf<HTMLElement?>(null) }
+
+    fun submit(raw: String) {
+        val parsed = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        if (parsed.isEmpty()) {
+            draft = ""
+            return
+        }
+        val existing = tags.map { it.lowercase() }.toSet()
+        val toAdd = parsed.filter { it.lowercase() !in existing }
+        if (toAdd.isEmpty()) {
+            draft = ""
+            return
+        }
+        val prevDraft = draft
+        draft = ""
+        onAdd(toAdd) { draft = prevDraft }
+    }
+
+    E("div", "set-prow set-prow-top") {
+        E("span", "set-plab") { T("Tags") }
+        E("div", "set-pval set-tags-val") {
+            if (editable) {
+                tags.forEach { tag ->
+                    key(tag) {
+                        ProjectTagChip(tag, onRemove = { if (!busy) onRemove(tag) })
+                    }
+                }
+                E("div", "set-tag-add") {
+                    Input(InputType.Text) {
+                        classes("inp", "set-inp", "set-tag-inp")
+                        value(draft)
+                        attr("placeholder", "Add tag")
+                        attr("aria-label", "Add tag for $projectName")
+                        attr("autocomplete", "off")
+                        if (busy) attr("disabled", "")
+                        ref { el ->
+                            inputEl[0] = el
+                            onDispose { if (inputEl[0] === el) inputEl[0] = null }
+                        }
+                        onInput { ev ->
+                            val v = ev.value
+                            if (',' in v) submit(v) else draft = v
+                        }
+                        onKeyDown { e ->
+                            when (e.key) {
+                                "Enter" -> {
+                                    e.preventDefault()
+                                    submit(draft)
+                                }
+                                "Escape" -> {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                    draft = ""
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
+                            }
+                        }
+                    }
+                    E(
+                        "button",
+                        "set-ib",
+                        title = "Add tag",
+                        attrs = buildMap {
+                            put("type", "button")
+                            put("aria-label", "Add tag")
+                            if (busy) put("disabled", "")
+                        },
+                        onClick = {
+                            if (busy) return@E
+                            if (draft.trim().isEmpty()) {
+                                inputEl[0]?.focus()
+                            } else {
+                                submit(draft)
+                            }
+                        },
+                    ) { Icon("add") }
+                }
+            } else if (tags.isEmpty()) {
+                E("span", "set-ptext mut") { T("None") }
+            } else {
+                E("div", "set-tags-ro") {
+                    tags.forEach { tag ->
+                        key(tag) { ProjectTagChip(tag) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProjectPropertyRow(
     projectId: String,
     keyName: String,
@@ -711,16 +879,22 @@ private fun Projects(
     var expandedProject by remember { mutableStateOf<String?>(null) }
     var optimisticStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticPrivate by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var optimisticDesc by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var optimisticTags by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var optimisticFields by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
     var optimisticProjAccess by remember { mutableStateOf<Map<String, Map<String, List<String>>>>(emptyMap()) }
     var savingStatus by remember { mutableStateOf(emptySet<String>()) }
     var savingVisibility by remember { mutableStateOf(emptySet<String>()) }
+    var savingDesc by remember { mutableStateOf(emptySet<String>()) }
+    var savingTags by remember { mutableStateOf(emptySet<String>()) }
     var savingFields by remember { mutableStateOf(emptySet<String>()) }
     var savingAccess by remember { mutableStateOf(emptySet<String>()) }
     var visibilityConfirmSpec by remember { mutableStateOf<Dlg.Spec?>(null) }
 
     LaunchedEffect(Projects.list, policy) {
         optimisticStatus = optimisticStatus.filter { (id, v) -> Projects.byId(id)?.status != v }
+        optimisticDesc = optimisticDesc.filter { (id, v) -> Projects.byId(id)?.description != v }
+        optimisticTags = optimisticTags.filter { (id, v) -> Projects.byId(id)?.tags != v }
         optimisticFields = optimisticFields.filter { (id, v) -> Projects.byId(id)?.customFields != v }
         optimisticPrivate = optimisticPrivate.filter { (id, v) ->
             val proj = Projects.byId(id)
@@ -821,12 +995,42 @@ private fun Projects(
         }
     }
 
+    fun updateProjectTags(
+        p: ProjectInfo,
+        nextTags: List<String>,
+        onSuccess: () -> Unit,
+        onError: () -> Unit = {},
+        errorPrefix: String,
+    ) {
+        val prevOpt = optimisticTags[p.id]
+        savingTags = savingTags + p.id
+        optimisticTags = optimisticTags + (p.id to nextTags)
+        scope.launch {
+            try {
+                api("PATCH", "/api/projects/${p.id}", json("tags" to nextTags.toTypedArray()))
+                Projects.reload()
+                onReload()
+                onSuccess()
+            } catch (e: Throwable) {
+                optimisticTags = if (prevOpt == null) optimisticTags - p.id else optimisticTags + (p.id to prevOpt)
+                onError()
+                Ui.toast("$errorPrefix: ${e.message}")
+            } finally {
+                savingTags = savingTags - p.id
+            }
+        }
+    }
+
     val q = query.trim().lowercase()
     val filtered = if (q.isEmpty()) allProjects else allProjects.filter { p ->
         val effStatus = optimisticStatus[p.id] ?: p.status
         val effPriv = optimisticPrivate[p.id] ?: (p.private || (policy != null && p.id.lowercase() in policy.privateProjects))
+        val effDesc = optimisticDesc[p.id] ?: p.description
+        val effTags = optimisticTags[p.id] ?: p.tags
         p.name.lowercase().contains(q) ||
             p.id.lowercase().contains(q) ||
+            effDesc.lowercase().contains(q) ||
+            effTags.any { it.lowercase().contains(q) } ||
             effStatus.lowercase().contains(q) ||
             projectStatusLabel(effStatus).lowercase().contains(q) ||
             (effPriv && "private".contains(q))
@@ -878,6 +1082,8 @@ private fun Projects(
                                     { actorDisplayLabel(it.key, peopleById[it.key]).lowercase() },
                                 ),
                             )
+                            val effDesc = optimisticDesc[p.id] ?: p.description
+                            val effTags = optimisticTags[p.id] ?: p.tags
                             val effFields = optimisticFields[p.id] ?: p.customFields
 
                             E("div", "set-proj-body") {
@@ -964,7 +1170,79 @@ private fun Projects(
                                     }
                                 }
 
-                                // 3. Robots
+                                // 3. Description
+                                ProjectDescriptionRow(
+                                    projectId = p.id,
+                                    projectName = p.name,
+                                    savedValue = effDesc,
+                                    editable = owner,
+                                    busy = p.id in savingDesc,
+                                ) { nextDesc, revertDraft ->
+                                    val prevOpt = optimisticDesc[p.id]
+                                    savingDesc = savingDesc + p.id
+                                    optimisticDesc = optimisticDesc + (p.id to nextDesc)
+                                    scope.launch {
+                                        try {
+                                            api("PATCH", "/api/projects/${p.id}", json("description" to nextDesc))
+                                            Projects.reload()
+                                            onReload()
+                                            Ui.toast(if (nextDesc.isEmpty()) "Cleared description for ${p.name}" else "Saved description for ${p.name}")
+                                        } catch (e: Throwable) {
+                                            optimisticDesc = if (prevOpt == null) optimisticDesc - p.id else optimisticDesc + (p.id to prevOpt)
+                                            revertDraft()
+                                            Ui.toast("Could not save description: ${e.message}")
+                                        } finally {
+                                            savingDesc = savingDesc - p.id
+                                        }
+                                    }
+                                }
+
+                                // 4. Tags
+                                ProjectTagsRow(
+                                    projectId = p.id,
+                                    projectName = p.name,
+                                    tags = effTags,
+                                    editable = owner,
+                                    busy = p.id in savingTags,
+                                    onAdd = { added, revertDraft ->
+                                        val base = optimisticTags[p.id] ?: Projects.byId(p.id)?.tags ?: p.tags
+                                        val existing = base.map { it.lowercase() }.toSet()
+                                        val nextTags = base + added.filter { it.lowercase() !in existing }
+                                        if (nextTags == base) return@ProjectTagsRow
+                                        updateProjectTags(
+                                            p = p,
+                                            nextTags = nextTags,
+                                            onSuccess = {
+                                                val msg = if (added.size == 1) "Added tag \"${added.first()}\" to ${p.name}" else "Added ${added.size} tags to ${p.name}"
+                                                Ui.toast(msg)
+                                            },
+                                            onError = revertDraft,
+                                            errorPrefix = "Could not add tag",
+                                        )
+                                    },
+                                    onRemove = { tag ->
+                                        val base = optimisticTags[p.id] ?: Projects.byId(p.id)?.tags ?: p.tags
+                                        val nextTags = base.filterNot { it.equals(tag, ignoreCase = true) }
+                                        updateProjectTags(
+                                            p = p,
+                                            nextTags = nextTags,
+                                            onSuccess = {
+                                                onUndo("Removed tag \"$tag\" from ${p.name}") {
+                                                    val curBase = optimisticTags[p.id] ?: Projects.byId(p.id)?.tags ?: emptyList()
+                                                    val restored = if (curBase.any { it.equals(tag, ignoreCase = true) }) curBase else curBase + tag
+                                                    api("PATCH", "/api/projects/${p.id}", json("tags" to restored.toTypedArray()))
+                                                    optimisticTags = optimisticTags + (p.id to restored)
+                                                    Projects.reload()
+                                                    onReload()
+                                                    Ui.toast("Restored tag \"$tag\" on ${p.name}")
+                                                }
+                                            },
+                                            errorPrefix = "Could not remove tag",
+                                        )
+                                    },
+                                )
+
+                                // 5. Robots
                                 if (Features.ai) {
                                     val projRobots = people
                                         .filter { it.agent && (it.project.equals(p.id, ignoreCase = true) || it.project.equals(p.name, ignoreCase = true)) }

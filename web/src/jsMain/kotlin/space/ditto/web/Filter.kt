@@ -20,9 +20,13 @@ class Filter(val text: String) {
     fun matches(r: BoardRow, me: String?): Boolean = terms.all { t -> hit(t, r, me) != t.neg }
 
     private fun hit(t: Term, r: BoardRow, me: String?): Boolean = when (t.key) {
-        null -> t.value in r.id.lowercase() || t.value in r.title.lowercase()
+        null -> t.value in r.id.lowercase() ||
+            t.value in r.title.lowercase() ||
+            t.value in r.displayTitle().lowercase() ||
+            t.value in r.displayDescription().lowercase() ||
+            (r.linkedProject.isNotBlank() && t.value in r.linkedProject.lowercase())
         "priority", "p" -> prioIn(r.priority, t.value)
-        "tag" -> t.value in r.tags.map { it.lowercase() }
+        "tag" -> t.value in r.effectiveTags().map { it.lowercase() }
         "type", "kind" -> r.kind == t.value
         "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
         "assignee" -> (if (t.value == "me") me else t.value)?.let { it in r.assignees } ?: false

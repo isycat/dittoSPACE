@@ -12,6 +12,8 @@ import kotlinx.browser.localStorage
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
+import org.jetbrains.compose.web.dom.Span
+import org.jetbrains.compose.web.dom.Text
 import kotlin.js.json
 import space.ditto.web.core.LocalWebPlugins
 import space.ditto.web.ui.Avatar
@@ -21,11 +23,14 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.LOGO_SVG
+import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.RawHtml
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.T
+import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.sortByDragging
+import space.ditto.web.ui.tagHue
 
 /**
  * Per-user Overview column visibility and ordering preferences persisted in localStorage.
@@ -495,6 +500,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     val pluginCols = LocalWebPlugins.current.overviewProjectColumns
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var colsOpen by remember { mutableStateOf(false) }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Default sorted by Priority (highest priority / nearest deadline first).
     // Clicking any column header cycles: natural (1) -> reversed (-1) -> neutral (null, no sort).
@@ -559,12 +565,32 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     val known = Projects.list.filter { !it.hidden }.map { it.id }
     val baseNames = (known + counts.keys + byProjectCoords.keys).distinct().filter { it !in hidden }
 
-    val names = if (sortCol == null) {
+    val allProjectTags: List<Pair<String, Int>> = buildMap<String, MutableList<String>> {
+        baseNames.forEach { pid ->
+            infoOf(pid)?.tags.orEmpty().forEach { rawTag ->
+                val key = rawTag.lowercase()
+                getOrPut(key) { mutableListOf() }.add(rawTag)
+            }
+        }
+    }.values
+        .map { occurrences -> occurrences.first() to occurrences.size }
+        .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first.lowercase() })
+
+    val filteredBaseNames = if (selectedTags.isEmpty()) {
         baseNames
+    } else {
+        baseNames.filter { pid ->
+            val pTags = infoOf(pid)?.tags.orEmpty().map { it.lowercase() }.toSet()
+            selectedTags.all { it in pTags }
+        }
+    }
+
+    val names = if (sortCol == null) {
+        filteredBaseNames
     } else {
         val activeCol = sortCol!!
         val activeDir = sortDir
-        baseNames.sortedWith(Comparator { a, b ->
+        filteredBaseNames.sortedWith(Comparator { a, b ->
             val primary = when {
                 activeCol == "project" -> nameOf(a).compareTo(nameOf(b), ignoreCase = true) * activeDir
                 activeCol == "priority" -> {
@@ -694,6 +720,65 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
     E("section", "card") {
         E("div", "ch") {
             E("h3") { T("Projects") }
+            if (allProjectTags.isNotEmpty() || selectedTags.isNotEmpty()) {
+                val activeCount = selectedTags.size
+                val singleLabel = if (activeCount == 1) {
+                    val key = selectedTags.first()
+                    allProjectTags.firstOrNull { it.first.equals(key, ignoreCase = true) }?.first ?: key
+                } else null
+                val chipLabel = when {
+                    activeCount == 0 -> "Tags"
+                    singleLabel != null -> singleLabel
+                    else -> "Tags ($activeCount)"
+                }
+                Button({
+                    classes("chip", "ov-tag-filter")
+                    attr("type", "button")
+                    attr("title", if (activeCount == 0) "Filter projects by tag" else "Filtered by $activeCount tag${if (activeCount == 1) "" else "s"}")
+                    attr("aria-label", "Filter projects by tag")
+                    attr("aria-haspopup", "menu")
+                    attr("aria-pressed", (activeCount > 0).toString())
+                    onClick { e ->
+                        e.stopPropagation()
+                        val items = buildList {
+                            add(
+                                MenuItem(
+                                    icon = "folder",
+                                    label = "All projects",
+                                    hint = baseNames.size.toString(),
+                                    checked = selectedTags.isEmpty(),
+                                ) { selectedTags = emptySet() },
+                            )
+                            allProjectTags.forEachIndexed { idx, (tag, count) ->
+                                val norm = tag.lowercase()
+                                val on = norm in selectedTags
+                                add(
+                                    MenuItem(
+                                        icon = "",
+                                        label = tag,
+                                        lead = {
+                                            Span({
+                                                classes("ptag-dot")
+                                                style { property("--tag-h", tagHue(tag).toString()) }
+                                            })
+                                        },
+                                        hint = count.toString(),
+                                        checked = on,
+                                        dividerBefore = idx == 0,
+                                    ) {
+                                        selectedTags = if (on) selectedTags - norm else selectedTags + norm
+                                    },
+                                )
+                            }
+                        }
+                        openMenu(e.nativeEvent, items)
+                    }
+                }) {
+                    Icon("tag", "s")
+                    Span({ classes("ell") }) { Text(chipLabel) }
+                    Icon("expand_more", "s")
+                }
+            }
             Div({ classes("anchor") }) {
                 Button({
                     classes("ib")
@@ -749,7 +834,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 }
                             }) {
                                 E("span", "ov-col-ic") { Icon("edit", "s") }
-                                E("span", "grow ell") { T("Project properties…") }
+                                E("span", "grow ell") { T("Custom properties…") }
                             }
                         }
                     }
@@ -758,7 +843,14 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
             if (owner) E("button", "btn sm txt", onClick = { newProjectDialog { onReload() } }) { Icon("add"); T("New") }
         }
 
-        if (names.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
+        if (baseNames.isEmpty()) { E("p", "mut", "margin:0") { T("No projects yet.") }; return@E }
+        if (names.isEmpty()) {
+            E("div", "row sp", "gap:12px;padding:6px 0") {
+                E("span", "mut") { T("No projects match the selected tags.") }
+                E("button", "btn sm tonal", attrs = mapOf("type" to "button"), onClick = { selectedTags = emptySet() }) { T("Clear") }
+            }
+            return@E
+        }
 
         E("div", "ov-tbl-wrap") {
             E("div", "ov-grid", "--ov-cols:$gridCols") {
@@ -943,14 +1035,25 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
             }
         }
 
-        val total = o.byState.filterKeys { it in STATE_COLOR }.values.sum()
+        val shownByState: Map<String, Int> = if (selectedTags.isEmpty()) {
+            o.byState
+        } else {
+            buildMap {
+                names.forEach { pid ->
+                    stateByProj[pid].orEmpty().forEach { (st, n) ->
+                        put(st, (get(st) ?: 0) + n)
+                    }
+                }
+            }
+        }
+        val total = shownByState.filterKeys { it in STATE_COLOR }.values.sum()
         if (total > 0) {
             E("div", "split", "margin:14px 0 8px") {
-                STATE_COLOR.forEach { (st, c) -> val n = o.byState[st] ?: 0; if (n > 0) E("i", style = "flex:$n;background:$c", title = "${stateInfo(st).label}: $n") }
+                STATE_COLOR.forEach { (st, c) -> val n = shownByState[st] ?: 0; if (n > 0) E("i", style = "flex:$n;background:$c", title = "${stateInfo(st).label}: $n") }
             }
             E("div", "row wrap small mut", "gap:6px 16px") {
                 STATE_COLOR.forEach { (st, c) ->
-                    val n = o.byState[st] ?: 0
+                    val n = shownByState[st] ?: 0
                     if (n > 0) E("span", "row", "gap:6px") { E("i", "dot", "background:$c"); T("${stateInfo(st).label} $n") }
                 }
             }

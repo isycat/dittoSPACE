@@ -140,6 +140,7 @@ class OverviewRoutes(
         put("project", item.project)
         put("title", item.title)
         put("kind", item.kind)
+        if (item.linkedProject.isNotBlank()) put("linked_project", item.linkedProject)
         put("state", item.state)
         put("priority", item.priority.uppercase())
         if (item.deadline.isNotBlank()) {
@@ -218,11 +219,15 @@ class OverviewRoutes(
                         }
                         val id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                         if (id.isNotBlank()) {
+                            val rowKind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "task"
+                            val rowTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty().let { t ->
+                                if (t.isBlank() && !rowKind.equals("project", ignoreCase = true)) id else t
+                            }
                             fallbackOpen += ItemRecord(
                                 id = id,
                                 project = projId,
-                                title = obj["title"]?.jsonPrimitive?.contentOrNull ?: id,
-                                kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "task",
+                                title = rowTitle,
+                                kind = rowKind,
                                 state = state.ifBlank { "backlog" },
                                 priority = (obj["priority"]?.jsonPrimitive?.contentOrNull
                                     ?: obj["enum_tags"]?.jsonObject?.get("priority")?.jsonPrimitive?.contentOrNull
@@ -232,6 +237,7 @@ class OverviewRoutes(
                                 rank = obj["rank"]?.jsonPrimitive?.contentOrNull ?: "",
                                 updatedAt = normalizeTimestamp(obj["updated"]?.jsonPrimitive?.contentOrNull
                                     ?: obj["updated_at"]?.jsonPrimitive?.contentOrNull ?: ""),
+                                linkedProject = obj["linked_project"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             )
                         }
                     }

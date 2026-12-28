@@ -92,6 +92,8 @@ object SampleData : DataSource {
             updated = i.updated, claim = i.claim, invalid = null, enumTags = i.enumTags, tags = i.tags,
             comments = maxOf(x?.comments ?: 0, i.log.count { it.bodyHtml != null }), approvals = if (rx > 0) rx else x?.approvals ?: 0,
             pr = x?.pr, issue = x?.issue, deadline = i.deadline, rank = ranks[i.id],
+            linkedProject = i.linkedProject,
+            description = if (i.kind == "project") i.bodyMd.trim().take(240) else "",
         )
     }
 
@@ -163,6 +165,7 @@ object SampleData : DataSource {
         project: String,
         roadmap: String,
         deadline: String,
+        linkedProject: String,
     ): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
@@ -172,6 +175,7 @@ object SampleData : DataSource {
             id, kind, "examplecad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at,
             html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(),
             roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd, deadline = deadline.trim(),
+            linkedProject = linkedProject.trim().lowercase(),
         )
         changed(id)
         return id
@@ -199,6 +203,7 @@ object SampleData : DataSource {
         var next = i.copy(updated = at)
         (body.priority as? String)?.removePrefix("P")?.toIntOrNull()?.let { next = next.copy(priority = it) }
         (body.kind as? String)?.let { next = next.copy(kind = it) }
+        if (body.linked_project != undefined) next = next.copy(linkedProject = (body.linked_project as? String).orEmpty().trim().lowercase())
         if (body.deadline != undefined) next = next.copy(deadline = (body.deadline as? String).orEmpty().trim())
         val add = (body.tags_add as? Array<String>)?.toList().orEmpty()
         val rem = (body.tags_remove as? Array<String>)?.toSet().orEmpty()

@@ -18,6 +18,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.PickField
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
@@ -39,6 +40,7 @@ fun NewItemDialog(s: SessionState.Member) {
     val projectChoices = Projects.list.filter { !it.hidden || it.id == Config.project }
         .ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }
     var targetProject by remember { mutableStateOf(Config.project) }
+    var linkedProject by remember { mutableStateOf("") }
     var epics by remember { mutableStateOf<List<RoadmapEntry>>(emptyList()) }
     var selectedEpic by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
@@ -49,6 +51,7 @@ fun NewItemDialog(s: SessionState.Member) {
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(targetProject, Ui.newItem) {
         selectedEpic = ""
+        if (linkedProject == targetProject) linkedProject = ""
         if (Config.demo && !Config.demoApi) {
             epics = emptyList()
             return@LaunchedEffect
@@ -60,12 +63,26 @@ fun NewItemDialog(s: SessionState.Member) {
             emptyList()
         }
     }
+    val isProject = kind == "project"
+    val linkableProjects = Projects.list.filter { !it.hidden && it.id != targetProject }
+    val pickedLinked = Projects.byId(linkedProject)
+    val canSubmit = !busy && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
     fun create() {
-        if (title.isBlank() || busy) return
+        if (!canSubmit) return
         busy = true
         scope.launch {
             try {
-                val id = data.create(kind, title.trim(), prio, me, body.trim(), targetProject, selectedEpic, deadline.trim())
+                val id = data.create(
+                    kind = kind,
+                    title = title.trim(),
+                    priority = prio,
+                    me = me,
+                    bodyMd = body.trim(),
+                    project = targetProject,
+                    roadmap = selectedEpic,
+                    deadline = deadline.trim(),
+                    linkedProject = if (isProject) linkedProject else "",
+                )
                 if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
                 Ui.go(Route.Item(id))
@@ -85,7 +102,8 @@ fun NewItemDialog(s: SessionState.Member) {
             E("div", "cmdk-in") {
                 Icon("add")
                 Input(InputType.Text) {
-                    placeholder("Title"); attr("aria-label", "Title"); attr("autocomplete", "off")
+                    placeholder(if (isProject) "Optional — uses ${pickedLinked?.name ?: "project name"}" else "Title")
+                    attr("aria-label", "Title"); attr("autocomplete", "off")
                     value(title); onInput { title = it.value }
                     onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); create() } }
                     ref { it.focus(); onDispose { } }
@@ -96,7 +114,7 @@ fun NewItemDialog(s: SessionState.Member) {
                 RichMarkdownEditor(
                     value = body,
                     onValue = { body = it },
-                    placeholderText = "Description",
+                    placeholderText = if (isProject) "Optional — uses project description" else "Description",
                     ariaLabel = "Description",
                     minHeight = "104px",
                     rowCount = 4,
@@ -105,8 +123,22 @@ fun NewItemDialog(s: SessionState.Member) {
                     onEscape = { Ui.newItem = false },
                 )
                 E("div", "row wrap", "gap:6px") {
-                    listOf("task", "bug", "feature", "spec").forEach { k ->
+                    listOf("task", "bug", "feature", "spec", "project").forEach { k ->
                         E("button", "chip", attrs = mapOf("aria-pressed" to (kind == k).toString()), onClick = { kind = k }) { KindBadge(k); T(k.replaceFirstChar { it.uppercase() }) }
+                    }
+                }
+                if (isProject) {
+                    E("div", "tf newitem-target") {
+                        E("label") { T("Target project") }
+                        if (linkableProjects.isEmpty()) {
+                            E("span", "small mut") { T("No other projects available to link.") }
+                        } else {
+                            PickField(
+                                value = linkedProject.ifBlank { "Choose a project…" },
+                                options = linkableProjects.map { it.id to it.name },
+                                label = "Target project",
+                            ) { linkedProject = it }
+                        }
                     }
                 }
             }
@@ -170,7 +202,7 @@ fun NewItemDialog(s: SessionState.Member) {
                 DateField(deadline, "Deadline", cls = "chip", empty = "Deadline") { deadline = it }
                 E("div", "row end", "gap:6px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
-                    E("button", "btn", attrs = if (title.isBlank() || busy) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
+                    E("button", "btn", attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }
             }
         }

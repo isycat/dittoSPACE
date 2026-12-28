@@ -68,7 +68,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
     }
 
     E("div", "pagehead") {
-        E("div", "row wrap", "gap:12px;margin-right:auto") { E("h1", style = "margin-right:0") { T("Lawbook") }; tabs() }
+        E("div", "row wrap", "gap:12px;margin-right:auto") { tabs() }
         if (l != null && l.canEdit && !editing) {
             E("button", "btn tonal", onClick = { startEdit() }) { Icon("edit"); T(if (l.text.isBlank()) "Write laws" else "Edit laws") }
         }

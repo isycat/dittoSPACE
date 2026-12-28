@@ -215,7 +215,6 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     var runtimeFilter by remember { mutableStateOf("") } // "" | runtime label
     E("div", "pagehead") {
         E("div", "row wrap", "gap:12px;margin-right:auto") {
-            E("h1", style = "margin-right:0") { T("Coordinators") }
             RobotTabs(tab) { tab = it }
         }
         E("a", "btn hide-c", href = "/chat/announcements", title = "Send an announcement to coordinators or people") { Icon("campaign"); T("Announce") }

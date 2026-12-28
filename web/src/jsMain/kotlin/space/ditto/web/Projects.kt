@@ -15,6 +15,8 @@ data class ProjectInfo(
     val key: String = "",
     val status: String = "active",
     val customFields: Map<String, String> = emptyMap(),
+    val description: String = "",
+    val tags: List<String> = emptyList(),
 )
 
 val PROJECT_STATUS_PRESETS: List<Pair<String, String>> = listOf(
@@ -81,6 +83,10 @@ object Projects {
                 } else {
                     emptyMap()
                 }
+                val tags = (p.tags as? Array<dynamic>)
+                    ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.distinct()
+                    .orEmpty()
                 ProjectInfo(
                     id = id,
                     name = (p.name as String?)?.ifBlank { null } ?: id,
@@ -92,6 +98,8 @@ object Projects {
                     key = ((p.key as String?)?.trim()?.uppercase()).orEmpty(),
                     status = ((p.status as String?)?.trim()).orEmpty().ifBlank { "active" },
                     customFields = customFields,
+                    description = (p.description as String?)?.trim().orEmpty(),
+                    tags = tags,
                 )
             }.filter { it.id.isNotEmpty() }
             val current = list.firstOrNull { it.id == Config.project }
@@ -103,7 +111,7 @@ object Projects {
         }
     }
 
-    fun byId(id: String): ProjectInfo? = list.firstOrNull { it.id == id }
+    fun byId(id: String): ProjectInfo? = list.firstOrNull { it.id.equals(id, ignoreCase = true) }
 
     fun keyOf(id: String): String =
         byId(id)?.key?.takeIf { it.isNotBlank() }
@@ -180,7 +188,7 @@ fun openProjectStatusMenu(
 fun editProjectCustomFieldsDialog(project: ProjectInfo, onSaved: () -> Unit = {}) {
     val existingText = project.customFields.entries.joinToString("\n") { (k, v) -> "$k: $v" }
     Dlg.form(
-        title = "Project properties · ${project.name}",
+        title = "Custom properties · ${project.name}",
         fields = listOf(
             Dlg.Field(
                 key = "fields",
@@ -225,7 +233,7 @@ fun manageCustomColumnsDialog(onSaved: () -> Unit = {}) {
         return
     }
     Dlg.form(
-        title = "Project properties",
+        title = "Custom properties",
         fields = listOf(
             Dlg.Field(
                 key = "project",

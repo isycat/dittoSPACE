@@ -246,7 +246,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags).forEach { spec ->
             KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() })
         }
-        KeyMenu("tag", "Tags", ok.flatMap { it.tags })
+        KeyMenu("tag", "Tags", ok.flatMap { it.effectiveTags() })
         KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
         if (!listView && !Ui.compact() && (boardScroll.canLeft || boardScroll.canRight)) {
             Div({ classes("row", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
@@ -499,20 +499,33 @@ private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
         }
         return
     }
+    val isProject = r.isProjectItem()
+    val resolvedTitle = r.displayTitle()
+    val projDesc = if (isProject) r.displayDescription() else ""
+    val effTags = r.effectiveTags()
     // A div, not a link: middle-click on a row starts the browser's own autoscroll. The title stays a
     // real link, so middle-click or Ctrl-click on it still opens the item in a new tab.
     Div({
-        classes("it", "rowlink"); attr("data-row", r.id); if (focused) classes("kf")
+        classes("it", "rowlink")
+        if (isProject) classes("it-project")
+        attr("data-row", r.id); if (focused) classes("kf")
         if (movable) { attr("data-drag", r.id); attr("data-group", r.state) }
         onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0 && (e.target as? org.w3c.dom.Element)?.closest("a, button") == null) Ui.openItem(r.id) }
     }) {
-        RowKind(r.kind)
+        if (isProject) {
+            Span({ classes("it-proj-mark") }) { ProjectMark(resolvedTitle, "xs", r.linkedProject) }
+        } else {
+            RowKind(r.kind)
+        }
         Div({ classes("ttl") }) {
             A(Route.Item(r.id).path, { classes("t")
                 onClick { e -> if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button.toInt() == 0) { e.preventDefault(); Ui.openItem(r.id) } }
-            }) { Text(r.title) }
+            }) { Text(resolvedTitle) }
         }
         Div({ classes("meta") }) {
+            if (isProject && projDesc.isNotBlank()) {
+                Span({ classes("it-proj-desc", "ell"); attr("title", projDesc) }) { Text(projDesc) }
+            }
             Span({ classes("key") }) { Text(r.id) }
             Prio(r.priority)
             if (r.deadline.isNotBlank()) {
@@ -527,13 +540,17 @@ private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
             if (upd.isNotEmpty()) Span({ classes("upd") }) { Text("updated $upd") }
         }
         Div({ classes("side") }) {
-            if (r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, r.tags) }
+            if (r.enumTags.isNotEmpty() || effTags.isNotEmpty()) Span({ classes("tags") }) { Tags(r.enumTags, effTags) }
             r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
             r.pr?.let { Span({ classes("cnt"); attr("title", "Pull request #$it") }) { Icon("merge", "s"); Text(it.toString()) } }
             r.issue?.let { Span({ classes("cnt"); attr("title", "GitHub issue #$it") }) { Icon("adjust", "s"); Text(it.toString()) } }
             if (r.approvals > 0) Span({ classes("cnt"); attr("title", "Approvals") }) { Text("👍${r.approvals}") }
             if (r.comments > 0) Span({ classes("cnt"); attr("title", "Comments") }) { Icon("forum", "s"); Text(r.comments.toString()) }
-            AssignButton(r.id, r.assignees)
+            if (isProject) {
+                Span({ classes("tc-proj-badge") }) { Text("project") }
+            } else {
+                AssignButton(r.id, r.assignees)
+            }
         }
     }
 }
@@ -572,7 +589,7 @@ private fun DropGap(row: BoardRow, priority: Int, height: Double) {
                 }
             }
         }
-        Div({ classes("ell") }) { Text(row.title) }
+        Div({ classes("ell") }) { Text(row.displayTitle()) }
     }
 }
 
@@ -836,9 +853,12 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                             if (gapAt != null && others.getOrNull(gapAt)?.id == r.id) gap()
                             key(r.id) {
                                 // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card.
-                                val hasFooter = r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
+                                val isProject = r.isProjectItem()
+                                val effTags = r.effectiveTags()
+                                val hasFooter = isProject || r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || effTags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
                                 Div({
                                     classes("tc")
+                                    if (isProject) classes("tc-project")
                                     attr("data-row", r.id)
                                     attr("role", "link")
                                     attr("tabindex", "0")
@@ -851,16 +871,19 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                     }
                                     onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
                                 }) {
-                                    Div({ classes("row") }) {
-                                        if (r.kind != "task") KindBadge(r.kind)
-                                        Span({ classes("key") }) { Text(r.id) }
-                                        Span({ classes("end") }) { Prio(r.priority, label = false) }
-                                    }
-                                    Div({ classes("ttl") }) { Text(r.title) }
-                                    r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
-                                    if (hasFooter) {
-                                        Footer {
-                                            if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                    if (isProject) {
+                                        val targetName = r.displayTitle()
+                                        val projDesc = r.displayDescription()
+                                        Div({ classes("row", "tc-proj-head") }) {
+                                            ProjectMark(targetName, "xs", r.linkedProject)
+                                            Span({ classes("tc-proj-name", "ell") }) { Text(targetName) }
+                                            Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                        }
+                                        if (projDesc.isNotBlank()) {
+                                            Div({ classes("tc-proj-desc") }) { Text(projDesc) }
+                                        }
+                                        Footer({ classes("tc-proj-foot") }) {
+                                            if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || effTags.isNotEmpty()) {
                                                 Div({ classes("tags") }) {
                                                     if (r.deadline.isNotBlank()) {
                                                         val (dLabel, dTone) = deadlineDisplay(r.deadline)
@@ -870,15 +893,43 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                                             attr("title", "Deadline: ${r.deadline}")
                                                         }) { Icon("schedule", "s"); Text(dLabel) }
                                                     }
-                                                    Tags(r.enumTags, r.tags)
+                                                    Tags(r.enumTags, effTags)
                                                 }
                                             }
                                             r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text(it.toString()) } }
                                             if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
-                                            Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
+                                            Span({ classes("tc-proj-badge", "end") }) { Text("project") }
                                         }
                                     } else {
-                                        Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
+                                        Div({ classes("row") }) {
+                                            if (r.kind != "task") KindBadge(r.kind)
+                                            Span({ classes("key") }) { Text(r.id) }
+                                            Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                        }
+                                        Div({ classes("ttl") }) { Text(r.title) }
+                                        r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
+                                        if (hasFooter) {
+                                            Footer {
+                                                if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || effTags.isNotEmpty()) {
+                                                    Div({ classes("tags") }) {
+                                                        if (r.deadline.isNotBlank()) {
+                                                            val (dLabel, dTone) = deadlineDisplay(r.deadline)
+                                                            Span({
+                                                                classes("pill", "due-chip")
+                                                                if (dTone.isNotEmpty()) classes(dTone)
+                                                                attr("title", "Deadline: ${r.deadline}")
+                                                            }) { Icon("schedule", "s"); Text(dLabel) }
+                                                        }
+                                                        Tags(r.enumTags, effTags)
+                                                    }
+                                                }
+                                                r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text(it.toString()) } }
+                                                if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
+                                                Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
+                                            }
+                                        } else {
+                                            Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
+                                        }
                                     }
                                 }
                             }
@@ -904,8 +955,11 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                         Div({ classes("done-lane-cards", "fade") }) {
                             recentDone.forEach { r ->
                                 key("done-${r.id}") {
+                                    val isProject = r.isProjectItem()
+                                    val resolvedTitle = r.displayTitle()
                                     Div({
                                         classes("tc", "done-tc")
+                                        if (isProject) classes("tc-project")
                                         attr("data-row", r.id)
                                         attr("role", "link")
                                         attr("tabindex", "0")
@@ -915,13 +969,23 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         }
                                         onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
                                     }) {
-                                        Div({ classes("row") }) {
-                                            if (r.kind != "task") KindBadge(r.kind)
-                                            Span({ classes("key") }) { Text(r.id) }
+                                        Div({ classes("row"); if (isProject) classes("tc-proj-head") }) {
+                                            if (isProject) {
+                                                ProjectMark(resolvedTitle, "xs", r.linkedProject)
+                                                Span({ classes("tc-proj-name", "ell") }) { Text(resolvedTitle) }
+                                            } else {
+                                                if (r.kind != "task") KindBadge(r.kind)
+                                                Span({ classes("key") }) { Text(r.id) }
+                                            }
                                             val whenDone = ago(r.completedAt.ifBlank { r.updated })
                                             if (whenDone.isNotEmpty()) Span({ classes("end", "small", "mut") }) { Text(whenDone) }
                                         }
-                                        Div({ classes("ttl") }) { Text(r.title) }
+                                        if (!isProject) {
+                                            Div({ classes("ttl") }) { Text(r.title) }
+                                        } else {
+                                            val d = r.displayDescription()
+                                            if (d.isNotBlank()) Div({ classes("tc-proj-desc", "done") }) { Text(d) }
+                                        }
                                     }
                                 }
                             }

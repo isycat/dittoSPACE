@@ -23,6 +23,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SharedSet
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.backlog.BacklogException
+import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
 import space.ditto.server.core.formatTiming
@@ -451,12 +452,15 @@ class GitHubBacklogStore(
                     ?: "",
             )
             val state = obj.str("state") ?: "backlog"
+            val kind = obj.str("kind") ?: "task"
+            val rawTitle = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val title = if (rawTitle.isBlank() && !kind.equals("project", ignoreCase = true)) id else rawTitle
             val createdBy = obj.str("reporter") ?: obj.str("created_by") ?: ""
             val row = ItemRecord(
                 id = id,
                 project = proj,
-                title = obj.str("title") ?: id,
-                kind = obj.str("kind") ?: "task",
+                title = title,
+                kind = kind,
                 state = state,
                 priority = priority,
                 assignees = assignees,
@@ -472,6 +476,8 @@ class GitHubBacklogStore(
                 createdBy = createdBy,
                 updatedAt = updated,
                 approved = ItemRecord.readApproved(obj.str("approved"), createdBy, state, tags),
+                linkedProject = obj.str("linked_project") ?: "",
+                boardDescription = obj.str("description") ?: "",
             )
             cacheStub(key) { row }
         }
@@ -662,6 +668,10 @@ class GitHubBacklogStore(
             val frontCompletedAt = normalizeTimestamp(front.str("completed_at") ?: "")
             val frontStateChangedAt = normalizeTimestamp(front.str("state_changed_at") ?: "")
             val frontState = front.str("state") ?: "done"
+            val frontKind = front.str("kind") ?: "task"
+            val frontRawTitle = (front["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val frontTitle = if (frontRawTitle.isBlank() && !frontKind.equals("project", ignoreCase = true)) id else frontRawTitle
+            val frontLinkedProject = front.str("linked_project") ?: ""
             val approved = ItemRecord.readApproved(front.str("approved"), frontCreatedBy, frontState, tags)
             cacheStub(key) { existing ->
                 existing?.copy(
@@ -675,11 +685,12 @@ class GitHubBacklogStore(
                     phaseHistory = existing.phaseHistory.ifEmpty { phaseHistory },
                     enumTags = existing.enumTags.ifEmpty { enumTags },
                     assignees = existing.assignees.ifEmpty { assignees },
+                    linkedProject = existing.linkedProject.ifBlank { frontLinkedProject },
                 ) ?: ItemRecord(
                     id = id,
                     project = project,
-                    title = front.str("title") ?: id,
-                    kind = front.str("kind") ?: "task",
+                    title = frontTitle,
+                    kind = frontKind,
                     state = frontState,
                     priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
                     assignees = assignees,
@@ -697,6 +708,7 @@ class GitHubBacklogStore(
                     createdAt = frontCreatedAt,
                     updatedAt = frontUpdatedAt,
                     approved = approved,
+                    linkedProject = frontLinkedProject,
                 )
             }
         }
@@ -1000,7 +1012,7 @@ class GitHubBacklogStore(
 
     private fun buildBoardRowJson(item: ItemRecord, prevRow: JsonObject? = null): JsonObject = buildJsonObject {
         prevRow?.forEach { (k, v) ->
-            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at" && k != "held") put(k, v)
+            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at" && k != "held" && k != "linked_project" && k != "description") put(k, v)
         }
         put("id", item.id)
         put("title", item.title)
@@ -1015,6 +1027,17 @@ class GitHubBacklogStore(
         if (item.roadmap.isNotBlank()) put("roadmap", item.roadmap)
         if (item.deadline.isNotBlank()) put("deadline", item.deadline)
         if (item.rank.isNotBlank()) put("rank", item.rank)
+        if (item.linkedProject.isNotBlank()) put("linked_project", item.linkedProject)
+        if (item.kind.equals("project", ignoreCase = true)) {
+            val preview = if (item.bodyMd.isNotBlank()) {
+                BacklogService.projectItemDescriptionPreview(item.bodyMd)
+            } else if ((item.project to item.id) in stubItems) {
+                item.boardDescription
+            } else {
+                ""
+            }
+            put("description", preview)
+        }
         if (item.stateChangedAt.isNotBlank()) put("state_changed_at", normalizeTimestamp(item.stateChangedAt))
         if (item.aliases.isNotEmpty()) put("aliases", buildJsonArray { item.aliases.forEach { add(JsonPrimitive(it)) } })
         put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
@@ -1119,6 +1142,7 @@ class GitHubBacklogStore(
             put("updated", normalizeTimestamp(item.updatedAt))
             put("roadmap", item.roadmap)
             put("deadline", item.deadline)
+            if (item.linkedProject.isNotBlank()) put("linked_project", item.linkedProject)
             if (item.rank.isNotBlank()) put("rank", item.rank)
             if (item.completedAt.isNotBlank()) put("completed_at", normalizeTimestamp(item.completedAt))
             if (item.stateChangedAt.isNotBlank()) put("state_changed_at", normalizeTimestamp(item.stateChangedAt))
@@ -1339,9 +1363,12 @@ class GitHubBacklogStore(
             val out = mutableListOf<ParsedProject>()
             var current: MutableMap<String, String>? = null
             var repos = mutableListOf<String>()
+            var tags = mutableListOf<String>()
+            var descLines = mutableListOf<String>()
+            var descBlockStyle = "" // "" | "literal" | "folded"
             var prefixes = mutableListOf<String>()
             var customFields = linkedMapOf<String, String>()
-            var listMode = "" // "" | "repos" | "id_prefixes" | "custom_fields"
+            var listMode = "" // "" | "repos" | "tags" | "id_prefixes" | "custom_fields" | "description"
             var listKeyIndent = 0
 
             fun flush() {
@@ -1353,6 +1380,14 @@ class GitHubBacklogStore(
                     }
                     val inlineRepos = m["repos"]?.let(::parseInlineList).orEmpty()
                     val allRepos = (inlineRepos + repos).distinct()
+                    val inlineTags = m["tags"]?.let(::parseInlineList).orEmpty()
+                    val allTags = BacklogService.sanitizeProjectTags(inlineTags + tags)
+                    val description = if (descLines.isNotEmpty()) {
+                        val joined = if (descBlockStyle == "folded") descLines.joinToString(" ") else descLines.joinToString("\n")
+                        BacklogService.sanitizeProjectDescription(joined)
+                    } else {
+                        BacklogService.sanitizeProjectDescription(m["description"].orEmpty())
+                    }
                     val allPrefixes = (prefixes + key).map { it.uppercase() }.distinct()
                     val rawIcon = m["icon"].orEmpty().trim()
                     val isImageIcon = rawIcon.isNotEmpty() && (
@@ -1384,6 +1419,8 @@ class GitHubBacklogStore(
                             iconEmoji = iconEmoji,
                             status = status,
                             customFields = customFields.toMap(),
+                            description = description,
+                            tags = allTags,
                         ),
                         prefixes = allPrefixes,
                         hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
@@ -1393,6 +1430,9 @@ class GitHubBacklogStore(
                 }
                 current = null
                 repos = mutableListOf()
+                tags = mutableListOf()
+                descLines = mutableListOf()
+                descBlockStyle = ""
                 prefixes = mutableListOf()
                 customFields = linkedMapOf()
                 listMode = ""
@@ -1400,17 +1440,34 @@ class GitHubBacklogStore(
             }
 
             for (rawLine in yaml.lineSequence()) {
+                val indent = rawLine.takeWhile { it == ' ' }.length
+                if (listMode == "description") {
+                    if (rawLine.isBlank()) {
+                        if (descLines.isNotEmpty()) descLines += ""
+                        continue
+                    }
+                    if (indent > listKeyIndent) {
+                        descLines += rawLine.trim()
+                        continue
+                    }
+                    listMode = ""
+                }
+
                 val noComment = stripYamlComment(rawLine)
                 val trimmed = noComment.trim()
                 if (trimmed.isEmpty() || trimmed == "projects:" || trimmed == "projects: []") continue
 
-                val indent = rawLine.takeWhile { it == ' ' }.length
                 val inNestedList = listMode.isNotEmpty() &&
                     (indent > listKeyIndent || (indent == listKeyIndent && trimmed.startsWith("- ")))
                 if (inNestedList) {
                     if (listMode == "repos" && trimmed.startsWith("- ")) {
                         val item = unquote(trimmed.removePrefix("- ").trim())
                         if (item.isNotEmpty()) repos += item
+                        continue
+                    }
+                    if (listMode == "tags" && trimmed.startsWith("- ")) {
+                        val item = unquote(trimmed.removePrefix("- ").trim())
+                        if (item.isNotEmpty()) tags += item
                         continue
                     }
                     if (listMode == "id_prefixes") {
@@ -1439,10 +1496,16 @@ class GitHubBacklogStore(
                     current = mutableMapOf()
                     val rest = trimmed.removePrefix("- ").trim()
                     parseKeyValue(rest)?.let { (k, v) ->
-                        current!![k] = v
-                        if (v.isEmpty() && (k == "repos" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
-                            listMode = if (k == "links" || k == "meta") "custom_fields" else k
+                        if (k == "description" && v in setOf("|", "|-", ">", ">-")) {
+                            listMode = "description"
+                            descBlockStyle = if (v.startsWith(">")) "folded" else "literal"
                             listKeyIndent = indent + 2
+                        } else {
+                            current!![k] = v
+                            if (v.isEmpty() && (k == "repos" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
+                                listMode = if (k == "links" || k == "meta") "custom_fields" else k
+                                listKeyIndent = indent + 2
+                            }
                         }
                     }
                 } else if (trimmed == "-" && indent <= 2) {
@@ -1452,10 +1515,17 @@ class GitHubBacklogStore(
                     val map = current ?: continue
                     val kv = parseKeyValue(trimmed) ?: continue
                     val (k, v) = kv
-                    map[k] = v
-                    if (v.isEmpty() && (k == "repos" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
-                        listMode = if (k == "links" || k == "meta") "custom_fields" else k
+                    if (k == "description" && v in setOf("|", "|-", ">", ">-")) {
+                        map.remove("description")
+                        listMode = "description"
+                        descBlockStyle = if (v.startsWith(">")) "folded" else "literal"
                         listKeyIndent = indent
+                    } else {
+                        map[k] = v
+                        if (v.isEmpty() && (k == "repos" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
+                            listMode = if (k == "links" || k == "meta") "custom_fields" else k
+                            listKeyIndent = indent
+                        }
                     }
                 }
             }
@@ -1464,9 +1534,9 @@ class GitHubBacklogStore(
         }
 
         /**
-         * Updates an existing project's `name`, `repos`, `private`, `status`, and `custom_fields`
-         * inside `config/projects.yaml` (preserving surrounding comments and other projects),
-         * or appends a new project block if not yet present.
+         * Updates an existing project's `name`, `description`, `tags`, `repos`, `private`, `status`,
+         * and `custom_fields` inside `config/projects.yaml` (preserving surrounding comments and
+         * other projects), or appends a new project block if not yet present.
          */
         fun upsertProjectInYaml(yaml: String, project: ProjectDto): String {
             val lines = yaml.lines().toMutableList()
@@ -1491,17 +1561,25 @@ class GitHubBacklogStore(
                     break
                 }
             }
+            val cleanDesc = BacklogService.sanitizeProjectDescription(project.description)
+            val cleanTags = BacklogService.sanitizeProjectTags(project.tags)
             if (targetRange == null) {
                 val prefix = if (yaml.isBlank()) "projects:\n" else yaml.trimEnd() + "\n"
                 val added = buildString {
                     appendLine("  - key: ${project.key}")
                     appendLine("    id: ${project.id}")
                     appendLine("    name: ${yamlQuoteIfNeeded(project.name)}")
+                    if (cleanDesc.isNotEmpty()) {
+                        appendLine("    description: ${yamlQuoteIfNeeded(cleanDesc)}")
+                    }
+                    if (cleanTags.isNotEmpty()) {
+                        appendLine("    tags: [${cleanTags.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
+                    }
                     if (project.status.isNotBlank() && project.status != "active") {
                         appendLine("    status: ${yamlQuoteIfNeeded(project.status)}")
                     }
                     if (project.repos.isNotEmpty()) {
-                        appendLine("    repos: [${project.repos.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
+                        appendLine("    repos: [${project.repos.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
                     }
                     if (project.shared) appendLine("    shared: true")
                     if (project.private) appendLine("    private: true")
@@ -1536,8 +1614,8 @@ class GitHubBacklogStore(
                             val nr = block[idx]
                             val nt = nr.trim()
                             val nind = nr.takeWhile { it == ' ' }.length
-                            if (nt.isNotEmpty() && !nt.startsWith("#") && nind <= ind) break
                             if (nt.isEmpty() || nt.startsWith("#")) break
+                            if (nind < ind || (nind == ind && !nt.startsWith("- "))) break
                             block.removeAt(idx)
                         }
                     } else {
@@ -1571,12 +1649,26 @@ class GitHubBacklogStore(
             }
 
             setScalarProp("name", yamlQuoteIfNeeded(project.name))
+            val hasBlockDescription = block.any { raw ->
+                val ind = raw.takeWhile { it == ' ' }.length
+                val t = stripYamlComment(raw).trim()
+                ind == propIndent.length && t.startsWith("description:") &&
+                    t.substringAfter(':').trim() in setOf("|", "|-", ">", ">-")
+            }
+            if (hasBlockDescription) {
+                removeNestedMap("description")
+            }
+            setScalarProp("description", if (cleanDesc.isEmpty()) null else yamlQuoteIfNeeded(cleanDesc))
+            removeNestedMap("tags")
+            if (cleanTags.isNotEmpty()) {
+                block.add("${propIndent}tags: [${cleanTags.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
+            }
             setScalarProp("status", if (project.status.isBlank() || project.status == "active") null else yamlQuoteIfNeeded(project.status))
             if (project.private) setScalarProp("private", "true") else setScalarProp("private", null)
             if (project.repos.isNotEmpty()) {
                 // Only rewrite repos if single-line or missing; if block list, replace cleanly.
                 removeNestedMap("repos")
-                block.add("${propIndent}repos: [${project.repos.joinToString(", ") { yamlQuoteIfNeeded(it) }}]")
+                block.add("${propIndent}repos: [${project.repos.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
             }
             removeNestedMap("custom_fields")
             if (project.customFields.isNotEmpty()) {
@@ -1682,6 +1774,16 @@ class GitHubBacklogStore(
             return "'${raw.replace("'", "''")}'"
         }
 
+        private fun yamlQuoteFlowItem(raw: String): String {
+            val base = yamlQuoteIfNeeded(raw)
+            if (base != raw) return base
+            return if (raw.any { it == ',' || it == '[' || it == ']' || it == '{' || it == '}' }) {
+                "'${raw.replace("'", "''")}'"
+            } else {
+                base
+            }
+        }
+
         private fun parseKeyValue(line: String): Pair<String, String>? {
             val colon = line.indexOf(':')
             if (colon <= 0) return null
@@ -1744,6 +1846,8 @@ class GitHubBacklogStore(
             appendLine("project: ${sanitizeFrontmatterScalar(item.project)}")
             appendLine("title: ${yamlQuoteIfNeeded(sanitizeFrontmatterScalar(item.title))}")
             appendLine("kind: ${sanitizeFrontmatterScalar(item.kind)}")
+            val safeLinkedProject = sanitizeFrontmatterScalar(item.linkedProject)
+            if (safeLinkedProject.isNotBlank()) appendLine("linked_project: ${yamlQuoteIfNeeded(safeLinkedProject)}")
             appendLine("state: ${sanitizeFrontmatterScalar(item.state)}")
             appendLine("priority: ${normalizePriority(sanitizeFrontmatterScalar(item.priority))}")
             val safeRoadmap = sanitizeFrontmatterScalar(item.roadmap)
@@ -1798,7 +1902,7 @@ class GitHubBacklogStore(
 
         /** Front matter keys that [parseItemMarkdown] reads. `links` and `reactions` are read by [ItemFileParts]. */
         private val FRONT_KEYS = setOf(
-            "id", "project", "title", "kind", "state", "priority", "roadmap", "deadline", "due", "rank", "aliases", "approved",
+            "id", "project", "title", "kind", "linked_project", "state", "priority", "roadmap", "deadline", "due", "rank", "aliases", "approved",
             "created_by", "reporter", "created_at", "created", "updated_at", "updated", "completed_at", "state_changed_at",
             "phase_history", "assignees", "tags", "enum_tags",
         )
@@ -1893,14 +1997,17 @@ class GitHubBacklogStore(
             val priority = normalizePriority(scalar("priority").ifBlank { enumTags["priority"] })
 
             val state = scalar("state").ifBlank { "backlog" }
+            val kind = scalar("kind").ifBlank { "task" }
+            val rawTitle = scalar("title")
+            val title = if (rawTitle.isBlank() && !kind.equals("project", ignoreCase = true)) canonicalId else rawTitle
             val tags = parseList("tags")
             val createdBy = scalar("created_by").ifBlank { scalar("reporter") }
 
             return ItemRecord(
                 id = canonicalId,
                 project = canonicalProject,
-                title = scalar("title").ifBlank { canonicalId },
-                kind = scalar("kind").ifBlank { "task" },
+                title = title,
+                kind = kind,
                 state = state,
                 priority = priority,
                 assignees = parseList("assignees"),
@@ -1923,6 +2030,7 @@ class GitHubBacklogStore(
                 createdBy = createdBy,
                 createdAt = normalizeTimestamp(scalar("created_at").ifBlank { scalar("created") }),
                 updatedAt = normalizeTimestamp(scalar("updated_at").ifBlank { scalar("updated") }),
+                linkedProject = scalar("linked_project"),
             )
         }
     }

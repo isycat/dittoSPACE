@@ -275,6 +275,55 @@ fun EnumTag(key: String, value: String) {
     }
 }
 
+/** Deterministic hue in `0..359` for a tag name so the same tag always gets the same subtle pastel colour. */
+fun tagHue(tag: String): Int {
+    val norm = tag.trim().lowercase()
+    var h = 0x811c9dc5L.toInt()
+    for (ch in norm) {
+        h = h xor ch.code
+        h *= 0x01000193
+    }
+    h = h xor (h ushr 16)
+    h *= 0x85ebca6bL.toInt()
+    h = h xor (h ushr 13)
+    h *= 0xc2b2ae35L.toInt()
+    h = h xor (h ushr 16)
+    return (h and 0x7fffffff) % 360
+}
+
+/** Subtle pastel hash-tinted free-form tag chip (`--tag-h` drives the gradient hue in CSS). */
+@Composable
+fun FreeTag(tag: String, title: String? = null) {
+    Span({
+        classes("ftag")
+        style { property("--tag-h", tagHue(tag).toString()) }
+        if (!title.isNullOrBlank()) attr("title", title)
+    }) { Text(tag) }
+}
+
+/** Coloured pill chip for project tags, using the same deterministic hue as [FreeTag]. */
+@Composable
+fun ProjectTagChip(tag: String, onRemove: (() -> Unit)? = null) {
+    Span({
+        classes("ptag")
+        style { property("--tag-h", tagHue(tag).toString()) }
+    }) {
+        Text(tag)
+        if (onRemove != null) {
+            Button({
+                classes("ptag-x")
+                attr("type", "button")
+                attr("title", "Remove tag $tag")
+                attr("aria-label", "Remove tag $tag")
+                onClick { e ->
+                    e.stopPropagation()
+                    onRemove()
+                }
+            }) { Icon("close", "s") }
+        }
+    }
+}
+
 /** Order the enum chips are shown in, then the free tags. Legacy `cheap` is hidden, and `model` without robots. */
 val ENUM_ORDER = listOf("model", "difficulty", "risk", "waiting", "delivery")
 
@@ -282,5 +331,5 @@ val ENUM_ORDER = listOf("model", "difficulty", "risk", "waiting", "delivery")
 fun Tags(enumTags: Map<String, List<String>>, tags: List<String>) {
     val keys = (ENUM_ORDER.filter { it in enumTags } + enumTags.keys.filter { it !in ENUM_ORDER }).filter { it != "cheap" && (it != "model" || space.ditto.web.Features.ai) }
     keys.forEach { k -> enumTags[k].orEmpty().forEach { v -> EnumTag(k, v) } }
-    tags.forEach { t -> Span({ classes("ftag") }) { Text(t) } }
+    tags.forEach { t -> FreeTag(t) }
 }

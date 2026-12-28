@@ -17,7 +17,11 @@ import space.ditto.server.core.git.GitHubBacklogStore
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.CoreJson
@@ -42,6 +46,8 @@ private data class CreateProjectReq(
     val icon: String = "",
     val status: String = "active",
     @SerialName("custom_fields") val customFields: Map<String, String> = emptyMap(),
+    val description: String = "",
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable
@@ -51,6 +57,8 @@ private data class PatchProjectReq(
     val private: Boolean? = null,
     val status: String? = null,
     @SerialName("custom_fields") val customFields: Map<String, String>? = null,
+    val description: String? = null,
+    val tags: List<String>? = null,
 )
 
 @Serializable
@@ -65,6 +73,7 @@ private data class CreateItemReq(
     val roadmap: String = "",
     val deadline: String = "",
     @SerialName("body_md") val bodyMd: String = "",
+    @SerialName("linked_project") val linkedProject: String = "",
 )
 
 @Serializable
@@ -92,6 +101,7 @@ private data class PatchItemReq(
     @SerialName("body_md") val bodyMd: String? = null,
     @SerialName("rank_before") val rankBefore: String? = null,
     @SerialName("rank_after") val rankAfter: String? = null,
+    @SerialName("linked_project") val linkedProject: String? = null,
 )
 
 @Serializable
@@ -154,6 +164,13 @@ class BacklogRoutes(
 
     private fun itemsFor(p: MemberPrincipal): BacklogView = service.seenBy(p.member.id, p.member.role)
 
+    private fun encodeItemRow(item: ItemRecord): JsonObject {
+        val base = CoreJson.encodeToJsonElement(ItemRecord.serializer(), item).jsonObject
+        if (!item.kind.equals("project", ignoreCase = true)) return base
+        val preview = BacklogService.projectItemDescriptionPreview(item.bodyMd).ifEmpty { item.boardDescription }
+        return JsonObject(base + ("description" to JsonPrimitive(preview)))
+    }
+
     fun install(routing: Routing) {
         routing.get("/api/projects") {
             call.requireMember(verifier) { p ->
@@ -206,6 +223,8 @@ class BacklogRoutes(
                         icon = req.icon,
                         status = req.status,
                         customFields = req.customFields,
+                        description = req.description,
+                        tags = req.tags,
                     )
                     if (req.private) {
                         accessControl.setProjectPrivate(proj.id, true, p.member.id)
@@ -228,7 +247,11 @@ class BacklogRoutes(
                     if (req.private != null) {
                         accessControl.setProjectPrivate(existing.id, req.private, p.member.id)
                     }
-                    val updated = if (req.name != null || req.repos != null || req.private != null || req.status != null || req.customFields != null) {
+                    val updated = if (
+                        req.name != null || req.repos != null || req.private != null ||
+                        req.status != null || req.customFields != null ||
+                        req.description != null || req.tags != null
+                    ) {
                         service.updateProject(
                             id = existing.id,
                             name = req.name,
@@ -236,6 +259,8 @@ class BacklogRoutes(
                             private = req.private,
                             status = req.status,
                             customFields = req.customFields,
+                            description = req.description,
+                            tags = req.tags,
                         )
                     } else {
                         existing
@@ -250,18 +275,25 @@ class BacklogRoutes(
                 runBacklog(call) {
                     val project = call.request.queryParameters["project"]?.takeIf { it.isNotBlank() }
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project)
+                    val projectsById = service.listProjects().associateBy { it.id.lowercase() }
                     val items = if (project != null) {
                         requireProjectAccess(p, project)
                         itemsFor(p).listItems(project = project, limit = 200)
                     } else {
-                        val projectsById = service.listProjects().associateBy { it.id.lowercase() }
                         itemsFor(p).listItems(project = null, limit = 200)
                             .filter { canViewProjectId(p, it.project, projectsById) }
                     }
-                    val tags = items
-                        .flatMap { it.tags }
-                        .distinct()
-                        .sorted()
+                    val tags = buildList {
+                        for (item in items) {
+                            addAll(item.tags)
+                            if (item.kind.equals("project", ignoreCase = true) && item.linkedProject.isNotBlank()) {
+                                val linked = projectsById[item.linkedProject.lowercase()]
+                                if (linked != null && canViewProjectId(p, linked.id, projectsById)) {
+                                    addAll(linked.tags)
+                                }
+                            }
+                        }
+                    }.distinct().sorted()
                     call.respondJson(HttpStatusCode.OK, """{"tags":${CoreJson.encodeToString(tags)}}""")
                 }
             }
@@ -283,6 +315,7 @@ class BacklogRoutes(
                             kind = q["kind"],
                             assignee = q["assignee"],
                             limit = requestedLimit,
+                            tag = q["tag"],
                         )
                     } else {
                         val projectsById = service.listProjects().associateBy { it.id.lowercase() }
@@ -293,11 +326,12 @@ class BacklogRoutes(
                             kind = q["kind"],
                             assignee = q["assignee"],
                             limit = 200,
+                            tag = q["tag"],
                         ).first
                         val visible = allCandidate.filter { canViewProjectId(p, it.project, projectsById) }
                         visible.take(requestedLimit.coerceIn(1, 200)) to visible.size
                     }
-                    val encoded = CoreJson.encodeToString(items)
+                    val encoded = CoreJson.encodeToString(JsonArray(items.map(::encodeItemRow)))
                     call.respondJson(HttpStatusCode.OK, """{"items":$encoded,"rows":$encoded,"total":$total}""")
                 }
             }
@@ -321,6 +355,7 @@ class BacklogRoutes(
                         actorRole = p.member.role,
                         roadmap = req.roadmap,
                         deadline = req.deadline,
+                        linkedProject = req.linkedProject,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -347,6 +382,7 @@ class BacklogRoutes(
                         actorRole = p.member.role,
                         roadmap = req.roadmap,
                         deadline = req.deadline,
+                        linkedProject = req.linkedProject,
                     )
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(item))
                 }
@@ -396,6 +432,7 @@ class BacklogRoutes(
                         bodyMd = req.bodyMd,
                         rankBefore = req.rankBefore,
                         rankAfter = req.rankAfter,
+                        linkedProject = req.linkedProject,
                     )
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }

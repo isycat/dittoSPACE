@@ -35,11 +35,13 @@ import space.ditto.web.ui.EnumTag
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.DateField
+import space.ditto.web.ui.FreeTag
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.Lbl
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
+import space.ditto.web.ui.ProjectTagChip
 import space.ditto.web.ui.Md
 import space.ditto.web.ui.Reactions
 import space.ditto.web.ui.StatePill
@@ -115,12 +117,18 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
         }
     }
     val react = { target: String -> { code: String -> write { data.react(item.id, target, code, me ?: error("Your member id isn't known yet. Reload and try again.")) } } }
+    val isProject = item.kind == "project"
+    val targetProj = item.linkedProjectInfo()
+    val targetName = targetProj?.name ?: item.linkedProject
+    val resolvedTitle = item.displayTitle()
+    val typeChoices = if (item.linkedProject.isNotBlank()) listOf("task", "bug", "feature", "spec", "project")
+        else listOf("task", "bug", "feature", "spec")
     var editing by remember(item.id) { mutableStateOf(false) }
     var editTitle by remember(item.id, item.title) { mutableStateOf(item.title) }
     var editBody by remember(item.id, item.bodyMd) { mutableStateOf(item.bodyMd) }
     var saving by remember(item.id) { mutableStateOf(false) }
     fun saveEdit() {
-        if (editTitle.isBlank() || saving) return
+        if ((!isProject && editTitle.isBlank()) || saving) return
         saving = true
         scope.launch {
             try {
@@ -138,7 +146,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     Div({ classes("col"); style { property("gap", "10px"); property("margin-bottom", "14px") } }) {
                         Input(InputType.Text) {
                             classes("inp")
-                            placeholder("Title")
+                            placeholder(if (isProject) "Optional — uses ${targetName.ifBlank { "project name" }}" else "Title")
                             attr("aria-label", "Edit title")
                             style { property("font-size", "18px"); property("font-weight", "600") }
                             value(editTitle)
@@ -151,7 +159,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                         RichMarkdownEditor(
                             value = editBody,
                             onValue = { editBody = it },
-                            placeholderText = "Description",
+                            placeholderText = if (isProject) "Optional — uses project description" else "Description",
                             ariaLabel = "Edit description",
                             minHeight = "140px",
                             rowCount = 8,
@@ -160,7 +168,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                             onEscape = { editing = false },
                         )
                         Div({ classes("row"); style { property("gap", "8px") } }) {
-                            Button({ classes("btn", "sm"); if (editTitle.isBlank() || saving) attr("disabled", ""); onClick { saveEdit() } }) {
+                            Button({ classes("btn", "sm"); if ((!isProject && editTitle.isBlank()) || saving) attr("disabled", ""); onClick { saveEdit() } }) {
                                 Text(if (saving) "Saving…" else "Save changes")
                             }
                             Button({ classes("btn", "sm", "txt"); onClick { editing = false; editTitle = item.title; editBody = item.bodyMd } }) {
@@ -170,19 +178,23 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     }
                 } else {
                     Div({ classes("row", "itemtop") }) {
-                        Button({
-                            classes("ib", "kindbtn")
-                            attr("title", "Change type"); attr("aria-haspopup", "menu")
-                            onClick { e ->
-                                e.stopPropagation()
-                                space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
-                                    space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
-                                        write { data.patch(item.id, json("kind" to k)); Ui.toast("Type updated") }
-                                    }
-                                })
-                            }
-                        }) { KindBadge(item.kind) }
-                        H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(item.title) }
+                        if (isProject && item.linkedProject.isNotBlank()) {
+                            ProjectMark(targetName, "sm", item.linkedProject)
+                        } else {
+                            Button({
+                                classes("ib", "kindbtn")
+                                attr("title", "Change type"); attr("aria-haspopup", "menu")
+                                onClick { e ->
+                                    e.stopPropagation()
+                                    space.ditto.web.ui.openMenu(e.nativeEvent, typeChoices.map { k ->
+                                        space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
+                                            write { data.patch(item.id, json("kind" to k)); Ui.toast("Type updated") }
+                                        }
+                                    })
+                                }
+                            }) { KindBadge(item.kind) }
+                        }
+                        H1({ classes("grow"); style { property("margin-bottom", "0") } }) { Text(resolvedTitle) }
                         Button({
                             classes("btn", "sm", "tonal")
                             attr("title", "Edit title and description"); attr("aria-label", "Edit")
@@ -216,6 +228,16 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                 Div({ classes("row", "wrap"); style { property("gap", "6px 14px"); property("align-items", "center") } }) {
                     if (item.state == WAITING_STATE) StatePill(item.state, big = true)
                     else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
+                    if (isProject && item.linkedProject.isNotBlank()) {
+                        A(withBasePath("/p/${item.linkedProject}/board"), {
+                            classes("btn", "sm", "tonal", "proj-open-link")
+                            attr("title", "Open $targetName board")
+                        }) {
+                            ProjectMark(targetName, "xs", item.linkedProject)
+                            Text("Open $targetName")
+                            Icon("open_in_new", "s")
+                        }
+                    }
                     Span({ classes("mut", "opened") }) {
                         Text("opened by ")
                         Span({ style { property("color", "var(--ink)"); property("font-weight", "600") } }) { Who(item.reporter, avatar = false) }
@@ -235,9 +257,19 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     val sd = shortDate(iso)
                     return if (sd.isNotEmpty()) "$sd $c" else c
                 }
+                val inheritedDesc = if (isProject && item.bodyMd.isBlank()) targetProj?.description?.trim().orEmpty() else ""
+                val shownBodyHtml = if (inheritedDesc.isNotBlank()) {
+                    try { Markdown.toHtml(inheritedDesc) } catch (_: Throwable) {
+                        "<p>" + Sanitize.escapeHtml(inheritedDesc).replace("\n", "<br>") + "</p>"
+                    }
+                } else {
+                    item.bodyHtml
+                }
+                val inheritedFrom = if (inheritedDesc.isNotBlank()) targetName.ifBlank { item.linkedProject } else null
                 Comment(
-                    item.reporter, stamp(item.created), item.bodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
+                    item.reporter, stamp(item.created), shownBodyHtml, item.reactions["body"].orEmpty(), "c0", null, me,
                     isAuthor = true,
+                    inheritedFrom = inheritedFrom,
                     onEdit = { editTitle = item.title; editBody = item.bodyMd; editing = true },
                     onReact = react("body"),
                 )
@@ -280,7 +312,7 @@ private fun StateMenu(state: String, onPick: (String) -> Unit) {
 private fun confirmDeleteItem(item: Item, data: DataSource, inModal: Boolean) {
     Dlg.confirm(
         "Delete ${item.id}?",
-        "This removes \"${item.title}\" from the backlog. It remains in the data repo's git history.",
+        "This removes \"${item.displayTitle()}\" from the backlog. It remains in the data repo's git history.",
         "Delete",
         danger = true,
     ) {
@@ -293,7 +325,7 @@ private fun confirmDeleteItem(item: Item, data: DataSource, inModal: Boolean) {
 @Composable
 private fun Comment(
     author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
-    isAuthor: Boolean = false, onEdit: (() -> Unit)? = null, onReact: (String) -> Unit,
+    isAuthor: Boolean = false, inheritedFrom: String? = null, onEdit: (() -> Unit)? = null, onReact: (String) -> Unit,
 ) {
     val people = LocalPeople.current
     // A thumbs-up from a member (not an agent) is approval (spec §2.7).
@@ -319,7 +351,12 @@ private fun Comment(
                 onClick { onEdit() }
             }) { Icon("edit", "s") }
         }
-        Div({ classes("body") }) { Md(html) }
+        Div({ classes("body") }) {
+            Md(html)
+            if (inheritedFrom != null) {
+                P({ classes("small", "mut", "proj-inherited-note") }) { Text("From $inheritedFrom") }
+            }
+        }
         Footer { Reactions(rx, me, onToggle = onReact) }
     }
 }
@@ -381,25 +418,28 @@ private fun Event(e: LogEntry) {
 @Composable
 private fun Sidebar(item: Item, inModal: Boolean = false) {
     val people = LocalPeople.current
+    val isProject = item.kind == "project"
     Aside({ classes("card", "r20", "sb"); }) {
-        Section {
-            Div({ classes("row", "sbhead") }) {
-                H4({ classes("grow") }) { Text("Assignees") }
-                org.jetbrains.compose.web.dom.Button({
-                    classes("ib", "s"); attr("title", "Assign"); attr("aria-label", "Assign ${Features.people("or coordinators")}"); attr("aria-haspopup", "dialog")
-                    onClick { e -> space.ditto.web.ui.AssignPick.open(e.nativeEvent, item.id, item.assignees) }
-                }) { Icon("person_add") }
-            }
-            Div({ classes("col"); style { property("gap", "10px") } }) {
-                if (item.assignees.isEmpty()) Span({ classes("mut", "small") }) { Text("Nobody yet") }
-                item.assignees.forEach { a ->
-                    Div({ classes("row") }) {
-                        Avatar(a, "s")
-                        Span({ classes("grow", "who"); if (people[a]?.agent ?: CoordDir.looksLikeCoordinator(a)) classes("bot") }) { Text(people[a]?.name ?: a) }
-                        if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
-                    }
+        if (!isProject) {
+            Section {
+                Div({ classes("row", "sbhead") }) {
+                    H4({ classes("grow") }) { Text("Assignees") }
+                    org.jetbrains.compose.web.dom.Button({
+                        classes("ib", "s"); attr("title", "Assign"); attr("aria-label", "Assign ${Features.people("or coordinators")}"); attr("aria-haspopup", "dialog")
+                        onClick { e -> space.ditto.web.ui.AssignPick.open(e.nativeEvent, item.id, item.assignees) }
+                    }) { Icon("person_add") }
                 }
-                item.claim?.let { Span({ classes("claim") }) { Icon("lock"); Text(claimText(people[it]?.name ?: it, item.claimUntil)) } }
+                Div({ classes("col"); style { property("gap", "10px") } }) {
+                    if (item.assignees.isEmpty()) Span({ classes("mut", "small") }) { Text("Nobody yet") }
+                    item.assignees.forEach { a ->
+                        Div({ classes("row") }) {
+                            Avatar(a, "s")
+                            Span({ classes("grow", "who"); if (people[a]?.agent ?: CoordDir.looksLikeCoordinator(a)) classes("bot") }) { Text(people[a]?.name ?: a) }
+                            if (a == item.claim) Span({ classes("pill", "pri") }) { Text("Working") }
+                        }
+                    }
+                    item.claim?.let { Span({ classes("claim") }) { Icon("lock"); Text(claimText(people[it]?.name ?: it, item.claimUntil)) } }
+                }
             }
         }
         Section {
@@ -429,14 +469,58 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                         }
                     }) { Prio(item.priority); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
                 }
+                if (isProject || item.linkedProject.isNotBlank()) {
+                    val hostProjectId = item.project.ifBlank { Config.project }
+                    val target = item.linkedProjectInfo()
+                    val targetLabel = target?.name ?: item.linkedProject.ifBlank { "None" }
+                    val linkable = Projects.list.filter { !it.hidden && it.id != hostProjectId }
+                    DTerm { Text("Linked project") }
+                    DDescription({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
+                        if (item.linkedProject.isNotBlank()) {
+                            A(withBasePath("/p/${item.linkedProject}/board"), {
+                                classes("proj-meta-link")
+                                attr("title", "Open $targetLabel")
+                            }) {
+                                ProjectMark(targetLabel, "xs", item.linkedProject)
+                                Span({ classes("ell") }) { Text(targetLabel) }
+                                Icon("open_in_new", "s")
+                            }
+                        } else {
+                            Span({ classes("mut") }) { Text("None") }
+                        }
+                        if (linkable.isNotEmpty()) {
+                            Button({
+                                classes("ib", "s")
+                                attr("title", "Change linked project")
+                                attr("aria-label", "Change linked project")
+                                attr("aria-haspopup", "menu")
+                                onClick { e ->
+                                    e.stopPropagation()
+                                    space.ditto.web.ui.openMenu(e.nativeEvent, linkable.map { p ->
+                                        space.ditto.web.ui.MenuItem(
+                                            icon = "folder",
+                                            label = p.name,
+                                            lead = { ProjectMark(p.name, "xs", p.id) },
+                                            checked = p.id == item.linkedProject,
+                                        ) {
+                                            patchField("Linked project", json("linked_project" to p.id))
+                                        }
+                                    })
+                                }
+                            }) { Icon(if (item.linkedProject.isBlank()) "add" else "edit", "s") }
+                        }
+                    }
+                }
                 DTerm { Text("Type") }
                 DDescription {
+                    val typeChoices = if (item.linkedProject.isNotBlank()) listOf("task", "bug", "feature", "spec", "project")
+                        else listOf("task", "bug", "feature", "spec")
                     Button({
                         classes("kvbtn")
                         attr("title", "Change type"); attr("aria-haspopup", "menu")
                         onClick { e ->
                             e.stopPropagation()
-                            space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
+                            space.ditto.web.ui.openMenu(e.nativeEvent, typeChoices.map { k ->
                                 space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
                                     patchField("Type", json("kind" to k))
                                 }
@@ -494,13 +578,15 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                 DTerm { Text("Tags") }
                 DDescription({ classes("row", "wrap"); style { property("gap", "6px"); property("align-items", "center") } }) {
                     item.tags.forEach { t ->
-                        Span({ classes("ftag") }) {
-                            Text(t)
-                            Button({
-                                classes("ftag-x")
-                                attr("title", "Remove tag $t"); attr("aria-label", "Remove tag $t")
-                                onClick { patchField("Tag", json("tags_remove" to arrayOf(t))) }
-                            }) { Icon("close", "s") }
+                        ProjectTagChip(t) { patchField("Tag", json("tags_remove" to arrayOf(t))) }
+                    }
+                    val inheritedTags = item.inheritedProjectTags()
+                    if (inheritedTags.isNotEmpty()) {
+                        val fromName = item.linkedProjectInfo()?.name ?: item.linkedProject
+                        inheritedTags.forEach { t ->
+                            Span({ classes("ftag-inherited") }) {
+                                FreeTag(t, title = "From project $fromName")
+                            }
                         }
                     }
                     Button({
