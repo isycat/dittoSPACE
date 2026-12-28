@@ -8,6 +8,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodeURLParameter
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import space.ditto.server.ai.AiServerPlugin
 import space.ditto.server.ai.CompanionIdTokenAuthenticator
 import space.ditto.server.ai.McpAuthenticator
@@ -28,6 +32,20 @@ import space.ditto.server.core.updates.CompanionUpdateRoutes
 fun main() {
     val aiEnabled = envFlag("DS_AI_ENABLED")
     val runtime = CoreRuntime.fromEnv(defaultVersion = "kotlin-native-dev")
+    runtime.chat.setProjectsProvider { runtime.backlog.listProjects().map { it.id } }
+    runtime.backlog.addProjectListener { project -> runtime.chat.syncProjectChannel(project.id) }
+    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        try {
+            runtime.accessControl.syncConfigListeners()
+        } catch (_: Exception) {
+            // Startup sys/access sync is best-effort; also runs on every config load/save.
+        }
+        try {
+            runtime.chat.ensureProjectChannels()
+        } catch (_: Exception) {
+            // Startup backfill is best-effort; channel listing also ensures missing project channels.
+        }
+    }
     val cfg = runtime.config
     val staticMcpToken = getEnv("DS_MCP_STATIC_TOKEN")?.takeIf { it.isNotBlank() }
     val staticMcpCoord = getEnv("DS_MCP_STATIC_COORDINATOR")?.takeIf { it.isNotBlank() } ?: "coordinator"

@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
@@ -177,9 +178,28 @@ class AccessControl(
     private val membersProvider: (suspend () -> List<Member>)? = null,
 ) {
     private var projectRobotsProvider: (suspend (projectId: String) -> List<String>)? = null
+    private val projectAccessListeners = SharedList<suspend (affectedProjects: Set<String>) -> Unit>()
+    private val configChangedListeners = SharedList<suspend (AccessConfig) -> Unit>()
 
     fun setProjectRobotsProvider(provider: suspend (projectId: String) -> List<String>) {
         projectRobotsProvider = provider
+    }
+
+    /**
+     * Registers a listener invoked synchronously before [saveConfig], [setProjectPrivate], or
+     * [ensureProjectRobotsAccess] returns whenever a project's visibility, project-scoped people,
+     * or role permissions change.
+     */
+    fun addOnProjectAccessChangedListener(listener: suspend (affectedProjects: Set<String>) -> Unit) {
+        projectAccessListeners += listener
+    }
+
+    /**
+     * Registers a listener invoked whenever [AccessConfig] is saved or reloaded from GitHub,
+     * used to mirror effective permissions to Firestore `sys/access` for live rules parity (DS-84).
+     */
+    fun addOnConfigChangedListener(listener: suspend (AccessConfig) -> Unit) {
+        configChangedListeners += listener
     }
     private data class Loaded(
         val config: AccessConfig,
@@ -210,6 +230,14 @@ class AccessControl(
         return current().config
     }
 
+    /** Loads current config and notifies registered listeners (e.g. to mirror `sys/access` to Firestore on startup). */
+    suspend fun syncConfigListeners() {
+        val cfg = config()
+        for (listener in configChangedListeners) {
+            runCatching { listener(cfg) }
+        }
+    }
+
     private suspend fun reload(gh: GitHubClient) {
         val before = current()
         val now = nowMillis()
@@ -224,13 +252,24 @@ class AccessControl(
                 parsed != null
             }
         }
-        if (replaced) privateOverrides.clear()
+        if (replaced) {
+            privateOverrides.clear()
+            val cfgNow = current().config
+            for (listener in configChangedListeners) {
+                runCatching { listener(cfgNow) }
+            }
+        }
     }
 
     suspend fun saveConfig(newConfig: AccessConfig, authorId: String): AccessConfig =
         saveMutex.withLock { saveConfigLocked(newConfig, authorId) }
 
-    private suspend fun saveConfigLocked(newConfig: AccessConfig, authorId: String): AccessConfig {
+    private suspend fun saveConfigLocked(
+        newConfig: AccessConfig,
+        authorId: String,
+        forcedProjects: Set<String> = emptySet(),
+    ): AccessConfig {
+        val before = current().config
         val mergedRoles = if (newConfig.roles.isEmpty()) AccessConfig.DEFAULT.roles else newConfig.roles
         val normalized = AccessConfig(
             roles = mergedRoles,
@@ -277,7 +316,55 @@ class AccessControl(
         } else {
             store(current().copy(config = normalized, fromGit = true, atMillis = nowMillis()))
         }
+        val beforePriv = before.privateProjects.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        for (removed in beforePriv - normalized.privateProjects) {
+            privateOverrides[removed] = false
+        }
+        for (added in normalized.privateProjects - beforePriv) {
+            privateOverrides[added] = true
+        }
+        val affected = affectedProjectsBetween(before, normalized, forcedProjects)
+        for (listener in configChangedListeners) {
+            listener(normalized)
+        }
+        if (affected.isNotEmpty()) {
+            for (listener in projectAccessListeners) {
+                listener(affected)
+            }
+        }
         return normalized
+    }
+
+    private fun affectedProjectsBetween(
+        before: AccessConfig,
+        after: AccessConfig,
+        forced: Set<String> = emptySet(),
+    ): Set<String> {
+        val out = linkedSetOf<String>()
+        forced.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.forEach { out += it }
+        val beforePriv = before.privateProjects.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val afterPriv = after.privateProjects.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        out += (beforePriv - afterPriv)
+        out += (afterPriv - beforePriv)
+
+        val beforeProj = before.projects.entries
+            .mapNotNull { (k, v) -> k.trim().lowercase().takeIf { it.isNotEmpty() }?.let { it to v } }
+            .toMap()
+        val afterProj = after.projects.entries
+            .mapNotNull { (k, v) -> k.trim().lowercase().takeIf { it.isNotEmpty() }?.let { it to v } }
+            .toMap()
+        val allProjKeys = beforeProj.keys + afterProj.keys
+        for (proj in allProjKeys) {
+            if (beforeProj[proj] != afterProj[proj]) {
+                out += proj
+            }
+        }
+        if (before.roles != after.roles) {
+            out += beforePriv
+            out += afterPriv
+            out += allProjKeys
+        }
+        return out
     }
 
     suspend fun hasRole(actorId: String, roleName: String, project: String? = null): Boolean {
@@ -302,7 +389,10 @@ class AccessControl(
         if (norm.isEmpty()) return false
         privateOverrides[norm]?.let { return it }
         if (dtoPrivate) return true
-        return norm in config().privateProjects
+        val cfg = config()
+        // Fail closed if GitHub is configured but config/access.yaml could not be read yet.
+        if (github != null && !current().fromGit) return true
+        return norm in cfg.privateProjects
     }
 
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
@@ -317,7 +407,11 @@ class AccessControl(
             } else {
                 cur.projects
             }
-            saveConfigLocked(cur.copy(privateProjects = nextPrivate, projects = nextProjects), authorId)
+            saveConfigLocked(
+                newConfig = cur.copy(privateProjects = nextPrivate, projects = nextProjects),
+                authorId = authorId,
+                forcedProjects = if (norm.isNotEmpty()) setOf(norm) else emptySet(),
+            )
         }
     }
 
@@ -618,6 +712,16 @@ class AccessControl(
                     call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
                     return@requireMember
                 }
+                val unknownRoles = findUnknownRoles(nextConfig)
+                if (unknownRoles.isNotEmpty()) {
+                    val err = buildJsonObject {
+                        put("error", "invalid_role")
+                        put("unknown_roles", buildJsonArray { unknownRoles.forEach { add(JsonPrimitive(it)) } })
+                        put("message", "unknown role(s): ${unknownRoles.joinToString(", ")}")
+                    }
+                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
+                    return@requireMember
+                }
                 val saved = saveConfig(nextConfig, p.member.id)
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
             }
@@ -630,6 +734,68 @@ class AccessControl(
         fun parsePermission(name: String): Permission? {
             val clean = name.trim().uppercase()
             return Permission.entries.firstOrNull { it.name == clean }
+        }
+
+        /**
+         * Projects [cfg] into the exact `roles` and `actors` boolean permission maps evaluated by
+         * `deploy/firestore.rules` (`sys/access`) so live Firestore reads match [AccessControl]
+         * for every role, custom role, and actor override (DS-84).
+         */
+        fun firestoreAccessSummary(cfg: AccessConfig): Pair<Map<String, Map<String, Boolean>>, Map<String, Map<String, Boolean>>> {
+            fun flagsOf(perms: Set<Permission>): Map<String, Boolean> {
+                val admin = Permission.ADMIN in perms
+                return mapOf(
+                    "admin" to admin,
+                    "projects_read" to (admin || Permission.PROJECTS_READ in perms),
+                    "backlog_read" to (admin || Permission.BACKLOG_READ in perms),
+                    "channels_read_public" to (admin || Permission.CHANNELS_READ_PUBLIC in perms),
+                )
+            }
+            val roleFlags = linkedMapOf<String, Map<String, Boolean>>()
+            for ((roleName, perms) in cfg.roles) {
+                roleFlags[roleName] = flagsOf(perms)
+            }
+            val actorFlags = linkedMapOf<String, Map<String, Boolean>>()
+            for ((actorId, roleNames) in cfg.actors) {
+                val union = linkedSetOf<Permission>()
+                for (r in roleNames) {
+                    val perms = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+                    union += perms
+                }
+                actorFlags[actorId] = flagsOf(union)
+            }
+            return roleFlags to actorFlags
+        }
+
+        /**
+         * Returns every role name referenced in [cfg.actors] or [cfg.projects] that is not defined
+         * in [cfg.roles] (case-insensitive), deduplicated while preserving first-seen order.
+         */
+        fun findUnknownRoles(cfg: AccessConfig): List<String> {
+            val defined = cfg.roles.keys
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val unknown = linkedMapOf<String, String>()
+            for ((_, roleList) in cfg.actors) {
+                for (raw in roleList) {
+                    val clean = raw.trim()
+                    if (clean.isEmpty()) continue
+                    val key = clean.lowercase()
+                    if (key !in defined && key !in unknown) unknown[key] = clean
+                }
+            }
+            for ((_, actorMap) in cfg.projects) {
+                for ((_, roleList) in actorMap) {
+                    for (raw in roleList) {
+                        val clean = raw.trim()
+                        if (clean.isEmpty()) continue
+                        val key = clean.lowercase()
+                        if (key !in defined && key !in unknown) unknown[key] = clean
+                    }
+                }
+            }
+            return unknown.values.toList()
         }
 
         fun encodeConfigJson(cfg: AccessConfig) = buildJsonObject {

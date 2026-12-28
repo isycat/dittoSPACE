@@ -35,24 +35,37 @@ fun Palette(board: BoardState) {
     var q by remember { mutableStateOf("") }
     var sel by remember { mutableStateOf(0) }
 
+    val proj = Config.project
+    val canCreateItem = Permissions.can("ITEMS_CREATE", proj)
+    val canPostPublic = Permissions.can("CHANNELS_POST_PUBLIC")
+    val canOverview = Permissions.can("OVERVIEW_READ")
+    val canBacklog = Permissions.can("BACKLOG_READ", proj)
+    val canChat = Permissions.can("CHANNELS_READ_PUBLIC")
+    val canWiki = Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = proj)
+    val canRobots = Permissions.can("ROBOTS_READ")
+    val canDeliveries = Permissions.can("DELIVERIES_READ")
     val actions = buildList {
         Hotkeys.item?.let { it ->
             add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
         }
-        add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
-        add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
+        if (canCreateItem) add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
+        if (canPostPublic) add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
         add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
-        add(Cmd("Go to", "home", "Overview") { Ui.go(Route.Later("overview")) })
-        add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
-        add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
-        add(Cmd("Go to", "flag", "Roadmap", keys = listOf("G", "R")) { Ui.go(Route.Roadmap) })
-        add(Cmd("Go to", "forum", "Chat") { Ui.go(Route.Later("chat")) })
-        add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
+        if (canOverview) add(Cmd("Go to", "home", "Overview") { Ui.go(Route.Later("overview")) })
+        if (canBacklog) {
+            add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
+            add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
+            if (Projects.roadmapEnabled(proj)) add(Cmd("Go to", "flag", "Roadmap", keys = listOf("G", "R")) { Ui.go(Route.Roadmap) })
+        }
+        if (canChat) add(Cmd("Go to", "forum", "Chat") { Ui.go(Route.Later("chat")) })
+        if (canWiki) add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
         if (Features.ai) {
-            add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })
-            add(Cmd("Go to", "gavel", "Lawbook") { Ui.go(Route.Later("lawbook")) })
-            add(Cmd("Go to", "send", "Deliveries") { Ui.go(Route.Later("deliveries")) })
+            if (canRobots) {
+                add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })
+                add(Cmd("Go to", "gavel", "Lawbook") { Ui.go(Route.Later("lawbook")) })
+            }
+            if (canDeliveries) add(Cmd("Go to", "send", "Deliveries") { Ui.go(Route.Later("deliveries")) })
         }
         add(Cmd("Go to", "tune", "Settings") { Ui.go(Route.Later("settings")) })
     }
@@ -72,9 +85,9 @@ fun Palette(board: BoardState) {
     }
     // Wiki pages: searched on the server (in-memory index, no Firestore reads) once the query has 2+ letters.
     var wikiHits by remember { mutableStateOf<List<Cmd>>(emptyList()) }
-    LaunchedEffect(needle, scope) {
+    LaunchedEffect(needle, scope, canWiki) {
         wikiHits = emptyList()
-        if (scope != "all" || needle.length < 2 || (Config.demo && !Config.demoApi)) return@LaunchedEffect
+        if (!canWiki || scope != "all" || needle.length < 2 || (Config.demo && !Config.demoApi)) return@LaunchedEffect
         kotlinx.coroutines.delay(200)
         wikiHits = try {
             (api("GET", "/api/wiki/search?q=" + js("encodeURIComponent")(needle)).hits as Array<dynamic>).take(6).map { h ->
@@ -177,7 +190,7 @@ fun KeysSheet() {
             E("button", "ib end", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.keys = false }) { Icon("close") }
         }
         E("div", "imbody col dlgkeys") {
-            Hotkeys.CHEAT.forEach { (group, entries) ->
+            Hotkeys.cheat().forEach { (group, entries) ->
                 E("h4") { T(group) }
                 entries.forEach { e -> E("div") { E("span") { T(e.label) }; E("span", "kbds") { Kbd(*e.keys.toTypedArray()) } } }
             }

@@ -326,7 +326,7 @@ class ChatRoutes(
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val author = call.request.queryParameters["author"]
                         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 25
-                        val list = extensions.listAnnouncements(author, limit)
+                        val list = extensions.listAnnouncements(author, limit, actorId = p.member.id, actorRole = p.member.role)
                         call.respondJson(HttpStatusCode.OK, """{"announcements":${CoreJson.encodeToString(list)}}""")
                     }
                 }
@@ -337,8 +337,7 @@ class ChatRoutes(
                     runChat(call) {
                         accessControl.require(p.member.id, p.member.role, Permission.CHANNELS_READ_PUBLIC)
                         val id = call.parameters["id"].orEmpty()
-                        val rec = extensions.listAnnouncements(limit = 200).firstOrNull { it.id == id }
-                            ?: throw ChatException("not_found", "announcement $id not found")
+                        val rec = extensions.getAnnouncement(id, actorId = p.member.id, actorRole = p.member.role)
                         val receiptList = mutableListOf<kotlinx.serialization.json.JsonObject>()
                         for (target in rec.recipients) {
                             val state = when {

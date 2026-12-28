@@ -17,6 +17,7 @@ data class ProjectInfo(
     val customFields: Map<String, String> = emptyMap(),
     val description: String = "",
     val tags: List<String> = emptyList(),
+    val roadmapEnabled: Boolean = true,
 )
 
 val PROJECT_STATUS_PRESETS: List<Pair<String, String>> = listOf(
@@ -100,6 +101,7 @@ object Projects {
                     customFields = customFields,
                     description = (p.description as String?)?.trim().orEmpty(),
                     tags = tags,
+                    roadmapEnabled = p.roadmap_enabled != false,
                 )
             }.filter { it.id.isNotEmpty() }
             val current = list.firstOrNull { it.id == Config.project }
@@ -112,6 +114,8 @@ object Projects {
     }
 
     fun byId(id: String): ProjectInfo? = list.firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+    fun roadmapEnabled(id: String = Config.project): Boolean = byId(id)?.roadmapEnabled != false
 
     fun keyOf(id: String): String =
         byId(id)?.key?.takeIf { it.isNotBlank() }

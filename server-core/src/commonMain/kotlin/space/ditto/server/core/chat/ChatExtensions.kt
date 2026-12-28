@@ -154,18 +154,58 @@ class ChatExtensions(
         return hits
     }
 
-    suspend fun listAnnouncements(author: String? = null, limit: Int = 25): List<AnnouncementRecord> =
-        annMutex.withLock {
+    private fun normalizeAnnouncement(rec: AnnouncementRecord): AnnouncementRecord {
+        val normCreated = normalizeTimestamp(rec.createdAt)
+        val normAt = normalizeTimestamp(rec.at.ifBlank { normCreated })
+        return if (normCreated != rec.createdAt || normAt != rec.at) rec.copy(createdAt = normCreated, at = normAt) else rec
+    }
+
+    private fun isAnnouncementVisibleTo(rec: AnnouncementRecord, actorId: String, isAdmin: Boolean): Boolean =
+        isAdmin ||
+            rec.author.equals(actorId, ignoreCase = true) ||
+            rec.recipients.any { it.equals(actorId, ignoreCase = true) }
+
+    suspend fun canViewAnnouncement(
+        rec: AnnouncementRecord,
+        actorId: String,
+        actorRole: String = "default",
+    ): Boolean {
+        val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
+        return isAnnouncementVisibleTo(rec, actorId, isAdmin)
+    }
+
+    suspend fun listAnnouncements(
+        author: String? = null,
+        limit: Int = 25,
+        actorId: String? = null,
+        actorRole: String = "default",
+    ): List<AnnouncementRecord> {
+        val isAdmin = if (actorId != null) accessControl.can(actorId, actorRole, Permission.ADMIN) else false
+        return annMutex.withLock {
             announcements
                 .asReversed()
                 .filter { author.isNullOrBlank() || it.author.equals(author, ignoreCase = true) }
+                .filter { actorId == null || isAnnouncementVisibleTo(it, actorId, isAdmin) }
                 .take(limit.coerceIn(1, 100))
-                .map { rec ->
-                    val normCreated = normalizeTimestamp(rec.createdAt)
-                    val normAt = normalizeTimestamp(rec.at.ifBlank { normCreated })
-                    if (normCreated != rec.createdAt || normAt != rec.at) rec.copy(createdAt = normCreated, at = normAt) else rec
-                }
+                .map(::normalizeAnnouncement)
         }
+    }
+
+    suspend fun getAnnouncement(
+        id: String,
+        actorId: String,
+        actorRole: String = "default",
+    ): AnnouncementRecord {
+        val isAdmin = accessControl.can(actorId, actorRole, Permission.ADMIN)
+        return annMutex.withLock {
+            val rec = announcements.firstOrNull { it.id == id }
+                ?: throw ChatException("not_found", "announcement $id not found")
+            if (!isAnnouncementVisibleTo(rec, actorId, isAdmin)) {
+                throw ChatException("forbidden", "not a recipient of announcement $id")
+            }
+            normalizeAnnouncement(rec)
+        }
+    }
 
     suspend fun createAnnouncement(
         author: String,
@@ -214,7 +254,7 @@ class ChatExtensions(
             val idx = announcements.indexOfFirst { it.id == id }
             if (idx < 0) throw ChatException("not_found", "announcement $id not found")
             val cur = announcements[idx]
-            if (cur.recipients.isNotEmpty() && actorId !in cur.recipients && !isAdmin && cur.author != actorId) {
+            if (cur.recipients.isNotEmpty() && !isAnnouncementVisibleTo(cur, actorId, isAdmin)) {
                 throw ChatException("forbidden", "not a recipient of announcement $id")
             }
             val nextRead = (cur.readBy + actorId).distinct()

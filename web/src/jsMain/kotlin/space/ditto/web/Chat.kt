@@ -23,14 +23,12 @@ data class ChatChannel(
     val createdAt: String = "",
     /** Project id when this is a project's main channel (channel.project). */
     val project: String = "",
-    /** Runtime family ("claude" | "codex" | "antigravity") for runtime channels (channel.runtime). */
-    val runtime: String = "",
-    /** Project/runtime channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
+    /** Project channels: "all" (a plain message wakes subscribers) or "mentions" (only @mentions do). */
     val wakeOn: String = "all",
     val public: Boolean = true,
 ) {
-    /** True when this channel has subscribers who are woken by plain messages (project or runtime channel). */
-    val hasSubscribers: Boolean get() = kind == "channel" && (project.isNotEmpty() || runtime.isNotEmpty())
+    /** True when this channel has subscribers who are woken by plain messages (project channel). */
+    val hasSubscribers: Boolean get() = kind == "channel" && project.isNotEmpty()
 }
 
 data class ChatMessage(
@@ -85,8 +83,8 @@ interface ChatSource {
     suspend fun delete(channel: String, seq: Long)
     /** Slack's "Mark unread": [seq] and everything after it count as new again until I leave the channel. */
     suspend fun markUnread(channel: String, seq: Long)
-    /** New public channel; returns its id. */
-    suspend fun createChannel(name: String, topic: String): String
+    /** New channel; returns its id. */
+    suspend fun createChannel(name: String, topic: String, public: Boolean = true): String
     /** Permanently delete a channel on the server and drop it locally. Throws with the server's reason. */
     suspend fun deleteChannel(channel: String)
     /** Hide a conversation locally (e.g. a DM) so it disappears from the list immediately. */
@@ -184,9 +182,9 @@ object SampleChat : ChatSource {
         val n = msgs[channel].orEmpty().count { it.seq >= seq && it.threadOf == 0L }
         chans = chans.map { if (it.id == channel) it.copy(unread = n) else it }; version++
     }
-    override suspend fun createChannel(name: String, topic: String): String {
+    override suspend fun createChannel(name: String, topic: String, public: Boolean): String {
         val id = name.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
-        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, "channel", id, topic)
+        if (chans.none { it.id == id }) chans = chans + ChatChannel(id, "channel", id, topic, public = public)
         version++; return id
     }
     override suspend fun deleteChannel(channel: String) {

@@ -25,13 +25,29 @@ object ChatImages {
     fun markdown(url: String) = "![image]($url)"
 
     /** Uploads [file] to the general private image store (POST /api/images, <= 10 MB) for items, comments, and wiki pages. */
-    suspend fun uploadGeneral(file: dynamic): String {
+    suspend fun uploadGeneral(
+        file: dynamic,
+        project: String? = null,
+        space: String? = null,
+        wikiPath: String? = null,
+    ): String {
         val type = (file.type as String?).orEmpty()
         if (type !in OK && type != "image/bmp") throw Exception("Only PNG, JPEG, WebP or GIF pictures")
         val blob: dynamic = if ((file.size as Number).toInt() <= MAX_GENERAL && type in OK) file else shrink(file, MAX_GENERAL)
         if ((blob.size as Number).toInt() > MAX_GENERAL) throw Exception("Picture too big (max 10 MB)")
+        val enc = js("encodeURIComponent")
+        val params = buildList {
+            if (!space.isNullOrBlank()) {
+                add("space=${enc(space)}")
+                if (!wikiPath.isNullOrBlank()) add("wiki_path=${enc(wikiPath)}")
+            } else {
+                val effProject = project?.takeIf { it.isNotBlank() } ?: Config.project.takeIf { it.isNotBlank() }
+                if (!effProject.isNullOrBlank()) add("project=${enc(effProject)}")
+            }
+        }
+        val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         val init = RequestInit(method = "POST", headers = json("Content-Type" to (blob.type as String), "Accept" to "application/json"), body = blob, credentials = "same-origin".asDynamic())
-        val res = window.fetch(withBasePath("/api/images"), init).await()
+        val res = window.fetch(withBasePath("/api/images$query"), init).await()
         val text = res.text().await()
         val d: dynamic = try { JSON.parse<dynamic>(text) } catch (_: Throwable) { null }
         if (!res.ok) throw Exception((d?.message as String?) ?: "HTTP ${res.status}")

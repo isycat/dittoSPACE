@@ -2,12 +2,46 @@ package space.ditto.server.core.auth
 
 import kotlinx.serialization.Serializable
 import space.ditto.server.core.SecurityValidators
+import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SingleFlight
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.git.FIRST_LOAD_WAIT
 import space.ditto.server.core.git.GitWorker
 import space.ditto.server.core.git.REFRESH_WAIT
 import kotlin.concurrent.Volatile
+
+/**
+ * Runtime store for added members (backed by Firestore in cloud deployments; never committed to the git data repo).
+ */
+interface MemberStore {
+    suspend fun listMembers(): List<Member>
+    suspend fun saveMember(member: Member)
+}
+
+class InMemoryMemberStore : MemberStore {
+    private val stored = SharedMap<String, Member>()
+    override suspend fun listMembers(): List<Member> = stored.values
+    override suspend fun saveMember(member: Member) {
+        stored[member.id.lowercase()] = member
+    }
+}
+
+/**
+ * Merges base members (e.g. deployment owner config) with runtime-stored members (Firestore),
+ * keeping base entries authoritative on id collision so owner config cannot be shadowed.
+ */
+fun mergeMembers(base: List<Member>, extra: List<Member>): List<Member> {
+    if (extra.isEmpty()) return base
+    val seen = HashSet<String>(base.size + extra.size)
+    val out = ArrayList<Member>(base.size + extra.size)
+    for (m in base) {
+        if (seen.add(m.id.lowercase())) out += m
+    }
+    for (m in extra) {
+        if (seen.add(m.id.lowercase())) out += m
+    }
+    return out
+}
 
 @Serializable
 data class Member(
@@ -67,6 +101,11 @@ class CachedMembersProvider(
             if (!fresh.isNullOrEmpty()) loaded = Loaded(applyOwnerOverrides(fresh), now)
         }
         return loaded?.members.orEmpty()
+    }
+
+    /** Immediately updates the in-memory member cache (e.g. right after POST /api/members) so no restart is needed. */
+    fun updateCache(members: List<Member>) {
+        loaded = Loaded(applyOwnerOverrides(members), nowMillis())
     }
 
     private fun applyOwnerOverrides(list: List<Member>): List<Member> {

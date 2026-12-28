@@ -19,8 +19,10 @@ import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedMap
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
+import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
@@ -52,7 +54,18 @@ private data class PatchMeRequest(
 )
 
 @Serializable
+private data class AddMemberRequest(
+    val id: String = "",
+    val name: String = "",
+    val google: String = "",
+    @SerialName("github_id") val githubId: String = "",
+    val role: String = "member",
+)
+
+@Serializable
 private data class PictureRequest(@SerialName("data_url") val dataUrl: String = "")
+
+private val MEMBER_HANDLE_RE = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
 
 private const val MAX_PICTURE_BYTES = 256 * 1024
 
@@ -82,6 +95,9 @@ class ProfileRoutes(
     private val images: ImageStore? = null,
     /** Null where handles are set by whoever runs the server. */
     private val handles: HandleChanger? = null,
+    private val accessControl: AccessControl? = null,
+    /** Persists a new member to runtime storage (Firestore) and refreshes the live cache (DS-75). */
+    private val addMemberHandler: (suspend (Member, authorId: String) -> Member)? = null,
 ) {
     fun install(routing: Routing) {
         routing.get("/api/me") {
@@ -182,6 +198,135 @@ class ProfileRoutes(
                 }
                 val out = buildJsonObject { put("members", arr) }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+            }
+        }
+
+        routing.post("/api/members") {
+            call.requireMember(verifier) { principal ->
+                val allowed = if (accessControl != null) {
+                    accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+                } else {
+                    principal.member.role.equals("owner", ignoreCase = true)
+                }
+                if (!allowed) {
+                    call.respondJson(
+                        HttpStatusCode.Forbidden,
+                        """{"error":{"code":"forbidden","message":"Only owners can add members."}}""",
+                    )
+                    return@requireMember
+                }
+                val handler = addMemberHandler
+                if (handler == null) {
+                    call.respondJson(
+                        HttpStatusCode.NotImplemented,
+                        """{"error":{"code":"unavailable","message":"Adding members is not configured on this server."}}""",
+                    )
+                    return@requireMember
+                }
+                val raw = call.receiveBoundedText(16 * 1024)
+                if (raw == null) {
+                    call.respondJson(HttpStatusCode.PayloadTooLarge, """{"error":{"code":"too_large","message":"Request body too large."}}""")
+                    return@requireMember
+                }
+                val req = runCatching { CoreJson.decodeFromString<AddMemberRequest>(raw) }.getOrNull()
+                if (req == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":{"code":"bad_json","message":"Invalid JSON."}}""")
+                    return@requireMember
+                }
+                val cleanId = req.id.trim().removePrefix("@").lowercase()
+                if (!MEMBER_HANDLE_RE.matches(cleanId)) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"bad_handle","message":"Handle must be 1-32 lowercase letters, digits, or dashes starting with a letter or digit."}}""",
+                    )
+                    return@requireMember
+                }
+                val cleanName = SecurityValidators.safeHeaderValue(req.name).trim().ifEmpty { cleanId }
+                val cleanGoogle = SecurityValidators.safeHeaderValue(req.google).trim()
+                if (cleanGoogle.isNotEmpty() && !cleanGoogle.contains('@')) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"bad_google","message":"Enter a valid Google email address."}}""",
+                    )
+                    return@requireMember
+                }
+                val cleanGhRaw = req.githubId.trim()
+                val cleanGhId = if (cleanGhRaw.isEmpty()) 0L else {
+                    cleanGhRaw.toLongOrNull()?.takeIf { it > 0L } ?: run {
+                        call.respondJson(
+                            HttpStatusCode.BadRequest,
+                            """{"error":{"code":"bad_github_id","message":"GitHub user id must be a positive number."}}""",
+                        )
+                        return@requireMember
+                    }
+                }
+                if (cleanGoogle.isEmpty() && cleanGhId == 0L) {
+                    call.respondJson(
+                        HttpStatusCode.BadRequest,
+                        """{"error":{"code":"missing_identity","message":"Give a Google email or a GitHub user id they sign in with."}}""",
+                    )
+                    return@requireMember
+                }
+                val cleanRole = SecurityValidators.safeHeaderValue(req.role).trim().ifEmpty { "member" }
+                if (accessControl != null) {
+                    val knownRoles = accessControl.config().roles.keys
+                    if (knownRoles.none { it.equals(cleanRole, ignoreCase = true) }) {
+                        call.respondJson(
+                            HttpStatusCode.BadRequest,
+                            """{"error":{"code":"invalid_role","message":"Unknown role: $cleanRole"}}""",
+                        )
+                        return@requireMember
+                    }
+                }
+                val existing = membersProvider()
+                existing.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }?.let {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"duplicate_handle","message":"Handle @$cleanId is already taken."}}""",
+                    )
+                    return@requireMember
+                }
+                if (cleanGoogle.isNotEmpty()) {
+                    existing.firstOrNull { m ->
+                        m.google.equals(cleanGoogle, ignoreCase = true) ||
+                            m.emails.any { it.equals(cleanGoogle, ignoreCase = true) }
+                    }?.let { dup ->
+                        call.respondJson(
+                            HttpStatusCode.Conflict,
+                            """{"error":{"code":"duplicate_google","message":"That Google account is already used by @${dup.id}."}}""",
+                        )
+                        return@requireMember
+                    }
+                }
+                if (cleanGhId > 0L) {
+                    existing.firstOrNull { it.githubId == cleanGhId }?.let { dup ->
+                        call.respondJson(
+                            HttpStatusCode.Conflict,
+                            """{"error":{"code":"duplicate_github_id","message":"That GitHub user id is already used by @${dup.id}."}}""",
+                        )
+                        return@requireMember
+                    }
+                }
+                val created = try {
+                    handler(
+                        Member(
+                            id = cleanId,
+                            name = cleanName,
+                            role = cleanRole,
+                            google = cleanGoogle,
+                            githubId = cleanGhId,
+                        ),
+                        principal.member.id,
+                    )
+                } catch (e: Throwable) {
+                    val msg = (e.message ?: "Could not save member.").replace("\"", "'")
+                    call.respondJson(HttpStatusCode.InternalServerError, """{"error":{"code":"save_failed","message":"$msg"}}""")
+                    return@requireMember
+                }
+                val out = buildJsonObject {
+                    put("member", buildMemberView(created, store.getProfile(created.id)))
+                }
+                call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(out))
             }
         }
     }

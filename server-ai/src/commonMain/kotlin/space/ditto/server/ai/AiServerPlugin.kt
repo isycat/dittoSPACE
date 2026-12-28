@@ -78,6 +78,10 @@ class AiServerPlugin(
     override fun install(routing: Routing) {
         chat?.addListener(coordinators)
         backlog?.addListener(coordinators)
+        if (chat != null && backlog != null && !chat.hasProjectsProvider) {
+            chat.setProjectsProvider { backlog.listProjects().map { it.id } }
+            backlog.addProjectListener { project -> chat.syncProjectChannel(project.id) }
+        }
         accessControl.setProjectRobotsProvider { projId ->
             coordinators.list().filter { it.project.equals(projId, ignoreCase = true) }.map { it.id }
         }

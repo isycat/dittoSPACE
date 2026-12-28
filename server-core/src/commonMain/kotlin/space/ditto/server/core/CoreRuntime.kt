@@ -5,10 +5,13 @@ import io.ktor.server.routing.Routing
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.FirebaseSessionVerifier
+import space.ditto.server.core.auth.InMemoryMemberStore
 import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberStore
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.firstOwner
+import space.ditto.server.core.auth.mergeMembers
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
@@ -22,6 +25,7 @@ import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.gcp.FirestoreChatStore
 import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.FirestoreMemberStore
 import space.ditto.server.core.gcp.FirestoreProfileStore
 import space.ditto.server.core.gcp.GcpTokenProvider
 import space.ditto.server.core.git.DataRepoSetupRoutes
@@ -192,15 +196,18 @@ class CoreRuntime(
             } else {
                 emptyList()
             }
+            val memberStore: MemberStore = if (fs != null) FirestoreMemberStore(fs) else InMemoryMemberStore()
             val cachedMembers = CachedMembersProvider(
                 loader = {
-                    when {
+                    val base = when {
                         membersFile.isNotBlank() ->
-                            readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml)
+                            readFileBytes(membersFile)?.decodeToString()?.let(::parseMembersYaml).orEmpty()
                         ghClient != null ->
-                            loadMembers(ghClient, dataAppStore, firstOwner)
-                        else -> staticMembers
+                            loadMembers(ghClient, dataAppStore, firstOwner).orEmpty()
+                        else -> staticMembers.ifEmpty { listOfNotNull(firstOwner) }
                     }
+                    val stored = runCatching { memberStore.listMembers() }.getOrDefault(emptyList())
+                    mergeMembers(base, stored)
                 },
                 ownerGoogle = ownerGoogle,
                 ownerGithubId = ownerGithubId,
@@ -244,19 +251,50 @@ class CoreRuntime(
                 accessControl.isProjectPrivate(projId, dtoPriv)
             }
             val chatStore = if (fs != null) {
-                FirestoreChatStore(fs, projectAccessResolver = { projId ->
-                    val isPriv = projectPrivateResolver(projId)
-                    isPriv to if (isPriv) accessControl.allowedMembersForProject(projId) else emptyList()
-                })
+                FirestoreChatStore(
+                    fs,
+                    projectAccessResolver = { projId ->
+                        val isPriv = projectPrivateResolver(projId)
+                        isPriv to if (isPriv) accessControl.allowedMembersForProject(projId) else emptyList()
+                    },
+                    accessControl = accessControl,
+                )
             } else {
                 InMemoryChatStore()
+            }
+            if (fs != null) {
+                accessControl.addOnConfigChangedListener { cfg ->
+                    val (roles, actors) = AccessControl.firestoreAccessSummary(cfg)
+                    val rolesObj = kotlinx.serialization.json.buildJsonObject {
+                        for ((k, flags) in roles) {
+                            put(k, kotlinx.serialization.json.buildJsonObject {
+                                for ((fk, fv) in flags) put(fk, kotlinx.serialization.json.JsonPrimitive(fv))
+                            })
+                        }
+                    }
+                    val actorsObj = kotlinx.serialization.json.buildJsonObject {
+                        for ((k, flags) in actors) {
+                            put(k, kotlinx.serialization.json.buildJsonObject {
+                                for ((fk, fv) in flags) put(fk, kotlinx.serialization.json.JsonPrimitive(fv))
+                            })
+                        }
+                    }
+                    val fields = kotlinx.serialization.json.buildJsonObject {
+                        put("roles", FirestoreClient.encodeValue(rolesObj))
+                        put("actors", FirestoreClient.encodeValue(actorsObj))
+                    }
+                    fs.patchDocument("sys/access", fields)
+                }
             }
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()
             val chatService = ChatService(
                 chatStore,
                 accessControl = accessControl,
                 projectPrivateResolver = projectPrivateResolver,
-            )
+            ).apply {
+                setProjectsProvider { backlogService.listProjects().map { it.id } }
+            }
+            backlogService.addProjectListener { proj -> chatService.syncProjectChannel(proj.id) }
             val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
                 addGroupResolver { g ->
                     when (g.lowercase()) {
@@ -296,7 +334,8 @@ class CoreRuntime(
             } else {
                 InMemoryImageStore()
             }
-            val imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService)
+            val wikiService = WikiService(wikiStore)
+            val imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService, backlog = backlogService, wiki = wikiService)
             val bugReportRoutes = BugReportRoutes(
                 verifier = verifier,
                 backlog = backlogService,
@@ -360,12 +399,24 @@ class CoreRuntime(
                 members = staticMembers,
                 verifier = verifier,
                 sessionHandler = sessionHandler,
-                profileRoutes = ProfileRoutes(verifier, membersProvider, profileStore),
+                profileRoutes = ProfileRoutes(
+                    verifier = verifier,
+                    membersProvider = membersProvider,
+                    store = profileStore,
+                    images = imageStore,
+                    accessControl = accessControl,
+                    addMemberHandler = { newMember, _ ->
+                        memberStore.saveMember(newMember)
+                        val current = cachedMembers.getMembers()
+                        cachedMembers.updateCache(mergeMembers(current, listOf(newMember)))
+                        newMember
+                    },
+                ),
                 chat = chatService,
                 chatExtensions = chatExtensions,
                 backlog = backlogService,
                 roadmap = roadmapService,
-                wiki = WikiService(wikiStore),
+                wiki = wikiService,
                 imagesRoutes = imagesRoutes,
                 bugReportRoutes = bugReportRoutes,
                 githubSyncRoutes = githubSyncRoutes,

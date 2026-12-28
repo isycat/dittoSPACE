@@ -301,6 +301,12 @@ class GitHubBacklogStore(
     @Volatile
     private var heldLoaded = false
 
+    init {
+        accessControl?.addOnProjectAccessChangedListener { affectedProjects ->
+            syncProjectsAccessToFirestore(affectedProjects)
+        }
+    }
+
     private fun raiseCounter(key: String, to: Int?) {
         if (to != null) counters.update(key) { maxOf(it ?: 0, to) }
     }
@@ -746,8 +752,12 @@ class GitHubBacklogStore(
 
     override suspend fun saveProject(project: ProjectDto) {
         ensureProjectsLoaded()
+        val prevPrivate = projects[project.id]?.private
         projects[project.id] = project
         projectPrefixes.putIfAbsent(project.id, listOf(project.key))
+        if (prevPrivate != null && prevPrivate != project.private) {
+            syncProjectAccessToFirestore(project.id)
+        }
         pusher.enqueue(projectKey(project.id), "push project") {
             // Changed on top of the current file, which people also edit by hand.
             val file = gh.getFile(PROJECTS_YAML_PATH)
@@ -1121,12 +1131,59 @@ class GitHubBacklogStore(
         fs.patchDocument("boards/$project", boardFields)
     }
 
-    private suspend fun projectAccessFields(projectId: String): Pair<Boolean, List<String>> {
-        val dtoPriv = projects[projectId]?.private == true
+    /**
+     * Immediately updates the live Firestore `boards/{project}` access fields (`private` and
+     * `allowed_members`) for [projectId] without waiting for another backlog write.
+     */
+    suspend fun syncProjectAccessToFirestore(projectId: String) {
+        syncProjectsAccessToFirestore(setOf(projectId))
+    }
+
+    /**
+     * Immediately updates the live Firestore `boards/{project}` access fields (`private` and
+     * `allowed_members`) for every project in [affectedProjects], preserving existing rows/counts.
+     */
+    suspend fun syncProjectsAccessToFirestore(affectedProjects: Set<String>) {
+        val fs = firestore ?: return
+        val normProjects = affectedProjects.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        if (normProjects.isEmpty()) return
+        if (!projectsLoaded) {
+            runCatching { ensureProjectsLoaded() }.onFailure { currentCoroutineContext().ensureActive() }
+        }
+        for (norm in normProjects) {
+            val canonical = projects.values.firstOrNull { it.id.equals(norm, ignoreCase = true) }?.id ?: norm
+            boardWrites.withLock(canonical) {
+                val (isPriv, allowedMembers) = projectAccessFields(canonical)
+                val fields = buildJsonObject {
+                    put("private", isPriv)
+                    put("allowed_members", JsonArray(allowedMembers.map(::JsonPrimitive)))
+                }
+                fs.patchDocument(
+                    path = "boards/$canonical",
+                    fields = fields,
+                    updateMask = listOf("private", "allowed_members"),
+                )
+            }
+        }
+    }
+
+    internal suspend fun projectAccessFields(projectId: String): Pair<Boolean, List<String>> {
+        if (!projectsLoaded) {
+            runCatching { ensureProjectsLoaded() }.onFailure { currentCoroutineContext().ensureActive() }
+        }
+        val proj = projects[projectId]
+            ?: projects.values.firstOrNull { it.id.equals(projectId, ignoreCase = true) }
+        // Fail closed: if project visibility metadata cannot be read or is missing, treat as private.
+        val dtoPriv = if (!projectsLoaded || proj == null) true else proj.private
         val ac = accessControl ?: return dtoPriv to emptyList()
-        val isPriv = ac.isProjectPrivate(projectId, dtoPriv)
-        val allowed = if (isPriv) ac.allowedMembersForProject(projectId) else emptyList()
-        return isPriv to allowed
+        return try {
+            val isPriv = ac.isProjectPrivate(projectId, dtoPriv)
+            val allowed = if (isPriv) ac.allowedMembersForProject(projectId) else emptyList()
+            isPriv to allowed
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            true to emptyList()
+        }
     }
 
     private suspend fun syncItemDocToFirestore(fs: FirestoreClient, item: ItemRecord) {
@@ -1404,6 +1461,7 @@ class GitHubBacklogStore(
                     val iconUrl = m["icon_url"].orEmpty().trim()
                     val iconEmoji = m["icon_emoji"].orEmpty().trim()
                     val isPrivateFlag = m["private"]?.trim()?.equals("true", ignoreCase = true) ?: false
+                    val roadmapEnabled = !(m["roadmap_enabled"]?.trim()?.equals("false", ignoreCase = true) ?: false)
                     val status = m["status"].orEmpty().trim().ifBlank { "active" }
                     out += ParsedProject(
                         dto = ProjectDto(
@@ -1421,6 +1479,7 @@ class GitHubBacklogStore(
                             customFields = customFields.toMap(),
                             description = description,
                             tags = allTags,
+                            roadmapEnabled = roadmapEnabled,
                         ),
                         prefixes = allPrefixes,
                         hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
@@ -1583,6 +1642,7 @@ class GitHubBacklogStore(
                     }
                     if (project.shared) appendLine("    shared: true")
                     if (project.private) appendLine("    private: true")
+                    if (!project.roadmapEnabled) appendLine("    roadmap_enabled: false")
                     if (project.icon.isNotBlank()) appendLine("    icon: ${yamlQuoteIfNeeded(project.icon)}")
                     if (project.customFields.isNotEmpty()) {
                         appendLine("    custom_fields:")
@@ -1665,6 +1725,7 @@ class GitHubBacklogStore(
             }
             setScalarProp("status", if (project.status.isBlank() || project.status == "active") null else yamlQuoteIfNeeded(project.status))
             if (project.private) setScalarProp("private", "true") else setScalarProp("private", null)
+            if (!project.roadmapEnabled) setScalarProp("roadmap_enabled", "false") else setScalarProp("roadmap_enabled", null)
             if (project.repos.isNotEmpty()) {
                 // Only rewrite repos if single-line or missing; if block list, replace cleanly.
                 removeNestedMap("repos")

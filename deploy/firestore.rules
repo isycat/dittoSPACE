@@ -4,22 +4,37 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
     function member() { return request.auth != null && request.auth.token.member == true; }
-    function isFullMember() { return member() && request.auth.token.role != "default"; }
-    function isOwner() { return member() && request.auth.token.role == "owner"; }
     function me() { return request.auth.token.mid; }
+
+    // Live effective permissions mirrored from config/access.yaml by the Kotlin server (DS-84).
+    // Evaluates the exact same roles and actor overrides as AccessControl, including for already-signed-in users.
+    // Fails closed if sys/access is absent.
+    function hasAccessDoc() { return exists(/databases/$(db)/documents/sys/access); }
+    function accessDoc() { return get(/databases/$(db)/documents/sys/access).data; }
+    function permsFrom(a) {
+      return (a.actors is map && me() in a.actors)
+        ? a.actors[me()]
+        : ((a.roles is map && request.auth.token.role in a.roles)
+            ? a.roles[request.auth.token.role]
+            : ((a.roles is map && "default" in a.roles) ? a.roles["default"] : {}));
+    }
+    function permsOf() { return hasAccessDoc() ? permsFrom(accessDoc()) : {}; }
+    function hasPerm(p) {
+      let ps = permsOf();
+      return member() && (ps.admin == true || ps[p] == true);
+    }
+    function isOwner() { return hasPerm("admin"); }
 
     function canReadBoard(data) {
       return isOwner()
-        || (isFullMember() && (
-             data.private != true
-             || (data.allowed_members is list && me() in data.allowed_members)
-           ));
+        || (data.private != true && hasPerm("projects_read") && hasPerm("backlog_read"))
+        || (member() && data.allowed_members is list && me() in data.allowed_members);
     }
 
     // Channel access is strictly governed by document metadata (never by channel ID prefix regexes).
     // DMs and group DMs are strictly restricted to their explicit members/owners (even owners cannot read other people's DMs).
     function canReadChannel(data) {
-      return (data.kind == "channel" && data.public_visible == true && isFullMember())
+      return (data.kind == "channel" && data.public_visible == true && hasPerm("channels_read_public"))
         || (member() && (
              (data.members is list && me() in data.members)
              || (data.owners is list && me() in data.owners)
@@ -28,7 +43,8 @@ service cloud.firestore {
     }
 
     match /boards/{id} { allow read: if canReadBoard(resource.data); }
-    match /sys/people  { allow read: if isFullMember(); }
+    match /sys/people  { allow read: if hasPerm("backlog_read") || hasPerm("channels_read_public"); }
+    match /sys/access  { allow read: if false; }
 
     match /channels/{c} {
       allow read: if canReadChannel(resource.data);
@@ -39,10 +55,11 @@ service cloud.firestore {
       match /msgs/{m} { allow read: if false; }
     }
 
-    match /chat_state/{u} { allow read: if isFullMember() && u == me(); }
+    match /chat_state/{u} { allow read: if member() && u == me(); }
 
-    // Items, announcements, deliveries, OAuth state, and pairings are strictly server-only
+    // Items, members, announcements, deliveries, OAuth state, and pairings are strictly server-only
     // so full AccessControl RBAC and private-project rules are enforced on every read.
+    match /members/{id} { allow read: if false; }
     match /items/{id} { allow read: if false; }
     match /announcements/{a} {
       allow read: if false;

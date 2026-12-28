@@ -123,10 +123,10 @@ private fun mentionWords(mention: String) = if (mention.isEmpty()) "Mentions nob
 @Composable
 fun SourcesSettings() {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
-    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val isAdmin = Permissions.can("ADMIN")
     E("div", "sechead") {
         E("div", "lab") { T("Sources") }
-        if (owner) E("button", "btn sm tonal", onClick = { addSource() }) { Icon("add"); T("Add source") }
+        if (isAdmin) E("button", "btn sm tonal", onClick = { addSource() }) { Icon("add"); T("Add source") }
     }
     E("p", "mut small secnote") {
         T("A source sends events here, such as a new release of a package. In any channel, type "); E("code", "cmd") { T(SubscriptionCommands.SUBSCRIBE) }; T(" to follow one.")
@@ -136,7 +136,7 @@ fun SourcesSettings() {
     else if (list.isEmpty()) E("p", "mut small") { T("No sources yet.") }
     list?.forEach { s ->
         val seen = s.lastEventAt.isNotEmpty()
-        E("div", "set", attrs = if (owner && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (owner && !s.configured) ({ sourceMenu(s) }) else null) {
+        E("div", "set", attrs = if (isAdmin && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (isAdmin && !s.configured) ({ sourceMenu(s) }) else null) {
             E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
             E("div", "l") {
                 E("b", "mono srcname") { T(s.name) }
@@ -213,6 +213,7 @@ fun ChannelSubscriptions(ch: ChatChannel) {
     LaunchedEffect(Unit) { Subscriptions.loadSources() }
     val people = LocalPeople.current
     val list = Subscriptions.of(ch.id)
+    val canEditSubs = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
     E("div", "lab") { T("Subscriptions") }
     if (list == null) E("p", "mut") { T("Loading…") }
     else if (list.isEmpty()) E("p", "mut") { T("This channel follows nothing yet.") }
@@ -224,16 +225,18 @@ fun ChannelSubscriptions(ch: ChatChannel) {
                     E("div", "subpkg ell", title = s.packageId) { T(s.packageId) }
                     E("div", "note ell") { T("${s.source} · ${if (s.snapshots) "Snapshots too" else "No snapshots"} · ${mentionWords(s.mention)}") }
                 }
-                E("button", "ib s", title = "Edit", attrs = mapOf("aria-label" to "Edit ${s.packageId}"), onClick = { subscriptionForm(ch, people, s) }) { Icon("edit") }
-                E("button", "ib s", title = "Remove", attrs = mapOf("aria-label" to "Remove ${s.packageId}"), onClick = {
-                    Dlg.confirm("Remove subscription?", "New versions of ${s.packageId} won't be posted in #${ch.name} any more. Earlier posts stay.", "Remove") {
-                        Subscriptions.unsubscribe(ch.id, s.source, s.packageId)
-                    }
-                }) { Icon("close") }
+                if (canEditSubs) {
+                    E("button", "ib s", title = "Edit", attrs = mapOf("aria-label" to "Edit ${s.packageId}"), onClick = { subscriptionForm(ch, people, s) }) { Icon("edit") }
+                    E("button", "ib s", title = "Remove", attrs = mapOf("aria-label" to "Remove ${s.packageId}"), onClick = {
+                        Dlg.confirm("Remove subscription?", "New versions of ${s.packageId} won't be posted in #${ch.name} any more. Earlier posts stay.", "Remove") {
+                            Subscriptions.unsubscribe(ch.id, s.source, s.packageId)
+                        }
+                    }) { Icon("close") }
+                }
             }
         }
     }
-    E("div", "row") {
+    if (canEditSubs) E("div", "row") {
         E("button", "btn txt", onClick = { subscriptionForm(ch, people, null) }) { Icon("add", "s"); T("Add subscription") }
     }
 }

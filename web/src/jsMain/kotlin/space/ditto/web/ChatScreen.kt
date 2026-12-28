@@ -55,16 +55,42 @@ private fun chatTry(what: String, block: suspend () -> Unit) {
     kotlinx.coroutines.MainScope().launch { try { block() } catch (e: Throwable) { Ui.toast("$what failed: ${e.message ?: "the server refused"}") } }
 }
 
-private fun newChannel(src: ChatSource) = Dlg.form("New channel", listOf(
-    Dlg.Field("name", "Name", placeholder = "e.g. releases", hint = "Lowercase letters, digits and dashes. Everyone can see and join it."),
-    Dlg.Field("topic", "Topic", placeholder = "What it's for", required = false),
-), "Create") { v ->
-    val id = src.createChannel(v["name"]!!.removePrefix("#"), v["topic"].orEmpty())
-    Ui.navigate("/chat/$id")
+private fun newChannel(src: ChatSource, canPublic: Boolean, canPrivate: Boolean) {
+    val fields = buildList {
+        add(
+            Dlg.Field(
+                "name",
+                "Name",
+                placeholder = "e.g. releases",
+                hint = if (canPublic) "Lowercase letters, digits and dashes." else "Lowercase letters, digits and dashes. Only people you add can see it.",
+            ),
+        )
+        add(Dlg.Field("topic", "Topic", placeholder = "What it's for", required = false))
+        if (canPublic && canPrivate) {
+            add(
+                Dlg.Field(
+                    "public",
+                    "Visibility",
+                    value = "true",
+                    chips = true,
+                    options = listOf("true" to "Public", "false" to "Private"),
+                ),
+            )
+        }
+    }
+    Dlg.form("New channel", fields, "Create") { v ->
+        val isPublic = when {
+            canPublic && canPrivate -> v["public"] != "false"
+            canPublic -> true
+            else -> false
+        }
+        val id = src.createChannel(v["name"]!!.removePrefix("#"), v["topic"].orEmpty(), public = isPublic)
+        Ui.navigate("/chat/$id")
+    }
 }
 
-private fun newMessage(src: ChatSource, people: Map<String, Person>, me: String) {
-    val opts = people.filter { (k, p) -> k == p.id && k != me }.values
+private fun newMessage(src: ChatSource, people: Map<String, Person>, me: String, canDmHuman: Boolean, canDmRobot: Boolean) {
+    val opts = people.filter { (k, p) -> k == p.id && k != me && (if (p.agent) canDmRobot else canDmHuman) }.values
         .sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
         .map { it.id to (if (it.agent) "🤖 ${it.name}" else it.name) }
     Dlg.form("New message", listOf(Dlg.Field("to", "To", options = opts, multi = true, hint = "Pick one for a direct message, or several for a group.")), "Open", okIcon = "forum") { v ->
@@ -139,12 +165,14 @@ fun ChatScreen(s: SessionState.Member) {
                 }
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
-            Stream(src, ch, me)
+            val canPost = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
+            Stream(src, ch, me, canPost)
             val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
-            SendBox(ch.id, ph, onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, notify = notify) }
+            if (canPost) SendBox(ch.id, ph, onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
-            if (ChatUi.side == "details") Details(src, ch) else ThreadPane(src, ch, me)
+            val canPost = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
+            if (ChatUi.side == "details") Details(src, ch, me) else ThreadPane(src, ch, me, canPost)
         }
     } }
 }
@@ -153,7 +181,11 @@ fun ChatScreen(s: SessionState.Member) {
 private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
-    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val isAdmin = Permissions.can("ADMIN")
+    val canCreatePublic = Permissions.can("CHANNELS_POST_PUBLIC")
+    val canCreatePrivate = Permissions.can("CHANNELS_CREATE_PRIVATE")
+    val canDmHuman = Permissions.can("CHAT_DM_HUMAN")
+    val canDmRobot = Permissions.can("CHAT_DM_ROBOT")
     fun open(id: String) { ChatUi.view = null; ChatUi.channel = id; ChatUi.thread = 0; ChatUi.rooms = false; ChatUi.activeMsg = null; if (ChatUi.side == "thread") ChatUi.side = null }
     fun leaveIfCurrent(id: String) {
         if (current == id || ChatUi.channel == id) {
@@ -199,7 +231,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
     }
     fun channelMenu(c: ChatChannel) = buildList {
         add(MenuItem("tune", "Channel settings") { open(c.id); ChatUi.side = "details" })
-        if (owner && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
+        if (isAdmin && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
     }
     fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
     val resizeHandle: @Composable () -> Unit = {
@@ -268,7 +300,10 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
-        E("div", "h") { T("Channels"); E("button", "ib s", title = "New channel", onClick = { newChannel(src) }) { Icon("add") } }
+        E("div", "h") {
+            T("Channels")
+            if (canCreatePublic || canCreatePrivate) E("button", "ib s", title = "New channel", onClick = { newChannel(src, canCreatePublic, canCreatePrivate) }) { Icon("add") }
+        }
         // #general always sits at the top; nobody is subscribed to #general so it only badges on @mentions/@all.
         chans.filter { it.kind == "channel" && it.project.isEmpty() }.sortedBy { it.id != "general" }.forEach { c ->
             val badge = if (c.id == "general") c.mentions else c.unread
@@ -288,7 +323,10 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
                 }
             }
         }
-        E("div", "h") { T("Direct messages"); E("button", "ib s", title = "New message", onClick = { newMessage(src, ppl, (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id ?: "") }) { Icon("add") } }
+        E("div", "h") {
+            T("Direct messages")
+            if (canDmHuman || canDmRobot) E("button", "ib s", title = "New message", onClick = { newMessage(src, ppl, (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id ?: "", canDmHuman, canDmRobot) }) { Icon("add") }
+        }
         val people = LocalPeople.current
         chans.filter { it.kind != "channel" }.forEach { c ->
             val myId = (Session.state as? SessionState.Member)?.mid ?: Profile.me?.id
@@ -303,7 +341,7 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, ro
 }
 
 @Composable
-private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
+private fun Stream(src: ChatSource, ch: ChatChannel, me: String, canPost: Boolean) {
     @Suppress("UNUSED_VARIABLE") val v = src.version // the parent read alone does not recompose a skipped child
     val list = src.messages(ch.id)
     DisposableEffect(ch.id, list.size) {
@@ -321,7 +359,7 @@ private fun Stream(src: ChatSource, ch: ChatChannel, me: String) {
             val cont = !newDay && grouped(prev, m)
             androidx.compose.runtime.key(if (m.local > 0) "l${m.local}" else "s${m.seq}") {
                 if (newDay) E("div", "day") { E("span") { T(d) } }
-                Msg(src, ch, m, me, inThread = false, cont = cont)
+                Msg(src, ch, m, me, inThread = false, cont = cont, canPost = canPost)
             }
             prev = m
         }
@@ -356,7 +394,7 @@ private fun hm(iso: String): String {
 private val MENTION = Regex("@([a-z0-9][a-z0-9-]*)")
 
 @Composable
-private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false) {
+private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, inThread: Boolean, cont: Boolean = false, canPost: Boolean = true) {
     // A renamed coordinator's old messages and @mentions show under its current id, name and avatar.
     val m = if (CoordDir.renamed.isEmpty()) raw else raw.copy(author = CoordDir.canon(raw.author), text = CoordDir.canonText(raw.text))
     val people = LocalPeople.current
@@ -437,7 +475,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 }
             }
         }
-        if (m.kind != "system" && m.status == null) MsgTools(src, ch, m, me, inThread)
+        if (m.kind != "system" && m.status == null) MsgTools(src, ch, m, me, inThread, canPost)
     }
 }
 
@@ -480,15 +518,16 @@ private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
 
 /** Slack-style hover toolbar: small icon buttons at the message's top-right, inside its own box. */
 @Composable
-private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean) {
+private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, canPost: Boolean) {
     val target = if (inThread) "thread" else "main"
+    val canDelete = m.author == me || Permissions.can("ADMIN")
     fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
         Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
         if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
-        E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
+        if (canPost) E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
         E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
         Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
             ChatUi.activeMsg = null
@@ -497,7 +536,7 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
                 if (own) MenuItem("edit", "Edit message") { ChatUi.editing = "${ch.id}:${m.seq}" } else null,
                 MenuItem("link", "Copy link") { window.navigator.clipboard.writeText(link()); Ui.toast("Link copied") },
                 if (!inThread) MenuItem("mark_chat_unread", "Mark unread") { chatTry("Mark unread") { src.markUnread(ch.id, m.seq); Ui.toast("Marked unread from here") } } else null,
-                if (own) MenuItem("delete", "Delete message…", danger = true) {
+                if (canDelete) MenuItem("delete", "Delete message…", danger = true) {
                     Dlg.confirm("Delete this message?", "It's replaced by \"This message was deleted.\" for everyone. This can't be undone.", "Delete") { src.delete(ch.id, m.seq) }
                 } else null,
             ))
@@ -657,7 +696,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
 }
 
 @Composable
-private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
+private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String, canPost: Boolean) {
     @Suppress("UNUSED_VARIABLE") val v = src.version
     val root = ChatUi.thread
     E("div", "pane") {
@@ -672,16 +711,16 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String) {
         val list = src.messages(ch.id, root)
         E("div", "stream tstream") {
             list.forEachIndexed { i, m ->
-                Msg(src, ch, m, me, inThread = true, cont = i > 1 && grouped(list[i - 1], m))
+                Msg(src, ch, m, me, inThread = true, cont = i > 1 && grouped(list[i - 1], m), canPost = canPost)
                 if (i == 0) E("div", "day") { E("span") { T("${list.size - 1} ${if (list.size == 2) "reply" else "replies"}") } }
             }
         }
-        SendBox(ch.id, "Reply…", "tsend", "thread", onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
+        if (canPost) SendBox(ch.id, "Reply…", "tsend", "thread", onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, threadOf = root, notify = notify) }
     }
 }
 
 @Composable
-private fun Details(src: ChatSource, ch: ChatChannel) {
+private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
     val people = LocalPeople.current
     E("div", "pane") {
         E("header", "ph") {
@@ -694,6 +733,8 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                 E("p", "note") { T((if (Features.ai) "Plain messages are info-only and never wake anyone." else "Plain messages notify no one.") + " Tag @owners, @name, or @all to notify.") }
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
+                val canManageOwners = Permissions.can("ADMIN") ||
+                    (me in explicitOwners && (!ch.public || Permissions.can("CHANNELS_POST_PUBLIC")))
                 val projOwn = if (ch.project.isNotEmpty()) {
                     val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
                     if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()
@@ -710,16 +751,16 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                         val p = people[id]
                         E("span", "chip", title = "Channel owner (admin)") {
                             Avatar(id, "xs"); E("span") { T(p?.name ?: id) }
-                            E("button", "x", title = "Remove owner", attrs = mapOf("aria-label" to "Remove $id"), onClick = {
+                            if (canManageOwners) E("button", "x", title = "Remove owner", attrs = mapOf("aria-label" to "Remove $id"), onClick = {
                                 src.setOwners(ch.id, explicitOwners.filter { it != id })
                             }) { Icon("close", "s") }
                         }
                     }
-                    E("button", "chip add", title = if (Features.ai) "Add a human or coordinator owner" else "Add an owner", onClick = { pickingOwner = !pickingOwner }) {
+                    if (canManageOwners) E("button", "chip add", title = if (Features.ai) "Add a human or coordinator owner" else "Add an owner", onClick = { pickingOwner = !pickingOwner }) {
                         Icon("add", "s"); T("Add owner")
                     }
                 }
-                if (pickingOwner) {
+                if (canManageOwners && pickingOwner) {
                     val cands = people.values.filter { it.id == CoordDir.canon(it.id) && it.id !in explicitOwners }
                         .sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
                     E("div", "card r20", "padding:6px;margin-top:6px;max-height:220px;overflow:auto") {

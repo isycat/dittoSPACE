@@ -30,6 +30,8 @@ data class ProjectDto(
     val description: String = "",
     /** Optional project-level tags for categorizing and filtering projects. */
     val tags: List<String> = emptyList(),
+    /** Whether the Roadmap view and roadmap fields are enabled for this project (default true). */
+    @SerialName("roadmap_enabled") val roadmapEnabled: Boolean = true,
 )
 
 @Serializable

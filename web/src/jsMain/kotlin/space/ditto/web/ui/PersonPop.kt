@@ -15,6 +15,7 @@ import org.w3c.dom.Element
 import space.ditto.web.ApiChat
 import space.ditto.web.Config
 import space.ditto.web.Load
+import space.ditto.web.Permissions
 import space.ditto.web.Ui
 import space.ditto.web.parseCoord
 import space.ditto.web.statusTone
@@ -80,9 +81,11 @@ fun PersonPopLayer() {
             if (c?.pauseReason != null) { E("dt") { T("Paused") }; E("dd") { T(c.pauseReason) } }
             if (c != null && c.wakeBroken) { E("dt") { T("Wake") }; E("dd", style = "color:var(--warn)") { T(wakeCause(c.wakeState, c.wakeFix, c.wakeProblem, c.wakeTrigger, c.oldTaskWakes) ?: "Its wakes need a repair") } }
         }
-        E("div", "row", "gap:8px;margin-top:12px") {
-            E("button", "btn sm tonal grow", onClick = { PersonPop.at = null; message(a.id, name) }) { Icon("forum"); E("span") { T("Message") } }
-            if (agent) E("button", "btn sm out", onClick = { PersonPop.at = null; Ui.navigate("/coordinators?c=${a.id}") }) { Icon("smart_toy"); E("span") { T("Details") } }
+        val canDm = if (agent) Permissions.can("CHAT_DM_ROBOT") else Permissions.can("CHAT_DM_HUMAN")
+        val canDetails = agent && Permissions.can("ROBOTS_READ")
+        if (canDm || canDetails) E("div", "row", "gap:8px;margin-top:12px") {
+            if (canDm) E("button", "btn sm tonal grow", onClick = { PersonPop.at = null; message(a.id, name) }) { Icon("forum"); E("span") { T("Message") } }
+            if (canDetails) E("button", "btn sm out", onClick = { PersonPop.at = null; Ui.navigate("/coordinators?c=${a.id}") }) { Icon("smart_toy"); E("span") { T("Details") } }
         }
     }
 }

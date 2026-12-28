@@ -14,6 +14,7 @@ import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
 import kotlin.js.json
@@ -100,7 +101,7 @@ fun ProjectFollowers(project: String) {
     val owners = Follows.owners(project)
     val fans = Follows.followers(project)
     val total = owners.size + fans.size
-    val isOwner = (Session.state as? SessionState.Member)?.role == "owner"
+    val isOwner = Permissions.can("ADMIN")
     fun change(c: String, on: Boolean) = scope.launch {
         try { Follows.set(c, project, on); Ui.toast(if (on) "$c joined ${Follows.projectName(project)}" else "$c left ${Follows.projectName(project)}") }
         catch (e: Throwable) { Ui.toast("Couldn't change who joined: ${e.message}") }
@@ -148,42 +149,44 @@ fun ProjectFollowers(project: String) {
         }
         if (open) {
             E("div", "scrim-clear", onClick = { open = false })
-            E("div", "pop sheet keymenu", "right:0;top:44px;width:280px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
-                E("div", "mh") { T("Project robots") }
-                if (owners.isEmpty() && fans.isEmpty()) {
-                    E("div", "small mut", "padding:6px 12px 10px") {
-                        T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared project, no owner" else "No coordinator yet")
+            E("div", "pop sheet keymenu has-hints align-end robotsmenu", "top:44px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
+                ScrollHints("keymenu-scroll", nav = false) {
+                    E("div", "mh") { T("Project robots") }
+                    if (owners.isEmpty() && fans.isEmpty()) {
+                        E("div", "small mut", "padding:6px 12px 10px") {
+                            T(if (Projects.list.firstOrNull { it.id.equals(project, true) }?.shared == true) "Shared project, no owner" else "No coordinator yet")
+                        }
                     }
-                }
-                owners.forEach { c ->
-                    E("div", "mi", attrs = mapOf("role" to "menuitem")) {
-                        Avatar(c.id, "xs")
-                        E("span", "grow ell who bot") { T(c.id) }
-                        E("span", "small mut") { T("owner") }
-                        if (isOwner) Button({
-                            classes("ib", "s"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}")
-                            onClick { e -> e.stopPropagation(); removeOwner(c.id) }
-                        }) { Icon("close", "s") }
-                    }
-                }
-                fans.forEach { c ->
-                    E("div", "mi", attrs = mapOf("role" to "menuitem")) {
-                        Avatar(c.id, "xs")
-                        E("span", "grow ell who bot") { T(c.id) }
-                        Button({
-                            classes("ib", "s"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project")
-                            onClick { e -> e.stopPropagation(); change(c.id, false) }
-                        }) { Icon("close", "s") }
-                    }
-                }
-                if (add.isNotEmpty()) {
-                    E("div", "mdiv", attrs = mapOf("role" to "separator"))
-                    E("div", "mh") { T("Add robot") }
-                    add.forEach { c ->
-                        E("div", "mi", attrs = mapOf("role" to "menuitem"), onClick = { change(c.id, true) }) {
-                            Icon("add", "s")
+                    owners.forEach { c ->
+                        E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                            Avatar(c.id, "xs")
                             E("span", "grow ell who bot") { T(c.id) }
-                            E("span", "small mut") { T(Follows.projectName(c.project)) }
+                            E("span", "small mut") { T("owner") }
+                            if (isOwner) Button({
+                                classes("ib", "s"); attr("title", "Deregister ${c.id}"); attr("aria-label", "Deregister ${c.id}")
+                                onClick { e -> e.stopPropagation(); removeOwner(c.id) }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    fans.forEach { c ->
+                        E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                            Avatar(c.id, "xs")
+                            E("span", "grow ell who bot") { T(c.id) }
+                            Button({
+                                classes("ib", "s"); attr("title", "Remove ${c.id} from this project"); attr("aria-label", "Remove ${c.id} from this project")
+                                onClick { e -> e.stopPropagation(); change(c.id, false) }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    if (add.isNotEmpty()) {
+                        E("div", "mdiv", attrs = mapOf("role" to "separator"))
+                        E("div", "mh") { T("Add robot") }
+                        add.forEach { c ->
+                            E("div", "mi", attrs = mapOf("role" to "menuitem"), onClick = { change(c.id, true) }) {
+                                Icon("add", "s")
+                                E("span", "grow ell who bot") { T(c.id) }
+                                E("span", "small mut ell", "max-width:96px;flex:none") { T(Follows.projectName(c.project)) }
+                            }
                         }
                     }
                 }

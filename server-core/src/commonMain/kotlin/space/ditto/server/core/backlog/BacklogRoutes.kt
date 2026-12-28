@@ -35,6 +35,7 @@ import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.chat.ChatService
 
 @Serializable
 private data class CreateProjectReq(
@@ -48,6 +49,7 @@ private data class CreateProjectReq(
     @SerialName("custom_fields") val customFields: Map<String, String> = emptyMap(),
     val description: String = "",
     val tags: List<String> = emptyList(),
+    @SerialName("roadmap_enabled") val roadmapEnabled: Boolean = true,
 )
 
 @Serializable
@@ -59,6 +61,7 @@ private data class PatchProjectReq(
     @SerialName("custom_fields") val customFields: Map<String, String>? = null,
     val description: String? = null,
     val tags: List<String>? = null,
+    @SerialName("roadmap_enabled") val roadmapEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -126,7 +129,14 @@ class BacklogRoutes(
     private val verifier: SessionVerifier,
     private val service: BacklogService,
     private val accessControl: AccessControl = AccessControl(),
+    private val chat: ChatService? = null,
 ) {
+    init {
+        if (chat != null && !chat.hasProjectsProvider) {
+            chat.setProjectsProvider { service.listProjects().map { it.id } }
+            service.addProjectListener { project -> chat.syncProjectChannel(project.id) }
+        }
+    }
     private suspend fun resolveProject(dto: ProjectDto): ProjectDto {
         val isPriv = accessControl.isProjectPrivate(dto.id, dto.private)
         return dto.copy(private = isPriv)
@@ -225,10 +235,10 @@ class BacklogRoutes(
                         customFields = req.customFields,
                         description = req.description,
                         tags = req.tags,
+                        private = req.private,
+                        actorId = p.member.id,
+                        roadmapEnabled = req.roadmapEnabled,
                     )
-                    if (req.private) {
-                        accessControl.setProjectPrivate(proj.id, true, p.member.id)
-                    }
                     call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(resolveProject(proj)))
                 }
             }
@@ -250,7 +260,7 @@ class BacklogRoutes(
                     val updated = if (
                         req.name != null || req.repos != null || req.private != null ||
                         req.status != null || req.customFields != null ||
-                        req.description != null || req.tags != null
+                        req.description != null || req.tags != null || req.roadmapEnabled != null
                     ) {
                         service.updateProject(
                             id = existing.id,
@@ -261,6 +271,7 @@ class BacklogRoutes(
                             customFields = req.customFields,
                             description = req.description,
                             tags = req.tags,
+                            roadmapEnabled = req.roadmapEnabled,
                         )
                     } else {
                         existing

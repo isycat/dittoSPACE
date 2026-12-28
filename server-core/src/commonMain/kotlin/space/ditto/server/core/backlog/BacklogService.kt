@@ -123,6 +123,13 @@ fun interface BacklogEventListener {
     )
 }
 
+/**
+ * Generic core hook for project creation and metadata/privacy updates.
+ */
+fun interface ProjectChangeListener {
+    suspend fun onProjectChanged(project: ProjectDto)
+}
+
 interface BacklogStore {
     suspend fun listProjects(): List<ProjectDto>
     suspend fun getProject(id: String): ProjectDto?
@@ -251,6 +258,7 @@ class BacklogService(
     private var roadmapSubPrefixResolver: (suspend (project: String, slug: String) -> String?)? = null,
 ) {
     private val listeners = SharedList(listeners)
+    private val projectListeners = SharedList<ProjectChangeListener>()
 
     /**
      * Changes in one project run one after the other, so none is lost and no id is given out twice.
@@ -272,6 +280,10 @@ class BacklogService(
         listeners += listener
     }
 
+    fun addProjectListener(listener: ProjectChangeListener) {
+        projectListeners += listener
+    }
+
     suspend fun listProjects(): List<ProjectDto> = store.listProjects()
 
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = store.getProjectIcon(projectId)
@@ -286,6 +298,9 @@ class BacklogService(
         customFields: Map<String, String> = emptyMap(),
         description: String = "",
         tags: List<String> = emptyList(),
+        private: Boolean = false,
+        actorId: String = "",
+        roadmapEnabled: Boolean = true,
     ): ProjectDto {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) throw BacklogException("invalid", "project name is required")
@@ -319,17 +334,26 @@ class BacklogService(
             name = cleanName,
             repos = repos,
             shared = shared,
+            private = private,
             icon = cleanIcon,
             status = cleanStatus,
             customFields = cleanCustom,
             description = cleanDescription,
             tags = cleanTags,
+            roadmapEnabled = roadmapEnabled,
         )
-        return changing(id) {
+        val created = changing(id) {
             if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
+            // Record private visibility BEFORE saving the project or creating its channel so there is
+            // never a window where a newly created private project is publicly readable.
+            if (private) {
+                accessControl.setProjectPrivate(id, true, actorId.ifBlank { "system" })
+            }
             store.saveProject(dto)
             dto
         }
+        notifyProjectChanged(created)
+        return created
     }
 
     suspend fun updateProject(
@@ -341,32 +365,38 @@ class BacklogService(
         customFields: Map<String, String>? = null,
         description: String? = null,
         tags: List<String>? = null,
-    ): ProjectDto = changing(id) {
-        val existing = store.getProject(id)
-            ?: throw BacklogException("not_found", "project $id not found")
-        val nextName = name?.trim()?.also {
-            if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
-        } ?: existing.name
-        val nextRepos = repos?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing.repos
-        val nextStatus = if (status != null) sanitizeProjectStatus(status) else existing.status
-        val nextCustom = if (customFields != null) {
-            sanitizeCustomFields(customFields)
-        } else {
-            existing.customFields
+        roadmapEnabled: Boolean? = null,
+    ): ProjectDto {
+        val updated = changing(id) {
+            val existing = store.getProject(id)
+                ?: throw BacklogException("not_found", "project $id not found")
+            val nextName = name?.trim()?.also {
+                if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
+            } ?: existing.name
+            val nextRepos = repos?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing.repos
+            val nextStatus = if (status != null) sanitizeProjectStatus(status) else existing.status
+            val nextCustom = if (customFields != null) {
+                sanitizeCustomFields(customFields)
+            } else {
+                existing.customFields
+            }
+            val nextDescription = if (description != null) sanitizeProjectDescription(description) else existing.description
+            val nextTags = if (tags != null) sanitizeProjectTags(tags) else existing.tags
+            val next = existing.copy(
+                name = nextName,
+                repos = nextRepos,
+                private = private ?: existing.private,
+                status = nextStatus,
+                customFields = nextCustom,
+                description = nextDescription,
+                tags = nextTags,
+                roadmapEnabled = roadmapEnabled ?: existing.roadmapEnabled,
+            )
+            store.saveProject(next)
+            next
         }
-        val nextDescription = if (description != null) sanitizeProjectDescription(description) else existing.description
-        val nextTags = if (tags != null) sanitizeProjectTags(tags) else existing.tags
-        val updated = existing.copy(
-            name = nextName,
-            repos = nextRepos,
-            private = private ?: existing.private,
-            status = nextStatus,
-            customFields = nextCustom,
-            description = nextDescription,
-            tags = nextTags,
-        )
-        store.saveProject(updated)
-        updated
+        notifyProjectChanged(updated)
+        return updated
     }
 
     /** Returns true when [ref] (with or without leading `#`) matches a project's reserved `#<projectid>` handle. */
@@ -991,6 +1021,12 @@ class BacklogService(
 
     suspend fun findItemById(id: String): ItemRecord? =
         store.findItem(id)?.let(::normalizeItem)
+
+    private suspend fun notifyProjectChanged(project: ProjectDto) {
+        for (l in projectListeners) {
+            notifySafely("project listener") { l.onProjectChanged(project) }
+        }
+    }
 
     private suspend fun notify(
         event: String,

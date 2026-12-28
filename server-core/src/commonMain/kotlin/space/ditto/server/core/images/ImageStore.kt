@@ -22,6 +22,9 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -32,6 +35,58 @@ import space.ditto.server.core.gcp.TokenProvider
 
 /** How much of a file is in memory at once while it comes in or goes out. Google's storage takes multiples of 256 KiB. */
 internal const val STORE_CHUNK_BYTES = 4 * 1024 * 1024
+
+/** Prefix under which file ownership sidecars live inside [ImageStore] (separate from `img/`, `files/`, `feedback/`). */
+internal const val FILE_META_PREFIX = "meta/"
+
+/** Returns the sidecar object path storing [FileMetadata] for [objectPath]. */
+fun metadataObjectPath(objectPath: String): String = "$FILE_META_PREFIX${objectPath.trimStart('/')}.json"
+
+/** A project, channel, or wiki place a stored file belongs to. */
+@Serializable
+data class FileScope(
+    val project: String? = null,
+    val channel: String? = null,
+    @SerialName("wiki_space") val wikiSpace: String? = null,
+    @SerialName("wiki_path") val wikiPath: String? = null,
+) {
+    fun normalized(): FileScope = FileScope(
+        project = project?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        channel = channel?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() },
+        wikiSpace = wikiSpace?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        wikiPath = wikiPath?.trim()?.trim('/')?.takeIf { it.isNotEmpty() },
+    )
+
+    fun hasPlace(): Boolean =
+        !project.isNullOrBlank() || !channel.isNullOrBlank() || !wikiSpace.isNullOrBlank()
+
+    /** Stable scope salt so identical bytes uploaded to distinct places never alias to the same object ID. */
+    fun hashSalt(): String = buildString {
+        project?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { append("project:$it\u0000") }
+        channel?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }?.let { append("channel:$it\u0000") }
+        wikiSpace?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { append("wiki:$it\u0000") }
+        wikiPath?.trim()?.trim('/')?.takeIf { it.isNotEmpty() }?.let { append("wiki_path:$it\u0000") }
+    }
+}
+
+/** Stored ownership sidecar for an object in [ImageStore]. */
+@Serializable
+data class FileMetadata(
+    val project: String? = null,
+    val channel: String? = null,
+    @SerialName("wiki_space") val wikiSpace: String? = null,
+    @SerialName("wiki_path") val wikiPath: String? = null,
+    @SerialName("item_id") val itemId: String? = null,
+    @SerialName("uploaded_by") val uploadedBy: String? = null,
+    @SerialName("uploaded_at") val uploadedAt: String? = null,
+    val scopes: List<FileScope> = emptyList(),
+) {
+    fun allScopes(): List<FileScope> {
+        if (scopes.isNotEmpty()) return scopes.map { it.normalized() }.filter { it.hasPlace() }.distinct()
+        val single = FileScope(project = project, channel = channel, wikiSpace = wikiSpace, wikiPath = wikiPath).normalized()
+        return if (single.hasPlace()) listOf(single) else emptyList()
+    }
+}
 
 /** A piece of a stored object. [total] is the size of the whole object. */
 class StoredChunk(val contentType: String, val bytes: ByteArray, val total: Long)
@@ -72,6 +127,51 @@ interface ImageStore {
         for (part in parts) { part.copyInto(all, at); at += part.size }
         put(objectPath, contentType, all)
         return total
+    }
+
+    /** Reads ownership metadata sidecar for [objectPath], or null if none is stored. */
+    suspend fun getMetadata(objectPath: String): FileMetadata? {
+        val (_, bytes) = get(metadataObjectPath(objectPath)) ?: return null
+        return runCatching { CoreJson.decodeFromString<FileMetadata>(bytes.decodeToString()) }.getOrNull()
+    }
+
+    /** Writes ownership metadata sidecar for [objectPath]. */
+    suspend fun putMetadata(objectPath: String, metadata: FileMetadata) {
+        val bytes = CoreJson.encodeToString(metadata).encodeToByteArray()
+        put(metadataObjectPath(objectPath), "application/json", bytes)
+    }
+
+    /** Records/merges ownership metadata for [objectPath]. */
+    suspend fun recordMetadata(
+        objectPath: String,
+        scope: FileScope? = null,
+        itemId: String? = null,
+        uploadedBy: String? = null,
+        uploadedAt: String? = null,
+    ) {
+        val normScope = scope?.normalized()?.takeIf { it.hasPlace() }
+        val existing = getMetadata(objectPath)
+        val mergedScopes = buildList {
+            if (existing != null) addAll(existing.allScopes())
+            if (normScope != null && normScope !in this) add(normScope)
+        }
+        val primary = normScope ?: mergedScopes.firstOrNull()
+        val next = FileMetadata(
+            project = primary?.project ?: existing?.project,
+            channel = primary?.channel ?: existing?.channel,
+            wikiSpace = primary?.wikiSpace ?: existing?.wikiSpace,
+            wikiPath = primary?.wikiPath ?: existing?.wikiPath,
+            itemId = itemId?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.itemId,
+            uploadedBy = uploadedBy?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.uploadedBy,
+            uploadedAt = uploadedAt?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.uploadedAt,
+            scopes = mergedScopes,
+        )
+        putMetadata(objectPath, next)
+    }
+
+    /** Removes the ownership metadata sidecar for [objectPath], if present. */
+    suspend fun deleteMetadata(objectPath: String) {
+        delete(metadataObjectPath(objectPath))
     }
 }
 

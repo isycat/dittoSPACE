@@ -42,25 +42,43 @@ fun Workspace(s: SessionState.Member) {
     LaunchedEffect(Unit) { Projects.start() }
     LaunchedEffect(Unit) { space.ditto.web.ui.PersonPop.install() }
     val project = Config.project
-    var board: BoardState by remember(project) { mutableStateOf(BoardState.Loading) }
+    LaunchedEffect(s, project) { Permissions.refresh(project) }
+    DisposableEffect(s) {
+        val onFocus: (org.w3c.dom.events.Event) -> Unit = { Permissions.refreshIfStale(Config.project) }
+        val onVis: (org.w3c.dom.events.Event) -> Unit = {
+            if (kotlinx.browser.document.asDynamic().visibilityState != "hidden") Permissions.refreshIfStale(Config.project)
+        }
+        kotlinx.browser.window.addEventListener("focus", onFocus)
+        kotlinx.browser.document.addEventListener("visibilitychange", onVis)
+        onDispose {
+            kotlinx.browser.window.removeEventListener("focus", onFocus)
+            kotlinx.browser.document.removeEventListener("visibilitychange", onVis)
+        }
+    }
+    val boardCache = remember { mutableMapOf<String, Board>() }
+    var board: BoardState by remember(project) {
+        mutableStateOf(boardCache[project]?.let { BoardState.Ready(it) } ?: BoardState.Loading)
+    }
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
     // Demo config (local preview) uses the sample backlog. Local mode uses REST directly with no Firebase.
     // The live site never shows sample data: a project with no board doc yet is simply empty.
-    var data: DataSource by remember(project) {
-        mutableStateOf(
-            when {
-                Config.demo -> SampleData
-                Config.local -> RestData
-                else -> FirestoreData
-            }
-        )
+    val data: DataSource = remember {
+        when {
+            Config.demo -> SampleData
+            Config.local -> RestData
+            else -> FirestoreData
+        }
     }
 
     // The one board listener: boards/{project}. Each update costs one read per open tab (spec §2.5).
-    DisposableEffect(data, Config.project) {
-        val unsubscribe = if (Config.project.isEmpty()) ({}) else data.watchBoard(
-            Config.project,
-            { b -> board = BoardState.Ready(b ?: Board(Config.project, emptyList(), 0)) },
+    DisposableEffect(data, project) {
+        val unsubscribe = if (project.isEmpty()) ({}) else data.watchBoard(
+            project,
+            { b ->
+                val resolved = b ?: Board(project, emptyList(), 0)
+                boardCache[project] = resolved
+                board = BoardState.Ready(resolved)
+            },
             { code, msg -> board = BoardState.Error(code, msg) },
         )
         onDispose { unsubscribe() }
@@ -127,7 +145,8 @@ private val CORE_BOTTOM = listOf(
 private fun Shell(s: SessionState.Member, board: BoardState) {
     val plugins = LocalWebPlugins.current
     val pluginRail = plugins.navItems.map { Dest(Route.Later(it.id), it.icon, it.label) }
-    val rail = CORE_RAIL + pluginRail
+    val roadmapOn = Projects.roadmapEnabled(Config.project)
+    val rail = (if (roadmapOn) CORE_RAIL else CORE_RAIL.filterNot { it.route == Route.Roadmap }) + pluginRail
     val bottom = CORE_BOTTOM + plugins.navItems.filter { it.showInBottomNav }.map { Dest(Route.Later(it.id), it.icon, it.label) }
     val bottomRoutes = bottom.map { it.route }.toSet()
     val route = Ui.route
@@ -163,22 +182,24 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 Span({ classes("grow") }) { Text("Search or run a command") }
                 Span({ classes("kbds") }) { Kbd("Ctrl", "Space") }
             }
-            Button({
-                classes("btn", "hide-c")
-                attr("title", "New item  C")
-                attr("aria-label", "New item")
-                onClick { newItem() }
-            }) {
-                Icon("add")
-                Text("Create")
-            }
-            Button({
-                classes("ib", "on", "only-c", "top-create")
-                attr("title", "New item")
-                attr("aria-label", "New item")
-                onClick { newItem() }
-            }) {
-                Icon("add")
+            if (Permissions.can("ITEMS_CREATE", Config.project)) {
+                Button({
+                    classes("btn", "hide-c")
+                    attr("title", "New item  C")
+                    attr("aria-label", "New item")
+                    onClick { newItem() }
+                }) {
+                    Icon("add")
+                    Text("Create")
+                }
+                Button({
+                    classes("ib", "on", "only-c", "top-create")
+                    attr("title", "New item")
+                    attr("aria-label", "New item")
+                    onClick { newItem() }
+                }) {
+                    Icon("add")
+                }
             }
             UserMenu(s)
         }
@@ -187,7 +208,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 route is Route.Item || (route is Route.Wiki && route.space == null)
             if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) {
                 Span({ classes("mut") }) { Text(if (Projects.loaded) "There are no projects yet." else "No project open yet.") }
-                if (Projects.loaded) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
+                if (Projects.loaded && Permissions.can("ADMIN")) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
             }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)

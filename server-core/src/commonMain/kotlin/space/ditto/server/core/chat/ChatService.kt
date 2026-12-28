@@ -151,9 +151,88 @@ class ChatService(
     private val listeners = SharedList(listeners)
     private val deletedListeners = SharedList<suspend (String) -> Unit>()
     private val robotTargetResolvers = SharedList(listOf(robotTargetResolver))
+    private var projectsProvider: (suspend () -> List<String>)? = null
+
+    val hasProjectsProvider: Boolean get() = projectsProvider != null
+
+    fun setProjectsProvider(provider: suspend () -> List<String>) {
+        projectsProvider = provider
+    }
 
     /** Changes to one channel (messages, reactions, pins, settings) run one after the other. Reads never wait. */
     private val channelWrites = KeyedMutex<String>()
+
+    /** Creates the project's primary channel (`#<projectId>`) if missing, or links an unlinked one. */
+    suspend fun ensureProjectChannel(projectId: String): ChannelRecord? {
+        val clean = projectId.trim().lowercase()
+        if (clean.isEmpty()) return null
+        return channelWrites.withLock(clean) {
+            val existing = store.getChannel(clean)
+            if (existing != null) {
+                if (existing.kind == "channel" && existing.project.isBlank()) {
+                    val linked = existing.copy(project = clean)
+                    store.saveChannel(linked)
+                    linked
+                } else {
+                    existing
+                }
+            } else {
+                val rec = ChannelRecord(id = clean, name = clean, project = clean, public = true)
+                store.saveChannel(rec)
+                rec
+            }
+        }
+    }
+
+    /** Ensures [projectId]'s channel exists and re-persists its visibility metadata (e.g. on create or privacy change). */
+    suspend fun syncProjectChannel(projectId: String): ChannelRecord? {
+        val clean = projectId.trim().lowercase()
+        if (clean.isEmpty()) return null
+        return channelWrites.withLock(clean) {
+            val existing = store.getChannel(clean)
+            val target = when {
+                existing == null -> ChannelRecord(id = clean, name = clean, project = clean, public = true)
+                existing.kind == "channel" && existing.project.isBlank() -> existing.copy(project = clean)
+                else -> existing
+            }
+            store.saveChannel(target)
+            target
+        }
+    }
+
+    /** Ensures every known project has its primary channel. No-ops with zero writes when all channels already exist. */
+    suspend fun ensureProjectChannels(): List<ChannelRecord> {
+        val current = store.listChannels()
+        val provider = projectsProvider ?: return current
+        val projectIds = runCatching { provider() }.getOrNull() ?: return current
+        if (projectIds.isEmpty()) return current
+        val byId = current.associateBy { it.id.lowercase() }
+        var changed = false
+        for (rawId in projectIds) {
+            val clean = rawId.trim().lowercase()
+            if (clean.isEmpty()) continue
+            val existing = byId[clean]
+            if (existing == null || (existing.kind == "channel" && existing.project.isBlank())) {
+                ensureProjectChannel(clean)
+                changed = true
+            }
+        }
+        return if (changed) store.listChannels() else current
+    }
+
+    private suspend fun findOrEnsureChannel(id: String): ChannelRecord? {
+        store.getChannel(id)?.let { return it }
+        val provider = projectsProvider ?: return null
+        val clean = id.trim().lowercase()
+        if (clean.isEmpty()) return null
+        val match = runCatching { provider() }.getOrNull()
+            ?.firstOrNull { it.trim().equals(clean, ignoreCase = true) }
+            ?: return null
+        return ensureProjectChannel(match)
+    }
+
+    private suspend fun isProjectPrivate(project: String): Boolean =
+        project.isNotBlank() && accessControl.isProjectPrivate(project, projectPrivateResolver(project))
 
     /** Creates [rec] unless the channel exists, and returns the stored one and whether it is new. */
     internal suspend fun createIfAbsent(rec: ChannelRecord): Pair<ChannelRecord, Boolean> = channelWrites.withLock(rec.id) {
@@ -221,14 +300,15 @@ class ChatService(
         }
     }
 
-    suspend fun getChannel(id: String): ChannelRecord? = store.getChannel(id)
+    suspend fun getChannel(id: String): ChannelRecord? = findOrEnsureChannel(id)
 
     suspend fun listChannels(actorId: String, actorRole: String = "owner"): List<ChannelView> =
-        store.listChannels()
+        ensureProjectChannels()
             .filter { canAccessChannel(it, actorId, actorRole) }
             .map { ch ->
             val cur = store.getCursor(ch.id, actorId)
             val unread = (ch.headSeq - cur.lastReadSeq).coerceAtLeast(0L)
+            val effectivePublic = ch.public && !isProjectPrivate(ch.project)
             ChannelView(
                 id = ch.id,
                 name = ch.name,
@@ -242,7 +322,7 @@ class ChatService(
                 muted = cur.muted,
                 starred = cur.starred,
                 pins = ch.pins,
-                public = ch.public,
+                public = effectivePublic,
             )
         }
 
@@ -263,14 +343,32 @@ class ChatService(
         val slug = name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
             .trim('-')
         if (slug.isEmpty()) throw ChatException("invalid", "channel name is required")
-        if (store.getChannel(slug) != null) throw ChatException("invalid", "channel $slug already exists")
+        val cleanProject = project.trim()
         val resolvedOwners = owners.map { it.trim() }.filter { it.isNotEmpty() }.distinct().let { list ->
             if (!public && actorId.isNotBlank() && actorId !in list) list + actorId else list
+        }
+        val existing = store.getChannel(slug)
+        if (existing != null) {
+            // Allow internal/test setup calls (actorId blank) to configure a freshly auto-created empty project channel.
+            val isAutoProjectChannel = actorId.isBlank() &&
+                cleanProject.equals(slug, ignoreCase = true) &&
+                existing.project.equals(slug, ignoreCase = true) &&
+                existing.headSeq == 0L
+            if (!isAutoProjectChannel) throw ChatException("invalid", "channel $slug already exists")
+            val merged = existing.copy(
+                topic = topic.trim().ifEmpty { existing.topic },
+                owners = resolvedOwners.ifEmpty { existing.owners },
+                public = public,
+            )
+            if (merged != existing) {
+                channelWrites.withLock(slug) { store.saveChannel(merged) }
+            }
+            return merged
         }
         val rec = ChannelRecord(
             id = slug,
             name = slug,
-            project = project.trim(),
+            project = cleanProject,
             topic = topic.trim(),
             owners = resolvedOwners,
             public = public,
@@ -287,7 +385,9 @@ class ChatService(
         muted: Boolean? = null,
         starred: Boolean? = null,
         actorRole: String = "owner",
-    ): ChannelView = channelWrites.withLock(channelId) {
+    ): ChannelView {
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, actorId, actorRole)
         if (ch.public) {
@@ -343,8 +443,9 @@ class ChatService(
             muted = updatedCur.muted,
             starred = updatedCur.starred,
             pins = updatedCh.pins,
-            public = updatedCh.public,
+            public = updatedCh.public && !isProjectPrivate(updatedCh.project),
         )
+        }
     }
 
     suspend fun postMessage(
@@ -356,7 +457,7 @@ class ChatService(
         /** The role listeners see. Differs from [actorRole] when the server posts text that no member wrote. */
         listenerRole: String = actorRole,
     ): ChatMessageDto {
-        val before = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(before, author, actorRole)
         if (before.public) {
             accessControl.require(author, actorRole, Permission.CHANNELS_POST_PUBLIC)
@@ -413,7 +514,7 @@ class ChatService(
         listenerRole: String? = null,
     ): ChatMessageDto {
         val (channel, msg) = channelWrites.withLock(channelId) {
-            val before = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
             val stored = store.appendMessage(channelId) { seq ->
                 ChatMessageDto(
                     seq = seq,
@@ -444,7 +545,7 @@ class ChatService(
         markRead: Boolean = true,
         actorRole: String = "owner",
     ): ChatReadResponse {
-        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val ch = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, actorId, actorRole)
         val cur = store.getCursor(channelId, actorId)
         val all = store.listMessages(channelId).map(::normalizeMessage).sortedBy { it.seq }
@@ -524,7 +625,7 @@ class ChatService(
         unread: Boolean = false,
         actorRole: String = "owner",
     ): Long {
-        val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        val ch = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, actorId, actorRole)
         if (ch.public) {
             accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
@@ -548,7 +649,9 @@ class ChatService(
         actorId: String,
         newText: String,
         actorRole: String = "owner",
-    ): ChatMessageDto = channelWrites.withLock(channelId) {
+    ): ChatMessageDto {
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, actorId, actorRole)
         val all = store.listMessages(channelId)
@@ -560,6 +663,7 @@ class ChatService(
         val updated = existing.copy(text = trimmed, editedAt = formatEpochMillisIso(nowMillis()))
         store.saveMessage(channelId, updated)
         updated
+        }
     }
 
     suspend fun deleteMessage(
@@ -568,7 +672,9 @@ class ChatService(
         actorId: String,
         isOwner: Boolean = false,
         actorRole: String = if (isOwner) "owner" else "member",
-    ): ChatMessageDto = channelWrites.withLock(channelId) {
+    ): ChatMessageDto {
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         val isAdmin = isOwner || accessControl.can(actorId, actorRole, Permission.ADMIN)
         if (!isAdmin) requireChannelAccess(ch, actorId, actorRole)
@@ -578,6 +684,7 @@ class ChatService(
         val updated = existing.copy(text = "", deleted = true, reactions = emptyMap())
         store.saveMessage(channelId, updated)
         updated
+        }
     }
 
     suspend fun toggleReaction(
@@ -587,7 +694,9 @@ class ChatService(
         emoji: String,
         add: Boolean,
         actorRole: String = "owner",
-    ): ChatMessageDto = channelWrites.withLock(channelId) {
+    ): ChatMessageDto {
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         requireChannelAccess(ch, actorId, actorRole)
         if (ch.public) {
@@ -608,6 +717,7 @@ class ChatService(
         val updated = existing.copy(reactions = map)
         store.saveMessage(channelId, updated)
         updated
+        }
     }
 
     suspend fun deleteChannel(channelId: String, actorRole: String = "owner", actorId: String = ""): Boolean {
@@ -638,7 +748,9 @@ class ChatService(
         pin: Boolean,
         actorId: String = "",
         actorRole: String = "owner",
-    ): List<Long> = channelWrites.withLock(channelId) {
+    ): List<Long> {
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
         val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
         if (actorId.isNotBlank()) {
             requireChannelAccess(ch, actorId)
@@ -654,6 +766,7 @@ class ChatService(
         }
         store.saveChannel(ch.copy(pins = pins))
         pins
+        }
     }
 
     companion object {

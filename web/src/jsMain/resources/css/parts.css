@@ -281,16 +281,17 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .hints.set-people-scroll > .hintlist { flex: 0 1 auto; max-height: 248px; }
 
 /* Roles permissions strip directly readable under each role row */
+.set-role-card { display: block; width: 100%; text-align: left; cursor: pointer; background: transparent; transition: background .15s; }
+.set-role-card:hover { background: var(--hov); }
+.set-role-card:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
 .set-role-perms { padding: 0 12px 10px 12px; font-size: 11px; line-height: 16px; color: var(--mut); }
 .set-role-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; }
 .set-perm-grid { display: flex; flex-wrap: wrap; gap: 6px; }
-.set-perm-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); background: transparent; color: var(--mut); font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer; user-select: none; transition: background .12s, color .12s, box-shadow .12s; }
-.set-perm-chip:hover { background: var(--hov); color: var(--ink); }
-.set-perm-chip.on { background: var(--sec-c); color: var(--on-sec-c); box-shadow: none; }
-.set-perm-chip .i { width: 14px; height: 14px; flex: none; }
-.set-perm-chip:disabled { opacity: .45; cursor: default; }
-.set-role-foot { display: flex; align-items: center; justify-content: flex-end; padding-top: 6px; border-top: 1px solid var(--line); }
-:where([data-touch]) .set-perm-chip { min-height: 36px; font-size: 13px; padding: 0 12px; }
+.chip.set-perm-chip { min-height: 28px; padding: 0 10px; font-size: 12px; line-height: 16px; }
+.chip.set-perm-chip .i { width: 14px; height: 14px; }
+.chip.set-perm-chip:disabled { opacity: .45; cursor: default; }
+.set-role-foot { display: flex; align-items: center; justify-content: flex-end; }
+:where([data-touch]) .chip.set-perm-chip { min-height: 36px; font-size: 13px; padding: 0 12px; }
 .set-role-note { margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--mut); }
 
 /* Action button 10px below list */
@@ -357,6 +358,20 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-prow.set-prow-top { align-items: flex-start; }
 .set-prow.set-prow-top > .set-plab { padding-top: 6px; }
 .set-pval.set-tags-val { flex-wrap: wrap; align-items: center; gap: 6px; min-height: 28px; }
+
+/* Settings connected app & integration pieces */
+.set-app-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-height: 48px; }
+.set-app-info { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-app-title { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink); }
+.set-app-sub { font-size: 12px; line-height: 16px; color: var(--mut); overflow-wrap: anywhere; }
+.set-app-end { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.set-app-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; }
+.set-app-how { padding: 0 12px 8px; }
+.set-app-how > details.howto { margin: 0; }
+.set-app-how > details.howto > summary { min-height: 28px; padding: 2px 8px 2px 4px; font-size: 12px; color: var(--mut); }
+.set-app-how > details.howto > summary:hover { color: var(--ink); }
+.set-app-how > details.howto[open] > summary { margin-bottom: 6px; }
+.set-app-how > details.howto > .col { padding: 0 0 4px 6px; }
 .set-tags-ro { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 8px; }
 .set-tag-add { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; }
 .inp.set-inp.set-tag-inp { width: 120px; min-width: 96px; flex: 0 1 120px; }

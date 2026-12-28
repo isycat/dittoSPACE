@@ -49,6 +49,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
         try { laws = parseLaws(api("GET", "/api/lawbook")); loadErr = null } catch (e: Throwable) { loadErr = e.message ?: "unknown error" }
     }
     val l = laws
+    val canEdit = Permissions.can("LAWBOOK_WRITE")
     fun startEdit() { draft = l?.text.orEmpty(); saveErr = null; stale = false; editing = true }
     fun save() {
         val cur = l ?: return
@@ -69,7 +70,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
 
     E("div", "pagehead") {
         E("div", "row wrap", "gap:12px;margin-right:auto") { tabs() }
-        if (l != null && l.canEdit && !editing) {
+        if (l != null && canEdit && !editing) {
             E("button", "btn tonal", onClick = { startEdit() }) { Icon("edit"); T(if (l.text.isBlank()) "Write laws" else "Edit laws") }
         }
     }
@@ -87,7 +88,7 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
     if (l.rejected.isNotEmpty()) E("div", "banner err", "margin-bottom:16px;max-width:860px", attrs = mapOf("role" to "alert")) {
         Icon("warning"); E("div", "grow") { T(l.rejected) }
     }
-    if (editing) {
+    if (editing && canEdit) {
         val bytes = js("new TextEncoder()").encode(draft).length as Int
         E("section", "card lawbook edit") {
             TextArea(draft) {
@@ -122,8 +123,8 @@ fun LawbookScreen(tabs: @Composable () -> Unit = {}) {
     if (l.text.isBlank()) {
         E("section", "card empty lawbook") {
             E("span", "kind spec big-kind") { Icon("gavel", "l") }
-            E("p", "mut") { T(if (l.canEdit) "No laws yet. Write the rules every robot must obey." else "No laws yet. Only the owner can write them.") }
-            if (l.canEdit) E("button", "btn", onClick = { startEdit() }) { Icon("edit"); T("Write laws") }
+            E("p", "mut") { T(if (canEdit) "No laws yet. Write the rules every robot must obey." else "No laws yet.") }
+            if (canEdit) E("button", "btn", onClick = { startEdit() }) { Icon("edit"); T("Write laws") }
         }
         return
     }

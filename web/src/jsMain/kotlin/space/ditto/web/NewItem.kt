@@ -33,7 +33,8 @@ fun NewItemDialog(s: SessionState.Member) {
     if (Projects.loaded && Projects.list.none { !it.hidden } && Config.project.isEmpty()) {
         LaunchedEffect(Unit) {
             Ui.newItem = false
-            newProjectDialog("Create your first project") { Ui.newItem = true }
+            if (Permissions.can("ADMIN")) newProjectDialog("Create your first project") { Ui.newItem = true }
+            else Ui.toast("No projects exist yet.")
         }
         return
     }
@@ -86,7 +87,8 @@ fun NewItemDialog(s: SessionState.Member) {
     val isProject = kind == "project"
     val linkableProjects = Projects.list.filter { !it.hidden && it.id != targetProject }
     val pickedLinked = Projects.byId(linkedProject)
-    val canSubmit = !busy && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
+    val canCreateHere = Permissions.can("ITEMS_CREATE", targetProject)
+    val canSubmit = !busy && canCreateHere && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
     fun create() {
         if (!canSubmit) return
         val finalTags = mergeTags(tags, tagInput)

@@ -1,5 +1,7 @@
 package space.ditto.server.core.gcp
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -18,6 +20,9 @@ import space.ditto.core.SubscriptionPostDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.KeyedMutex
 import space.ditto.server.core.SharedMap
+import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberStore
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
@@ -60,6 +65,52 @@ class FirestoreProfileStore(
 }
 
 /**
+ * Firestore-backed [MemberStore] reading/writing server-only `members/{id}` documents.
+ * Keeps user registrations and personal data out of the git data repo.
+ */
+class FirestoreMemberStore(
+    private val fs: FirestoreClient,
+) : MemberStore {
+    override suspend fun listMembers(): List<Member> {
+        val docs = fs.listDocuments("members")
+        return docs.mapNotNull { doc ->
+            val f = doc.fields
+            val id = f["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { doc.id } ?: doc.id
+            if (id.isBlank()) return@mapNotNull null
+            val emails = (f["emails"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { e -> e.isNotEmpty() } }
+                ?: emptyList()
+            Member(
+                id = id,
+                name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                role = f["role"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "member" },
+                google = f["google"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                githubId = f["github_id"]?.jsonPrimitive?.longOrNull ?: 0L,
+                github = f["github"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                emails = emails,
+                firebaseUid = f["firebase_uid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }
+    }
+
+    override suspend fun saveMember(member: Member) {
+        val fields = buildJsonObject {
+            put("id", member.id)
+            put("name", member.name)
+            put("role", member.role)
+            put("google", member.google)
+            put("github_id", member.githubId)
+            put("github", member.github)
+            put("emails", buildJsonArray {
+                for (e in member.emails) add(JsonPrimitive(e))
+            })
+            put("firebase_uid", member.firebaseUid)
+        }
+        fs.patchDocument("members/${member.id}", fields)
+    }
+}
+
+/**
  * Firestore-backed [ChatStore] matching the live dittoSPACE Firestore schema used by the web app:
  * - Channel docs at `channels/{id}` (`kind`, `name`, `project`, `topic`, `members`, `owners`,
  *   `pins`, `seq`, `chunks`, `created_by`, `created_at`, `wake_on`, `coordinators`)
@@ -77,7 +128,13 @@ class FirestoreChatStore(
     private val projectAccessResolver: (suspend (String) -> Pair<Boolean, List<String>>)? = null,
     private val channelCacheTtlMillis: Long = DEFAULT_CHANNEL_CACHE_TTL_MS,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val accessControl: AccessControl? = null,
 ) : ChatStore {
+    init {
+        accessControl?.addOnProjectAccessChangedListener { affectedProjects ->
+            syncProjectsAccess(affectedProjects)
+        }
+    }
     private val channelWrites = KeyedMutex<String>()
     private val cursorWrites = KeyedMutex<String>()
 
@@ -177,19 +234,112 @@ class FirestoreChatStore(
         return decodeAndCacheChannelDoc(doc, overwrite = !locallyWrittenDuringFetch, cachedAt = nowMillis())
     }
 
-    override suspend fun saveChannel(channel: ChannelRecord) = channelWrites.withLock(channel.id) {
+    private suspend fun resolveProjectAccess(projectId: String): Pair<Boolean, List<String>> {
+        if (projectId.isBlank()) return false to emptyList()
         val resolver = projectAccessResolver
-        val (isPrivProject, projectAllowed) = if (channel.project.isNotBlank() && resolver != null) {
-            runCatching { resolver.invoke(channel.project) }.getOrDefault(false to emptyList())
-        } else {
-            false to emptyList()
+        if (resolver != null) {
+            return try {
+                resolver.invoke(projectId)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                // Fail closed: if visibility cannot be read, treat project as private with no extra members.
+                true to emptyList()
+            }
         }
+        val ac = accessControl ?: return false to emptyList()
+        return try {
+            val isPriv = ac.isProjectPrivate(projectId)
+            val allowed = if (isPriv) ac.allowedMembersForProject(projectId) else emptyList()
+            isPriv to allowed
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            true to emptyList()
+        }
+    }
+
+    /**
+     * Immediately updates live Firestore `channels/{id}` access fields (`members`, `public_visible`,
+     * `private_project`) for every channel belonging to [affectedProjects], without touching `seq` or `chunks`.
+     */
+    suspend fun syncProjectsAccess(affectedProjects: Set<String>) {
+        val normProjects = affectedProjects.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (normProjects.isEmpty()) return
+        val targets = linkedMapOf<String, ChannelRecord>()
+        val liveDocs = runCatching { fs.listDocuments("channels") }
+            .onFailure { currentCoroutineContext().ensureActive() }
+            .getOrNull()
+        if (liveDocs != null) {
+            for (doc in liveDocs) {
+                val rec = decodeAndCacheChannelDoc(doc, overwrite = false)
+                if (rec.project.trim().lowercase() in normProjects) {
+                    targets[rec.id] = cachedChannels[rec.id] ?: rec
+                }
+            }
+        }
+        for (ch in cachedChannels.values) {
+            if (ch.project.trim().lowercase() in normProjects && ch.id !in targets) {
+                targets[ch.id] = ch
+            }
+        }
+        for (proj in normProjects) {
+            if (targets.values.none { it.id.equals(proj, ignoreCase = true) }) {
+                val doc = runCatching { fs.getDocument("channels/$proj") }
+                    .onFailure { currentCoroutineContext().ensureActive() }
+                    .getOrNull()
+                if (doc != null) {
+                    val rec = decodeAndCacheChannelDoc(doc, overwrite = false)
+                    if (rec.project.trim().lowercase() in normProjects || rec.project.isBlank()) {
+                        targets[rec.id] = cachedChannels[rec.id] ?: rec
+                    }
+                }
+            }
+        }
+        for ((id, ch) in targets) {
+            syncChannelAccess(id, ch)
+        }
+    }
+
+    private suspend fun syncChannelAccess(id: String, fallback: ChannelRecord) = channelWrites.withLock(id) {
+        val channel = cachedChannels[id] ?: fallback
+        val effectiveProject = channel.project.ifBlank { channel.id }
+        val (isPrivProject, projectAllowed) = resolveProjectAccess(effectiveProject)
+        val publicVisible = channel.kind == "channel" && channel.public && !isPrivProject
+        val prevExtras = channelExtras[id]
+        val resolvedMembers = when {
+            channel.kind != "channel" || !channel.public -> channel.owners.distinct()
+            isPrivProject -> (channel.owners + projectAllowed).distinct()
+            effectiveProject.isNotBlank() -> emptyList()
+            else -> prevExtras?.members.orEmpty()
+        }
+        val extras = prevExtras?.copy(members = resolvedMembers)
+            ?: ChannelExtras(members = resolvedMembers, wakeOn = "mentions")
+        channelExtras[id] = extras
+
+        val fields = buildJsonObject {
+            put("members", JsonArray(resolvedMembers.map(::JsonPrimitive)))
+            put("public_visible", publicVisible)
+            put("private_project", isPrivProject)
+        }
+        fs.patchDocument(
+            path = "channels/$id",
+            fields = fields,
+            updateMask = listOf("members", "public_visible", "private_project"),
+        )
+        val now = nowMillis()
+        cachedChannels[id] = channel
+        channelCachedAt[id] = now
+        channelLastWrittenAt[id] = now
+    }
+
+    override suspend fun saveChannel(channel: ChannelRecord) = channelWrites.withLock(channel.id) {
+        val (isPrivProject, projectAllowed) = resolveProjectAccess(channel.project)
         val publicVisible = channel.kind == "channel" && channel.public && !isPrivProject
         val existingChunks = channelChunks.putIfAbsent(channel.id, emptyList())
         val prevExtras = channelExtras[channel.id]
         val resolvedMembers = when {
             channel.kind != "channel" || !channel.public -> channel.owners.distinct()
             isPrivProject -> (channel.owners + projectAllowed).distinct()
+            channel.project.isNotBlank() -> emptyList()
             else -> prevExtras?.members.orEmpty()
         }
         val extras = prevExtras?.copy(members = resolvedMembers)

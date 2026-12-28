@@ -655,7 +655,10 @@ fun createLocalVaultRuntime(
         roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
     )
     val chatStore = LocalVaultChatStore(cleanVault, projects = backlogStore::listProjects)
-    val chatService = ChatService(chatStore, accessControl = accessControl)
+    val chatService = ChatService(chatStore, accessControl = accessControl).apply {
+        setProjectsProvider { backlogService.listProjects().map { it.id } }
+    }
+    backlogService.addProjectListener { project -> chatService.syncProjectChannel(project.id) }
     val profileStore = LocalVaultProfileStore(cleanVault)
     lateinit var subscriptionService: SubscriptionService
     val owner = LocalOwner(
@@ -720,7 +723,7 @@ fun createLocalVaultRuntime(
         backlog = backlogService,
         roadmap = roadmapService,
         wiki = WikiService(wikiStore),
-        imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService),
+        imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService, backlog = backlogService, wiki = WikiService(wikiStore)),
         bugReportRoutes = BugReportRoutes(
             verifier = verifier,
             backlog = backlogService,

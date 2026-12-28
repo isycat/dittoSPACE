@@ -3,7 +3,6 @@ package space.ditto.web
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -15,30 +14,11 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.T
 
-/** Who may do what in a project, asked once and again after a reload. The server checks every action itself. */
-private object ReviewAccess {
-    private val permissions = mutableStateMapOf<String, List<String>>()
-    private val asked = mutableSetOf<String>()
-
-    fun of(project: String): List<String> = permissions[project].orEmpty()
-
-    suspend fun load(project: String) {
-        if (!asked.add(project)) return
-        try {
-            permissions[project] = parseAccessPolicy(api("GET", "/api/access?project=$project")).permissions
-        } catch (_: Throwable) {
-            asked -= project
-        }
-    }
-}
-
 /** Whether to show the review buttons: the person may read and approve unapproved items in [project]. */
 @Composable
 fun canReview(project: String): Boolean {
-    if (Config.demo && !Config.demoApi) return (Session.state as? SessionState.Member)?.role == "owner"
-    LaunchedEffect(project) { ReviewAccess.load(project) }
-    val granted = ReviewAccess.of(project)
-    return "ITEMS_APPROVE" in granted && "ITEMS_READ_UNAPPROVED" in granted
+    LaunchedEffect(project) { Permissions.ensureLoaded(project) }
+    return Permissions.can("ITEMS_APPROVE", project) && Permissions.can("ITEMS_READ_UNAPPROVED", project)
 }
 
 /** A waiting report as the server had it at one moment: [fields] is all a robot would get, [version] names it. */

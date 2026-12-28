@@ -70,11 +70,11 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 /* ---------- Backlog filter bar ---------- */
 .onerobot { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; border-radius: 8px; color: var(--mut); font-size: 12px; line-height: 20px; }
 .onerobot:is(:hover, [aria-expanded=true]) { background: var(--hov); }
-.pagehead.boardhead { margin-bottom: 8px; flex-wrap: nowrap; container-type: inline-size; }
-@container (max-width: 840px) {
+.pagehead.boardhead { margin-bottom: 8px; flex-wrap: nowrap; }
+@media (max-width: 1080px) {
   .boardhead :is(.robotsbtn, .onerobot, .sortbtn) .hide-c { display: none; }
 }
-@container (max-width: 580px) {
+@media (max-width: 780px) {
   .boardhead .seg .hide-c { display: none; }
 }
 @media (min-width: 840px) { .ov-bottom.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -86,8 +86,18 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .inp.finp input::-webkit-search-cancel-button { display: none; }
 
 .chip.static { cursor: default; } .chip.static:hover { background: none; }
+.chips-x { flex-wrap: nowrap !important; }
 :where(html:not([data-touch])) .chips-x { --ctl-s: 36px; --seg: 36px; }
+@media (max-width: 599px) {
+  .chips-x { gap: 4px !important; }
+  .chips-x .seg > * { padding: 0 6px; font-size: 13px; }
+  .chips-x .chip { padding: 0 6px; font-size: 13px; }
+}
 .keymenu { left: 0; top: 40px; width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; }
+.keymenu.has-hints { overflow: hidden; }
+.keymenu.robotsmenu { width: min(320px, calc(100vw - 16px)); }
+.hints.keymenu-scroll { max-height: calc(60vh - 8px); }
+.hints.keymenu-scroll > .hintlist { flex: 0 1 auto; max-height: calc(60vh - 8px); }
 .keymenu.align-end { left: auto; right: 0; }
 .pop .mi .mi-cnt { font-size: 12px; line-height: 16px; color: var(--mut); margin-left: -2px; flex: none; }
 .pop .mi .kind { width: 22px; height: 22px; border-radius: 7px; flex: none; }
@@ -412,9 +422,9 @@ a.at { text-decoration: none; }
 .linkbtn.off { color: var(--on-sv, inherit); opacity: .6; }
 
 /* Settings › Apps: per-app sign-in steps, copyable lines. */
-#s-apps .howto { margin: -2px 0 10px 52px; }
-#s-apps .howto summary { cursor: pointer; color: var(--pri); font-size: 13px; width: max-content; }
-#s-apps .howto[open] summary { margin-bottom: 8px; }
+#s-apps .howto { margin: 0; }
+#s-apps .howto summary { cursor: pointer; font-size: 12px; width: max-content; }
+#s-apps .howto[open] summary { margin-bottom: 6px; }
 .copyline { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; }
 .copyline code { font: 12.5px/1.4 var(--mono, ui-monospace, monospace); background: var(--sc-hh); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
 .newcoord .row { gap: 10px; flex-wrap: wrap; }
@@ -605,12 +615,12 @@ a.at { text-decoration: none; }
 
 /* Open / Done toggle on the backlog, and matching-width read-only counts on the board. */
 .seg.openseg > :is(button, span) .num { margin-left: 2px; }
-.seg.openseg.readonly { background: transparent; }
+.seg.openseg.readonly { background: transparent; box-shadow: inset 0 0 0 1px transparent; }
 .seg.openseg.readonly > span { cursor: default; color: var(--mut); }
 .seg.openseg.readonly > span:hover { background: transparent; color: var(--mut); }
 .seg.openseg.readonly > span .num { color: var(--ink); }
 .seg.openseg.readonly > span + span { position: relative; }
-.seg.openseg.readonly > span + span::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
+.seg.openseg.readonly > span + span::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: transparent; }
 
 /* Desktop-only left/right board column equal-paging outlined icon buttons (M3: 12px gap, circular outline, 12% outline / 38% icon disabled). */
 .row.boardtools { margin-left: auto; gap: 12px; align-items: center; }

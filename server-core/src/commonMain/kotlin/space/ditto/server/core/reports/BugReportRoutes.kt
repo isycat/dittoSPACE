@@ -41,8 +41,12 @@ import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
 import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.images.FileAccessPolicy
+import space.ditto.server.core.images.FileAccessResult
+import space.ditto.server.core.images.FileScope
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.respondStored
@@ -217,6 +221,7 @@ class BugReportRoutes(
     private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     reportGapMillis: Long = REPORT_GAP_MILLIS,
+    private val chat: ChatService? = null,
 ) {
     private val staged = linkedMapOf<String, StagedReport>()
 
@@ -547,9 +552,10 @@ class BugReportRoutes(
             call.respondJson(HttpStatusCode.OK, """{"ok":true}""")
         }
 
-        // A file that came with feedback, for signed-in people. Always a download: it comes from outside.
+        // A file that came with feedback, following its project's access rules (DS-85). Always a download: it comes from outside.
         routing.get("/api/files/{id}/{name}") {
-            if (call.resolveMember(verifier) == null) {
+            val principal = call.resolveMember(verifier)
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
@@ -557,9 +563,30 @@ class BugReportRoutes(
             val name = SecurityValidators.safePathSegment(call.parameters["name"].orEmpty())
             val path = "$FILES_PREFIX$id/$name"
             val first = if (name != null && FILE_ID_RE.matches(id)) imageStore.getChunk(path, 0L) else null
-            if (first == null) {
+            if (first == null || name == null) {
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 return@get
+            }
+            val decision = FileAccessPolicy.authorizeRead(
+                actorId = principal.member.id,
+                actorRole = principal.member.role,
+                objectPath = path,
+                referenceTokens = FileAccessPolicy.fileReferenceTokens(id, name),
+                store = imageStore,
+                accessControl = accessControl,
+                backlog = backlog,
+                chat = chat,
+            )
+            when (decision) {
+                FileAccessResult.NOT_FOUND -> {
+                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                    return@get
+                }
+                FileAccessResult.FORBIDDEN -> {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"access denied"}""")
+                    return@get
+                }
+                FileAccessResult.ALLOWED -> {}
             }
             call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
             call.response.header("X-Content-Type-Options", "nosniff")
@@ -661,6 +688,8 @@ class BugReportRoutes(
                 counted = true
                 val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = targetProject)
 
+                val submittedAtIso = formatEpochMillisIso(nowMillis())
+                val projectScope = FileScope(project = targetProject)
                 val screenshotUrl = report.screenshotBytes?.let { bytes ->
                     val ext = report.screenshotExt ?: "png"
                     val imgMime = report.screenshotMime ?: "image/png"
@@ -670,12 +699,17 @@ class BugReportRoutes(
                         "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
                     }
                     val imgId = "2026-$hashHex.$ext"
-                    imageStore.put("img/$imgId", imgMime, bytes)
+                    val imgPath = "img/$imgId"
+                    imageStore.put(imgPath, imgMime, bytes)
+                    kept += imgPath
+                    imageStore.recordMetadata(imgPath, scope = projectScope, uploadedBy = actorId, uploadedAt = submittedAtIso)
                     "/img/$imgId"
                 } ?: report.screenshotFile?.let { file ->
                     val imgId = "2026-${file.id}.${report.screenshotExt ?: "png"}"
-                    imageStore.copy(file.path, "img/$imgId")
-                    kept += "img/$imgId"
+                    val imgPath = "img/$imgId"
+                    imageStore.copy(file.path, imgPath)
+                    kept += imgPath
+                    imageStore.recordMetadata(imgPath, scope = projectScope, uploadedBy = actorId, uploadedAt = submittedAtIso)
                     "/img/$imgId"
                 }
                 val links = report.files.map { file ->
@@ -683,6 +717,7 @@ class BugReportRoutes(
                     val path = "$FILES_PREFIX${file.id}/$safeName"
                     imageStore.copy(file.path, path)
                     kept += path
+                    imageStore.recordMetadata(path, scope = projectScope, uploadedBy = actorId, uploadedAt = submittedAtIso)
                     "- [${linkText(file.name)}](/api/files/${file.id}/$safeName) (${sizeText(file.size)})"
                 }
 
@@ -699,6 +734,15 @@ class BugReportRoutes(
                     bodyMd = bodyMd,
                     actorRole = actorRole,
                 )
+                for (storedPath in kept) {
+                    imageStore.recordMetadata(
+                        objectPath = storedPath,
+                        scope = FileScope(project = item.project),
+                        itemId = item.id,
+                        uploadedBy = actorId,
+                        uploadedAt = submittedAtIso,
+                    )
+                }
 
                 val summary = SubmittedItemSummary(
                     id = item.id,
@@ -818,7 +862,10 @@ class BugReportRoutes(
         return StagedFile(id, name, safeType, size, path)
     }
 
-    private suspend fun drop(path: String) { runCatching { imageStore.delete(path) } }
+    private suspend fun drop(path: String) {
+        try { imageStore.delete(path) } catch (_: Throwable) {}
+        try { imageStore.deleteMetadata(path) } catch (_: Throwable) {}
+    }
 
     private suspend fun dropFiles(reports: List<StagedReport>) = reports.forEach { r -> r.storedPaths.forEach { drop(it) } }
 

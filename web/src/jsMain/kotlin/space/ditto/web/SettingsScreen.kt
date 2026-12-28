@@ -441,7 +441,7 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.toList()
-    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val owner = Permissions.can("ADMIN")
     val policy = (access as? Load.Ready)?.value
     var query by remember { mutableStateOf("") }
     var savingActors by remember { mutableStateOf(emptySet<String>()) }
@@ -549,7 +549,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
         }
         if (owner && !Config.local) {
             E("div", "set-act") {
-                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember() }) {
+                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(onReload) }) {
                     Icon("person_add")
                     T("Add member")
                 }
@@ -558,16 +558,18 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
     }
 }
 
-/** POST /api/members (owner): a person who can sign in with that Google account or GitHub user. */
-private fun addMember() = Dlg.form("Add member", listOf(
+/** POST /api/members (owner): adds a person to runtime storage (Firestore) and refreshes live — no restart needed (DS-75). */
+private fun addMember(onReload: () -> Unit) = Dlg.form("Add member", listOf(
     Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
     Dlg.Field("name", "Name", placeholder = "Corin"),
     Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = "The Google account they sign in with.", required = false),
     Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 1234567", hint = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows.", required = false, mono = true),
-), "Add and restart", body = RESTART_NOTE, okIcon = "person_add") { v ->
+), "Add member", okIcon = "person_add") { v ->
     if (v["google"].isNullOrBlank() && v["github_id"].isNullOrBlank()) throw Exception("Give the Google email or the GitHub user id they sign in with.")
     api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
-    afterConfigRestart("@${v["id"]!!.removePrefix("@").lowercase()}")
+    val handle = v["id"]!!.trim().removePrefix("@").lowercase()
+    onReload()
+    Ui.toast("Added @$handle — they can sign in right away.")
 }
 
 /** Shown wherever the backend can't answer: says so plainly, never fills in sample values. */
@@ -641,19 +643,101 @@ private fun Roles(
                         perms.size == 1 -> "1 permission"
                         else -> "${perms.size} permissions"
                     }
-                    val expanded = pol.canEdit && expandedRole == roleName
+                    val canEditThisRole = pol.canEdit && !isOwnerRole
+                    val expanded = canEditThisRole && expandedRole == roleName
                     E("div", "set-piece") {
-                        if (pol.canEdit) {
+                        if (canEditThisRole && !expanded) {
+                            Button({
+                                classes("set-role-card")
+                                attr("type", "button")
+                                attr("aria-expanded", "false")
+                                onClick { expandedRole = roleName }
+                            }) {
+                                E("div", "set-row") {
+                                    E("span", "set-name") {
+                                        E("span", "set-name-main") { T(roleLabel(roleName)) }
+                                    }
+                                    E("span", "set-val") { T(summary) }
+                                }
+                                E("div", "set-role-perms") {
+                                    T(
+                                        when {
+                                            isAdmin -> "Workspace admin"
+                                            perms.isEmpty() -> "No permissions"
+                                            else -> perms.joinToString(" · ") { permLabel(it) }
+                                        },
+                                    )
+                                }
+                            }
+                        } else if (canEditThisRole && expanded) {
                             Button({
                                 classes("set-row", "set-proj-head")
                                 attr("type", "button")
-                                attr("aria-expanded", expanded.toString())
-                                onClick { expandedRole = if (expanded) null else roleName }
+                                attr("aria-expanded", "true")
+                                onClick { expandedRole = null }
                             }) {
                                 E("span", "set-name") {
                                     E("span", "set-name-main") { T(roleLabel(roleName)) }
                                 }
                                 E("span", "set-val") { T(summary) }
+                            }
+                            E("div", "set-role-body") {
+                                E("div", "set-perm-grid") {
+                                    allPerms.forEach { perm ->
+                                        val has = perm in rawRolePerms
+                                        Button({
+                                            classes("chip", "set-perm-chip")
+                                            attr("type", "button")
+                                            attr("aria-pressed", has.toString())
+                                            if (saving) attr("disabled", "")
+                                            onClick {
+                                                if (saving) return@onClick
+                                                val cur = latestRoles[0][roleName].orEmpty()
+                                                val nextPerms = if (perm in cur) cur - perm else (cur + perm).distinct()
+                                                val nextRoles = latestRoles[0].toMutableMap().apply { put(roleName, nextPerms) }
+                                                saveRoles(nextRoles, errorPrefix = "Could not update ${roleLabel(roleName)}")
+                                            }
+                                        }) {
+                                            if (has) Icon("check")
+                                            T(permLabel(perm))
+                                        }
+                                    }
+                                }
+                                if (roleName.lowercase() !in SYSTEM_ROLES) {
+                                    E("div", "set-role-foot") {
+                                        Button({
+                                            classes("btn", "dng")
+                                            attr("type", "button")
+                                            if (saving) attr("disabled", "")
+                                            onClick {
+                                                if (saving) return@onClick
+                                                val removedPerms = latestRoles[0][roleName].orEmpty()
+                                                Dlg.confirm(
+                                                    title = "Delete ${roleLabel(roleName)}?",
+                                                    body = "Removes this role from workspace access rules. Anyone still assigned only to it falls back to Default permissions.",
+                                                    ok = "Delete role",
+                                                    danger = true,
+                                                ) {
+                                                    val nextRoles = latestRoles[0] - roleName
+                                                    api("PUT", "/api/access", json("roles" to stringListMapToJs(nextRoles)))
+                                                    optimisticRoles = nextRoles
+                                                    if (expandedRole == roleName) expandedRole = null
+                                                    onReload()
+                                                    onUndo("Deleted role ${roleLabel(roleName)}") {
+                                                        val restored = latestRoles[0] + (roleName to removedPerms)
+                                                        api("PUT", "/api/access", json("roles" to stringListMapToJs(restored)))
+                                                        optimisticRoles = restored
+                                                        onReload()
+                                                        Ui.toast("Restored role ${roleLabel(roleName)}")
+                                                    }
+                                                }
+                                            }
+                                        }) {
+                                            Icon("delete")
+                                            T("Delete role")
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             E("div", "set-row") {
@@ -662,9 +746,6 @@ private fun Roles(
                                 }
                                 E("span", "set-val") { T(summary) }
                             }
-                        }
-
-                        if (!expanded) {
                             E("div", "set-role-perms") {
                                 T(
                                     when {
@@ -673,67 +754,6 @@ private fun Roles(
                                         else -> perms.joinToString(" · ") { permLabel(it) }
                                     },
                                 )
-                            }
-                        } else {
-                            E("div", "set-role-body") {
-                                if (isOwnerRole) {
-                                    E("div", "set-subempty") { T("Owners always have every permission.") }
-                                } else {
-                                    E("div", "set-perm-grid") {
-                                        allPerms.forEach { perm ->
-                                            val has = perm in rawRolePerms
-                                            Button({
-                                                classes("set-perm-chip")
-                                                if (has) classes("on")
-                                                attr("type", "button")
-                                                attr("aria-pressed", has.toString())
-                                                if (saving) attr("disabled", "")
-                                                onClick {
-                                                    if (saving) return@onClick
-                                                    val cur = latestRoles[0][roleName].orEmpty()
-                                                    val nextPerms = if (perm in cur) cur - perm else (cur + perm).distinct()
-                                                    val nextRoles = latestRoles[0].toMutableMap().apply { put(roleName, nextPerms) }
-                                                    saveRoles(nextRoles, errorPrefix = "Could not update ${roleLabel(roleName)}")
-                                                }
-                                            }) {
-                                                if (has) Icon("check")
-                                                T(permLabel(perm))
-                                            }
-                                        }
-                                    }
-                                    if (roleName.lowercase() !in SYSTEM_ROLES) {
-                                        E("div", "set-role-foot") {
-                                            Button({
-                                                classes("btn", "txt", "errt")
-                                                attr("type", "button")
-                                                if (saving) attr("disabled", "")
-                                                onClick {
-                                                    if (saving) return@onClick
-                                                    val removedPerms = latestRoles[0][roleName].orEmpty()
-                                                    Dlg.confirm(
-                                                        title = "Delete ${roleLabel(roleName)}?",
-                                                        body = "Removes this role from workspace access rules. Anyone still assigned only to it falls back to Default permissions.",
-                                                        ok = "Delete role",
-                                                        danger = true,
-                                                    ) {
-                                                        val nextRoles = latestRoles[0] - roleName
-                                                        api("PUT", "/api/access", json("roles" to stringListMapToJs(nextRoles)))
-                                                        optimisticRoles = nextRoles
-                                                        if (expandedRole == roleName) expandedRole = null
-                                                        onReload()
-                                                        onUndo("Deleted role ${roleLabel(roleName)}") {
-                                                            val restored = latestRoles[0] + (roleName to removedPerms)
-                                                            api("PUT", "/api/access", json("roles" to stringListMapToJs(restored)))
-                                                            optimisticRoles = restored
-                                                            onReload()
-                                                            Ui.toast("Restored role ${roleLabel(roleName)}")
-                                                        }
-                                                    }
-                                                }
-                                            }) { T("Delete role") }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1032,7 +1052,7 @@ private fun Projects(
     onUndo: (String, suspend () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val owner = Permissions.can("ADMIN")
     val peopleById = LocalPeople.current
     val people = peopleById.filter { (k, p) -> k == p.id }.values.toList()
     val policy = (access as? Load.Ready)?.value
@@ -1043,12 +1063,14 @@ private fun Projects(
     var expandedProject by remember { mutableStateOf<String?>(null) }
     var optimisticStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticPrivate by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var optimisticRoadmap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var optimisticDesc by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticTags by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var optimisticFields by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
     var optimisticProjAccess by remember { mutableStateOf<Map<String, Map<String, List<String>>>>(emptyMap()) }
     var savingStatus by remember { mutableStateOf(emptySet<String>()) }
     var savingVisibility by remember { mutableStateOf(emptySet<String>()) }
+    var savingRoadmap by remember { mutableStateOf(emptySet<String>()) }
     var savingDesc by remember { mutableStateOf(emptySet<String>()) }
     var savingTags by remember { mutableStateOf(emptySet<String>()) }
     var savingFields by remember { mutableStateOf(emptySet<String>()) }
@@ -1057,6 +1079,7 @@ private fun Projects(
 
     LaunchedEffect(Projects.list, policy) {
         optimisticStatus = optimisticStatus.filter { (id, v) -> Projects.byId(id)?.status != v }
+        optimisticRoadmap = optimisticRoadmap.filter { (id, v) -> Projects.byId(id)?.roadmapEnabled != v }
         optimisticDesc = optimisticDesc.filter { (id, v) -> Projects.byId(id)?.description != v }
         optimisticTags = optimisticTags.filter { (id, v) -> Projects.byId(id)?.tags != v }
         optimisticFields = optimisticFields.filter { (id, v) -> Projects.byId(id)?.customFields != v }
@@ -1330,6 +1353,46 @@ private fun Projects(
                                             }
                                         } else {
                                             E("span", "set-ptext") { T(if (isPrivate) "Private" else "Public") }
+                                        }
+                                    }
+                                }
+
+                                // 2b. Roadmap
+                                val effRoadmap = optimisticRoadmap[p.id] ?: p.roadmapEnabled
+                                E("div", "set-prow") {
+                                    E("span", "set-plab") { T("Roadmap") }
+                                    E("div", "set-pval") {
+                                        if (owner) {
+                                            val busy = p.id in savingRoadmap
+                                            SettingsPick(
+                                                value = if (effRoadmap) "enabled" else "disabled",
+                                                displayText = if (effRoadmap) "Enabled" else "Disabled",
+                                                options = listOf("enabled" to "Enabled", "disabled" to "Disabled"),
+                                                ariaLabel = "Roadmap for ${p.name}",
+                                                cls = "prop",
+                                                disabled = busy,
+                                            ) { nextVal ->
+                                                val targetEnabled = nextVal == "enabled"
+                                                if (busy || targetEnabled == effRoadmap) return@SettingsPick
+                                                val prevOpt = optimisticRoadmap[p.id]
+                                                savingRoadmap = savingRoadmap + p.id
+                                                optimisticRoadmap = optimisticRoadmap + (p.id to targetEnabled)
+                                                scope.launch {
+                                                    try {
+                                                        api("PATCH", "/api/projects/${p.id}", json("roadmap_enabled" to targetEnabled))
+                                                        Projects.reload()
+                                                        onReload()
+                                                        Ui.toast(if (targetEnabled) "Roadmap enabled for ${p.name}" else "Roadmap disabled for ${p.name}")
+                                                    } catch (e: Throwable) {
+                                                        optimisticRoadmap = if (prevOpt == null) optimisticRoadmap - p.id else optimisticRoadmap + (p.id to prevOpt)
+                                                        Ui.toast("Could not update roadmap setting: ${e.message}")
+                                                    } finally {
+                                                        savingRoadmap = savingRoadmap - p.id
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            E("span", "set-ptext") { T(if (effRoadmap) "Enabled" else "Disabled") }
                                         }
                                     }
                                 }
@@ -1774,7 +1837,7 @@ private fun VaultFiles() {
 private fun GitHub() {
     var reload by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
-    val owner = (Session.state as? SessionState.Member)?.role == "owner"
+    val owner = Permissions.can("ADMIN")
     val st = useApi("/api/github/status", reload, ::parseGhStatus)
     Sec("s-github", "GitHub", {
         if (owner) E("button", "btn sm tonal", title = "Reload data repo and scan mapped project repos for missed commits, PRs, and issues", onClick = {
@@ -1806,36 +1869,47 @@ private fun GitHub() {
         }) { Icon("sync"); T(if (busy) "Resyncing…" else "Resync") }
     }) {
         Loaded(st, "GitHub status") { g ->
-            E("div", "set") {
-                E("span", "av sys") { Icon("hub"); E("i", "st " + if (g.dataApp) "ok" else "err") }
-                E("div", "l") {
-                    E("b") { T("dittospace-data") }
-                    E("div", "mono small") {
-                        T(g.dataRepo.ifBlank { "No data repo configured" } + if (g.dataRepo.isNotBlank()) " (${g.dataBranch})" else "")
-                        g.lastDataPushAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last push $it") }
+            E("div", "set-list") {
+                E("div", "set-piece") {
+                    E("div", "set-app-head") {
+                        E("span", "av sys") { Icon("hub"); E("i", "st " + if (g.dataApp) "ok" else "err") }
+                        E("div", "set-app-info") {
+                            E("div", "set-app-title") { T("dittospace-data") }
+                            E("div", "set-app-sub mono") {
+                                T(g.dataRepo.ifBlank { "No data repo configured" } + if (g.dataRepo.isNotBlank()) " (${g.dataBranch})" else "")
+                                g.lastDataPushAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last push $it") }
+                            }
+                        }
+                        E("div", "set-app-end") {
+                            E("span", "pill " + if (g.dataApp) "ok" else "err") { T(if (g.dataApp) "App connected" else "Not configured") }
+                            E("span", "pill " + if (g.dataHook) "ok" else "warn") { T(if (g.dataHook) "Webhook active" else "Webhook secret unset") }
+                        }
                     }
                 }
-                E("span", "pill " + if (g.dataApp) "ok" else "err") { T(if (g.dataApp) "App connected" else "Not configured") }
-                E("span", "pill " + if (g.dataHook) "ok" else "warn") { T(if (g.dataHook) "Webhook active" else "Webhook secret unset") }
-            }
-            E("div", "set") {
-                E("span", "av sys") { Icon("commit"); E("i", "st " + if (g.eventsApp || g.eventsHook) "ok" else "warn") }
-                E("div", "l") {
-                    E("b") { T("dittospace-events") }
-                    E("div", "small mut") {
-                        T("Project repos: auto-link commits, branches & PRs, default-branch CI alerts")
-                        g.lastEventAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last event $it") }
-                        g.lastResyncAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · resynced $it") }
+                E("div", "set-piece") {
+                    E("div", "set-app-head") {
+                        E("span", "av sys") { Icon("commit"); E("i", "st " + if (g.eventsApp || g.eventsHook) "ok" else "warn") }
+                        E("div", "set-app-info") {
+                            E("div", "set-app-title") { T("dittospace-events") }
+                            E("div", "set-app-sub") {
+                                T("Project repos: auto-link commits, branches & PRs, default-branch CI alerts")
+                                g.lastEventAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last event $it") }
+                                g.lastResyncAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · resynced $it") }
+                            }
+                        }
+                        E("div", "set-app-end") {
+                            if (g.eventsApp) E("span", "pill ok") { T("App connected") }
+                            E("span", "pill " + if (g.eventsHook) "ok" else "warn") { T(if (g.eventsHook) "Webhook active" else "Webhook secret unset") }
+                        }
+                    }
+                    if (!g.eventsApp && owner) {
+                        E("div", "set-app-foot") {
+                            E("button", "btn sm tonal", attrs = mapOf("type" to "button"), onClick = {
+                                kotlinx.browser.window.location.assign(withBasePath("/github/app-manifest/start"))
+                            }) { Icon("add_link"); T("Connect GitHub App") }
+                        }
                     }
                 }
-                if (g.eventsApp) {
-                    E("span", "pill ok") { T("App connected") }
-                } else {
-                    E("button", "b sm", onClick = {
-                        kotlinx.browser.window.location.assign(withBasePath("/github/app-manifest/start"))
-                    }) { Icon("add_link"); T("Connect GitHub App") }
-                }
-                E("span", "pill " + if (g.eventsHook) "ok" else "warn") { T(if (g.eventsHook) "Webhook active" else "Webhook secret unset") }
             }
             if (g.webhookUrl.isNotBlank()) {
                 E("div", "small mut", "margin:10px 0 6px") {
@@ -1910,17 +1984,39 @@ private fun ConnectedApps() {
     val list = (rts as? Load.Ready)?.value
     if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return }
     if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return }
-    list.forEach { r ->
-        val (tone, label) = useShown(r.state, r.lastSeen)
-        val cloud = r.kind == "claude"
-        E("div", "set") {
-            E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
-            E("div", "l") { E("b") { T(r.label) }; E("div") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") } }
-            E("span", "pill $tone") { T(label) }
-            if (cloud && !Config.local && r.state != "connected") E("button", "btn sm", title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) { Icon("cloud"); T("Connect Claude (cloud)") }
-            if (!Config.local && r.state != "connected") E("button", "btn sm tonal", title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) { T(if (cloud) "Connect Claude Code" else "Connect") }
+    E("div", "set-list") {
+        list.forEach { r ->
+            val (tone, label) = useShown(r.state, r.lastSeen)
+            val cloud = r.kind == "claude"
+            E("div", "set-piece") {
+                E("div", "set-app-head") {
+                    E("span", "av sys") { Icon(if (cloud) "cloud" else "computer"); E("i", "st $tone") }
+                    E("div", "set-app-info") {
+                        E("div", "set-app-title") { T(r.label) }
+                        E("div", "set-app-sub") { T(if (cloud) "Cloud · signs in with MCP" else "On ${r.device ?: "your PC"}") }
+                    }
+                    E("div", "set-app-end") {
+                        E("span", "pill $tone") { T(label) }
+                    }
+                }
+                val showActions = !Config.local && r.state != "connected"
+                if (showActions) {
+                    E("div", "set-app-foot") {
+                        if (cloud) {
+                            E("button", "btn sm tonal", attrs = mapOf("type" to "button"), title = "Add dittoSPACE to claude.ai for ${r.label}", onClick = { connectClaudeCloud(r.id) }) {
+                                Icon("cloud"); T("Connect Claude (cloud)")
+                            }
+                        }
+                        E("button", "btn sm tonal", attrs = mapOf("type" to "button"), title = "Connect ${r.label} to dittoSPACE", onClick = { connectApps(label = r.label) }) {
+                            T(if (cloud) "Connect Claude Code" else "Connect")
+                        }
+                    }
+                }
+                if (!Config.local) {
+                    E("div", "set-app-how") { SignInHow(r) }
+                }
+            }
         }
-        if (!Config.local) SignInHow(r)
     }
 }
 

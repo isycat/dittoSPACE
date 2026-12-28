@@ -471,4 +471,42 @@ class AccessControlTest {
         assertTrue(Permission.LAWBOOK_WRITE in reparsed.roles["dittospace assistant"].orEmpty())
         assertEquals(listOf("dittospace assistant"), reparsed.actors["ds-assistant-bot"])
     }
+
+    @Test
+    fun firestoreAccessSummaryMatchesAccessControlForEveryRoleAndOverride() = runTest {
+        val customConfig = AccessConfig(
+            roles = mapOf(
+                "default" to setOf(Permission.PROJECTS_READ, Permission.WIKI_READ_PUBLIC),
+                "member" to setOf(Permission.PROJECTS_READ, Permission.BACKLOG_READ),
+                "chat_only" to setOf(Permission.CHANNELS_READ_PUBLIC),
+                "owner" to setOf(Permission.ADMIN),
+            ),
+            actors = mapOf(
+                "alice" to listOf("chat_only"),
+                "bob" to listOf("member", "chat_only"),
+                "remy" to listOf("owner"),
+            ),
+        )
+        val ac = AccessControl(initialConfig = customConfig)
+        val (rolesMap, actorsMap) = AccessControl.firestoreAccessSummary(customConfig)
+
+        fun evalRules(actorId: String, tokenRole: String, permKey: String): Boolean {
+            val perms = actorsMap[actorId] ?: rolesMap[tokenRole] ?: rolesMap["default"].orEmpty()
+            return perms["admin"] == true || perms[permKey] == true
+        }
+
+        val cases = listOf(
+            "stranger" to "default",
+            "plain_member" to "member",
+            "alice" to "member", // token still says member, live override says chat_only!
+            "bob" to "default", // token still says default, live override says member + chat_only!
+            "remy" to "member", // promoted to owner without re-login!
+        )
+        for ((actorId, tokenRole) in cases) {
+            assertEquals(ac.can(actorId, tokenRole, Permission.ADMIN), evalRules(actorId, tokenRole, "admin"), "ADMIN for $actorId")
+            assertEquals(ac.can(actorId, tokenRole, Permission.PROJECTS_READ), evalRules(actorId, tokenRole, "projects_read"), "PROJECTS_READ for $actorId")
+            assertEquals(ac.can(actorId, tokenRole, Permission.BACKLOG_READ), evalRules(actorId, tokenRole, "backlog_read"), "BACKLOG_READ for $actorId")
+            assertEquals(ac.can(actorId, tokenRole, Permission.CHANNELS_READ_PUBLIC), evalRules(actorId, tokenRole, "channels_read_public"), "CHANNELS_READ_PUBLIC for $actorId")
+        }
+    }
 }

@@ -345,8 +345,49 @@ class CoordinatorRegistry(
             if (isPriv) {
                 runCatching { accessControl.ensureProjectRobotsAccess(saved.project, listOf(saved.id), authorId = saved.id) }
             }
+            if (saved.enabled) {
+                claimProjectOwnersDeliveries(saved)
+            }
         }
         return saved
+    }
+
+    /**
+     * Transfers any `@owners` messages queued while [coord.project] had no registered robots
+     * into [coord]'s inbox so the first robot registered for that project finds them on `inbox_read`.
+     */
+    private suspend fun claimProjectOwnersDeliveries(coord: CoordinatorRecord) {
+        val proj = coord.project.trim().lowercase()
+        if (proj.isEmpty()) return
+        val target = projectOwnersTarget(proj)
+        val pending = registryMutex.withLock {
+            deliveries.filter { it.coordinator == target && isUnconfirmed(it) && it.author != coord.id }
+        }
+        if (pending.isEmpty()) return
+        val isProjPriv = accessControl.isProjectPrivate(proj, projectPrivateResolver(proj))
+        if (isProjPriv && !accessControl.canViewProject(coord.id, "robot", proj, true)) return
+        val eligibleIds = mutableSetOf<String>()
+        for (d in pending) {
+            if (!d.channel.startsWith("item:") && chat != null) {
+                val ch = chat.getChannel(d.channel)
+                if (ch != null && !chat.canAccessChannel(ch, coord.id, "robot")) continue
+            }
+            eligibleIds += d.id
+        }
+        if (eligibleIds.isEmpty()) return
+        val claimedIds = mutableListOf<String>()
+        registryMutex.withLock {
+            for (i in deliveries.indices) {
+                val cur = deliveries[i]
+                if (cur.id !in eligibleIds || cur.coordinator != target || !isUnconfirmed(cur)) continue
+                deliveries[i] = cur.copy(
+                    coordinator = coord.id,
+                    lastError = "queued before ${coord.id} registered; read it from the inbox",
+                )
+                claimedIds += cur.id
+            }
+        }
+        for (id in claimedIds) persistDelivery(id)
     }
 
     suspend fun deregister(id: String): Boolean {
@@ -480,6 +521,9 @@ class CoordinatorRegistry(
     suspend fun resend(wakeId: String): String? {
         ensureLoaded()
         val d = findDelivery(wakeId) ?: return "that wake no longer exists"
+        projectFromOwnersTarget(d.coordinator)?.let { proj ->
+            return "no robot is registered for $proj yet"
+        }
         val coord = coordinators[d.coordinator] ?: return "${d.coordinator} is not registered any more"
         if (!coord.enabled) return "${coord.id} is turned off"
         if (coord.paused) return "${coord.id} is paused"
@@ -965,18 +1009,16 @@ class CoordinatorRegistry(
         for (m in mentions) {
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
-                    // The robots set as owners. With none set, also when people are, those of the channel's project or app.
+                    // The robots set as owners. With none set, also when people are, those of the channel's project or subscribed to it.
                     candidates += channel.owners.filter { it in coordIds }.ifEmpty {
                         coordSnapshot.filter {
-                            channel.id in it.subscriptions || it.isOnAppOf(channel) ||
-                                (channel.project.isNotEmpty() && it.project == channel.project)
+                            channel.id in it.subscriptions ||
+                                (channel.project.isNotEmpty() && it.project.equals(channel.project, ignoreCase = true))
                         }.map { it.id }
                     }
                 }
                 // Everyone in the channel. One without a project, like #general, has no robots of its own.
-                ChatMentions.GROUP_ALL -> candidates += if (isAppChannel(channel)) {
-                    coordSnapshot.filter { it.isOnAppOf(channel) || channel.id in it.subscriptions }.map { it.id }
-                } else if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
+                ChatMentions.GROUP_ALL -> candidates += if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
                     it.id in channel.owners || channel.id in it.subscriptions || it.follows(channel.project)
                 }.map { it.id }
                 ChatMentions.GROUP_ALL_COORDINATORS -> candidates += coordIds
@@ -1000,6 +1042,24 @@ class CoordinatorRegistry(
             if (!allowedChannel) continue
             if (isProjPriv && !accessControl.canViewProject(coordId, "robot", channel.project, true)) continue
             targets += coordId
+        }
+        if (targets.isEmpty() && ChatMentions.GROUP_OWNERS in mentions && channel.project.isNotBlank() && channel.public) {
+            val hasProjectRobot = channel.owners.any { it in coordIds } ||
+                coordSnapshot.any {
+                    channel.id in it.subscriptions || it.project.equals(channel.project, ignoreCase = true)
+                }
+            if (!hasProjectRobot) {
+                enqueueProjectOwnersDelivery(
+                    project = channel.project,
+                    channel = channel.id,
+                    seq = message.seq,
+                    author = message.author,
+                    authorRole = authorRole,
+                    text = message.text,
+                    ownerWrote = true,
+                )
+                return
+            }
         }
         enqueueDeliveries(
             targets = targets,
@@ -1033,7 +1093,7 @@ class CoordinatorRegistry(
             when (m) {
                 ChatMentions.GROUP_OWNERS -> {
                     for (c in coordSnapshot) {
-                        if (item.project.isNotEmpty() && c.project == item.project) {
+                        if (item.project.isNotEmpty() && c.project.equals(item.project, ignoreCase = true)) {
                             candidates += c.id
                         }
                     }
@@ -1072,6 +1132,22 @@ class CoordinatorRegistry(
         val (newlyAssigned, mentioned) = targets.partition { it in assigned }
         // A comment is the preview itself. A mention in a task's description needs the description.
         val withBody = if (event == "commented" || item.bodyMd.isBlank()) preview else "$preview\n${item.bodyMd}"
+        if (targets.isEmpty() && item.approved && ChatMentions.GROUP_OWNERS in mentions && item.project.isNotBlank()) {
+            val hasProjectRobot = coordSnapshot.any { it.project.equals(item.project, ignoreCase = true) }
+            if (!hasProjectRobot) {
+                enqueueProjectOwnersDelivery(
+                    project = item.project,
+                    channel = "item:${item.project}/${item.id}",
+                    seq = item.comments.size.toLong(),
+                    author = actorId,
+                    authorRole = actorRole,
+                    text = withBody,
+                    ownerWrote = event == "created" || event == "commented",
+                    title = item.title,
+                )
+                return
+            }
+        }
         val assignment = WakeText.ASSIGNED + if (event == "created") withBody else preview
         for ((to, text) in listOf(newlyAssigned to assignment, mentioned to withBody)) {
             enqueueDeliveries(
@@ -1091,14 +1167,54 @@ class CoordinatorRegistry(
     /** A robot signed in as its app may post without naming its coordinator. */
     private suspend fun isRobotOrApp(id: String): Boolean = id in coordinators || isApp(id)
 
-    /** A channel without a project that is named after an app, like #claude, is for the robots on that app. */
-    private fun isAppChannel(channel: ChannelRecord): Boolean = channel.project.isBlank() && RobotNames.isKnownApp(channel.id)
-
-    private fun CoordinatorRecord.isOnAppOf(channel: ChannelRecord): Boolean =
-        isAppChannel(channel) && (runtime == channel.id || runtime.startsWith("${channel.id}-"))
-
     private fun CoordinatorRecord.follows(project: String): Boolean =
-        project.isNotBlank() && (this.project == project || project in subscriptions)
+        project.isNotBlank() && (this.project.equals(project, ignoreCase = true) || project in subscriptions)
+
+    /**
+     * Records an `@owners` message for [project] when no robot is registered for it yet.
+     * Nobody is woken now; the delivery stays queued until the first robot registers for [project].
+     */
+    private suspend fun enqueueProjectOwnersDelivery(
+        project: String,
+        channel: String,
+        seq: Long,
+        author: String,
+        authorRole: String,
+        text: String,
+        ownerWrote: Boolean,
+        title: String = "",
+    ) {
+        val cleanProj = project.trim().lowercase()
+        if (cleanProj.isEmpty()) return
+        val nowMs = nowMillis()
+        val byRobot = authorRole.equals(ChatService.ROBOT_ROLE, ignoreCase = true) || authorRole == ChatService.SOURCE_ROLE ||
+            author in coordinators
+        val id = registryMutex.withLock {
+            wakeSeq++
+            val delivery = WakeDelivery(
+                id = "w_$wakeSeq",
+                coordinator = projectOwnersTarget(cleanProj),
+                channel = channel,
+                seq = seq,
+                author = author,
+                preview = text.take(240),
+                state = "paused",
+                createdAt = formatEpochMillisIso(nowMs),
+                text = text,
+                title = title,
+                owner = ownerWrote && authorRole.equals("owner", ignoreCase = true),
+                lastError = "no robot is registered for $cleanProj yet; queued for the first robot that registers",
+                byRobot = byRobot,
+                stopped = false,
+            )
+            deliveries += delivery
+            while (deliveries.size > MAX_DELIVERIES) {
+                deliveries.removeAt(0)
+            }
+            delivery.id
+        }
+        persistDelivery(id)
+    }
 
     private suspend fun enqueueDeliveries(
         targets: Set<String>,
@@ -1659,8 +1775,9 @@ class CoordinatorRegistry(
                             }
                         }
                     }
-                    // Also check coordinator's primary project
+                    // Also check coordinator's primary project (or queued owners:<project> target)
                     val coordProj = coordinators[d.coordinator]?.project.orEmpty().trim()
+                        .ifEmpty { projectFromOwnersTarget(d.coordinator).orEmpty() }
                     if (coordProj.isNotEmpty()) {
                         val isPriv = accessControl.isProjectPrivate(coordProj, projectPrivateResolver(coordProj))
                         if (isPriv && !accessControl.canViewProject(p.member.id, p.member.role, coordProj, true)) {
@@ -1704,7 +1821,7 @@ class CoordinatorRegistry(
                                 add(buildJsonObject {
                                     put("id", "${d.id}-0")
                                     put("type", if (d.channel.startsWith("item:")) "item" else "chat")
-                                    put("project", c?.project.orEmpty())
+                                    put("project", c?.project.orEmpty().ifEmpty { projectFromOwnersTarget(d.coordinator).orEmpty() })
                                     put("actor", d.author)
                                     put("title", d.preview)
                                     put("at", d.createdAt)
@@ -1758,6 +1875,14 @@ class CoordinatorRegistry(
         const val COLLECTION_COMPANION_DELIVERIES = "deliveries"
         const val COLLECTION_DEVICES = "devices"
         const val COLLECTION_COMPANION_LEASES = "companion_leases"
+        const val PROJECT_OWNERS_PREFIX = "owners:"
+
+        fun projectOwnersTarget(project: String): String = "$PROJECT_OWNERS_PREFIX${project.trim().lowercase()}"
+
+        fun projectFromOwnersTarget(coordinatorId: String): String? =
+            coordinatorId.takeIf { it.startsWith(PROJECT_OWNERS_PREFIX) }
+                ?.removePrefix(PROJECT_OWNERS_PREFIX)
+                ?.takeIf { it.isNotBlank() }
 
         private fun wakeNumericId(id: String): Long? =
             id.removePrefix("w_").toLongOrNull()

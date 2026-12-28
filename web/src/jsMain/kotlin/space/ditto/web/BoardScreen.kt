@@ -170,7 +170,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val data = LocalData.current
     val filter = Filter(BacklogPrefs.filter)
     val me = me(s)
-    val isOwner = s.role == "owner"
+    val isOwner = Permissions.can("ADMIN")
     val rows = Moves.shown((board as? BoardState.Ready)?.board?.rows.orEmpty())
     // Any board change may be an item moving to done: refresh the done list (a backend call, no Firestore read).
     androidx.compose.runtime.LaunchedEffect(Config.project, rows.map { it.id + it.state }.hashCode(), board is BoardState.Ready) {
@@ -187,7 +187,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         ProjectFollowers(Config.project)
         SortMenu()
     }
-    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, me, isOwner, boardScroll)
+    FilterChips((board as? BoardState.Ready)?.board, rows, filter, listView, me, isOwner, boardScroll)
     val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
     WaitingCard(Config.project, waiting)
     when (board) {
@@ -252,7 +252,7 @@ private fun SortMenu() {
 
 /** Open/Done, Priority, Type, enum tags (waiting merged into attention), Tags, and Attention/Assignee filter. */
 @Composable
-private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, isOwner: Boolean, boardScroll: BoardScrollCtrl) {
+private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, isOwner: Boolean, boardScroll: BoardScrollCtrl) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
         // On List view: a real Open/Done toggle. On Board view: read-only counts with matching width (Done is a column there).
@@ -279,7 +279,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
         PriorityMenu(ok, filter)
         KeyMenu("type", "Type", ok.map { it.kind })
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags)
-            .filterNot { it.key == "waiting" }
+            .filterNot { it.key in setOf("waiting", "difficulty", "risk", "model") }
             .forEach { spec ->
                 KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
             }
@@ -400,41 +400,43 @@ private fun KeyMenu(key: String, label: String, values: List<String>, enumKey: S
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({
-                classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
+                classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu")
                 clampLeft?.let { dx -> style { property("left", "${dx}px") } }
             }) {
-                counts.forEach { (v, n) ->
-                    val term = "$key:${v.lowercase()}"
-                    val on = f.has(term)
-                    Div({
-                        classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
-                        onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
-                    }) {
-                        when {
-                            key == "type" -> {
-                                KindBadge(v)
-                                Span({ classes("ell") }) { Text(v.replaceFirstChar { it.uppercase() }) }
+                ScrollHints("keymenu-scroll", nav = false) {
+                    counts.forEach { (v, n) ->
+                        val term = "$key:${v.lowercase()}"
+                        val on = f.has(term)
+                        Div({
+                            classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
+                            onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
+                        }) {
+                            when {
+                                key == "type" -> {
+                                    KindBadge(v)
+                                    Span({ classes("ell") }) { Text(v.replaceFirstChar { it.uppercase() }) }
+                                }
+                                key == "tag" -> FreeTag(v)
+                                enumKey != null -> EnumTag(enumKey, v)
+                                else -> Span({ classes("ell") }) { Text(v) }
                             }
-                            key == "tag" -> FreeTag(v)
-                            enumKey != null -> EnumTag(enumKey, v)
-                            else -> Span({ classes("ell") }) { Text(v) }
+                            Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
+                            if (on) Span({ classes("mchk") }) { Icon("check") }
                         }
-                        Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
-                        if (on) Span({ classes("mchk") }) { Icon("check") }
                     }
-                }
-                if (active > 0) {
-                    Div({ classes("mdiv"); attr("role", "separator") })
-                    Div({
-                        classes("mi", "mclear"); attr("role", "menuitem")
-                        onClick {
-                            var t = BacklogPrefs.filter
-                            counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
-                            BacklogPrefs.setFilter(t)
+                    if (active > 0) {
+                        Div({ classes("mdiv"); attr("role", "separator") })
+                        Div({
+                            classes("mi", "mclear"); attr("role", "menuitem")
+                            onClick {
+                                var t = BacklogPrefs.filter
+                                counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
+                                BacklogPrefs.setFilter(t)
+                            }
+                        }) {
+                            Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                         }
-                    }) {
-                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                     }
                 }
             }
@@ -484,53 +486,55 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?, isOwne
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({
-                classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
+                classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu")
                 clampLeft?.let { dx -> style { property("left", "${dx}px") } }
             }) {
-                Div({
-                    classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString())
-                    onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("attention:me")) }
-                }) {
-                    Icon("person", "s")
-                    Span { Text("Me") }
-                    Span({ classes("mi-cnt", "num") }) { Text(meCount.toString()) }
-                    if (meOn) Span({ classes("mchk") }) { Icon("check") }
-                }
-                if (others.isNotEmpty()) {
-                    Div({ classes("mdiv"); attr("role", "separator") })
-                    others.forEach { (v, n) ->
-                        val term = "attention:${v.lowercase()}"
-                        val on = filter.has(term)
-                        val isPerson = v in names || v.lowercase() in assignedIds
-                        val displayName = names[v]?.name ?: v
-                        Div({
-                            classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
-                            onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
-                        }) {
-                            if (isPerson) {
-                                Avatar(v, "xs")
-                                Span({ classes("ell") }) { Text(displayName) }
-                            } else {
-                                Span({ classes("etag", "e-waiting") }) { Text(v) }
+                ScrollHints("keymenu-scroll", nav = false) {
+                    Div({
+                        classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString())
+                        onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("attention:me")) }
+                    }) {
+                        Icon("person", "s")
+                        Span { Text("Me") }
+                        Span({ classes("mi-cnt", "num") }) { Text(meCount.toString()) }
+                        if (meOn) Span({ classes("mchk") }) { Icon("check") }
+                    }
+                    if (others.isNotEmpty()) {
+                        Div({ classes("mdiv"); attr("role", "separator") })
+                        others.forEach { (v, n) ->
+                            val term = "attention:${v.lowercase()}"
+                            val on = filter.has(term)
+                            val isPerson = v in names || v.lowercase() in assignedIds
+                            val displayName = names[v]?.name ?: v
+                            Div({
+                                classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
+                                onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
+                            }) {
+                                if (isPerson) {
+                                    Avatar(v, "xs")
+                                    Span({ classes("ell") }) { Text(displayName) }
+                                } else {
+                                    Span({ classes("etag", "e-waiting") }) { Text(v) }
+                                }
+                                Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
+                                if (on) Span({ classes("mchk") }) { Icon("check") }
                             }
-                            Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
-                            if (on) Span({ classes("mchk") }) { Icon("check") }
                         }
                     }
-                }
-                if (active > 0) {
-                    Div({ classes("mdiv"); attr("role", "separator") })
-                    Div({
-                        classes("mi", "mclear"); attr("role", "menuitem")
-                        onClick {
-                            var t = BacklogPrefs.filter
-                            if (meOn) t = Filter(t).toggle("attention:me")
-                            others.filter { filter.has("attention:${it.first.lowercase()}") }.forEach { t = Filter(t).toggle("attention:${it.first.lowercase()}") }
-                            BacklogPrefs.setFilter(t)
+                    if (active > 0) {
+                        Div({ classes("mdiv"); attr("role", "separator") })
+                        Div({
+                            classes("mi", "mclear"); attr("role", "menuitem")
+                            onClick {
+                                var t = BacklogPrefs.filter
+                                if (meOn) t = Filter(t).toggle("attention:me")
+                                others.filter { filter.has("attention:${it.first.lowercase()}") }.forEach { t = Filter(t).toggle("attention:${it.first.lowercase()}") }
+                                BacklogPrefs.setFilter(t)
+                            }
+                        }) {
+                            Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                         }
-                    }) {
-                        Icon("close"); Span({ classes("grow") }) { Text("Clear") }
                     }
                 }
             }
@@ -1358,7 +1362,7 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
     val on = (0..4).filter { filter.has("priority:P$it") }
     Div({ classes("anchor") }) {
         Button({
-            classes("chip"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            classes("chip"); attr("title", "Priority"); attr("aria-label", "Priority"); attr("aria-pressed", on.isNotEmpty().toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
             onClick { e ->
                 if (!open) {
                     val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
@@ -1373,8 +1377,9 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
                 open = !open
             }
         }) {
-            Text("Priority")
-            if (on.isNotEmpty()) {
+            if (on.isEmpty()) {
+                Icon("keyboard_double_arrow_up")
+            } else {
                 on.forEachIndexed { idx, p ->
                     if (idx > 0) Span({ classes("mut") }) { Text(",") }
                     Prio(p)

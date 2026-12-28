@@ -77,8 +77,8 @@ object ApiChat : ChatSource {
         return cid
     }
 
-    override suspend fun createChannel(name: String, topic: String): String {
-        val d = api("POST", "/api/chat/channels", json("name" to name, "topic" to topic))
+    override suspend fun createChannel(name: String, topic: String, public: Boolean): String {
+        val d = api("POST", "/api/chat/channels", json("name" to name, "topic" to topic, "public" to public))
         val cid = (d?.id ?: d?.channel?.id) as String
         recentlyDeleted.remove(cid)
         Follows.invalidateChannels()
@@ -190,7 +190,7 @@ object ApiChat : ChatSource {
             topic = (c.topic as String?) ?: "", members = strs(c.members), agents = if (Features.ai) strs(c.coordinators ?: c.agents) else emptyList(),
             owners = strs(c.owners),
             pins = (c.pins as Array<dynamic>?)?.map { (it as Number).toLong() } ?: emptyList(),
-            project = (c.project as String?) ?: "", runtime = (c.runtime as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions",
+            project = (c.project as String?) ?: "", wakeOn = (c.wake_on as String?)?.ifBlank { null } ?: "mentions",
             seq = seq, createdBy = (c.created_by as String?) ?: "", createdAt = iso(c.created_at) ?: "",
             public = isPublic,
         )

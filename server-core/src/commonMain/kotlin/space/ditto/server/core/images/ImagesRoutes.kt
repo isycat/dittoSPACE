@@ -3,6 +3,7 @@ package space.ditto.server.core.images
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
@@ -13,15 +14,18 @@ import kotlinx.serialization.encodeToString
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
+import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.resolveMember
 import space.ditto.server.core.auth.respondJson
+import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.receiveBoundedBytes
+import space.ditto.server.core.wiki.WikiService
 
 private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024 // 10 MB
 
@@ -31,12 +35,16 @@ data class ImageMeta(
     val url: String,
     @SerialName("content_type") val contentType: String,
     val bytes: Int,
+    val project: String? = null,
+    val channel: String? = null,
+    @SerialName("wiki_space") val wikiSpace: String? = null,
 )
 
 /**
  * Private image upload & serving (`POST /api/images`, `GET /img/{id}`, `GET /img/{year}/{name}`,
  * `POST /api/chat/channels/{c}/images`, `GET /api/chat/images/{id}`).
- * Sniffs PNG, JPEG, WebP, and GIF magic bytes and enforces 10 MB limit.
+ * Sniffs PNG, JPEG, WebP, and GIF magic bytes, enforces 10 MB limit, records ownership metadata
+ * (`project`, `channel`, or `wiki_space`), and enforces project/channel access on every read (DS-85).
  */
 class ImagesRoutes(
     private val verifier: SessionVerifier,
@@ -44,6 +52,8 @@ class ImagesRoutes(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val accessControl: AccessControl = AccessControl(),
     private val chat: ChatService? = null,
+    private val backlog: BacklogService? = null,
+    private val wiki: WikiService? = null,
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
@@ -52,32 +62,124 @@ class ImagesRoutes(
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@post
             }
-            val canUpload = accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_WRITE) ||
-                accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_CREATE) ||
-                accessControl.can(principal.member.id, principal.member.role, Permission.WIKI_WRITE) ||
-                accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)
-            if (!canUpload) {
-                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"upload permission required"}""")
+            val rawProject = call.request.queryParameters["project"]?.trim()?.takeIf { it.isNotEmpty() }
+            val rawChannel = call.request.queryParameters["channel"]?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+            val rawSpace = (call.request.queryParameters["space"] ?: call.request.queryParameters["wiki_space"])
+                ?.trim()?.takeIf { it.isNotEmpty() }
+            val rawWikiPath = (call.request.queryParameters["wiki_path"] ?: call.request.queryParameters["path"])
+                ?.trim()?.takeIf { it.isNotEmpty() }
+            val rawItemId = (call.request.queryParameters["item"] ?: call.request.queryParameters["item_id"])
+                ?.trim()?.takeIf { it.isNotEmpty() }
+
+            val providedCount = listOfNotNull(rawProject, rawChannel, rawSpace).size
+            if (providedCount > 1) {
+                call.respondJson(
+                    HttpStatusCode.BadRequest,
+                    """{"error":"invalid","message":"specify at most one of project, channel, or space"}""",
+                )
                 return@post
             }
-            handleUpload(call, prefix = "/img/")
+            val itemId = if (rawItemId != null) {
+                SecurityValidators.safePathSegment(rawItemId) ?: run {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid item id"}""")
+                    return@post
+                }
+            } else {
+                null
+            }
+
+            val scope: FileScope? = when {
+                rawChannel != null -> {
+                    val safeChannel = SecurityValidators.safePathSegment(rawChannel)
+                    if (safeChannel == null) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid channel id"}""")
+                        return@post
+                    }
+                    if (!authorizeChannelUpload(call, principal, safeChannel)) return@post
+                    FileScope(channel = safeChannel)
+                }
+
+                rawProject != null -> {
+                    val safeProj = SecurityValidators.safePathSegment(rawProject)?.lowercase()
+                    if (safeProj == null) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid project id"}""")
+                        return@post
+                    }
+                    if (!FileAccessPolicy.canViewProject(principal.member.id, principal.member.role, safeProj, accessControl, backlog)) {
+                        call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access project"}""")
+                        return@post
+                    }
+                    val canUploadProj = accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_WRITE, project = safeProj) ||
+                        accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_CREATE, project = safeProj) ||
+                        accessControl.can(principal.member.id, principal.member.role, Permission.WIKI_WRITE, project = safeProj)
+                    if (!canUploadProj) {
+                        call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"upload permission required"}""")
+                        return@post
+                    }
+                    FileScope(project = safeProj)
+                }
+
+                rawSpace != null -> {
+                    val safeSpace = SecurityValidators.safePathSegment(rawSpace)?.lowercase()
+                    if (safeSpace == null) {
+                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid space"}""")
+                        return@post
+                    }
+                    val safePath = if (rawWikiPath != null) {
+                        SecurityValidators.safeWikiPath(rawWikiPath) ?: run {
+                            call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid wiki path"}""")
+                            return@post
+                        }
+                    } else {
+                        null
+                    }
+                    if (safeSpace != "_shared" &&
+                        !FileAccessPolicy.canViewProject(principal.member.id, principal.member.role, safeSpace, accessControl, backlog)
+                    ) {
+                        call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access space"}""")
+                        return@post
+                    }
+                    val projScope = safeSpace.takeUnless { it == "_shared" }
+                    if (!accessControl.can(principal.member.id, principal.member.role, Permission.WIKI_WRITE, project = projScope)) {
+                        call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"WIKI_WRITE required"}""")
+                        return@post
+                    }
+                    FileScope(wikiSpace = safeSpace, wikiPath = safePath)
+                }
+
+                else -> {
+                    val canUpload = accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_WRITE) ||
+                        accessControl.can(principal.member.id, principal.member.role, Permission.ITEMS_CREATE) ||
+                        accessControl.can(principal.member.id, principal.member.role, Permission.WIKI_WRITE) ||
+                        accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)
+                    if (!canUpload) {
+                        call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"upload permission required"}""")
+                        return@post
+                    }
+                    null
+                }
+            }
+            handleUpload(call, principal, prefix = "/img/", scope = scope, itemId = itemId)
         }
 
         routing.get("/img/{id}") {
-            if (call.resolveMember(verifier) == null) {
+            val principal = call.resolveMember(verifier)
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
-            handleServe(call, call.parameters["id"].orEmpty())
+            handleServe(call, principal, call.parameters["id"].orEmpty())
         }
 
         routing.get("/img/{year}/{name}") {
-            if (call.resolveMember(verifier) == null) {
+            val principal = call.resolveMember(verifier)
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
             handleServeTwoSegment(
                 call,
+                principal,
                 call.parameters["year"].orEmpty(),
                 call.parameters["name"].orEmpty(),
             )
@@ -94,50 +196,80 @@ class ImagesRoutes(
                 call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"invalid channel id"}""")
                 return@post
             }
-            val chatSvc = chat
-            if (chatSvc != null) {
-                val ch = chatSvc.getChannel(channel)
-                if (ch == null) {
-                    call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"channel not found"}""")
-                    return@post
-                }
-                if (!chatSvc.canAccessChannel(ch, principal.member.id, principal.member.role)) {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access channel"}""")
-                    return@post
-                }
-                if (ch.public && !accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)) {
-                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
-                    return@post
-                }
-            } else if (!accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)) {
-                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
-                return@post
-            }
-            handleUpload(call, prefix = "/api/chat/images/")
+            if (!authorizeChannelUpload(call, principal, channel)) return@post
+            handleUpload(call, principal, prefix = "/api/chat/images/", scope = FileScope(channel = channel))
         }
 
         routing.get("/api/chat/images/{id}") {
-            if (call.resolveMember(verifier) == null) {
+            val principal = call.resolveMember(verifier)
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
-            handleServe(call, call.parameters["id"].orEmpty())
+            handleServe(call, principal, call.parameters["id"].orEmpty())
         }
 
         routing.get("/api/chat/images/{year}/{name}") {
-            if (call.resolveMember(verifier) == null) {
+            val principal = call.resolveMember(verifier)
+            if (principal == null) {
                 call.respondJson(HttpStatusCode.Unauthorized, """{"error":"not_signed_in"}""")
                 return@get
             }
             handleServeTwoSegment(
                 call,
+                principal,
                 call.parameters["year"].orEmpty(),
                 call.parameters["name"].orEmpty(),
             )
         }
     }
 
-    private suspend fun handleUpload(call: io.ktor.server.application.ApplicationCall, prefix: String) {
+    private suspend fun authorizeChannelUpload(
+        call: ApplicationCall,
+        principal: MemberPrincipal,
+        channel: String,
+    ): Boolean {
+        val chatSvc = chat
+        if (chatSvc != null) {
+            val ch = chatSvc.getChannel(channel)
+            if (ch == null) {
+                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found","message":"channel not found"}""")
+                return false
+            }
+            val isAdmin = accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN, project = null)
+            if (!isAdmin) {
+                if (!chatSvc.canAccessChannel(ch, principal.member.id, principal.member.role)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access channel"}""")
+                    return false
+                }
+                val proj = ch.project.trim().takeIf { it.isNotEmpty() }
+                if (ch.public && proj != null &&
+                    !FileAccessPolicy.canViewProject(principal.member.id, principal.member.role, proj, accessControl, backlog)
+                ) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"cannot access channel"}""")
+                    return false
+                }
+                if (ch.public &&
+                    !accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC, project = proj)
+                ) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
+                    return false
+                }
+            }
+        } else if (!accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC)) {
+            call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
+            return false
+        }
+        return true
+    }
+
+    private suspend fun handleUpload(
+        call: ApplicationCall,
+        principal: MemberPrincipal,
+        prefix: String,
+        scope: FileScope? = null,
+        itemId: String? = null,
+    ) {
         val declaredCt = call.request.headers[HttpHeaders.ContentType]
             ?.substringBefore(';')
             ?.trim()
@@ -168,18 +300,37 @@ class ImagesRoutes(
             return
         }
         val (ext, mime) = sniffed
-        val hashHex = Rs256Verifier.sha256(bytes).take(16).joinToString("") { b ->
+        val normScope = scope?.normalized()?.takeIf { it.hasPlace() }
+        val hashInput = (normScope?.hashSalt().orEmpty()).encodeToByteArray() + bytes
+        val hashHex = Rs256Verifier.sha256(hashInput).take(16).joinToString("") { b ->
             val v = b.toInt() and 0xff
             "${"0123456789abcdef"[v ushr 4]}${"0123456789abcdef"[v and 0x0f]}"
         }
-        val year = formatEpochMillisIso(nowMillis()).substring(0, 4)
+        val nowIso = formatEpochMillisIso(nowMillis())
+        val year = nowIso.substring(0, 4)
         val id = "$year-$hashHex.$ext"
-        store.put("img/$id", mime, bytes)
-        val meta = ImageMeta(id = id, url = "$prefix$id", contentType = mime, bytes = bytes.size)
+        val objectPath = "img/$id"
+        store.put(objectPath, mime, bytes)
+        store.recordMetadata(
+            objectPath = objectPath,
+            scope = normScope,
+            itemId = itemId,
+            uploadedBy = principal.member.id,
+            uploadedAt = nowIso,
+        )
+        val meta = ImageMeta(
+            id = id,
+            url = "$prefix$id",
+            contentType = mime,
+            bytes = bytes.size,
+            project = normScope?.project,
+            channel = normScope?.channel,
+            wikiSpace = normScope?.wikiSpace,
+        )
         call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(meta))
     }
 
-    private suspend fun handleServe(call: io.ktor.server.application.ApplicationCall, id: String) {
+    private suspend fun handleServe(call: ApplicationCall, principal: MemberPrincipal, id: String) {
         val safeId = SecurityValidators.safePathSegment(id)
         if (safeId == null || !SAFE_IMAGE_FILENAME_RE.matches(safeId)) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
@@ -193,11 +344,12 @@ class ImagesRoutes(
                 add("img/${match.groupValues[1]}/${match.groupValues[2]}")
             }
         }
-        serveFromCandidates(call, candidates)
+        serveFromCandidates(call, principal, cleanId = safeId, candidates = candidates)
     }
 
     private suspend fun handleServeTwoSegment(
-        call: io.ktor.server.application.ApplicationCall,
+        call: ApplicationCall,
+        principal: MemberPrincipal,
         year: String,
         name: String,
     ) {
@@ -216,11 +368,13 @@ class ImagesRoutes(
             "images/$safeYear/$safeName",
             "images/$safeYear-$safeName",
         )
-        serveFromCandidates(call, candidates)
+        serveFromCandidates(call, principal, cleanId = "$safeYear/$safeName", candidates = candidates)
     }
 
     private suspend fun serveFromCandidates(
-        call: io.ktor.server.application.ApplicationCall,
+        call: ApplicationCall,
+        principal: MemberPrincipal,
+        cleanId: String,
         candidates: List<String>,
     ) {
         val found = candidates.firstNotNullOfOrNull { path -> store.getChunk(path, 0L)?.let { path to it } }
@@ -229,6 +383,29 @@ class ImagesRoutes(
             return
         }
         val (path, first) = found
+        val decision = FileAccessPolicy.authorizeRead(
+            actorId = principal.member.id,
+            actorRole = principal.member.role,
+            objectPath = path,
+            referenceTokens = FileAccessPolicy.imageReferenceTokens(cleanId),
+            store = store,
+            accessControl = accessControl,
+            backlog = backlog,
+            chat = chat,
+            wiki = wiki,
+            imageIdForUnapprovedCheck = cleanId,
+        )
+        when (decision) {
+            FileAccessResult.NOT_FOUND -> {
+                call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
+                return
+            }
+            FileAccessResult.FORBIDDEN -> {
+                call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"access denied"}""")
+                return
+            }
+            FileAccessResult.ALLOWED -> {}
+        }
         val rawMime = first.contentType
         val safeMime = if (SecurityValidators.isAllowedImageMime(rawMime)) {
             rawMime.substringBefore(';').trim().lowercase()

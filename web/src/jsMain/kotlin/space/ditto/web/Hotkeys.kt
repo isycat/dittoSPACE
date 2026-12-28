@@ -20,15 +20,34 @@ object Hotkeys {
 
     data class Entry(val keys: List<String>, val label: String)
 
-    val CHEAT: List<Pair<String, List<Entry>>> = listOf(
-        "Everywhere" to listOf(
-            Entry(listOf("Ctrl", "Space"), "Search and commands"), Entry(listOf("/"), "Search and commands"),
-            Entry(listOf("?"), "This list"), Entry(listOf("G", "B"), "Go to Backlog"), Entry(listOf("G", "K"), "Go to Board"), Entry(listOf("G", "R"), "Go to Roadmap"), Entry(listOf("G", "W"), "Go to Wiki"), Entry(listOf("G", "N"), "Announcements"),
-            Entry(listOf("["), "Toggle the sidebar"), Entry(listOf("C"), "New item"), Entry(listOf("Esc"), "Close dialog or menu"),
-        ),
-        "Backlog and board" to listOf(Entry(listOf("J"), "Next item"), Entry(listOf("K"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")),
-        "Item" to listOf(Entry(listOf("Y"), "Copy item link"), Entry(listOf("Shift", "G"), "Open linked GitHub issue or PR"), Entry(listOf("Backspace"), "Back to the list")),
-    )
+    fun cheat(): List<Pair<String, List<Entry>>> {
+        val proj = Config.project
+        val canBacklog = Permissions.can("BACKLOG_READ", proj)
+        val canWiki = Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = proj)
+        val canChat = Permissions.can("CHANNELS_READ_PUBLIC")
+        val canCreate = Permissions.can("ITEMS_CREATE", proj)
+        return buildList {
+            add(
+                "Everywhere" to listOfNotNull(
+                    Entry(listOf("Ctrl", "Space"), "Search and commands"),
+                    Entry(listOf("/"), "Search and commands"),
+                    Entry(listOf("?"), "This list"),
+                    if (canBacklog) Entry(listOf("G", "B"), "Go to Backlog") else null,
+                    if (canBacklog) Entry(listOf("G", "K"), "Go to Board") else null,
+                    if (canBacklog) Entry(listOf("G", "R"), "Go to Roadmap") else null,
+                    if (canWiki) Entry(listOf("G", "W"), "Go to Wiki") else null,
+                    if (canChat) Entry(listOf("G", "N"), "Announcements") else null,
+                    Entry(listOf("["), "Toggle the sidebar"),
+                    if (canCreate) Entry(listOf("C"), "New item") else null,
+                    Entry(listOf("Esc"), "Close dialog or menu"),
+                ),
+            )
+            if (canBacklog) {
+                add("Backlog and board" to listOf(Entry(listOf("J"), "Next item"), Entry(listOf("K"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")))
+                add("Item" to listOf(Entry(listOf("Y"), "Copy item link"), Entry(listOf("Shift", "G"), "Open linked GitHub issue or PR"), Entry(listOf("Backspace"), "Back to the list")))
+            }
+        }
+    }
 
     fun install() {
         document.addEventListener("keydown", { e -> onKey(e as KeyboardEvent) })
@@ -51,17 +70,17 @@ object Hotkeys {
         if (now - gPending < 1500) {
             gPending = -1e9
             when (e.key.lowercase()) {
-                "b" -> { Ui.go(Route.Backlog); e.preventDefault() }
-                "k" -> { Ui.go(Route.Board); e.preventDefault() }
-                "r" -> { Ui.go(Route.Roadmap); e.preventDefault() }
-                "w" -> { Ui.go(Route.Wiki()); e.preventDefault() }
-                "n" -> { Ui.navigate("/chat/announcements"); e.preventDefault() }
+                "b" -> if (Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Backlog); e.preventDefault() }
+                "k" -> if (Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Board); e.preventDefault() }
+                "r" -> if (Permissions.can("BACKLOG_READ", Config.project) && Projects.roadmapEnabled(Config.project)) { Ui.go(Route.Roadmap); e.preventDefault() }
+                "w" -> if (Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = Config.project)) { Ui.go(Route.Wiki()); e.preventDefault() }
+                "n" -> if (Permissions.can("CHANNELS_READ_PUBLIC")) { Ui.navigate("/chat/announcements"); e.preventDefault() }
             }
             return
         }
         when (e.key) {
             "/" -> { e.preventDefault(); Ui.palette = true }
-            "c" -> { e.preventDefault(); Ui.newItem = true }
+            "c" -> if (Permissions.can("ITEMS_CREATE", Config.project)) { e.preventDefault(); Ui.newItem = true }
             "?" -> { e.preventDefault(); Ui.keys = !Ui.keys }
             "[" -> { e.preventDefault(); Ui.toggleSidebar() }
             "g" -> gPending = now

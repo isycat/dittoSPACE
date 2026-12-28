@@ -171,13 +171,16 @@ class RobotWakeTest {
     }
 
     @Test
-    fun aGroupMentionInAnAppsChannelWakesOnlyThatAppsRobots() = robotTest { robots ->
+    fun aChannelNamedAfterAnAppHasNoImplicitRobotMembership() = robotTest { robots ->
         robots.register(CoordinatorRecord(id = "alpha-codex", project = "alpha", runtime = "codex-local"))
         chat.createChannel("claude")
-        for (group in listOf("@owners", "@all")) {
-            assertTrue(call(a, "chat_post", "channel" to "claude", "text" to "$group news").endsWith("; woke $b, $c"))
-        }
-        assertTrue(robots.pendingFor("alpha-codex").isEmpty())
+        val ownersAnswer = call(a, "chat_post", "channel" to "claude", "text" to "@owners news")
+        assertTrue("WOKE NOBODY" in ownersAnswer, ownersAnswer)
+        assertTrue(robots.listDeliveries().isEmpty())
+
+        val allAnswer = call(a, "chat_post", "channel" to "claude", "text" to "@all news")
+        assertTrue("; woke $b, $c" in allAnswer, allAnswer)
+        assertEquals(1, robots.pendingFor("alpha-codex").size)
     }
 
     @Test

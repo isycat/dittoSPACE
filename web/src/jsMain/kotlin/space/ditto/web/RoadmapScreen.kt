@@ -151,7 +151,19 @@ object Roadmaps {
 
 @Composable
 fun RoadmapScreen(project: String) {
+    if (!Projects.roadmapEnabled(project)) {
+        Div({ classes("pagehead"); style { property("gap", "12px") } }) {
+            ProjectViews(Route.Roadmap)
+        }
+        Div({ classes("card", "empty") }) {
+            Span({ classes("kind", "spec", "big-kind") }) { Icon("flag", "l") }
+            P({ classes("mut") }) { Text("Roadmap is disabled for this project.") }
+            Button({ classes("btn", "tonal"); onClick { Ui.go(Route.Board) } }) { Icon("view_kanban"); Text("Open board") }
+        }
+        return
+    }
     LaunchedEffect(project) { Roadmaps.load(project) }
+    val canWrite = Permissions.can("ROADMAP_WRITE", project)
     Div({ classes("pagehead"); style { property("gap", "12px") } }) {
         ProjectViews(Route.Roadmap)
         Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
@@ -163,7 +175,7 @@ fun RoadmapScreen(project: String) {
             }
         }
         Span({ classes("grow") })
-        Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+        if (canWrite) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
     }
     val data = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
     val err = Roadmaps.error
@@ -173,22 +185,23 @@ fun RoadmapScreen(project: String) {
             Button({ classes("btn", "txt"); onClick { Roadmaps.load(project) } }) { Icon("refresh"); Text("Try again") }
         }
         data == null -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading roadmap…") } }
-        else -> RoadmapBody(data, Roadmaps.showDone)
+        else -> RoadmapBody(data, Roadmaps.showDone, canWrite)
     }
 }
 
 /** List / Board / Roadmap: the project's three views. */
 @Composable
 fun ProjectViews(current: Route) {
+    val roadmapOn = Projects.roadmapEnabled(Config.project)
     Div({ classes("seg") }) {
         A(Route.Backlog.path, { if (current == Route.Backlog) attr("aria-current", "page") }) { Icon("list"); Span({ classes("hide-c") }) { Text("List") } }
         A(Route.Board.path, { if (current == Route.Board) attr("aria-current", "page") }) { Icon("view_kanban"); Span({ classes("hide-c") }) { Text("Board") } }
-        A(Route.Roadmap.path, { if (current == Route.Roadmap) attr("aria-current", "page") }) { Icon("flag"); Span({ classes("hide-c") }) { Text("Roadmap") } }
+        if (roadmapOn) A(Route.Roadmap.path, { if (current == Route.Roadmap) attr("aria-current", "page") }) { Icon("flag"); Span({ classes("hide-c") }) { Text("Roadmap") } }
     }
 }
 
 @Composable
-private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
+private fun RoadmapBody(d: RoadmapData, doneView: Boolean, canWrite: Boolean) {
     if (!doneView && (d.unlinked.isNotEmpty())) {
         val n = d.unlinked.values.sum()
         Div({ classes("notice", "rmnote") }) {
@@ -210,36 +223,41 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean) {
                     else -> "${Config.projectName} has no roadmap entries yet."
                 })
             }
-            if (!doneView) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            if (!doneView && canWrite) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
         return
     }
     if (doneView) {
-        Div({ classes("rmlist") }) { d.entries.forEach { EntryCard(it, true, d) } }
+        Div({ classes("rmlist") }) { d.entries.forEach { EntryCard(it, true, d, canWrite) } }
         return
     }
-    Div({ classes("rmlist"); ref { el -> val end = sortByDragging(el, cards = true, onDrop = ::dropEntry); onDispose { end() } } }) {
-        d.sections.forEach { sec ->
-            val es = d.entries.filter { it.section == sec }
-            if (es.isEmpty()) return@forEach
-            Section({ classes("rmsec") }) {
-                Header({ classes("subhead") }) {
-                    Span { Text(sec.ifEmpty { "No section" }) }
-                    Span({ classes("count") }) { Text(es.size.toString()) }
+    androidx.compose.runtime.key(canWrite) {
+        Div({
+            classes("rmlist")
+            if (canWrite) ref { el -> val end = sortByDragging(el, cards = true, onDrop = ::dropEntry); onDispose { end() } }
+        }) {
+            d.sections.forEach { sec ->
+                val es = d.entries.filter { it.section == sec }
+                if (es.isEmpty()) return@forEach
+                Section({ classes("rmsec") }) {
+                    Header({ classes("subhead") }) {
+                        Span { Text(sec.ifEmpty { "No section" }) }
+                        Span({ classes("count") }) { Text(es.size.toString()) }
+                    }
+                    es.forEach { EntryCard(it, false, d, canWrite) }
                 }
-                es.forEach { EntryCard(it, false, d) }
             }
         }
     }
 }
 
 @Composable
-private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData) {
+private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData, canWrite: Boolean) {
     val open = e.slug in Roadmaps.expanded
     val p = e.progress
     Div({ classes("card", "r20", "rmentry"); if (open) classes("open"); attr("data-slug", e.slug)
-        if (!doneView) { attr("data-drag", e.slug); attr("data-group", e.section) }
-        rowMenu { entryMenu(e) }
+        if (!doneView && canWrite) { attr("data-drag", e.slug); attr("data-group", e.section) }
+        if (canWrite) rowMenu { entryMenu(e) }
     }) {
         Div({ classes("rmtop") }) {
             Button({
@@ -399,13 +417,21 @@ private fun entryMenu(e: RoadmapEntry): List<space.ditto.web.ui.MenuItem> {
 @Composable
 fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     val data = LocalData.current
+    val canWrite = Permissions.can("ITEMS_WRITE", item.project.ifBlank { Config.project })
     LaunchedEffect(Config.project) { if (Roadmaps.project != Config.project) Roadmaps.load(Config.project) }
     val cur = item.roadmap?.trim().orEmpty()
     val known = Roadmaps.titleOf(cur)
-    Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, data, inModal) } }) {
-        Icon("flag", "s")
-        Span({ classes("grow", "ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
-        Icon("expand_more", "s")
+    if (canWrite) {
+        Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, data, inModal) } }) {
+            Icon("flag", "s")
+            Span({ classes("grow", "ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
+            Icon("expand_more", "s")
+        }
+    } else {
+        Div({ classes("row"); style { property("gap", "6px"); property("align-items", "center") } }) {
+            Icon("flag", "s")
+            Span({ classes("ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
+        }
     }
 }
 

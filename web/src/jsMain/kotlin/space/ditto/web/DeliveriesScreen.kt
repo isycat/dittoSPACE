@@ -154,6 +154,7 @@ fun DeliveriesScreen() {
             }
         }
     }
+    val canRetryPerm = Permissions.can("ADMIN")
     E("div", "detail dl" + if (d == null) " no-aside" else "", "--side:320px") {
         E("section", "card tight") {
             E("div", "dg dlg", "grid-template-columns:112px minmax(150px,1.2fr) minmax(160px,1.5fr) minmax(96px,.7fr) minmax(96px,.65fr) minmax(72px,.5fr) minmax(max-content,auto) !important") {
@@ -168,13 +169,13 @@ fun DeliveriesScreen() {
                         E("span", "via") { T(r.id) }
                         E("span", "time") { T(r.time) }
                         E("div", "end") {
-                            if (r.canRetry) E("button", "btn sm tonal", onClick = { retryDelivery(r.id) }) { Icon("refresh"); T("Retry") }
+                            if (r.canRetry && canRetryPerm) E("button", "btn sm tonal", onClick = { retryDelivery(r.id) }) { Icon("refresh"); T("Retry") }
                         }
                     }
                 }
             }
         }
-        d?.let { DeliveryAside(it) }
+        d?.let { DeliveryAside(it, canRetryPerm) }
     }
     WakeSetupDialog { DeliveryRetry.reload++ }
 }
@@ -200,7 +201,7 @@ private fun Recipient(r: Delivery) {
 }
 
 @Composable
-private fun DeliveryAside(d: Delivery) {
+private fun DeliveryAside(d: Delivery, canRetryPerm: Boolean) {
     val (tone, icon, label) = statePill(d.state)
     E("aside", "card col", "gap:10px") {
         E("div", "row") { E("span", "pill $tone") { Icon(icon); T(label) }; E("span", "end key") { T(d.id) } }
@@ -253,7 +254,7 @@ private fun DeliveryAside(d: Delivery) {
             }
             E("pre", style = "white-space:pre-wrap") { T("dittoSPACE wake ${d.id}. Quiet mode: on. Call inbox_read with this wake id and repeat until it returns idle.") }
         }
-        if (d.canRetry) E("div", "row", "gap:12px") {
+        if (d.canRetry && canRetryPerm) E("div", "row", "gap:12px") {
             E("span", "small mut grow") { T("Tries ${d.attempts}. Retry sends it now. The robot limits don't apply to it.") }
             E("button", "btn sm", onClick = { retryDelivery(d.id) }) { Icon("refresh"); T("Retry") }
         }

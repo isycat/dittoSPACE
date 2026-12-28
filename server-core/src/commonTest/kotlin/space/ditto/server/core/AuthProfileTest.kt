@@ -22,12 +22,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.CachedMembersProvider
+import space.ditto.server.core.auth.InMemoryMemberStore
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.SignInInfo
+import space.ditto.server.core.auth.mergeMembers
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
@@ -277,5 +280,90 @@ class AuthProfileTest {
         val okJson = CoreJson.parseToJsonElement(ok.bodyAsText()).jsonObject
         assertEquals("remy", okJson["id"]?.jsonPrimitive?.content)
         assertEquals("owner", okJson["role"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun addMemberPersistsToMemberStoreAndRefreshesCacheWithoutGitWrites() = testApplication {
+        val owner = Member(id = "remy", name = "Remy", role = "owner", google = "remy@example.com")
+        val memberStore = InMemoryMemberStore()
+        val cachedMembers = CachedMembersProvider(
+            loader = { mergeMembers(listOf(owner), memberStore.listMembers()) },
+        )
+        val verifier = SessionVerifier { cookie ->
+            when (cookie) {
+                "owner-cookie" -> MemberPrincipal(owner)
+                "member-cookie" -> MemberPrincipal(Member(id = "alex", name = "Alex", role = "member", google = "alex@example.com"))
+                else -> null
+            }
+        }
+        val routes = ProfileRoutes(
+            verifier = verifier,
+            membersProvider = { cachedMembers.getMembers() },
+            store = InMemoryProfileStore(),
+            accessControl = AccessControl(),
+            addMemberHandler = { newMember, _ ->
+                memberStore.saveMember(newMember)
+                val current = cachedMembers.getMembers()
+                cachedMembers.updateCache(mergeMembers(current, listOf(newMember)))
+                newMember
+            },
+        )
+        application {
+            routing { routes.install(this) }
+        }
+
+        // Non-owner cannot add members -> 403
+        val forbidden = client.post("/api/members") {
+            cookie("__session", "member-cookie")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"member"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, forbidden.status)
+
+        // Unknown role rejected -> 400
+        val badRole = client.post("/api/members") {
+            cookie("__session", "owner-cookie")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"ghost"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, badRole.status)
+
+        // Owner adds member -> 201 Created, persisted in MemberStore & immediately visible
+        val created = client.post("/api/members") {
+            cookie("__session", "owner-cookie")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"member"}""")
+        }
+        assertEquals(HttpStatusCode.Created, created.status)
+        val createdJson = CoreJson.parseToJsonElement(created.bodyAsText()).jsonObject["member"]!!.jsonObject
+        assertEquals("sylvia", createdJson["id"]?.jsonPrimitive?.content)
+        assertEquals("Sylvia", createdJson["name"]?.jsonPrimitive?.content)
+        assertEquals("member", createdJson["role"]?.jsonPrimitive?.content)
+
+        // Immediately listed by GET /api/members with no restart
+        val listResp = client.get("/api/members") { cookie("__session", "owner-cookie") }
+        assertEquals(HttpStatusCode.OK, listResp.status)
+        val membersArr = CoreJson.parseToJsonElement(listResp.bodyAsText()).jsonObject["members"]!!.jsonArray
+        assertEquals(setOf("remy", "sylvia"), membersArr.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet())
+
+        // Stored in runtime MemberStore
+        assertEquals(1, memberStore.listMembers().size)
+        assertEquals("sylvia@example.com", memberStore.listMembers().single().google)
+
+        // Duplicate handle -> 409
+        val dupHandle = client.post("/api/members") {
+            cookie("__session", "owner-cookie")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"sylvia","name":"Sylvia 2","google":"other@example.com","role":"member"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, dupHandle.status)
+
+        // Duplicate Google email -> 409
+        val dupEmail = client.post("/api/members") {
+            cookie("__session", "owner-cookie")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"sylvia2","name":"Sylvia 2","google":"sylvia@example.com","role":"member"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, dupEmail.status)
     }
 }

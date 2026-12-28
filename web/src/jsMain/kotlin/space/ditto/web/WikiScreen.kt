@@ -269,6 +269,7 @@ private fun WikiSearchResults(q: String, space: String?) {
 @Composable
 private fun WikiSpaceView(space: String, path: String) {
     val sp = WikiUi.spaces.firstOrNull { it.id == space }
+    val canWrite = Permissions.can("WIKI_WRITE", space)
     var treeOpen by remember { mutableStateOf(false) }
     var q by remember(space) { mutableStateOf("") }
     val tree = useApi("/api/wiki/$space/tree", WikiUi.reload) { (it.pages as Array<dynamic>).map(::parseEntry) }
@@ -309,7 +310,7 @@ private fun WikiSpaceView(space: String, path: String) {
                 is Load.Failed -> E("div", "small", "padding:8px 12px;color:var(--err)") { T(tree.message) }
                 is Load.Ready -> WikiTree(space, tree.value, path) { treeOpen = false }
             }
-            E("button", "btn wnew", onClick = { newPage(space, path, (tree as? Load.Ready)?.value.orEmpty()) }) { Icon("add"); T("New page") }
+            if (canWrite) E("button", "btn wnew", onClick = { newPage(space, path, (tree as? Load.Ready)?.value.orEmpty()) }) { Icon("add"); T("New page") }
         }
         E("div", "scrim wscrim", onClick = { treeOpen = false })
         E("div", "wmain") {
@@ -319,8 +320,8 @@ private fun WikiSpaceView(space: String, path: String) {
             when (val l = load) {
                 PageLoad.Loading -> E("div", "card empty") { E("span", "mut") { T("Loading…") } }
                 is PageLoad.Failed -> E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(l.message) } }
-                PageLoad.Missing -> if (WikiUi.editing) WikiEditor(space, path, null, treeList) else MissingPage(space, path)
-                is PageLoad.Ready -> if (WikiUi.editing) WikiEditor(space, path, l.page, treeList) else WikiPageView(sp, l.page)
+                PageLoad.Missing -> if (canWrite && WikiUi.editing) WikiEditor(space, path, null, treeList) else MissingPage(space, path, canWrite)
+                is PageLoad.Ready -> if (canWrite && WikiUi.editing) WikiEditor(space, path, l.page, treeList) else WikiPageView(sp, l.page, canWrite)
             }
         }
     }
@@ -380,16 +381,16 @@ private fun newPage(space: String, current: String, tree: List<WEntry>) {
 }
 
 @Composable
-private fun MissingPage(space: String, path: String) {
+private fun MissingPage(space: String, path: String, canWrite: Boolean) {
     E("div", "card empty") {
         E("span", "kind spec big-kind") { Icon("note_add", "l") }
         E("p", "mut") { T(if (path.isEmpty()) "This space has no home page yet." else "There's no page at $path yet.") }
-        E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
+        if (canWrite) E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (path.isEmpty()) "Write the home page" else "Create this page") }
     }
 }
 
 @Composable
-private fun WikiPageView(sp: WSpace?, p: WPage) {
+private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean) {
     val people = LocalPeople.current
     if (!p.exists) {
         // A directory: child pages but no page of its own, or a space without a home page.
@@ -397,7 +398,7 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             E("h1", "wtitle") { if (p.path.isEmpty()) SpaceName(sp, p.space) else T(p.title) }
             E("div", "card empty", "margin-top:12px") {
                 E("p", "mut") { T(if (p.path.isEmpty()) "This space has no home page yet." else "This page only holds child pages so far.") }
-                E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (p.path.isEmpty()) "Write the home page" else "Write this page") }
+                if (canWrite) E("button", "btn", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T(if (p.path.isEmpty()) "Write the home page" else "Write this page") }
             }
             ChildPages(p)
         }
@@ -410,17 +411,17 @@ private fun WikiPageView(sp: WSpace?, p: WPage) {
             E("div", "row wrap", "gap:8px;align-items:flex-start") {
                 E("h1", "wtitle grow") { if (p.path.isEmpty() && p.title == "Home") SpaceName(sp, p.space) else T(p.title) }
                 E("div", "row", "gap:4px") {
-                    E("button", "btn tonal", title = "Edit  E", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T("Edit") }
+                    if (canWrite) E("button", "btn tonal", title = "Edit  E", onClick = { WikiUi.draftTitle = null; WikiUi.editing = true }) { Icon("edit"); T("Edit") }
                     E("button", "ib", title = "History", attrs = mapOf("aria-pressed" to WikiUi.history.toString()), onClick = { WikiUi.history = !WikiUi.history }) { Icon("history") }
                     Button({ classes("ib"); attr("title", "More"); attr("aria-haspopup", "menu"); onClick { e ->
                         openMenu(e.nativeEvent, buildList {
                             add(MenuItem("link", "Copy link") {
                                 window.navigator.clipboard.writeText(window.location.origin + wikiUrl(p.space, p.path)); Ui.toast("Link copied")
                             })
-                            add(MenuItem("add", "New child page") { newPage(p.space, p.path, emptyList()) })
-                            if (p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p) })
+                            if (canWrite) add(MenuItem("add", "New child page") { newPage(p.space, p.path, emptyList()) })
+                            if (canWrite && p.path.isNotEmpty()) add(MenuItem("drive_file_move", "Move") { movePage(p) })
                             add(MenuItem("open_in_new", "View the file in git") { openRaw(p) })
-                            add(MenuItem("delete", "Delete", danger = true) { deletePage(p) })
+                            if (canWrite) add(MenuItem("delete", "Delete", danger = true) { deletePage(p) })
                         })
                     } }) { Icon("more_vert") }
                 }
@@ -614,7 +615,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
         uploading = true
         scope.launch {
             try {
-                val url = ChatImages.uploadGeneral(f)
+                val url = ChatImages.uploadGeneral(f, space = space, wikiPath = path)
                 val pos = (taEl?.selectionStart ?: body.length).coerceIn(0, body.length)
                 val md = ChatImages.markdown(url)
                 val pre = if (pos > 0 && body[pos - 1] != '\n') "\n" else ""

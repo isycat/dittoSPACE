@@ -49,6 +49,9 @@ import space.ditto.server.core.createHttpClient
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.DocumentStore
+import space.ditto.server.core.images.FileAccessPolicy
+import space.ditto.server.core.images.FileAccessResult
+import space.ditto.server.core.images.FileScope
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.logTimed
@@ -1722,10 +1725,6 @@ class McpHandler(
 
     private suspend fun handleImageGet(coordinatorId: String, args: JsonObject): String {
         val store = imageStore ?: return "image store unavailable"
-        val canRead = accessControl.can(coordinatorId, "robot", Permission.BACKLOG_READ) ||
-            accessControl.can(coordinatorId, "robot", Permission.CHANNELS_READ_PUBLIC) ||
-            accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC)
-        if (!canRead) refuse("forbidden: image read permission required")
         val rawId = strArg(args, "id").trim()
         if (rawId.isEmpty()) refuse("id is required")
         val cleanId = rawId
@@ -1734,10 +1733,27 @@ class McpHandler(
             .trimStart('/')
         val candidates = resolveImageObjectPaths(cleanId)
         if (candidates.isEmpty()) refuse("invalid image id")
-        if (itemsFor(coordinatorId)?.hidesImage(cleanId) == true) refuse("image not found", "image $cleanId not found")
-        val found = candidates.firstNotNullOfOrNull { path -> store.get(path) }
+        val found = candidates.firstNotNullOfOrNull { path -> store.get(path)?.let { path to it } }
             ?: refuse("image not found", "image $cleanId not found")
-        val (mime, data) = found
+        val (objectPath, mimeAndData) = found
+        val decision = FileAccessPolicy.authorizeRead(
+            actorId = coordinatorId,
+            actorRole = "robot",
+            objectPath = objectPath,
+            referenceTokens = FileAccessPolicy.imageReferenceTokens(cleanId),
+            store = store,
+            accessControl = accessControl,
+            backlog = backlog,
+            chat = chat,
+            wiki = wiki,
+            imageIdForUnapprovedCheck = cleanId,
+        )
+        when (decision) {
+            FileAccessResult.NOT_FOUND -> refuse("image not found", "image $cleanId not found")
+            FileAccessResult.FORBIDDEN -> refuse("forbidden", "forbidden: cannot access image")
+            FileAccessResult.ALLOWED -> {}
+        }
+        val (mime, data) = mimeAndData
         if (!SecurityValidators.isAllowedImageMime(mime)) refuse("image not found", "image $cleanId not found")
         return CoreJson.encodeToString(
             buildJsonObject {
@@ -1752,27 +1768,28 @@ class McpHandler(
 
     private suspend fun handleImageUpload(coordinatorId: String, args: JsonObject): String {
         val store = imageStore ?: return "image store unavailable"
-        val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE) ||
-            accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC) ||
-            accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE)
-        if (!canUpload) refuse("forbidden: image upload permission required")
+        val scope = resolveImageUploadScope(coordinatorId, args)
         val rawB64 = optStrArg(args, "data_base64")?.takeIf { it.isNotBlank() }
             ?: strArg(args, "base64")
         if (rawB64.isBlank()) refuse("data_base64 is required")
         val bytes = decodeBase64Payload(rawB64, MCP_MAX_IMAGE_BYTES)
         val filename = strArg(args, "filename")
-        return storeUploadedImage(store, bytes, filename)
+        return storeUploadedImage(store, bytes, filename, scope = scope, uploadedBy = coordinatorId)
     }
 
     private suspend fun handleImageUploadUrl(coordinatorId: String, args: JsonObject): String {
-        val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE) ||
-            accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC) ||
-            accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE)
-        if (!canUpload) refuse("forbidden: image upload permission required")
+        val scope = resolveImageUploadScope(coordinatorId, args)
         val url = strArg(args, "url").trim()
         if (url.isEmpty()) {
             val base = publicOrigin.trimEnd('/')
-            val uploadUrl = if (base.isNotBlank()) "$base/api/images" else "/api/images"
+            val explicitQuery = when {
+                !optStrArg(args, "channel").isNullOrBlank() && scope?.channel != null -> "?channel=${scope.channel}"
+                !optStrArg(args, "project").isNullOrBlank() && scope?.project != null -> "?project=${scope.project}"
+                !(optStrArg(args, "space") ?: optStrArg(args, "wiki_space")).isNullOrBlank() && scope?.wikiSpace != null ->
+                    "?space=${scope.wikiSpace}"
+                else -> ""
+            }
+            val uploadUrl = (if (base.isNotBlank()) "$base/api/images" else "/api/images") + explicitQuery
             return CoreJson.encodeToString(
                 buildJsonObject {
                     put("upload_url", uploadUrl)
@@ -1823,13 +1840,91 @@ class McpHandler(
         val filename = strArg(args, "filename").ifBlank {
             safeUrl.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }.orEmpty()
         }
-        return storeUploadedImage(store, bytes, filename, sourceUrl = safeUrl)
+        return storeUploadedImage(store, bytes, filename, scope = scope, uploadedBy = coordinatorId, sourceUrl = safeUrl)
+    }
+
+    private suspend fun resolveImageUploadScope(coordinatorId: String, args: JsonObject): FileScope? {
+        val rawChannel = optStrArg(args, "channel")?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+        val rawProject = optStrArg(args, "project")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawSpace = (optStrArg(args, "space") ?: optStrArg(args, "wiki_space"))?.trim()?.takeIf { it.isNotEmpty() }
+        val rawWikiPath = (optStrArg(args, "wiki_path") ?: optStrArg(args, "path"))?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (listOfNotNull(rawChannel, rawProject, rawSpace).size > 1) {
+            refuse("specify at most one of project, channel, or space")
+        }
+
+        if (rawChannel != null) {
+            val safeChannel = SecurityValidators.safePathSegment(rawChannel) ?: refuse("invalid channel")
+            val chatSvc = chat
+            if (chatSvc != null) {
+                val ch = chatSvc.getChannel(safeChannel) ?: refuse("channel not found", "channel $safeChannel not found")
+                val isAdmin = accessControl.can(coordinatorId, "robot", Permission.ADMIN, project = null)
+                if (!isAdmin) {
+                    if (!chatSvc.canAccessChannel(ch, coordinatorId, "robot")) {
+                        refuse("forbidden", "forbidden: cannot access channel")
+                    }
+                    val proj = ch.project.trim().takeIf { it.isNotEmpty() }
+                    if (ch.public && proj != null && !canViewProject(coordinatorId, proj)) {
+                        refuse("forbidden", "forbidden: cannot access channel")
+                    }
+                    if (ch.public) {
+                        accessControl.require(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC, project = proj)
+                    }
+                }
+            } else {
+                accessControl.require(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC)
+            }
+            return FileScope(channel = safeChannel)
+        }
+
+        if (rawProject != null) {
+            val safeProj = SecurityValidators.safePathSegment(rawProject)?.lowercase() ?: refuse("invalid project")
+            requireProjectAccess(coordinatorId, safeProj)
+            val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE, project = safeProj) ||
+                accessControl.can(coordinatorId, "robot", Permission.ITEMS_CREATE, project = safeProj) ||
+                accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE, project = safeProj)
+            if (!canUpload) refuse("forbidden: image upload permission required")
+            return FileScope(project = safeProj)
+        }
+
+        if (rawSpace != null) {
+            val safeSpace = SecurityValidators.safePathSegment(rawSpace)?.lowercase() ?: refuse("invalid space")
+            val safePath = if (rawWikiPath != null) {
+                SecurityValidators.safeWikiPath(rawWikiPath) ?: refuse("invalid wiki_path")
+            } else {
+                null
+            }
+            if (safeSpace != "_shared") requireProjectAccess(coordinatorId, safeSpace)
+            accessControl.require(coordinatorId, "robot", Permission.WIKI_WRITE, project = safeSpace.takeUnless { it == "_shared" })
+            return FileScope(wikiSpace = safeSpace, wikiPath = safePath)
+        }
+
+        val coordProject = coordinators.get(coordinatorId)?.project?.trim()
+            ?.takeIf { it.isNotEmpty() && SecurityValidators.safePathSegment(it) != null }
+            ?.lowercase()
+        if (coordProject != null) {
+            requireProjectAccess(coordinatorId, coordProject)
+            val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE, project = coordProject) ||
+                accessControl.can(coordinatorId, "robot", Permission.ITEMS_CREATE, project = coordProject) ||
+                accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE, project = coordProject) ||
+                accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC, project = coordProject)
+            if (!canUpload) refuse("forbidden: image upload permission required")
+            return FileScope(project = coordProject)
+        }
+
+        val canUpload = accessControl.can(coordinatorId, "robot", Permission.ITEMS_WRITE) ||
+            accessControl.can(coordinatorId, "robot", Permission.CHANNELS_POST_PUBLIC) ||
+            accessControl.can(coordinatorId, "robot", Permission.WIKI_WRITE)
+        if (!canUpload) refuse("forbidden: image upload permission required")
+        return null
     }
 
     private suspend fun storeUploadedImage(
         store: ImageStore,
         bytes: ByteArray,
         filename: String,
+        scope: FileScope? = null,
+        uploadedBy: String? = null,
         sourceUrl: String? = null,
     ): String {
         if (bytes.isEmpty()) refuse("empty image")
@@ -1839,10 +1934,19 @@ class McpHandler(
             refuse("unsupported image format (only png, jpeg, webp, and gif are allowed)")
         }
         val (ext, mime) = sniffed
-        val hashHex = sha256Hex16(bytes)
-        val year = formatEpochMillisIso(nowMillis()).substring(0, 4)
+        val normScope = scope?.normalized()?.takeIf { it.hasPlace() }
+        val hashHex = sha256Hex16((normScope?.hashSalt().orEmpty()).encodeToByteArray() + bytes)
+        val nowIso = formatEpochMillisIso(nowMillis())
+        val year = nowIso.substring(0, 4)
         val id = "$year-$hashHex.$ext"
-        store.put("img/$id", mime, bytes)
+        val objectPath = "img/$id"
+        store.put(objectPath, mime, bytes)
+        store.recordMetadata(
+            objectPath = objectPath,
+            scope = normScope,
+            uploadedBy = uploadedBy,
+            uploadedAt = nowIso,
+        )
         val url = "/img/$id"
         val alt = SecurityValidators.safeHeaderValue(filename)
             .replace("[", "")
@@ -1860,6 +1964,9 @@ class McpHandler(
                 put("content_type", mime)
                 put("bytes", bytes.size)
                 if (!sourceUrl.isNullOrBlank()) put("source_url", sourceUrl)
+                normScope?.project?.let { put("project", it) }
+                normScope?.channel?.let { put("channel", it) }
+                normScope?.wikiSpace?.let { put("wiki_space", it) }
             },
         )
     }

@@ -84,13 +84,25 @@ class AiTimestampAndImageTest {
         val imageStore = InMemoryImageStore()
         imageStore.put("img/2026/legacy.png", "image/png", samplePng)
 
+        val backlogStore = InMemoryBacklogStore()
+        backlogStore.saveProject(space.ditto.core.ProjectDto(id = "dittospace", key = "DS", name = "dittoSPACE"))
+        val backlog = BacklogService(backlogStore, nowMillis = { fixedNow })
+        backlog.createItem(
+            project = "dittospace",
+            title = "Legacy screenshot item",
+            bodyMd = "See ![legacy](/img/2026/legacy.png)",
+            actorId = "erin",
+            actorRole = "owner",
+        )
+
         val coords = CoordinatorRegistry(nowMillis = { fixedNow })
+        coords.register(CoordinatorRecord(id = "ds-coord", project = "dittospace", runtime = "antigravity"))
         val mcp = McpHandler(
             auth = McpAuthenticator { if (it == "tok") "ds-coord" else null },
             coordinators = coords,
             lawbook = LawbookService(),
             chat = ChatService(InMemoryChatStore(), nowMillis = { fixedNow }),
-            backlog = BacklogService(InMemoryBacklogStore(), nowMillis = { fixedNow }),
+            backlog = backlog,
             imageStore = imageStore,
             nowMillis = { fixedNow },
         )
@@ -117,15 +129,18 @@ class AiTimestampAndImageTest {
             return CoreJson.parseToJsonElement(txt).jsonObject
         }
 
-        // Upload stores under "img/$id"
+        // Upload stores under "img/$id" scoped to the public project
         val up = callTool(
             "image_upload",
-            buildJsonObject { put("data_base64", Base64.encode(samplePng)) },
+            buildJsonObject {
+                put("project", "dittospace")
+                put("data_base64", Base64.encode(samplePng))
+            },
         )
         val newId = up["id"]!!.jsonPrimitive.content
         assertNotNull(imageStore.get("img/$newId"))
 
-        // Get by new id, legacy dash id, and legacy two-segment id
+        // Get by new id, legacy dash id, and legacy two-segment id (attached to public item)
         val gotNew = callTool("image_get", buildJsonObject { put("id", "/img/$newId") })
         assertEquals(Base64.encode(samplePng), gotNew["data_base64"]?.jsonPrimitive?.content)
 
