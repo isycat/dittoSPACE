@@ -48,6 +48,7 @@ import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
 import space.ditto.web.ui.carryRows
+import space.ditto.web.ui.middleScroll
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.sortByDragging
 
@@ -836,6 +837,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
     /** The card in the air, its height, and where it would land. */
     var carried by remember { mutableStateOf<BoardRow?>(null) }
     var panning by remember { mutableStateOf(false) }
+    var middleScrolling by remember { mutableStateOf(false) }
     var height by remember { mutableStateOf(0.0) }
     var overLane by remember { mutableStateOf<String?>(null) }
     var overIndex by remember { mutableStateOf<Int?>(null) }
@@ -918,9 +920,16 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
         }
     }
 
-    // Paused while a card is carried or the user is drag-panning the board background.
-    DisposableEffect(boardEl, carried != null, panning) {
-        val stop = boardEl?.takeIf { carried == null && !panning }?.let(::settleOnLanes)
+    // Paused while a card is carried or the user is drag-panning the board background or scrolling with the middle button.
+    DisposableEffect(boardEl, carried != null, panning, middleScrolling) {
+        val stop = boardEl?.takeIf { carried == null && !panning && !middleScrolling }?.let(::settleOnLanes)
+        onDispose { stop?.invoke() }
+    }
+
+    DisposableEffect(boardEl) {
+        val stop = boardEl?.let { b ->
+            middleScroll(b, column = { it.closest(".lane")?.querySelector(".hintlist") as? org.w3c.dom.HTMLElement }) { middleScrolling = it }
+        }
         onDispose { stop?.invoke() }
     }
 
@@ -1078,7 +1087,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                         lane.forEach { r ->
                             if (gapAt != null && others.getOrNull(gapAt)?.id == r.id) gap()
                             key(r.id) {
-                                // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card.
+                                // A div, not a link: on a link the middle button opens a new tab, so middleScroll would not start on a card.
                                 val isProject = r.isProjectItem()
                                 val effTags = r.effectiveTags()
                                 val hasFooter = isProject || r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || effTags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()

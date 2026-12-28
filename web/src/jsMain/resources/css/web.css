@@ -287,6 +287,9 @@ button:disabled { cursor: default; }
 .page[data-screen="board"] :is(.boardhead, .chips-x) { max-width: none; }
 .page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 0 var(--page-pad-l); box-sizing: border-box; cursor: grab; }
 .page[data-screen="board"] .board.panning, .page[data-screen="board"] .board.panning * { cursor: grabbing !important; user-select: none; }
+/* Where scrolling with the middle button started (MiddleScroll.kt). */
+body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-select: none; }
+.middlemark { position: fixed; z-index: 220; width: 28px; height: 28px; margin: -14px 0 0 -14px; box-sizing: border-box; border: 1px solid var(--outline, var(--line)); border-radius: 50%; background: radial-gradient(circle, var(--ink) 2.5px, transparent 3.5px) var(--sc-h); box-shadow: var(--md-sys-elevation-3); pointer-events: none; }
 .page[data-screen="board"] .board::-webkit-scrollbar { display: none; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 24px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow: hidden; background: var(--faint-card); border-radius: 16px 16px 0 0; }

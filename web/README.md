@@ -48,6 +48,8 @@ and checks what is saved, also with an older server.
 
 `node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in.
 
+`node web/test/scroll.mjs` scrolls every board column, and the board, with the middle mouse button.
+
 ## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
 
 | Check | Result |
