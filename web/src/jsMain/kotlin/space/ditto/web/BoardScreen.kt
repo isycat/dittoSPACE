@@ -121,11 +121,18 @@ object DoneItems {
     }
 }
 
+private class BoardScrollCtrl {
+    var canLeft by mutableStateOf(false)
+    var canRight by mutableStateOf(false)
+    var scroll: (Int) -> Unit = {}
+}
+
 /** Backlog list (M3 expressive segmented list by state) and board (lanes), both from the one board doc. */
 @Composable
 fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     BacklogPrefs.sync()
     val listView = route == Route.Backlog
+    val boardScroll = remember { BoardScrollCtrl() }
     val data = LocalData.current
     val filter = Filter(BacklogPrefs.filter)
     val me = me(s)
@@ -134,7 +141,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     androidx.compose.runtime.LaunchedEffect(Config.project, rows.map { it.id + it.state }.hashCode(), board is BoardState.Ready) {
         if (board is BoardState.Ready) { kotlinx.coroutines.delay(400); DoneItems.load(Config.project) }
     }
-    val doneMode = BacklogPrefs.done && board is BoardState.Ready
+    val doneMode = listView && BacklogPrefs.done && board is BoardState.Ready
     val doneRows = if (DoneItems.project == Config.project) DoneItems.rows else emptyList()
     val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
 
@@ -145,7 +152,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         ProjectFollowers(Config.project)
         SortMenu()
     }
-    if (board is BoardState.Ready) FilterChips(board.board, rows, filter)
+    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, boardScroll)
     val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
     WaitingCard(Config.project, waiting)
     when (board) {
@@ -172,7 +179,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                     .filter { filter.isEmpty || filter.matches(it, me) }
                     .sortedByDescending { parseTimestampMillis(it.completedAt.ifBlank { it.updated }).let { t -> if (t.isNaN()) 0.0 else t } }
                     .take(5)
-                LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me)
+                LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
             }
         }
     }
@@ -209,18 +216,29 @@ private fun SortMenu() {
 
 /** Priority strip with counts (doubles as a filter), then quick chips and per-key menus (spec §2.12). */
 @Composable
-private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
+private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, boardScroll: BoardScrollCtrl) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
         PriorityMenu(ok, filter)
-        // A real toggle (the old pill only looked like a filter): which items the list shows.
+        // On List view: a real Open/Done toggle. On Board view: read-only counts with matching width (Done is a column there).
         val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
-        Div({ classes("seg", "sm", "openseg"); attr("role", "group"); attr("aria-label", "Show open or done items") }) {
-            Button({ attr("aria-pressed", (!BacklogPrefs.done).toString()); attr("title", "Show open items"); onClick { BacklogPrefs.done = false } }) {
-                Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
+        if (listView) {
+            Div({ classes("seg", "sm", "openseg"); attr("role", "group"); attr("aria-label", "Show open or done items") }) {
+                Button({ attr("aria-pressed", (!BacklogPrefs.done).toString()); attr("title", "Show open items"); onClick { BacklogPrefs.done = false } }) {
+                    Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
+                }
+                Button({ attr("aria-pressed", BacklogPrefs.done.toString()); attr("title", if (DoneItems.error != null) "Done count unavailable: ${DoneItems.error}" else "Show done items"); onClick { BacklogPrefs.done = true } }) {
+                    Text("Done "); B({ classes("num") }) { Text(doneN?.toString() ?: "…") }
+                }
             }
-            Button({ attr("aria-pressed", BacklogPrefs.done.toString()); attr("title", if (DoneItems.error != null) "Done count unavailable: ${DoneItems.error}" else "Show done items"); onClick { BacklogPrefs.done = true } }) {
-                Text("Done "); B({ classes("num") }) { Text(doneN?.toString() ?: "…") }
+        } else {
+            Div({ classes("seg", "sm", "openseg", "readonly"); attr("aria-label", "${ok.size} open, ${doneN?.toString() ?: "unknown"} done") }) {
+                Span({ attr("title", "${ok.size} open items") }) {
+                    Text("Open "); B({ classes("num") }) { Text(ok.size.toString()) }
+                }
+                Span({ attr("title", if (DoneItems.error != null) "Done count unavailable: ${DoneItems.error}" else "${doneN?.toString() ?: "…"} done items") }) {
+                    Text("Done "); B({ classes("num") }) { Text(doneN?.toString() ?: "…") }
+                }
             }
         }
         ToggleChip("assignee:me", "Assigned to me", "person")
@@ -230,6 +248,24 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter) {
         }
         KeyMenu("tag", "Tags", ok.flatMap { it.tags })
         KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
+        if (!listView && !Ui.compact() && (boardScroll.canLeft || boardScroll.canRight)) {
+            Div({ classes("seg", "sm", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
+                Button({
+                    attr("type", "button")
+                    attr("title", "Scroll board left")
+                    attr("aria-label", "Scroll board left")
+                    if (!boardScroll.canLeft) attr("disabled", "")
+                    onClick { if (boardScroll.canLeft) boardScroll.scroll(-1) }
+                }) { Icon("chevron_left") }
+                Button({
+                    attr("type", "button")
+                    attr("title", "Scroll board right")
+                    attr("aria-label", "Scroll board right")
+                    if (!boardScroll.canRight) attr("disabled", "")
+                    onClick { if (boardScroll.canRight) boardScroll.scroll(1) }
+                }) { Icon("chevron_right") }
+            }
+        }
     }
 }
 
@@ -542,7 +578,7 @@ private fun DropGap(row: BoardRow, priority: Int, height: Double) {
 private const val LANE_REACH = 8.0
 
 @Composable
-private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCount: Int?, me: String?) {
+private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCount: Int?, me: String?, boardScroll: BoardScrollCtrl) {
     val people = LocalPeople.current
     val data = LocalData.current
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
@@ -554,6 +590,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
 
     /** The card in the air, its height, and where it would land. */
     var carried by remember { mutableStateOf<BoardRow?>(null) }
+    var panning by remember { mutableStateOf(false) }
     var height by remember { mutableStateOf(0.0) }
     var overLane by remember { mutableStateOf<String?>(null) }
     var overIndex by remember { mutableStateOf<Int?>(null) }
@@ -609,6 +646,8 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
             canLeft = b.scrollLeft > 4.0
             canRight = b.scrollLeft + b.clientWidth < b.scrollWidth - 4.0
         }
+        boardScroll.canLeft = canLeft
+        boardScroll.canRight = canRight
     }
 
     DisposableEffect(boardEl) {
@@ -634,10 +673,110 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
         }
     }
 
-    // Paused while a card is carried, which scrolls the board at its edges; runs once the card is dropped.
-    DisposableEffect(boardEl, carried != null) {
-        val stop = boardEl?.takeIf { carried == null }?.let(::settleOnLanes)
+    // Paused while a card is carried or the user is drag-panning the board background.
+    DisposableEffect(boardEl, carried != null, panning) {
+        val stop = boardEl?.takeIf { carried == null && !panning }?.let(::settleOnLanes)
         onDispose { stop?.invoke() }
+    }
+
+    // Left-click drag on empty board/column background pans horizontally (and vertically inside a scrollable lane).
+    DisposableEffect(boardEl) {
+        val b = boardEl
+        if (b == null) {
+            onDispose { }
+        } else {
+            var armed = false
+            var moved = false
+            var pointerId = -1
+            var startX = 0.0
+            var startY = 0.0
+            var startLeft = 0.0
+            var laneList: org.w3c.dom.HTMLElement? = null
+            var startTop = 0.0
+
+            val stopPan: () -> Unit = {
+                if (armed || moved) {
+                    val wasMoved = moved
+                    val pid = pointerId
+                    armed = false
+                    moved = false
+                    pointerId = -1
+                    laneList = null
+                    if (wasMoved) {
+                        panning = false
+                        b.classList.remove("panning")
+                        kotlinx.browser.document.body?.style?.removeProperty("user-select")
+                        try { b.asDynamic().releasePointerCapture(pid) } catch (_: Throwable) {}
+                        updateArrows()
+                    }
+                }
+            }
+
+            val onDown: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                val pe = ev.asDynamic()
+                val ptype = pe.pointerType as? String
+                val btn = (pe.button as? Number)?.toInt() ?: -1
+                val target = ev.target as? Element
+                if (ptype == "mouse" && btn == 0 && target != null &&
+                    target.closest(".tc, [data-drag], button, a, input, textarea, select, [role='button'], [role='link'], .hint") == null
+                ) {
+                    armed = true
+                    moved = false
+                    pointerId = (pe.pointerId as? Number)?.toInt() ?: -1
+                    startX = (pe.clientX as? Number)?.toDouble() ?: 0.0
+                    startY = (pe.clientY as? Number)?.toDouble() ?: 0.0
+                    startLeft = b.scrollLeft
+                    val listEl = target.closest(".lane")?.querySelector(".hintlist") as? org.w3c.dom.HTMLElement
+                    laneList = listEl
+                    startTop = listEl?.scrollTop ?: 0.0
+                }
+            }
+
+            val onMove: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if (armed) {
+                    val pe = ev.asDynamic()
+                    if (((pe.pointerId as? Number)?.toInt() ?: -2) == pointerId) {
+                        val dx = ((pe.clientX as? Number)?.toDouble() ?: startX) - startX
+                        val dy = ((pe.clientY as? Number)?.toDouble() ?: startY) - startY
+                        if (!moved && (kotlin.math.abs(dx) > 4.0 || kotlin.math.abs(dy) > 4.0)) {
+                            moved = true
+                            panning = true
+                            b.classList.add("panning")
+                            kotlinx.browser.document.body?.style?.setProperty("user-select", "none")
+                            try { b.asDynamic().setPointerCapture(pointerId) } catch (_: Throwable) {}
+                        }
+                        if (moved) {
+                            ev.preventDefault()
+                            b.scrollLeft = startLeft - dx
+                            laneList?.let { listEl ->
+                                if (listEl.scrollHeight > listEl.clientHeight + 1) {
+                                    listEl.scrollTop = startTop - dy
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val onUp: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if (armed) {
+                    val pe = ev.asDynamic()
+                    if (((pe.pointerId as? Number)?.toInt() ?: -2) == pointerId) stopPan()
+                }
+            }
+
+            b.addEventListener("pointerdown", onDown)
+            window.addEventListener("pointermove", onMove)
+            window.addEventListener("pointerup", onUp)
+            window.addEventListener("pointercancel", onUp)
+            onDispose {
+                stopPan()
+                b.removeEventListener("pointerdown", onDown)
+                window.removeEventListener("pointermove", onMove)
+                window.removeEventListener("pointerup", onUp)
+                window.removeEventListener("pointercancel", onUp)
+            }
+        }
     }
 
     DisposableEffect(boardEl, LANE_ORDER.size, ordered.size, doneCount) {
@@ -655,6 +794,14 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 targets.lastOrNull { it < cur - 8.0 } ?: 0.0
             }
             glideTo(b, next)
+        }
+    }
+    boardScroll.scroll = scrollBoard
+    DisposableEffect(Unit) {
+        onDispose {
+            boardScroll.canLeft = false
+            boardScroll.canRight = false
+            boardScroll.scroll = {}
         }
     }
 

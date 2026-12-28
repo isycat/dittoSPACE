@@ -179,7 +179,8 @@ button:disabled { cursor: default; }
 .app.rail-closed .boardwrap { margin-left: -24px; }
 .page[data-screen="board"] .boardwrap { flex: 1 1 0; min-height: 220px; }
 .page[data-screen="board"] :is(.boardhead, .chips-x) { max-width: none; }
-.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 1px 8px; box-sizing: border-box; }
+.page[data-screen="board"] .board { flex: 1 1 auto; align-items: stretch; min-height: 0; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 1px 24px 1px 8px; box-sizing: border-box; cursor: grab; }
+.page[data-screen="board"] .board.panning, .page[data-screen="board"] .board.panning * { cursor: grabbing !important; user-select: none; }
 .page[data-screen="board"] .board::-webkit-scrollbar { display: none; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 24px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow: hidden; }
@@ -554,8 +555,22 @@ a.at { text-decoration: none; }
 /* Confirm and short-form dialog (Dialog.kt): a small M3 dialog, springy like the item modal. */
 .itemmodal.dsdlg { top: 18vh; }
 
-/* Open / Done toggle on the backlog (a real control, not a pill pretending to be one). */
-.seg.openseg > button .num { margin-left: 2px; }
+/* Open / Done toggle on the backlog, and matching-width read-only counts on the board. */
+.seg.openseg > :is(button, span) .num { margin-left: 2px; }
+.seg.openseg.readonly { background: transparent; }
+.seg.openseg.readonly > span { cursor: default; color: var(--mut); }
+.seg.openseg.readonly > span:hover { background: transparent; color: var(--mut); }
+.seg.openseg.readonly > span .num { color: var(--ink); }
+.seg.openseg.readonly > span + span { position: relative; }
+.seg.openseg.readonly > span + span::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
+
+/* Desktop-only left/right board column steppers at the right end of the filter row. */
+.seg.boardnav { margin-left: auto; }
+.seg.boardnav > button { padding: 0 6px; min-width: 28px; }
+.seg.boardnav > button:disabled { opacity: .38; cursor: default; }
+.seg.boardnav > button:disabled:hover { background: transparent; color: var(--mut); }
+@media (max-width: 839px) { .seg.boardnav { display: none; } }
+:where([data-touch]) .seg.boardnav { display: none; }
 
 /* Editing a chat message in place. */
 .stream .msg .editbox, .tstream .msg .editbox { margin-top: 4px; }
