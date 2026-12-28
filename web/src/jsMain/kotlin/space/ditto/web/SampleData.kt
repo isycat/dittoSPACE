@@ -166,6 +166,7 @@ object SampleData : DataSource {
         roadmap: String,
         deadline: String,
         linkedProject: String,
+        tags: List<String>,
     ): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
@@ -174,6 +175,7 @@ object SampleData : DataSource {
         items[id] = Item(
             id, kind, "examplecad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at,
             html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(),
+            tags = tags,
             roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd, deadline = deadline.trim(),
             linkedProject = linkedProject.trim().lowercase(),
         )

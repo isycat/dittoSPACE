@@ -164,14 +164,10 @@ class GitHubAutoLinkAndPrefixTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         application { routing { BacklogRoutes(verifier, backlog).install(this) } }
 
-        // Every banned generic prefix must be rejected (both uppercase and lowercase)
-        for (banned in listOf("TEST", "UX", "UI", "DEV", "APP", "WEB", "API", "DOC", "DOCS", "MISC", "SHARED", "PUBLIC")) {
-            assertFailsWith<BacklogException>("Expected $banned to be rejected") {
-                BacklogService.validateProjectPrefix(banned)
-            }
-            assertFailsWith<BacklogException>("Expected ${banned.lowercase()} to be rejected") {
-                BacklogService.validateProjectPrefix(banned.lowercase())
-            }
+        // Generic short prefixes like MISC/TEST are allowed for humans to pick freely
+        for (ok in listOf("TEST", "UX", "UI", "DEV", "APP", "WEB", "API", "DOC", "DOCS", "MISC", "SHARED", "PUBLIC")) {
+            assertEquals(ok, BacklogService.validateProjectPrefix(ok))
+            assertEquals(ok, BacklogService.validateProjectPrefix(ok.lowercase()))
         }
 
         // Overly long, too short, hyphenated, multi-word, or numeric-leading prefixes are rejected
@@ -187,11 +183,18 @@ class GitHubAutoLinkAndPrefixTest {
         assertEquals("D3D", BacklogService.validateProjectPrefix("d3d"))
         assertEquals("KOTLIN", BacklogService.validateProjectPrefix("kotlin"))
 
-        // HTTP endpoint rejects banned/invalid prefixes with 400 Bad Request
+        // HTTP endpoint allows MISC and rejects malformed prefixes with 400 Bad Request
+        val miscResp = client.post("/api/projects") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"name":"misc","key":"MISC"}""")
+        }
+        assertEquals(HttpStatusCode.Created, miscResp.status)
+
         val badResp = client.post("/api/projects") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"name":"My Test Project","key":"TEST"}""")
+            setBody("""{"name":"Bad Prefix","key":"A-1"}""")
         }
         assertEquals(HttpStatusCode.BadRequest, badResp.status)
 

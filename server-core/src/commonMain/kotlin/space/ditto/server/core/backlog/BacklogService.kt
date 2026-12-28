@@ -1020,16 +1020,9 @@ class BacklogService(
         private val PROJECT_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}$")
         private val MIGRATION_PREFIX_RE = Regex("^[A-Z][A-Z0-9]{1,11}(-[A-Z][A-Z0-9]{1,7})?$")
 
-        /** Generic words banned as project item-ID prefixes. */
-        val BANNED_PROJECT_PREFIXES: Set<String> = setOf(
-            "TEST", "UX", "UI", "DEV", "APP", "WEB", "API",
-            "DOC", "DOCS", "MISC", "SHARED", "PUBLIC",
-        )
-
         /**
          * Validates and normalizes a project item-ID prefix:
          * - 2..12 uppercase alphanumeric characters starting with a letter (no spaces, hyphens, or symbols)
-         * - Must not be a generic banned word (TEST, UX, UI, DEV, APP, WEB, API, DOC, DOCS, MISC, SHARED, PUBLIC)
          */
         fun validateProjectPrefix(raw: String): String {
             val trimmed = raw.trim()
@@ -1041,9 +1034,6 @@ class BacklogService(
             if (upper.length !in 2..12 || !PROJECT_PREFIX_RE.matches(upper)) {
                 throw BacklogException("invalid", "project prefix must be 2 to 12 uppercase alphanumeric characters starting with a letter: $upper")
             }
-            if (upper in BANNED_PROJECT_PREFIXES) {
-                throw BacklogException("invalid", "project prefix '$upper' is too generic and not allowed")
-            }
             return upper
         }
 
@@ -1054,10 +1044,6 @@ class BacklogService(
             val upper = trimmed.uppercase()
             if (!MIGRATION_PREFIX_RE.matches(upper)) {
                 throw BacklogException("invalid", "invalid migration prefix: $trimmed")
-            }
-            val base = upper.substringBefore('-')
-            if (base in BANNED_PROJECT_PREFIXES) {
-                throw BacklogException("invalid", "project prefix '$base' is too generic and not allowed")
             }
             return upper
         }

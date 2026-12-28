@@ -35,6 +35,8 @@ object Dlg {
         val suggest: List<String> = emptyList(),
         /** Under its label over the whole width, for a long text. */
         val wide: Boolean = false,
+        /** Optional warning note shown in yellow inside the field description underneath. */
+        val warn: String? = null,
     )
     class Spec(
         val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
@@ -126,7 +128,15 @@ fun DialogLayer() {
                         }
                     }
                     if (f.suggest.isNotEmpty()) Datalist({ attr("id", "dlg-${f.key}") }) { f.suggest.forEach { Option(it) } }
-                    if (!confirms) f.hint?.let { E("span", "help") { T(it) } }
+                    if (!confirms && (f.hint != null || f.warn != null)) {
+                        E("span", "help") {
+                            f.hint?.let { T(it) }
+                            f.warn?.let {
+                                if (f.hint != null) T(" ")
+                                E("span", "help-warn") { T(it) }
+                            }
+                        }
+                    }
                 }
             }
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }

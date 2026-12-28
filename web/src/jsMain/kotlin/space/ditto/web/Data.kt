@@ -44,6 +44,7 @@ interface DataSource {
         roadmap: String = "",
         deadline: String = "",
         linkedProject: String = "",
+        tags: List<String> = emptyList(),
     ): String
     /** Migrates an item ID to its epic sub-prefix and returns the new canonical ID. */
     suspend fun migrateItem(id: String, roadmap: String): String
@@ -141,6 +142,7 @@ object FirestoreData : DataSource {
         roadmap: String,
         deadline: String,
         linkedProject: String,
+        tags: List<String>,
     ): String {
         val targetProject = project.trim().lowercase().ifBlank { Config.project }
         val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
@@ -148,6 +150,7 @@ object FirestoreData : DataSource {
         if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
         if (deadline.isNotBlank()) payload["deadline"] = deadline.trim()
         if (linkedProject.isNotBlank()) payload["linked_project"] = linkedProject.trim().lowercase()
+        if (tags.isNotEmpty()) payload["tags"] = tags.toTypedArray()
         val d = api("POST", "/api/items", payload)
         return (d.front?.id ?: d.id) as String
     }
@@ -295,6 +298,7 @@ object RestData : DataSource {
         roadmap: String,
         deadline: String,
         linkedProject: String,
+        tags: List<String>,
     ): String {
         val targetProject = project.trim().lowercase().ifBlank { Config.project }
         val payload = json("project" to targetProject, "kind" to kind, "title" to title, "priority" to "P$priority")
@@ -302,6 +306,7 @@ object RestData : DataSource {
         if (roadmap.isNotBlank()) payload["roadmap"] = roadmap.trim()
         if (deadline.isNotBlank()) payload["deadline"] = deadline.trim()
         if (linkedProject.isNotBlank()) payload["linked_project"] = linkedProject.trim().lowercase()
+        if (tags.isNotEmpty()) payload["tags"] = tags.toTypedArray()
         val d = api("POST", "/api/items", payload)
         refreshBoards(targetProject)
         return (d.front?.id ?: d.id) as String

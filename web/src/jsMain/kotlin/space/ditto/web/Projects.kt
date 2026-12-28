@@ -135,7 +135,15 @@ object Projects {
 /** POST /api/projects (owner): adds a project to config/projects.yaml and ensures its #project channel. */
 fun newProjectDialog(title: String = "New project", onCreated: () -> Unit = {}) = Dlg.form(title, listOf(
     Dlg.Field("name", "Name", placeholder = "e.g. Example CAD", hint = "Its slug becomes the project id and #channel name."),
-    Dlg.Field("key", "Item prefix (optional)", placeholder = "e.g. CAD", hint = "Uppercase letters/digits (auto-picked from the name if blank).", required = false, mono = true),
+    Dlg.Field(
+        "key",
+        "Item prefix (optional)",
+        placeholder = "e.g. CAD",
+        hint = "Uppercase letters/digits (auto-picked from the name if blank).",
+        warn = "Prefixes are global across all projects.",
+        required = false,
+        mono = true,
+    ),
     Dlg.Field("repos", "GitHub repos (optional)", placeholder = "owner/repo, owner/repo2", hint = "Comma-separated repositories for code permalinks and GitHub events.", required = false, mono = true),
 ), "Create") { v ->
     val repos = v["repos"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()

@@ -37,8 +37,8 @@ import kotlin.test.assertTrue
 class EpicPrefixAndAliasTest {
 
     @Test
-    fun projectPrefixValidationAllowsTwoToTwelveCharsAndRejectsMalformedOrBanned() {
-        val valid = listOf("DS", "CAD", "CODE", "MS", "MESH", "KEYS", "LIBRARY", "EDITOR", "KILN", "PLAYGROUND")
+    fun projectPrefixValidationAllowsTwoToTwelveCharsAndRejectsMalformed() {
+        val valid = listOf("DS", "CAD", "CODE", "MS", "MESH", "KEYS", "LIBRARY", "EDITOR", "KILN", "PLAYGROUND", "MISC", "TEST", "UX", "UI", "DEV", "APP", "WEB", "API", "DOC", "DOCS", "SHARED", "PUBLIC")
         for (p in valid) {
             assertEquals(p, BacklogService.validateProjectPrefix(p))
             assertEquals(p, BacklogService.validateProjectPrefix(p.lowercase()))
@@ -52,18 +52,6 @@ class EpicPrefixAndAliasTest {
             "MY PROJECT",
             "MY_PROJ",
             "123ABC",
-            "TEST",
-            "UX",
-            "UI",
-            "DEV",
-            "APP",
-            "WEB",
-            "API",
-            "DOC",
-            "DOCS",
-            "MISC",
-            "SHARED",
-            "PUBLIC",
         )
         for (bad in invalid) {
             assertFailsWith<BacklogException>("Expected '$bad' to be rejected") {

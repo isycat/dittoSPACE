@@ -40,6 +40,7 @@ import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.ScrollHints
+import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
@@ -65,6 +66,36 @@ object BacklogPrefs {
     fun toggleGroup(st: String) { collapsed = if (st in collapsed) collapsed - st else collapsed + st; localStorage.setItem("$k-collapsed", collapsed.joinToString(",")) }
     /** Show done items instead of open ones (the Open / Done toggle). */
     var done: Boolean by mutableStateOf(false)
+    /** Visible board columns — a user-level preference across all projects (Backlog is hidden by default). */
+    private const val BOARD_COLS_KEY = "ds-board-columns"
+    val ALL_BOARD_COLUMNS = listOf("inbox", "backlog", "ready", "in_progress", "review", "blocked", "done")
+    val DEFAULT_BOARD_COLUMNS = setOf("inbox", "ready", "in_progress", "review", "blocked", "done")
+    var boardColumns: Set<String> by mutableStateOf(loadBoardColumns())
+        private set
+
+    private fun loadBoardColumns(): Set<String> {
+        val raw = localStorage.getItem(BOARD_COLS_KEY) ?: return DEFAULT_BOARD_COLUMNS
+        val parsed = raw.split(',').map { it.trim() }.filter { it in ALL_BOARD_COLUMNS }.toSet()
+        return parsed.ifEmpty { DEFAULT_BOARD_COLUMNS }
+    }
+
+    fun toggleBoardColumn(st: String) {
+        if (st !in ALL_BOARD_COLUMNS) return
+        val next = if (st in boardColumns) {
+            if (boardColumns.size <= 1) return
+            boardColumns - st
+        } else {
+            boardColumns + st
+        }
+        boardColumns = next
+        localStorage.setItem(BOARD_COLS_KEY, ALL_BOARD_COLUMNS.filter { it in next }.joinToString(","))
+    }
+
+    fun resetBoardColumns() {
+        boardColumns = DEFAULT_BOARD_COLUMNS
+        localStorage.removeItem(BOARD_COLS_KEY)
+    }
+
     private var loadedFor = Config.project
     /** Reload the saved view when the open project changed. */
     fun sync() {
@@ -248,24 +279,84 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
         }
         KeyMenu("tag", "Tags", ok.flatMap { it.effectiveTags() })
         KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
-        if (!listView && !Ui.compact() && (boardScroll.canLeft || boardScroll.canRight)) {
-            Div({ classes("row", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
-                Button({
-                    classes("ib")
-                    attr("type", "button")
-                    attr("title", "Scroll board left")
-                    attr("aria-label", "Scroll board left")
-                    if (!boardScroll.canLeft) attr("disabled", "")
-                    onClick { if (boardScroll.canLeft) boardScroll.scroll(-1) }
-                }) { Icon("chevron_left") }
-                Button({
-                    classes("ib")
-                    attr("type", "button")
-                    attr("title", "Scroll board right")
-                    attr("aria-label", "Scroll board right")
-                    if (!boardScroll.canRight) attr("disabled", "")
-                    onClick { if (boardScroll.canRight) boardScroll.scroll(1) }
-                }) { Icon("chevron_right") }
+        if (!listView) {
+            Div({ classes("row", "boardtools") }) {
+                BoardColumnsMenu()
+                if (!Ui.compact() && (boardScroll.canLeft || boardScroll.canRight)) {
+                    Div({ classes("row", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
+                        Button({
+                            classes("ib")
+                            attr("type", "button")
+                            attr("title", "Scroll board left")
+                            attr("aria-label", "Scroll board left")
+                            if (!boardScroll.canLeft) attr("disabled", "")
+                            onClick { if (boardScroll.canLeft) boardScroll.scroll(-1) }
+                        }) { Icon("chevron_left") }
+                        Button({
+                            classes("ib")
+                            attr("type", "button")
+                            attr("title", "Scroll board right")
+                            attr("aria-label", "Scroll board right")
+                            if (!boardScroll.canRight) attr("disabled", "")
+                            onClick { if (boardScroll.canRight) boardScroll.scroll(1) }
+                        }) { Icon("chevron_right") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardColumnsMenu() {
+    var open by remember { mutableStateOf(false) }
+    val cols = BacklogPrefs.boardColumns
+    val isCustom = cols != BacklogPrefs.DEFAULT_BOARD_COLUMNS
+    Div({ classes("anchor") }) {
+        Button({
+            classes("ib", "boardcols")
+            if (open || isCustom) classes("on")
+            attr("type", "button")
+            attr("title", "Visible columns")
+            attr("aria-label", "Visible columns")
+            attr("aria-haspopup", "menu")
+            attr("aria-expanded", open.toString())
+            onClick { e ->
+                e.stopPropagation()
+                open = !open
+            }
+        }) { Icon("tune") }
+        if (open) {
+            Div({ classes("scrim-clear"); onClick { open = false } })
+            Div({ classes("pop", "sheet", "keymenu", "align-end"); attr("role", "menu") }) {
+                BacklogPrefs.ALL_BOARD_COLUMNS.forEach { st ->
+                    val on = st in cols
+                    val locked = on && cols.size <= 1
+                    Div({
+                        classes("mi")
+                        if (on) classes("on")
+                        if (locked) classes("dis")
+                        attr("role", "menuitemcheckbox")
+                        attr("aria-checked", on.toString())
+                        if (locked) attr("aria-disabled", "true")
+                        onClick { if (!locked) BacklogPrefs.toggleBoardColumn(st) }
+                    }) {
+                        StateIcon(st)
+                        Span({ classes("grow") }) { Text(stateInfo(st).label) }
+                        if (on) Span({ classes("mchk") }) { Icon("check") }
+                    }
+                }
+                if (isCustom) {
+                    Div({ classes("mdiv"); attr("role", "separator") })
+                    Div({
+                        classes("mi", "mclear")
+                        attr("role", "menuitem")
+                        onClick { BacklogPrefs.resetBoardColumns() }
+                    }) {
+                        Icon("refresh")
+                        Span({ classes("grow") }) { Text("Reset to default") }
+                    }
+                }
             }
         }
     }
@@ -361,7 +452,11 @@ private object Moves {
     private val scope = kotlinx.coroutines.MainScope()
     private val oneByOne = Mutex()
     private var moves by mutableStateOf(emptyMap<String, Move>())
+    private var prioFlashes by mutableStateOf(emptyMap<String, Pair<Int, Int>>())
+    private var flashSeq = 0
     private var latest = emptyList<BoardRow>()
+
+    fun prioFlash(id: String): Pair<Int, Int>? = prioFlashes[id]
 
     fun shown(rows: List<BoardRow>): List<BoardRow> {
         latest = rows
@@ -390,8 +485,15 @@ private object Moves {
         }
         val move = Move(state, priority, rank)
         moves = moves + (row.id to move)
+        if (priority != row.priority) {
+            val seq = ++flashSeq
+            prioFlashes = prioFlashes + (row.id to (priority to seq))
+            scope.launch {
+                kotlinx.coroutines.delay(950)
+                if (prioFlashes[row.id]?.second == seq) prioFlashes = prioFlashes - row.id
+            }
+        }
         val label = stateInfo(state).label
-        val prio = "P$priority ${PRIO_NAME[priority]}"
         scope.launch {
             try {
                 val savedRank = oneByOne.withLock {
@@ -404,13 +506,25 @@ private object Moves {
                 when {
                     misplaced && state != row.state -> Ui.toast("${row.id} moved to $label, but its place there was not saved")
                     misplaced -> Ui.toast("The place of ${row.id} was not saved. Reload the page and try again")
-                    state != row.state && priority != row.priority -> Ui.toast("${row.id} moved to $label · $prio")
-                    state != row.state -> Ui.toast("${row.id} moved to $label")
-                    priority != row.priority -> Ui.toast("${row.id} → $prio")
                 }
             } catch (t: Throwable) {
                 if (moves[row.id] === move) moves = moves - row.id
                 Ui.toast("Could not move ${row.id}: ${t.message ?: "the server refused"}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardPrio(id: String, p: Int, label: Boolean = false) {
+    val flash = Moves.prioFlash(id)
+    Span({ classes("prio-host") }) {
+        Prio(p, label = label)
+        if (flash != null) {
+            key(flash.second) {
+                Span({ classes("prio-pulse", "prio", "p${flash.first}"); attr("aria-hidden", "true") }) {
+                    Icon(PRIO_ICON[flash.first])
+                }
             }
         }
     }
@@ -527,7 +641,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
                 Span({ classes("it-proj-desc", "ell"); attr("title", projDesc) }) { Text(projDesc) }
             }
             Span({ classes("key") }) { Text(r.id) }
-            Prio(r.priority)
+            BoardPrio(r.id, r.priority, label = true)
             if (r.deadline.isNotBlank()) {
                 val (dLabel, dTone) = deadlineDisplay(r.deadline)
                 Span({
@@ -600,7 +714,10 @@ private const val LANE_REACH = 8.0
 private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCount: Int?, me: String?, boardScroll: BoardScrollCtrl) {
     val people = LocalPeople.current
     val data = LocalData.current
-    val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
+    val visibleCols = BacklogPrefs.boardColumns
+    val visibleLanes = BacklogPrefs.ALL_BOARD_COLUMNS.filter { it != "done" && it in visibleCols }
+    val showDone = "done" in visibleCols
+    val ordered = order(rows.filter { it.invalid == null }, visibleLanes)
     FocusRows(ordered.map { it.id })
 
     var boardEl by remember { mutableStateOf<org.w3c.dom.HTMLElement?>(null) }
@@ -798,7 +915,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
         }
     }
 
-    DisposableEffect(boardEl, LANE_ORDER.size, ordered.size, doneCount) {
+    DisposableEffect(boardEl, visibleLanes, showDone, ordered.size, doneCount) {
         val raf = window.requestAnimationFrame { updateArrows() }
         onDispose { window.cancelAnimationFrame(raf) }
     }
@@ -833,7 +950,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 onDispose { end(); boardEl = null }
             }
         }) {
-            LANE_ORDER.forEach { st ->
+            visibleLanes.forEach { st ->
                 val lane = ordered.filter { it.state == st }
                 val others = lane.filter { it.id != carried?.id }
                 val gapAt = overIndex.takeIf { overLane == st }
@@ -877,7 +994,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         Div({ classes("row", "tc-proj-head") }) {
                                             ProjectMark(targetName, "xs", r.linkedProject)
                                             Span({ classes("tc-proj-name", "ell") }) { Text(targetName) }
-                                            Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                            Span({ classes("end") }) { BoardPrio(r.id, r.priority, label = false) }
                                         }
                                         if (projDesc.isNotBlank()) {
                                             Div({ classes("tc-proj-desc") }) { Text(projDesc) }
@@ -904,7 +1021,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         Div({ classes("row") }) {
                                             if (r.kind != "task") KindBadge(r.kind)
                                             Span({ classes("key") }) { Text(r.id) }
-                                            Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                            Span({ classes("end") }) { BoardPrio(r.id, r.priority, label = false) }
                                         }
                                         Div({ classes("ttl") }) { Text(r.title) }
                                         r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
@@ -938,7 +1055,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                     }
                 }
             }
-            Section({
+            if (showDone) Section({
                 classes("lane", "done-lane")
                 if (overLane == "done") classes("over")
                 style { property("min-height", "0") }

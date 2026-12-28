@@ -13,15 +13,18 @@ import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
+import org.jetbrains.compose.web.dom.Span
+import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.DateField
 import space.ditto.web.ui.E
+import space.ditto.web.ui.FreeTag
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
-import space.ditto.web.ui.PickField
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
+import space.ditto.web.ui.tagHue
 
 /** New item dialog (FAB, `c`): project, kind, title, description, priority. Creates through the data source and opens the new item. */
 @Composable
@@ -48,7 +51,24 @@ fun NewItemDialog(s: SessionState.Member) {
     var kind by remember { mutableStateOf("task") }
     var prio by remember { mutableStateOf(2) }
     var deadline by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var tagInput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+
+    fun mergeTags(existing: List<String>, raw: String): List<String> {
+        val next = existing.toMutableList()
+        val seen = existing.mapTo(mutableSetOf()) { it.lowercase() }
+        raw.split(',', '\n').forEach { part ->
+            val t = part.trim()
+            if (t.isNotEmpty() && seen.add(t.lowercase())) next += t
+        }
+        return next
+    }
+    fun commitTagInput() {
+        if (tagInput.isBlank()) return
+        tags = mergeTags(tags, tagInput)
+        tagInput = ""
+    }
     LaunchedEffect(targetProject, Ui.newItem) {
         selectedEpic = ""
         if (linkedProject == targetProject) linkedProject = ""
@@ -69,6 +89,9 @@ fun NewItemDialog(s: SessionState.Member) {
     val canSubmit = !busy && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
     fun create() {
         if (!canSubmit) return
+        val finalTags = mergeTags(tags, tagInput)
+        tags = finalTags
+        tagInput = ""
         busy = true
         scope.launch {
             try {
@@ -82,6 +105,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     roadmap = selectedEpic,
                     deadline = deadline.trim(),
                     linkedProject = if (isProject) linkedProject else "",
+                    tags = finalTags,
                 )
                 if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
@@ -102,7 +126,7 @@ fun NewItemDialog(s: SessionState.Member) {
             E("div", "cmdk-in") {
                 Icon("add")
                 Input(InputType.Text) {
-                    placeholder(if (isProject) "Optional — uses ${pickedLinked?.name ?: "project name"}" else "Title")
+                    placeholder(if (isProject) (pickedLinked?.name ?: "Title") else "Title")
                     attr("aria-label", "Title"); attr("autocomplete", "off")
                     value(title); onInput { title = it.value }
                     onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); create() } }
@@ -114,7 +138,7 @@ fun NewItemDialog(s: SessionState.Member) {
                 RichMarkdownEditor(
                     value = body,
                     onValue = { body = it },
-                    placeholderText = if (isProject) "Optional — uses project description" else "Description",
+                    placeholderText = if (isProject) (pickedLinked?.description?.takeIf { it.isNotBlank() } ?: "Description") else "Description",
                     ariaLabel = "Description",
                     minHeight = "104px",
                     rowCount = 4,
@@ -128,17 +152,86 @@ fun NewItemDialog(s: SessionState.Member) {
                     }
                 }
                 if (isProject) {
-                    E("div", "tf newitem-target") {
-                        E("label") { T("Target project") }
+                    E("div", "row wrap newitem-target", "gap:8px;align-items:center") {
                         if (linkableProjects.isEmpty()) {
                             E("span", "small mut") { T("No other projects available to link.") }
                         } else {
-                            PickField(
-                                value = linkedProject.ifBlank { "Choose a project…" },
-                                options = linkableProjects.map { it.id to it.name },
-                                label = "Target project",
-                            ) { linkedProject = it }
+                            Button({
+                                classes("chip")
+                                attr("type", "button")
+                                attr("aria-label", "Target project")
+                                attr("aria-haspopup", "menu")
+                                attr("aria-pressed", (pickedLinked != null).toString())
+                                onClick { e ->
+                                    e.stopPropagation()
+                                    openMenu(e.nativeEvent, linkableProjects.map { p ->
+                                        MenuItem("folder", p.name, lead = { ProjectMark(p.name, "xs", p.id) }, checked = p.id == linkedProject) { linkedProject = p.id }
+                                    })
+                                }
+                            }) {
+                                if (pickedLinked != null) {
+                                    ProjectMark(pickedLinked.name, "xs", pickedLinked.id)
+                                    T(pickedLinked.name)
+                                } else {
+                                    Icon("folder", "s")
+                                    T("Target project")
+                                }
+                                Icon("expand_more", "s")
+                            }
                         }
+                    }
+                }
+                E("div", "row wrap newitem-tags", "gap:6px;align-items:center") {
+                    Icon("tag", "s")
+                    if (isProject && pickedLinked != null) {
+                        val ownLower = tags.mapTo(mutableSetOf()) { it.lowercase() }
+                        pickedLinked.tags.filter { it.lowercase() !in ownLower }.forEach { pt ->
+                            Span({ classes("ftag-inherited") }) { FreeTag(pt, title = "Inherited from ${pickedLinked.name}") }
+                        }
+                    }
+                    tags.forEach { t ->
+                        Span({
+                            classes("ftag", "newitem-tag")
+                            style { property("--tag-h", tagHue(t).toString()) }
+                        }) {
+                            Text(t)
+                            Button({
+                                classes("ib", "s")
+                                attr("type", "button")
+                                attr("title", "Remove $t")
+                                attr("aria-label", "Remove $t")
+                                onClick { tags = tags.filterNot { it.equals(t, ignoreCase = true) } }
+                            }) { Icon("close", "s") }
+                        }
+                    }
+                    Input(InputType.Text) {
+                        classes("newitem-tag-in")
+                        placeholder(if (tags.isEmpty()) "Add tags…" else "Add tag…")
+                        attr("aria-label", "Tags")
+                        attr("autocomplete", "off")
+                        value(tagInput)
+                        onInput { ev ->
+                            val v = ev.value
+                            if (v.contains(',')) {
+                                tags = mergeTags(tags, v)
+                                tagInput = ""
+                            } else {
+                                tagInput = v
+                            }
+                        }
+                        onKeyDown { e ->
+                            when {
+                                e.key == "Enter" && (e.ctrlKey || e.metaKey) -> { e.preventDefault(); create() }
+                                e.key == "Enter" -> {
+                                    e.preventDefault()
+                                    commitTagInput()
+                                }
+                                e.key == "Backspace" && tagInput.isEmpty() && tags.isNotEmpty() -> {
+                                    tags = tags.dropLast(1)
+                                }
+                            }
+                        }
+                        onBlur { commitTagInput() }
                     }
                 }
             }
