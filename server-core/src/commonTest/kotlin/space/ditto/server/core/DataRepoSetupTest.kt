@@ -96,7 +96,7 @@ class DataRepoSetupTest {
         val verifier = SessionVerifier {
             when (it) {
                 "alex" -> MemberPrincipal(alex)
-                "sam" -> MemberPrincipal(Member(id = "sam", role = "member"))
+                "sam" -> MemberPrincipal(Member(id = "sam", role = "contributor"))
                 else -> null
             }
         }

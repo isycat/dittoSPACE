@@ -484,8 +484,8 @@ class AiPersistenceTest {
         startApplication()
 
         // Member (lacks ROBOTS_TALK by default) mentioning @ds-ag in chat or backlog does NOT wake ds-ag
-        chat.postMessage("dittospace", "bob", "hey @ds-ag wake up", actorRole = "member")
-        backlog.createItem("dittospace", "User item", actorId = "bob", bodyMd = "ping @ds-ag", actorRole = "member")
+        chat.postMessage("dittospace", "bob", "hey @ds-ag wake up", actorRole = "contributor")
+        backlog.createItem("dittospace", "User item", actorId = "bob", bodyMd = "ping @ds-ag", actorRole = "contributor")
         assertEquals(0, plugin.coordinators.pendingFor("ds-ag").size)
 
         // Owner (has ROBOTS_TALK) mentioning @ds-ag DOES wake ds-ag
@@ -507,7 +507,7 @@ class AiPersistenceTest {
     @Test
     fun defaultRoleCannotReadCoordinatorsDeliveriesRuntimesOrLawbook() = testApplication {
         val guest = Member(id = "guest1", name = "Guest", role = "default")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "guest" -> MemberPrincipal(guest)

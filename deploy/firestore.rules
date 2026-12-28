@@ -32,10 +32,11 @@ service cloud.firestore {
     }
 
     // Channel access is strictly governed by document metadata (never by channel ID prefix regexes).
+    // Robots write in all of them, so somebody whose items need approval ("trusted" is false) reads none.
     // DMs and group DMs are strictly restricted to their explicit members/owners (even owners cannot read other people's DMs).
     function canReadChannel(data) {
       return (data.kind == "channel" && data.public_visible == true && hasPerm("channels_read_public"))
-        || (member() && (
+        || (hasPerm("trusted") && (
              (data.members is list && me() in data.members)
              || (data.owners is list && me() in data.owners)
            ))
@@ -43,7 +44,7 @@ service cloud.firestore {
     }
 
     match /boards/{id} { allow read: if canReadBoard(resource.data); }
-    match /sys/people  { allow read: if hasPerm("backlog_read") || hasPerm("channels_read_public"); }
+    match /sys/people  { allow read: if hasPerm("trusted"); }
     match /sys/access  { allow read: if false; }
 
     match /channels/{c} {

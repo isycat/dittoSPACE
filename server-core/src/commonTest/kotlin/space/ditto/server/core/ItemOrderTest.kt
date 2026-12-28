@@ -17,7 +17,7 @@ class ItemOrderTest {
         store.saveItem(ItemRecord(id = id, project = "demo", title = id, state = state, priority = priority, rank = rank))
 
     private suspend fun move(id: String, before: String? = null, after: String? = null, state: String? = null, priority: String? = null) =
-        service.updateItem("demo", id, "sam", state = state, priority = priority, actorRole = "member", rankBefore = before, rankAfter = after)
+        service.updateItem("demo", id, "sam", state = state, priority = priority, actorRole = "contributor", rankBefore = before, rankAfter = after)
 
     private suspend fun lane(state: String = "ready") = store.listItems("demo").filter { it.state == state }
         .sortedWith(compareBy({ it.priority }, { it.orderKey }, { it.id })).joinToString(" ") { it.id }

@@ -715,7 +715,7 @@ class McpHandler(
         "image_upload_url" -> handleImageUploadUrl(coordinatorId, args)
 
         // --- Misc / Wake ---
-        "tag_schema" -> """{"states":["triage","backlog","ready","in_progress","review","blocked","done","wontfix"],"kinds":["task","bug","feature","spec","project","epic","chore","spike","decision"]}"""
+        "tag_schema" -> """{"states":["inbox","backlog","ready","in_progress","review","blocked","done","dropped","wontfix"],"kinds":["task","bug","feature","spec","project","epic","chore","spike","decision"]}"""
 
         "wake_relay" -> {
             val wakeId = strArg(args, "wake_id")

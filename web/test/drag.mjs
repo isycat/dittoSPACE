@@ -211,6 +211,90 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
   }
 });
 
+/** Checks DS-ALIGN-55: empty tinted gap, 120ms neighbour slides (within lane, across lanes, Escape), no landing flicker while holding still, and live priority preview on the carried card. */
+const checkBoardSlide = (origin) => inTab(chrome, LAPTOP, async ({ tab, run, shows, open, problems }) => {
+  const { path, row } = VIEWS.board;
+  await open(origin + path);
+  await shows("Task A-1");
+  await sleep(300);
+  const box = (sel) => run(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+  const mouse = (type, x, y) => tab("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+  const slideState = (id) => run(`(() => {
+    const el = document.querySelector(${JSON.stringify(row(id))});
+    if (!el) return null;
+    const s = getComputedStyle(el);
+    return { dur: s.transitionDuration, ease: s.transitionTimingFunction, prop: s.transitionProperty, sliding: el.classList.contains("tc-sliding") };
+  })()`);
+  const gapIndex = (laneState) => run(`(() => {
+    const lane = document.querySelector('[data-lane="' + ${JSON.stringify(laneState)} + '"]');
+    if (!lane) return -1;
+    const kids = [...lane.querySelectorAll('.tc:not(.carried), .tc-drop')];
+    return kids.findIndex((e) => e.classList.contains('tc-drop'));
+  })()`);
+
+  // 1. Across lanes: A-1 (inbox) -> ready above B-2; check empty gap, both lanes slide, and holding still never flickers.
+  const a1 = await box(row("A-1"));
+  const b2 = await box(row("B-2"));
+  const target = { x: b2.x + 60, y: b2.y + b2.h * 0.42 };
+  await mouse("mousePressed", a1.x + 60, a1.y + a1.h / 2);
+  await mouse("mouseMoved", a1.x + 75, a1.y + a1.h / 2);
+  await sleep(40);
+  await mouse("mouseMoved", target.x, target.y);
+  await sleep(30);
+  const gapInfo = await run(`(() => {
+    const g = document.querySelector('.tc-drop');
+    if (!g) return null;
+    const s = getComputedStyle(g);
+    return { text: g.innerText.trim(), kids: g.children.length, shadow: s.boxShadow, border: s.borderTopWidth, h: Math.round(g.getBoundingClientRect().height) };
+  })()`);
+  if (!gapInfo) problems.push("missing .tc-drop");
+  else {
+    if (gapInfo.text !== "" || gapInfo.kids !== 0) problems.push(`gap not empty: ${JSON.stringify(gapInfo)}`);
+    if (gapInfo.shadow !== "none" || gapInfo.border !== "0px") problems.push(`gap has outline: ${JSON.stringify(gapInfo)}`);
+  }
+  const crossA2 = await slideState("A-2");
+  const crossB2 = await slideState("B-2");
+  if (!crossA2?.sliding || crossA2.dur !== "0.12s") problems.push(`source lane did not slide 120ms: ${JSON.stringify(crossA2)}`);
+  if (!crossB2?.sliding || crossB2.dur !== "0.12s") problems.push(`target lane did not slide 120ms: ${JSON.stringify(crossB2)}`);
+
+  const samples = [];
+  for (let i = 0; i < 10; i++) {
+    samples.push(await gapIndex("ready"));
+    await sleep(16);
+  }
+  const unique = [...new Set(samples)];
+  if (unique.length !== 1 || unique[0] < 0) problems.push(`landing index flickered while still: ${JSON.stringify(samples)}`);
+
+  // 2. Escape: both lanes slide back in 120ms.
+  await tab("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape" });
+  await mouse("mouseReleased", target.x, target.y);
+  await sleep(25);
+  const escA2 = await slideState("A-2");
+  const escB2 = await slideState("B-2");
+  if (!escA2?.sliding || escA2.dur !== "0.12s") problems.push(`source lane did not slide on Escape: ${JSON.stringify(escA2)}`);
+  if (!escB2?.sliding || escB2.dur !== "0.12s") problems.push(`target lane did not slide on Escape: ${JSON.stringify(escB2)}`);
+  await sleep(160);
+
+  // 3. Within a lane: B-3 (P2) above B-1 (P1) -> slides B-1 & updates carried card's priority icon + pulse.
+  const b3 = await box(row("B-3"));
+  const b1 = await box(row("B-1"));
+  await mouse("mousePressed", b3.x + 60, b3.y + b3.h / 2);
+  await mouse("mouseMoved", b3.x + 60, b3.y + b3.h / 2 - 14);
+  await sleep(40);
+  await mouse("mouseMoved", b1.x + 60, b1.y + b1.h * 0.2);
+  await sleep(30);
+  const inLaneB1 = await slideState("B-1");
+  if (!inLaneB1?.sliding || inLaneB1.dur !== "0.12s") problems.push(`within-lane neighbour did not slide 120ms: ${JSON.stringify(inLaneB1)}`);
+  const ghostP1 = await run(`(() => {
+    const g = document.querySelector('.lifted');
+    return g ? { attr: g.getAttribute('data-preview-prio'), hasP1: !!g.querySelector('.prio.p1:not(.prio-pulse)'), hasPulse: !!g.querySelector('.prio-pulse.p1') } : null;
+  })()`);
+  if (!ghostP1?.hasP1 || ghostP1.attr !== "P1" || !ghostP1.hasPulse) problems.push(`carried card priority preview/pulse missing: ${JSON.stringify(ghostP1)}`);
+  await tab("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape" });
+  await mouse("mouseReleased", b1.x + 60, b1.y + b1.h * 0.2);
+  await sleep(160);
+});
+
 const chrome = await startChrome();
 setTimeout(async () => { console.error("stopped: not finished after 2 minutes"); await chrome.stop(); process.exit(1); }, LIMIT_MS).unref();
 let failed = 0, total = 0;
@@ -225,7 +309,14 @@ try {
     total++;
     if (problems.length) { failed++; console.error(`board, old server: ${problems.slice(0, 3).join("; ")}`); }
   };
-  const tasks = [oldServer, ...jobs.map(([name, hand, screen]) => async () => {
+  const boardSlide = async () => {
+    const { origin, stop } = await startSite({ local: true, firebase: {} }, vault().api);
+    const problems = await checkBoardSlide(origin);
+    stop();
+    total++;
+    if (problems.length) { failed++; console.error(`board, slide & preview: ${problems.slice(0, 3).join("; ")}`); }
+  };
+  const tasks = [oldServer, boardSlide, ...jobs.map(([name, hand, screen]) => async () => {
     const server = vault();
     const { origin, stop } = await startSite({ local: true, firebase: {} }, server.api);
     const problems = await checkView(origin, server, name, hand === "finger", screen, hand.startsWith("quick"));

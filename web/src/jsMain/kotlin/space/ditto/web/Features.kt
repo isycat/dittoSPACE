@@ -16,8 +16,8 @@ object Features {
     private const val CACHE = "ds-modules"
     private var modules: List<String> by mutableStateOf(if (Config.demo) listOf("ai") else emptyList())
 
-    /** Robots: their pages, settings, mentions and marks. */
-    val ai: Boolean get() = "ai" in modules
+    /** Robots: their pages, settings, mentions and marks. Off as well for somebody who may not see robots. */
+    val ai: Boolean get() = "ai" in modules && !Permissions.lacks("ROBOTS_READ")
 
     /** Time from ActivityWatch on the Activity page. */
     val activityWatch: Boolean get() = "activitywatch" in modules

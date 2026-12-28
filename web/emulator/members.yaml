@@ -7,5 +7,5 @@ members:
     google: alex@example.com
     github_id: "1000001"   # numeric GitHub id, as in providerData (spec §3.1)
   - id: corin
-    role: member
+    role: contributor
     google: corin@example.com

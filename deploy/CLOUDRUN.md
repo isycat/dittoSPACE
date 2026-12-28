@@ -65,7 +65,7 @@ members:
     google: alex@example.com
   - id: sam
     name: Sam
-    role: member
+    role: contributor        # or visitor, for somebody from outside: sees what is public, and their items wait for approval
     google: sam@example.com
     github_id: 1234567          # only for GitHub sign-in: the "id" at https://api.github.com/users/<login>
 ```

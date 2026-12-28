@@ -107,7 +107,7 @@ fun me(s: SessionState.Member): String? {
 @Composable
 private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     val data = LocalData.current
-    val review = if (live.waits && canReview(live.project.ifBlank { Config.project })) rememberReview(live) else null
+    val review = if (!live.approved && canReview(live.project.ifBlank { Config.project })) rememberReview(live) else null
     // A reviewer reads the copy they approve, not whatever is newest.
     val item = review?.copy?.item ?: live
     val scope = rememberCoroutineScope()
@@ -121,6 +121,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     val itemProject = item.project.ifBlank { Config.project }
     val canWrite = Permissions.can("ITEMS_WRITE", itemProject)
     val canDelete = Permissions.can("ITEMS_DELETE", itemProject)
+    val canReact = Permissions.can("REACTIONS_WRITE", itemProject)
     val isProject = item.kind == "project"
     val targetProj = item.linkedProjectInfo()
     val targetName = targetProj?.name ?: item.linkedProject
@@ -242,7 +243,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     }
                 }
                 Div({ classes("row", "wrap"); style { property("gap", "6px 14px"); property("align-items", "center") } }) {
-                    if (item.state == WAITING_STATE || !canWrite) StatePill(item.state, big = true)
+                    if (!canWrite) StatePill(item.state, big = true)
                     else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
                     if (isProject && item.linkedProject.isNotBlank()) {
                         A(withBasePath("/p/${item.linkedProject}/board"), {
@@ -264,7 +265,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     }
                 }
             }
-            if (item.waits) WaitingNotice(item, review)
+            if (!item.approved) WaitingNotice(item, review)
             Div({ classes("tl") }) {
                 fun stamp(iso: String): String {
                     val c = clock(iso)
@@ -311,11 +312,11 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                             onClick { if (editing) saveEdit() else saveTicks() }
                         }) { Text(if (saving) "Saving…" else "Save changes") }
                     }),
-                    onReact = react("body"),
+                    onReact = react("body").takeIf { canReact },
                 )
                 // Log is stored newest first (spec §2.3); the timeline reads oldest first, like GitHub.
                 item.log.reversed().filter { it.id != "c0" }.forEach { e ->
-                    if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id))
+                    if (e.bodyHtml != null) Comment(e.actor, stamp(e.at), e.bodyHtml, item.reactions[e.id].orEmpty(), e.id, e.via, me, onReact = react(e.id).takeIf { canReact })
                     else Event(e)
                 }
                 review?.copy?.let { copy -> LocalWebPlugins.current.plugins.forEach { it.RenderReviewSection(copy.fields) } }
@@ -367,7 +368,7 @@ private fun Comment(
     author: String, whenText: String, html: String, rx: Map<String, List<String>>, cid: String, via: String?, me: String?,
     isAuthor: Boolean = false, inheritedFrom: String? = null, onEdit: (() -> Unit)? = null,
     ticks: Map<Int, Boolean> = emptyMap(), onTick: ((Int, Boolean) -> Unit)? = null,
-    editor: (@Composable () -> Unit)? = null, actions: (@Composable () -> Unit)? = null, onReact: (String) -> Unit,
+    editor: (@Composable () -> Unit)? = null, actions: (@Composable () -> Unit)? = null, onReact: ((String) -> Unit)?,
 ) {
     val people = LocalPeople.current
     // A thumbs-up from a member (not an agent) is approval (spec §2.7).
@@ -400,7 +401,7 @@ private fun Comment(
             }
         }
         Footer {
-            Reactions(rx, me, onToggle = onReact)
+            Reactions(rx, me, canReact = onReact != null, onToggle = onReact ?: {})
             if (actions != null) Span({ classes("cmtact") }) { actions() }
         }
     }

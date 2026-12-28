@@ -183,7 +183,7 @@ class EpicPrefixAndAliasTest {
                 id = "CODE-2",
                 explicitPrefix = "CODE-UX",
                 actorId = "bob",
-                actorRole = "member",
+                actorRole = "contributor",
             )
         }
         val (adminOld, adminMigrated) = backlog.migrateItemId(

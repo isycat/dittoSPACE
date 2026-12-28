@@ -15,7 +15,7 @@ object SampleData : DataSource {
 
     private val people = listOf(
         Person("alex", "alex", false, "owner"),
-        Person("corin", "Corin", false, "member"),
+        Person("corin", "Corin", false, "contributor"),
         Person("cad-coord", "cad-coord", true, "Example CAD"),
         Person("code-coord", "code-coord", true, "Example IDE"),
         Person("host-coord", "host-coord", true, "host"),

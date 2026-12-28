@@ -49,9 +49,9 @@ class FileAttachmentPermissionsTest {
     )
 
     private val erin = Member(id = "erin", name = "Erin", role = "owner")
-    private val alice = Member(id = "alice", name = "Alice", role = "member")
-    private val bob = Member(id = "bob", name = "Bob", role = "member")
-    private val charlie = Member(id = "charlie", name = "Charlie", role = "member")
+    private val alice = Member(id = "alice", name = "Alice", role = "contributor")
+    private val bob = Member(id = "bob", name = "Bob", role = "contributor")
+    private val charlie = Member(id = "charlie", name = "Charlie", role = "contributor")
     private val guest = Member(id = "guest", name = "Guest", role = "default")
     private val secBot = Member(id = "sec-bot", name = "Sec Bot", role = "robot")
     private val pubBot = Member(id = "pub-bot", name = "Pub Bot", role = "robot")
@@ -76,7 +76,7 @@ class FileAttachmentPermissionsTest {
             roles = AccessConfig.DEFAULT.roles + ("restricted" to setOf(Permission.ITEMS_CREATE)),
             projects = mapOf(
                 "secret" to mapOf(
-                    "alice" to listOf("member"),
+                    "alice" to listOf("contributor"),
                     "sec-bot" to listOf("robot"),
                 ),
             ),
@@ -246,7 +246,7 @@ class FileAttachmentPermissionsTest {
             actorId = "erin",
             actorRole = "owner",
         )
-        val dm = chatExt.openDm("alice", listOf("bob"), actorRole = "member")
+        val dm = chatExt.openDm("alice", listOf("bob"), actorRole = "contributor")
 
         val imageStore = InMemoryImageStore()
         val images = ImagesRoutes(verifier, imageStore, accessControl = ac, chat = chat, backlog = backlog)
@@ -320,7 +320,7 @@ class FileAttachmentPermissionsTest {
         val chatStore = InMemoryChatStore()
         val chat = ChatService(chatStore, accessControl = ac)
         val chatExt = ChatExtensions(chat, chatStore, accessControl = ac)
-        val dm = chatExt.openDm("alice", listOf("bob"), actorRole = "member")
+        val dm = chatExt.openDm("alice", listOf("bob"), actorRole = "contributor")
 
         val imageStore = InMemoryImageStore()
         // Pre-seed legacy files WITHOUT any FileMetadata sidecars:
@@ -348,7 +348,7 @@ class FileAttachmentPermissionsTest {
         )
         // 4. Referenced in a private DM message
         imageStore.put("img/2026-dmlegacy.png", "image/png", validPng)
-        chat.postMessage(dm.id, "alice", "Look ![img](/api/chat/images/2026-dmlegacy.png)", actorRole = "member")
+        chat.postMessage(dm.id, "alice", "Look ![img](/api/chat/images/2026-dmlegacy.png)", actorRole = "contributor")
         // 5. Completely unknown / orphan legacy files with NO references anywhere
         imageStore.put("img/2026-orphan.png", "image/png", validPng)
         val orphanFileId = "fedcba9876543210fedcba9876543210"
@@ -402,11 +402,11 @@ class FileAttachmentPermissionsTest {
         imageStore.put("img/project-icons/secret.png", "image/png", validPng)
         assertEquals(
             FileAccessResult.FORBIDDEN,
-            FileAccessPolicy.authorizeRead("bob", "member", "img/project-icons/secret.png", emptyList(), imageStore, ac, backlog),
+            FileAccessPolicy.authorizeRead("bob", "contributor", "img/project-icons/secret.png", emptyList(), imageStore, ac, backlog),
         )
         assertEquals(
             FileAccessResult.ALLOWED,
-            FileAccessPolicy.authorizeRead("alice", "member", "img/project-icons/secret.png", emptyList(), imageStore, ac, backlog),
+            FileAccessPolicy.authorizeRead("alice", "contributor", "img/project-icons/secret.png", emptyList(), imageStore, ac, backlog),
         )
     }
 

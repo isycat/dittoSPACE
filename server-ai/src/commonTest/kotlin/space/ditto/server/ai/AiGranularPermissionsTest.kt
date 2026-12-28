@@ -230,10 +230,10 @@ class AiGranularPermissionsTest {
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 roles = AccessConfig.DEFAULT.roles + mapOf(
-                    "robot-mgr" to setOf(Permission.ROBOTS_READ, Permission.DELIVERIES_READ, Permission.ROBOTS_MANAGE),
-                    "wake-cfg" to setOf(Permission.ROBOTS_READ, Permission.ROBOTS_WAKE_WRITE),
-                    "app-approver" to setOf(Permission.APPS_APPROVE),
-                    "law-editor" to setOf(Permission.ROBOTS_READ, Permission.LAWBOOK_WRITE),
+                    "robot-mgr" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ROBOTS_READ, Permission.DELIVERIES_READ, Permission.ROBOTS_MANAGE),
+                    "wake-cfg" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ROBOTS_READ, Permission.ROBOTS_WAKE_WRITE),
+                    "app-approver" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.APPS_APPROVE),
+                    "law-editor" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ROBOTS_READ, Permission.LAWBOOK_WRITE),
                 ),
                 actors = mapOf(
                     "mgr" to listOf("robot-mgr"),
@@ -245,11 +245,11 @@ class AiGranularPermissionsTest {
         )
         val verifier = SessionVerifier { tok ->
             when (tok) {
-                "member" -> MemberPrincipal(Member(id = "bob", name = "Bob", role = "member"))
-                "mgr" -> MemberPrincipal(Member(id = "mgr", name = "Manager", role = "member"))
-                "waker" -> MemberPrincipal(Member(id = "waker", name = "Wake Cfg", role = "member"))
-                "approver" -> MemberPrincipal(Member(id = "approver", name = "Approver", role = "member"))
-                "lawyer" -> MemberPrincipal(Member(id = "lawyer", name = "Lawyer", role = "member"))
+                "member" -> MemberPrincipal(Member(id = "bob", name = "Bob", role = "contributor"))
+                "mgr" -> MemberPrincipal(Member(id = "mgr", name = "Manager", role = "contributor"))
+                "waker" -> MemberPrincipal(Member(id = "waker", name = "Wake Cfg", role = "contributor"))
+                "approver" -> MemberPrincipal(Member(id = "approver", name = "Approver", role = "contributor"))
+                "lawyer" -> MemberPrincipal(Member(id = "lawyer", name = "Lawyer", role = "contributor"))
                 else -> null
             }
         }

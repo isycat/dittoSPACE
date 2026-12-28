@@ -50,7 +50,7 @@ const items = [
 
 /** What the server adds for someone who may read unapproved items: they are not in the board document. */
 export const waiting = [
-  item("CAD-152", "The app closes on a large file", { kind: "bug", state: "triage", approved: false, created_by: "anonymous" }),
+  item("CAD-152", "The app closes on a large file", { kind: "bug", state: "backlog", approved: false, created_by: "anonymous" }),
   item("CAD-153", "Longer names in the parts list", { state: "inbox", approved: false, created_by: "corin" }),
 ];
 
@@ -108,7 +108,7 @@ export const messages = [
   { seq: 3, author: "corin", text: "Thanks", at: ago(30), edited_at: ago(20) },
 ];
 export const people = [
-  { id: "alex", name: "Alex", kind: "member", role: "owner" }, { id: "corin", name: "Corin", kind: "member", role: "member" },
+  { id: "alex", name: "Alex", kind: "member", role: "owner" }, { id: "corin", name: "Corin", kind: "member", role: "contributor" },
   { id: "cad-coord", name: "cad-coord", kind: "coordinator", role: "" },
 ];
 export const board = withOddValues({ rows: items, counts: { open: 7, done: 1 } });
@@ -152,6 +152,7 @@ const everything = [
   "WIKI_DELETE",
   "CHANNELS_READ_PUBLIC",
   "CHANNELS_POST_PUBLIC",
+  "CHANNELS_POST_PRIVATE",
   "CHANNELS_CREATE_PUBLIC",
   "CHANNELS_CREATE_PRIVATE",
   "CHANNELS_TOPIC_WRITE",
@@ -159,6 +160,7 @@ const everything = [
   "CHANNELS_DELETE",
   "CHANNELS_OWNERS_WRITE",
   "MESSAGES_DELETE_OTHERS",
+  "REACTIONS_WRITE",
   "ANNOUNCEMENTS_SEND",
   "SUBSCRIPTIONS_MANAGE",
   "SOURCES_WRITE",
@@ -189,7 +191,7 @@ const ANSWERS = [
   ["devices", () => ({ devices: [{ id: "d1", name: "EXAMPLE-PC", online: true, last_seen: ago(1), companion_version: "1.0.0" }] })],
   ["access", () => ({
     actor: "alex", role: "owner", permissions: everything, all_permissions: everything,
-    config: { roles: { owner: ["ADMIN"], member: ["PROJECTS_READ", "BACKLOG_READ", "ITEMS_CREATE", "ITEMS_WRITE"] }, actors: { alex: ["owner"], corin: ["member"] }, projects: { exampleweb: { corin: ["member"] } }, private_projects: ["exampleweb"] },
+    config: { roles: { owner: ["ADMIN"], contributor: ["PROJECTS_READ", "BACKLOG_READ", "ITEMS_CREATE", "ITEMS_WRITE"], visitor: ["PROJECTS_READ", "BACKLOG_READ"] }, actors: { alex: ["owner"], corin: ["contributor"] }, projects: { exampleweb: { corin: ["contributor"] } }, private_projects: ["exampleweb"] },
   })],
   ["overview", () => ({
     coordinators: { total: 3, by_status: { working: 1, idle: 1, paused: 1 } }, deliveries_last_24h: { acked: 18, failed: 1 },

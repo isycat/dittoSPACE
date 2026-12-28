@@ -81,15 +81,15 @@ class GranularPermissionsTest {
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 roles = AccessConfig.DEFAULT.roles + mapOf(
-                    "items_writer" to setOf(Permission.PROJECTS_READ, Permission.ITEMS_WRITE),
-                    "items_deleter" to setOf(Permission.PROJECTS_READ, Permission.ITEMS_DELETE),
-                    "prefix_writer" to setOf(Permission.PROJECTS_READ, Permission.ITEMS_PREFIX_WRITE),
-                    "proj_writer" to setOf(Permission.PROJECTS_WRITE),
-                    "proj_vis" to setOf(Permission.PROJECTS_VISIBILITY),
-                    "proj_icon" to setOf(Permission.PROJECT_ICON_WRITE),
-                    "wiki_writer" to setOf(Permission.PROJECTS_READ, Permission.WIKI_WRITE),
-                    "wiki_mover" to setOf(Permission.PROJECTS_READ, Permission.WIKI_MOVE),
-                    "wiki_deleter" to setOf(Permission.PROJECTS_READ, Permission.WIKI_DELETE),
+                    "items_writer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.ITEMS_WRITE),
+                    "items_deleter" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.ITEMS_DELETE),
+                    "prefix_writer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.ITEMS_PREFIX_WRITE),
+                    "proj_writer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_WRITE),
+                    "proj_vis" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_VISIBILITY),
+                    "proj_icon" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECT_ICON_WRITE),
+                    "wiki_writer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.WIKI_WRITE),
+                    "wiki_mover" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.WIKI_MOVE),
+                    "wiki_deleter" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.WIKI_DELETE),
                 ),
             ),
         )
@@ -308,22 +308,22 @@ class GranularPermissionsTest {
         val subMgr = Member(id = "sub_mgr", name = "Sub Mgr", role = "sub_mgr")
         val srcWriter = Member(id = "src_writer", name = "Src Writer", role = "src_writer")
         val ghAdmin = Member(id = "gh_admin", name = "GH Admin", role = "gh_admin")
-        val plainMember = Member(id = "bob", name = "Bob", role = "member")
+        val plainMember = Member(id = "bob", name = "Bob", role = "contributor")
 
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 roles = AccessConfig.DEFAULT.roles + mapOf(
-                    "poster" to setOf(Permission.CHANNELS_READ_PUBLIC, Permission.CHANNELS_POST_PUBLIC),
-                    "announcer" to setOf(Permission.ANNOUNCEMENTS_SEND),
-                    "ch_creator" to setOf(Permission.CHANNELS_CREATE_PUBLIC),
-                    "topic_mgr" to setOf(Permission.CHANNELS_TOPIC_WRITE),
-                    "pinner" to setOf(Permission.CHANNELS_PIN),
-                    "ch_deleter" to setOf(Permission.CHANNELS_DELETE),
-                    "owners_mgr" to setOf(Permission.CHANNELS_OWNERS_WRITE),
-                    "msg_deleter" to setOf(Permission.MESSAGES_DELETE_OTHERS),
-                    "sub_mgr" to setOf(Permission.SUBSCRIPTIONS_MANAGE),
-                    "src_writer" to setOf(Permission.SOURCES_WRITE),
-                    "gh_admin" to setOf(Permission.GITHUB_ADMIN),
+                    "poster" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_READ_PUBLIC, Permission.CHANNELS_POST_PUBLIC),
+                    "announcer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ANNOUNCEMENTS_SEND),
+                    "ch_creator" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_CREATE_PUBLIC),
+                    "topic_mgr" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_TOPIC_WRITE),
+                    "pinner" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_PIN),
+                    "ch_deleter" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_DELETE),
+                    "owners_mgr" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.CHANNELS_OWNERS_WRITE),
+                    "msg_deleter" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.MESSAGES_DELETE_OTHERS),
+                    "sub_mgr" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.SUBSCRIPTIONS_MANAGE),
+                    "src_writer" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.SOURCES_WRITE),
+                    "gh_admin" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.GITHUB_ADMIN),
                 ),
             ),
         )
@@ -603,14 +603,14 @@ class GranularPermissionsTest {
     @Test
     fun staysAsIsRulesAndV1VsV2YamlBackwardCompatibilityWork() = testApplication {
         val owner = Member(id = "owner1", name = "Owner", role = "owner")
-        val alice = Member(id = "alice", name = "Alice", role = "member")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val alice = Member(id = "alice", name = "Alice", role = "contributor")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = memberVerifier(owner, alice, bob)
         val ac = AccessControl()
         val store = InMemoryChatStore()
         val chat = ChatService(store, accessControl = ac)
         chat.createChannel("team", owners = listOf("alice"), actorId = "owner1", actorRole = "owner")
-        val aliceMsg = chat.postMessage("team", "alice", "My own note", actorRole = "member")
+        val aliceMsg = chat.postMessage("team", "alice", "My own note", actorRole = "contributor")
         val ownerMsg = chat.postMessage("team", "owner1", "Owner note", actorRole = "owner")
 
         application {
@@ -688,9 +688,9 @@ class GranularPermissionsTest {
         assertFalse(Permission.CHANNELS_PIN in v2Perms)
         assertFalse(Permission.SUBSCRIPTIONS_MANAGE in v2Perms)
 
-        // renderAccessYaml emits version: 2
+        // renderAccessYaml emits version: 3
         val rendered = AccessControl.renderAccessYaml(v2Cfg)
-        assertTrue(rendered.lineSequence().first().trim() == "version: 2")
+        assertTrue(rendered.lineSequence().first().trim() == "version: 3")
         val reparsed = AccessControl.parseAccessYaml(rendered)
         assertFalse(Permission.WIKI_MOVE in reparsed.roles["strict_member"].orEmpty())
     }
@@ -699,10 +699,11 @@ class GranularPermissionsTest {
     fun putAccessEscalationGuardPreventsUnheldGrantsRevokesAndSelfRoleChange() = testApplication {
         val owner = Member(id = "owner1", name = "Owner", role = "owner")
         val mgr = Member(id = "mgr", name = "Manager", role = "access_mgr")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
 
         val initialRoles = AccessConfig.DEFAULT.roles + mapOf(
             "access_mgr" to setOf(
+                Permission.ITEMS_CREATE_APPROVED,
                 Permission.ACCESS_WRITE,
                 Permission.PROJECTS_READ,
                 Permission.BACKLOG_READ,
@@ -815,7 +816,7 @@ class GranularPermissionsTest {
                             "roles",
                             AccessControl.encodeConfigJson(
                                 ac.config().copy(
-                                    roles = ac.config().roles + ("editor" to setOf(Permission.PROJECTS_READ, Permission.BACKLOG_READ, Permission.ITEMS_WRITE)),
+                                    roles = ac.config().roles + ("editor" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.PROJECTS_READ, Permission.BACKLOG_READ, Permission.ITEMS_WRITE)),
                                 ),
                             )["roles"]!!,
                         )
@@ -830,20 +831,20 @@ class GranularPermissionsTest {
             )
         }
         assertEquals(HttpStatusCode.OK, allowedEdit.status)
-        assertTrue(ac.can("bob", "member", Permission.ITEMS_WRITE))
-        assertFalse(ac.can("bob", "member", Permission.ITEMS_DELETE))
+        assertTrue(ac.can("bob", "contributor", Permission.ITEMS_WRITE))
+        assertFalse(ac.can("bob", "contributor", Permission.ITEMS_DELETE))
     }
 
     @Test
     fun ds90AnnouncementResendAndChannelAgentRoutesEnforceRobotsManage() = testApplication {
         val owner = Member(id = "owner1", name = "Owner", role = "owner")
         val assistant = Member(id = "bot_mgr", name = "Bot Manager", role = "bot_mgr")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
 
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 roles = AccessConfig.DEFAULT.roles + mapOf(
-                    "bot_mgr" to setOf(Permission.ROBOTS_MANAGE, Permission.CHANNELS_READ_PUBLIC),
+                    "bot_mgr" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ROBOTS_MANAGE, Permission.CHANNELS_READ_PUBLIC),
                 ),
             ),
         )
@@ -1010,9 +1011,9 @@ class GranularPermissionsTest {
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 roles = AccessConfig.DEFAULT.roles + mapOf(
-                    "only_delete" to setOf(Permission.ITEMS_DELETE),
-                    "only_prefix" to setOf(Permission.ITEMS_PREFIX_WRITE),
-                    "only_write" to setOf(Permission.ITEMS_WRITE),
+                    "only_delete" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ITEMS_DELETE),
+                    "only_prefix" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ITEMS_PREFIX_WRITE),
+                    "only_write" to setOf(Permission.ITEMS_CREATE_APPROVED, Permission.ITEMS_WRITE),
                 ),
             ),
         )

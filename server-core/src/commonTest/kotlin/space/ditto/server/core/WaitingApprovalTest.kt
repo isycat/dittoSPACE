@@ -21,17 +21,19 @@ import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
+import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.backlog.ItemRecord
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
-/** A report from outside waits in `triage` until an owner approves or dismisses it. */
+/** An unapproved item keeps an ordinary state and waits until an owner approves or dismisses it. */
 class WaitingApprovalTest {
     private val store = InMemoryBacklogStore()
     private val access = AccessControl()
@@ -42,7 +44,7 @@ class WaitingApprovalTest {
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner"))
-                "bob" -> MemberPrincipal(Member(id = "bob", name = "Bob", role = "member"))
+                "bob" -> MemberPrincipal(Member(id = "bob", name = "Bob", role = "contributor"))
                 else -> null
             }
         }
@@ -55,7 +57,7 @@ class WaitingApprovalTest {
     }
 
     private suspend fun report(id: String, createdAt: String = "2026-01-01T00:00:00Z") = store.saveItem(
-        ItemRecord(id = id, project = "example3d", title = "Report $id", kind = "bug", state = "triage", approved = false, createdBy = "anonymous", createdAt = createdAt),
+        ItemRecord(id = id, project = "example3d", title = "Report $id", kind = "bug", state = "inbox", approved = false, createdBy = "anonymous", createdAt = createdAt),
     )
 
     private suspend fun HttpClient.version(id: String, who: String): String? =
@@ -78,14 +80,41 @@ class WaitingApprovalTest {
     }
 
     @Test
-    fun approveMovesTheReportToBacklog() = testApplication {
+    fun approveChangesNothingButTheApproval() = testApplication {
         start()
         report("D3D-1")
+        val before = backlog.getItem("example3d", "D3D-1")
         assertEquals(HttpStatusCode.OK, client.review("D3D-1", "approve", "erin").status)
         val item = backlog.getItem("example3d", "D3D-1")
-        assertTrue(item.approved)
-        assertEquals("backlog", item.state)
-        assertTrue(item.phaseHistory.last().endsWith("|triage|backlog|erin"))
+        assertEquals(before.copy(approved = true, sha = item.sha, updatedAt = item.updatedAt), item)
+    }
+
+    @Test
+    fun aNewStateDoesNotApprove() = testApplication {
+        start()
+        report("D3D-1")
+        for (state in listOf("backlog", "ready", "in_progress")) {
+            backlog.updateItem("example3d", "D3D-1", "erin", state = state, actorRole = "owner")
+            val item = backlog.getItem("example3d", "D3D-1")
+            assertEquals(state to false, item.state to item.approved)
+            assertEquals(listOf("D3D-1") to 1, client.waiting("erin"))
+        }
+    }
+
+    @Test
+    fun theOldWaitingStateIsRefusedAndNamesWhatToUse() = testApplication {
+        start()
+        report("D3D-1")
+        val attempts = listOf<suspend () -> Unit>(
+            { backlog.updateItem("example3d", "D3D-1", "erin", state = "triage", actorRole = "owner") },
+            { backlog.createItem("example3d", "t", "erin", state = "triage", actorRole = "owner") },
+            { backlog.listItems("example3d", state = "Triage") },
+        )
+        for (attempt in attempts) {
+            val e = assertFailsWith<BacklogException> { attempt() }
+            assertEquals("bad_enum", e.code)
+            assertTrue("inbox" in e.message, e.message)
+        }
     }
 
     @Test
@@ -110,16 +139,6 @@ class WaitingApprovalTest {
         for (changed in listOf(item.copy(title = "t2"), item.copy(bodyMd = "b\u200B"), item.copy(tags = listOf("x")), item.copy(deadline = "2027-01-01"))) {
             assertNotEquals(v, BacklogService.reviewVersion(changed))
         }
-    }
-
-    @Test
-    fun approveLeavesTheStateOfAnItemThatDoesNotWait() = testApplication {
-        start()
-        store.saveItem(ItemRecord(id = "D3D-1", project = "example3d", title = "t", state = "ready", approved = false))
-        client.review("D3D-1", "approve", "erin")
-        val item = backlog.getItem("example3d", "D3D-1")
-        assertTrue(item.approved)
-        assertEquals("ready", item.state)
     }
 
     @Test
@@ -150,7 +169,7 @@ class WaitingApprovalTest {
             assertEquals(HttpStatusCode.Forbidden, client.review("D3D-1", action, "bob").status)
             assertEquals(null, client.version("D3D-1", "bob"))
         }
-        assertEquals("triage", backlog.getItem("example3d", "D3D-1").state)
+        assertEquals("inbox", backlog.getItem("example3d", "D3D-1").state)
         assertEquals(emptyList<String>() to 0, client.waiting("bob"))
         assertEquals(listOf("D3D-2", "D3D-1") to 2, client.waiting("erin"))
 

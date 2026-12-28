@@ -67,7 +67,7 @@ class UnapprovedReportsTest {
         images.put("img/$picture", "image/png", byteArrayOf(1, 2, 3))
         store.saveItem(
             ItemRecord(
-                id = "AL-1", project = "alpha", title = "SECRET title", kind = "bug", state = "triage", tags = listOf("bug-report"),
+                id = "AL-1", project = "alpha", title = "SECRET title", kind = "bug", state = "inbox", tags = listOf("bug-report"),
                 roadmap = "epic", bodyMd = "SECRET text ![shot](/img/$picture)", approved = false, createdBy = "anonymous",
             ),
         )
@@ -94,8 +94,21 @@ class UnapprovedReportsTest {
     }
 
     @Test
+    fun noStateLetsARobotSeeIt() = reportTest {
+        for (state in listOf("inbox", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped")) {
+            store.saveItem(store.getItem("alpha", "AL-1")!!.copy(state = state))
+            assertEquals("[]", call("task_list", "project" to "alpha"), state)
+            assertEquals("[]", call("task_list", "state" to state), state)
+            assertEquals(call("task_get", "id" to "AL-9").replace("AL-9", "AL-1"), call("task_get", "id" to "AL-1"), state)
+            assertFalse("AL-1" in call("roadmap_list", "project" to "alpha", "items" to JsonPrimitive(true)), state)
+        }
+        val old = call("task_list", "state" to "triage")
+        assertTrue("inbox" in old && "SECRET" !in old, old)
+    }
+
+    @Test
     fun noListOrCountShowsIt() = reportTest {
-        for (filter in listOf(emptyArray(), arrayOf("state" to "triage"), arrayOf("q" to "SECRET"), arrayOf("kind" to "bug"))) {
+        for (filter in listOf(emptyArray(), arrayOf("state" to "inbox"), arrayOf("q" to "SECRET"), arrayOf("kind" to "bug"))) {
             assertEquals("[]", call("task_list", *filter))
             assertEquals("[]", call("task_list", "project" to "alpha", *filter))
         }
@@ -189,7 +202,7 @@ class UnapprovedReportsTest {
     fun approvedItIsAnOrdinaryTaskAndRobotTasksNeedNoApproval() = reportTest {
         backlog.approveItem("alpha", "AL-1", "erin", actorRole = "owner")
         assertEquals(CoreJson.encodeToString(ItemRecord.serializer(), backlog.getItem("alpha", "AL-1")), call("task_get", "id" to "AL-1"))
-        assertTrue("AL-1" in call("task_list", "state" to "backlog"))
+        assertTrue("AL-1" in call("task_list", "state" to "inbox"))
 
         call("task_create", "project" to "alpha", "title" to "mine")
         val mine = CoreJson.parseToJsonElement(call("task_get", "id" to "AL-2")).jsonObject

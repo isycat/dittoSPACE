@@ -18,7 +18,7 @@ private val BASE_SHA = may("base_sha", "The sha you last read. The change is ref
 private val SPACE = must("space", "Wiki space, which is a project id. wiki_spaces lists them.")
 private val PATH = must("path", "Page path in the space.")
 
-private const val STATES = "triage, backlog, ready, in_progress, review, blocked, done or wontfix."
+private const val STATES = "inbox, backlog, ready, in_progress, review, blocked, done, dropped or wontfix."
 private const val LIST = "array"
 
 /** What each tool accepts, for robots: a tool that does not say so makes them guess. */

@@ -165,17 +165,20 @@ fun ChatScreen(s: SessionState.Member) {
                 }
             }
             src.problem?.let { p -> E("div", "banner warn", "margin:0 12px 8px") { Icon("cloud_off"); E("div", "grow") { T(p) } } }
-            val canPost = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
+            val canPost = canPostIn(ch)
             Stream(src, ch, me, canPost)
             val ph = if (ch.kind != "channel") "Message ${ch.name}" else "Message #${ch.name}"
             if (canPost) SendBox(ch.id, ph, onCommand = { src.reload(ch.id) }) { text, notify -> src.post(ch.id, me, text, notify = notify) }
         }
         if (view == null && ChatUi.side != null) E("aside", "people side") {
-            val canPost = !ch.public || Permissions.can("CHANNELS_POST_PUBLIC")
+            val canPost = canPostIn(ch)
             if (ChatUi.side == "details") Details(src, ch, me) else ThreadPane(src, ch, me, canPost)
         }
     } }
 }
+
+/** Whether I may write in [ch], which includes changing what I wrote there. */
+private fun canPostIn(ch: ChatChannel) = Permissions.can(if (ch.public) "CHANNELS_POST_PUBLIC" else "CHANNELS_POST_PRIVATE")
 
 @Composable
 private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
@@ -464,7 +467,7 @@ private fun Msg(src: ChatSource, ch: ChatChannel, raw: ChatMessage, me: String, 
                 E("button", "btn sm tonal", onClick = { src.retry(ch.id, m.local) }) { T("Retry") }
                 E("button", "btn sm txt", onClick = { src.discard(ch.id, m.local) }) { T("Discard") }
             }
-            if (m.reactions.isNotEmpty()) E("div", "rxrow") { Reactions(m.reactions, me, compact = true) { code -> src.react(ch.id, m.seq, code, me) } }
+            if (m.reactions.isNotEmpty()) E("div", "rxrow") { Reactions(m.reactions, me, compact = true, canReact = Permissions.can("REACTIONS_WRITE")) { code -> src.react(ch.id, m.seq, code, me) } }
             if (!inThread && m.replyCount > 0) {
                 E("button", "replies", onClick = { ChatUi.thread = m.seq; ChatUi.side = "thread" }) {
                     val who = src.messages(ch.id, m.seq).filter { it.seq != m.seq }.map { it.author }.distinct()
@@ -520,18 +523,18 @@ private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
 @Composable
 private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: String, inThread: Boolean, canPost: Boolean) {
     val target = if (inThread) "thread" else "main"
-    val canDelete = m.author == me || Permissions.can("MESSAGES_DELETE_OTHERS")
+    val canDelete = m.author == me && canPost || Permissions.can("MESSAGES_DELETE_OTHERS")
     fun quote() { ChatUi.insert = target to m.text.lines().joinToString("\n") { "> $it" } + "\n" }
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
-        Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
-        if (!inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
+        if (Permissions.can("REACTIONS_WRITE")) Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (canPost && !inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
         if (canPost) E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
         E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
         Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
             ChatUi.activeMsg = null
-            val own = m.author == me
+            val own = m.author == me && canPost
             openMenu(ev.nativeEvent, listOfNotNull(
                 if (own) MenuItem("edit", "Edit message") { ChatUi.editing = "${ch.id}:${m.seq}" } else null,
                 MenuItem("link", "Copy link") { window.navigator.clipboard.writeText(link()); Ui.toast("Link copied") },
@@ -734,7 +737,7 @@ private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
                 val isChannelOwner = me in explicitOwners
-                val canManageOwners = isChannelOwner || Permissions.can("CHANNELS_OWNERS_WRITE")
+                val canManageOwners = isChannelOwner && canPostIn(ch) || Permissions.can("CHANNELS_OWNERS_WRITE")
                 val projOwn = if (ch.project.isNotEmpty()) {
                     val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
                     if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()

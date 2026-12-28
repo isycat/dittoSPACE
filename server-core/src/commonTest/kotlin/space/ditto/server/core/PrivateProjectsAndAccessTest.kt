@@ -53,7 +53,7 @@ class PrivateProjectsAndAccessTest {
     @Test
     fun privateProjectHiddenFromDefaultAndMemberVisibleToOwnerAndGrantedMember() = testApplication {
         val guest = Member(id = "guest1", name = "Guest", role = "default")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val remy = Member(id = "remy", name = "Remy", role = "owner")
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -224,7 +224,7 @@ class PrivateProjectsAndAccessTest {
         val grantRes = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"projects":{"stealth":{"bob":["member"]}}}""")
+            setBody("""{"projects":{"stealth":{"bob":["contributor"]}}}""")
         }
         assertEquals(HttpStatusCode.OK, grantRes.status)
 
@@ -286,7 +286,7 @@ class PrivateProjectsAndAccessTest {
     @Test
     fun accessApiPartialUpdateAndPrivateProjectsYamlRoundTrip() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "remy" -> MemberPrincipal(remy)
@@ -319,18 +319,18 @@ class PrivateProjectsAndAccessTest {
             setBody("""{"actors":{"bob":["owner"]}}""")
         }
         assertEquals(HttpStatusCode.OK, putActors.status)
-        assertTrue(ac.can("bob", "member", Permission.ADMIN))
+        assertTrue(ac.can("bob", "contributor", Permission.ADMIN))
 
         // YAML round-trip for private_projects
         val cfg = AccessConfig(
             roles = AccessConfig.DEFAULT.roles,
-            actors = mapOf("bob" to listOf("member")),
-            projects = mapOf("stealth" to mapOf("bob" to listOf("member"))),
+            actors = mapOf("bob" to listOf("contributor")),
+            projects = mapOf("stealth" to mapOf("bob" to listOf("contributor"))),
             privateProjects = setOf("stealth", "alpha"),
         )
         val yaml = AccessControl.renderAccessYaml(cfg)
         val parsed = AccessControl.parseAccessYaml(yaml)
         assertEquals(setOf("stealth", "alpha"), parsed.privateProjects)
-        assertEquals(listOf("member"), parsed.projects["stealth"]?.get("bob"))
+        assertEquals(listOf("contributor"), parsed.projects["stealth"]?.get("bob"))
     }
 }

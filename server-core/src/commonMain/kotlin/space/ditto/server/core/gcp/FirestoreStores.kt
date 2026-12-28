@@ -23,6 +23,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberStore
+import space.ditto.server.core.auth.Roles
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
@@ -83,7 +84,7 @@ class FirestoreMemberStore(
             Member(
                 id = id,
                 name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                role = f["role"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "member" },
+                role = Roles.canonical(f["role"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { Roles.CONTRIBUTOR }),
                 google = f["google"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 githubId = f["github_id"]?.jsonPrimitive?.longOrNull ?: 0L,
                 github = f["github"]?.jsonPrimitive?.contentOrNull.orEmpty(),

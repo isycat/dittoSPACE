@@ -74,7 +74,7 @@ class Review(val live: Item, private val data: DataSource, private val scope: Co
         scope.launch {
             try {
                 data.review(project, live.id, true, read.version)
-                Ui.toast(if (live.state == WAITING_STATE) "Approved. ${live.id} is in Backlog." else "Approved ${live.id}.")
+                Ui.toast("Approved ${live.id}.")
             } catch (e: Throwable) {
                 if ((e as? ApiError)?.status == 409) {
                     changed = true
@@ -97,14 +97,18 @@ fun rememberReview(live: Item): Review {
     return review
 }
 
-/** At the top of a waiting item: that it waits, who sent it and, for those who may decide, the two buttons. */
+/** Marks an unapproved item wherever it is listed. Its state is shown as for any other item. */
+@Composable
+fun UnapprovedPill() = E("span", "pill warn", "flex:none", title = "Nobody has approved this item yet") { Icon("schedule", "s"); T("Unapproved") }
+
+/** At the top of an unapproved item: that it waits, who sent it and, for those who may decide, the two buttons. */
 @Composable
 fun WaitingNotice(item: Item, review: Review?) {
     E("div", "notice warn", attrs = mapOf("role" to "status")) {
         Icon("schedule")
-        E("span", "grow") { T(if (item.reporter.isBlank()) "Waiting for approval." else "Waiting for approval, sent by ${item.reporter}.") }
+        E("span", "grow") { T(if (item.reporter.isBlank()) "Not approved." else "Not approved. Sent by ${item.reporter}.") }
         if (review != null) E("div", "row acts") {
-            DismissButton(review.project, review.live.id)
+            if (item.state != "dropped") DismissButton(review.project, review.live.id)
             val ready = review.copy != null && !review.busy
             E("button", "btn", attrs = if (ready) emptyMap() else mapOf("disabled" to ""), onClick = { review.approve() }) {
                 T(if (review.busy) "Approving…" else "Approve this version")
@@ -166,7 +170,7 @@ fun DismissButton(project: String, id: String, onDone: () -> Unit = {}) {
     }) { T("Dismiss") }
 }
 
-/** One waiting report in a list. It has no Approve: that is only on the item itself, where the report can be read ([WaitingNotice]). */
+/** One unapproved item on the Overview. It has no Approve: that is only on the item itself, where the report can be read ([WaitingNotice]). */
 @Composable
 fun WaitingRow(project: String, id: String, kind: String, title: String, reporter: String, updated: String, projectName: String? = null, onDone: () -> Unit = {}) {
     E("div", "hov", "flex-wrap:wrap") {
@@ -181,21 +185,6 @@ fun WaitingRow(project: String, id: String, kind: String, title: String, reporte
         if (canReview(project)) E("div", "row acts", "gap:12px") {
             DismissButton(project, id, onDone)
             E("a", "btn tonal", href = "/p/$project/items/$id") { Icon("article", "s"); T("Read") }
-        }
-    }
-}
-
-/** The waiting reports of one project, above its backlog list or board. */
-@Composable
-fun WaitingCard(project: String, rows: List<BoardRow>) {
-    if (rows.isEmpty()) return
-    E("section", "card", "margin-bottom:16px") {
-        E("div", "ch") {
-            Icon("schedule", "warnt")
-            E("h3") { T("Waiting for approval"); E("span", "bdg warn") { T("${rows.size}") } }
-        }
-        E("div", "rows", "margin:0 -12px") {
-            rows.forEach { WaitingRow(project, it.id, it.kind, it.title, it.reporter, it.updated) }
         }
     }
 }

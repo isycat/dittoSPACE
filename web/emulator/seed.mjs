@@ -11,7 +11,7 @@ const ago = (min) => new Date(now - min * 60000).toISOString();
 
 const people = [
   { id: "alex", name: "alex", kind: "member", role: "owner" },
-  { id: "corin", name: "Corin", kind: "member", role: "member" },
+  { id: "corin", name: "Corin", kind: "member", role: "contributor" },
   { id: "cad-coord", name: "cad-coord", kind: "agent", role: "Example CAD" },
   { id: "code-coord", name: "code-coord", kind: "agent", role: "Example IDE" },
 ];

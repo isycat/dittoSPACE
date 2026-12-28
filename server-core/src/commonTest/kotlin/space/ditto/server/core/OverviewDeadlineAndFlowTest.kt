@@ -89,8 +89,8 @@ class OverviewDeadlineAndFlowTest {
                   - {prefix: DS}
                 icon: icons/dittospace.png
               - key: SYL
-                id: sylvia
-                name: Sylvia Board
+                id: robin
+                name: Robin Board
                 status: Parked
                 custom_fields:
                   Azure DevOps: 'https://dev.azure.com/org/proj/_boards'
@@ -324,7 +324,7 @@ class OverviewDeadlineAndFlowTest {
 
         application {
             routing {
-                PhaseTimeRoutes(testVerifier("corin", "member"), backlog, ac, nowMillis = { nowMs }).install(this)
+                PhaseTimeRoutes(testVerifier("corin", "contributor"), backlog, ac, nowMillis = { nowMs }).install(this)
             }
         }
 

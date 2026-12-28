@@ -534,7 +534,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                     Text(if (r.preApproved) " · Pre-approved for ${editedProject.ifBlank { r.project }}" else " · Pending approval")
                                 }
                                 Span({ classes("pill", if (r.preApproved) "ok" else "warn") }) {
-                                    Text(if (r.preApproved) "Pre-approved" else "Triage")
+                                    Text(if (r.preApproved) "Pre-approved" else "Needs approval")
                                 }
                             } else {
                                 Icon("person")

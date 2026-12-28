@@ -25,6 +25,8 @@ private const val ASIDE_PX = 8
 /** What a list does with the row that is carried over it. */
 interface Landing {
     fun lift(row: HTMLElement)
+    /** Called with the lifted ghost element when created, and null when drag ends. */
+    fun ghost(el: HTMLElement?) {}
     /** The pointer is at this place. False when the row can't be dropped there. */
     fun aim(x: Double, y: Double): Boolean
     /** Whether letting go now moves the row. */
@@ -62,11 +64,16 @@ fun carryRows(list: HTMLElement, landing: Landing, card: Boolean): () -> Unit {
     fun stop() {
         window.clearTimeout(press)
         window.cancelAnimationFrame(frame)
+        val hadGhost = ghost != null
+        ghost?.parentElement?.parentElement?.remove()
+        ghost = null
+        if (hadGhost) {
+            landing.ghost(null)
+            landing.end()
+        }
         row?.classList?.remove("carried")
         document.body?.classList?.remove("dragging", "nodrop")
-        ghost?.parentElement?.parentElement?.remove()
-        if (ghost != null) landing.end()
-        row = null; ghost = null; pointer = -1
+        row = null; pointer = -1
     }
 
     /** Scrolls the nearest element around the pointer that can, faster the nearer the pointer is to its edge. */
@@ -118,6 +125,7 @@ fun carryRows(list: HTMLElement, landing: Landing, card: Boolean): () -> Unit {
             inner.appendChild(it); outer.appendChild(inner); document.body?.appendChild(outer)
         }
         window.asDynamic().getSelection()?.removeAllRanges()
+        landing.ghost(ghost)
         landing.lift(from)
         from.classList.add("carried")
         document.body?.classList?.add("dragging")
@@ -164,6 +172,7 @@ fun carryRows(list: HTMLElement, landing: Landing, card: Boolean): () -> Unit {
                 g.style.opacity = "0"
                 window.setTimeout({ shell?.remove() }, SETTLE_MS)
                 if (landing.lands()) landing.drop()
+                landing.ghost(null)
                 landing.end()
                 ghost = null
             }

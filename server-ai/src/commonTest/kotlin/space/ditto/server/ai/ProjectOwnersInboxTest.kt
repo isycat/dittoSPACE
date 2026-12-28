@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
 
 class ProjectOwnersInboxTest {
     private val erin = Member(id = "erin", name = "Erin", role = "owner")
-    private val bob = Member(id = "bob", name = "Bob", role = "member")
+    private val bob = Member(id = "bob", name = "Bob", role = "contributor")
     private val verifier = SessionVerifier { tok ->
         when (tok) {
             "erin" -> MemberPrincipal(erin)

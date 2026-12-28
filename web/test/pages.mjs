@@ -83,7 +83,10 @@ async function signIn(run) {
   await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
 }
 
-/** The board shows the unapproved items that the server gives this person, once, and asks again when `waiting_rev` changes. */
+/**
+ * An unapproved item that the server gives this person is marked in its own column. The filter finds all of them, also in a
+ * column that is hidden. The page asks again when `waiting_rev` changes.
+ */
 const checkWaiting = (origin) => inTab(chrome, SCREENS.desktop, async ({ run, shows, open, problems }) => {
   const times = (title) => run(`document.body.innerText.split(${JSON.stringify(title)}).length - 1`);
   const expectTimes = async (wanted, when) => {
@@ -96,11 +99,16 @@ const checkWaiting = (origin) => inTab(chrome, SCREENS.desktop, async ({ run, sh
   waitingItems = waiting;
   await open(`${origin}${p}/board`);
   await signIn(run);
-  await shows("Waiting for approval");
-  await expectTimes(1, "to a reviewer");
+  await shows("Unapproved");
+  const press = () => run(`[...document.querySelectorAll(".chips-x .chip")].find((e) => e.innerText.includes("Unapproved"))?.click()`);
+  const marked = await run(`document.querySelector('[data-lane="inbox"] [data-row="CAD-153"]')?.innerText.includes("Unapproved") === true`);
+  if (!marked) problems.push("CAD-153 is not marked in its own column");
+  await press();
+  await expectTimes(1, "to a reviewer who filters by unapproved");
   waitingItems = [];
   await put(`boards/${project}`, { ...board, waiting_rev: "next" });
   await expectTimes(0, "once the server gives none");
+  await press();
   await shows("Panels fold to their header");
 });
 

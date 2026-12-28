@@ -9,8 +9,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,6 +38,7 @@ import space.ditto.web.ui.Avatars
 import space.ditto.web.ui.EnumTag
 import space.ditto.web.ui.FreeTag
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.iconPath
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.Landing
 import space.ditto.web.ui.MenuItem
@@ -189,8 +192,6 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         SortMenu()
     }
     FilterChips((board as? BoardState.Ready)?.board, rows, filter, listView, me, isOwner, boardScroll)
-    val waiting = if (doneMode) emptyList() else shown.filter { it.waits }
-    WaitingCard(Config.project, waiting)
     when (board) {
         BoardState.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading board…") } }
         is BoardState.Error -> Div({ classes("banner", "err"); attr("role", "alert") }) {
@@ -209,13 +210,13 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                 if (t > DoneItems.rows.size) P({ classes("small", "mut"); style { property("margin", "0 8px 8px") } }) { Text("Showing the ${DoneItems.rows.size} most recently changed of $t done items.") }
                 ListView(shown, filter, me, done = true)
             }
-            listView -> if (waiting.isEmpty() || waiting.size < shown.size) ListView(shown - waiting.toSet(), filter, me)
+            listView -> ListView(shown, filter, me)
             else -> {
                 val recentDone = doneRows
                     .filter { filter.isEmpty || filter.matches(it, me, isOwner) }
                     .sortedByDescending { parseTimestampMillis(it.completedAt.ifBlank { it.updated }).let { t -> if (t.isNaN()) 0.0 else t } }
                     .take(5)
-                LanesView(shown - waiting.toSet(), recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
+                LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
             }
         }
     }
@@ -277,6 +278,7 @@ private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, lis
                 }
             }
         }
+        UnapprovedChip(ok.filter { it.waits }, filter, listView)
         PriorityMenu(ok, filter)
         KeyMenu("type", "Type", ok.map { it.kind })
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags)
@@ -311,6 +313,28 @@ private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, lis
                 }
             }
         }
+    }
+}
+
+/** Finds everything unapproved. It is there only while there is something to find. */
+@Composable
+private fun UnapprovedChip(unapproved: List<BoardRow>, filter: Filter, listView: Boolean) {
+    val term = "is:unapproved"
+    val on = filter.has(term)
+    if (unapproved.isEmpty() && !on) return
+    Button({
+        classes("chip"); attr("type", "button"); attr("aria-pressed", on.toString()); attr("title", "Items that nobody has approved yet")
+        onClick {
+            BacklogPrefs.setFilter(filter.toggle(term))
+            if (on) return@onClick
+            BacklogPrefs.done = false
+            // The board would leave out those in a hidden column.
+            if (!listView && unapproved.any { it.state !in BacklogPrefs.boardColumns }) Ui.navigate(Route.Backlog.path)
+        }
+    }) {
+        Icon(if (on) "check" else "schedule")
+        Span { Text("Unapproved") }
+        B({ classes("num") }) { Text(unapproved.size.toString()) }
     }
 }
 
@@ -656,6 +680,7 @@ private fun FocusRows(ids: List<String>) {
 private fun ListView(rows: List<BoardRow>, filter: Filter, me: String?, done: Boolean = false) {
     // Done items: newest first, one open group.
     val ordered = if (done) rows.filter { it.state == "done" }.sortedByDescending { parseTimestampMillis(it.updated).let { t -> if (t.isNaN()) 0.0 else t } } else order(rows, LIST_ORDER)
+    val canMove = Permissions.can("ITEMS_WRITE", Config.project)
     FocusRows(ordered.map { it.id })
     if (ordered.isEmpty()) {
         Div({ classes("card", "empty") }) {
@@ -694,7 +719,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, me: String?, done: Bo
                 }
                 Div({ classes("fold") }) {
                     Div({ classes("ilist") }) {
-                        group.forEach { r -> key(r.id) { ItemRow(r, !shut && ordered.indexOf(r) == Ui.focus, movable = !done) } }
+                        group.forEach { r -> key(r.id) { ItemRow(r, !shut && ordered.indexOf(r) == Ui.focus, movable = !done && canMove) } }
                     }
                 }
             }
@@ -751,6 +776,7 @@ private fun ItemRow(r: BoardRow, focused: Boolean, movable: Boolean) {
                 Span({ classes("it-proj-desc", "ell"); attr("title", projDesc) }) { Text(projDesc) }
             }
             Span({ classes("key") }) { Text(r.id) }
+            if (r.waits) UnapprovedPill()
             BoardPrio(r.id, r.priority, label = true)
             if (r.deadline.isNotBlank()) {
                 val (dLabel, dTone) = deadlineDisplay(r.deadline)
@@ -790,31 +816,136 @@ private fun landingPrio(own: Int, others: List<BoardRow>, index: Int): Int {
     return own.coerceIn(minOf(above, below), maxOf(above, below))
 }
 
-/** Where a card held at height [y] goes among the other cards of [lane]. Over the open gap it stays at [now], so the gap doesn't jump. */
-private fun landingIndex(lane: org.w3c.dom.HTMLElement, y: Double, now: Int?): Int {
-    val gap = lane.querySelector(".tc-drop")?.getBoundingClientRect()
-    if (now != null && gap != null && y >= gap.top && y <= gap.bottom) return now
-    val cards = lane.querySelectorAll(".tc:not(.carried)").asList()
-    return cards.indexOfFirst { val box = (it as Element).getBoundingClientRect(); y < box.top + box.height / 2 }.takeIf { it >= 0 } ?: cards.size
+private const val SLIDE_MS = 120
+private const val SLIDE_EASE = "cubic-bezier(.2, 0, 0, 1)"
+private const val SVG_NS = "http://www.w3.org/2000/svg"
+
+private fun prefersReducedMotion(): Boolean =
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+/** Top and height of [el] at its resting place, with any in-flight CSS translateY removed. */
+private fun restingTopAndHeight(el: Element): Pair<Double, Double> {
+    val box = el.getBoundingClientRect()
+    val tr = window.getComputedStyle(el).transform
+    var ty = 0.0
+    if (tr.isNotEmpty() && tr != "none") {
+        val m = js("new DOMMatrixReadOnly(tr)")
+        ty = (m.m42 as? Number)?.toDouble() ?: 0.0
+    }
+    return (box.top - ty) to box.height
 }
 
-/** The gap where a carried card would land, as high as the card. */
-@Composable
-private fun DropGap(row: BoardRow, priority: Int, height: Double) {
-    Div({ classes("tc-drop"); style { property("min-height", "${height}px") } }) {
-        Div({ classes("row") }) {
-            Span({ classes("key") }) { Text(row.id) }
-            Span({ classes("end", "row") }) {
-                if (priority == row.priority) Prio(priority, label = false) else {
-                    Span({ classes("from") }) { Text("P${row.priority}") }
-                    Icon("arrow_forward", "s")
-                    Prio(priority, label = true)
-                    Span { Text(PRIO_NAME[priority]) }
-                }
-            }
-        }
-        Div({ classes("ell") }) { Text(row.displayTitle()) }
+/** Where a card held at height [y] goes among the other cards of [lane], measured at their resting places. */
+private fun landingIndex(lane: org.w3c.dom.HTMLElement, y: Double, now: Int?): Int {
+    val gap = lane.querySelector(".tc-drop")?.getBoundingClientRect()
+    if (now != null && gap == null) return now
+    if (now != null && gap != null && y >= gap.top && y <= gap.bottom) return now
+    val cards = lane.querySelectorAll(".tc:not(.carried)").asList()
+    return cards.indexOfFirst {
+        val (top, h) = restingTopAndHeight(it as Element)
+        y < top + h / 2
+    }.takeIf { it >= 0 } ?: cards.size
+}
+
+private fun boardSlideTargets(board: org.w3c.dom.HTMLElement): List<org.w3c.dom.HTMLElement> =
+    board.querySelectorAll(".tc:not(.carried), .done-lane-foot").asList().mapNotNull { it as? org.w3c.dom.HTMLElement }
+
+private fun cardContentY(el: org.w3c.dom.HTMLElement): Double? {
+    val sc = (el.closest(".hintlist") ?: el.closest("[data-lane]")) as? org.w3c.dom.HTMLElement ?: return null
+    return el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
+}
+
+private fun captureSlidePositions(board: org.w3c.dom.HTMLElement?): Map<org.w3c.dom.HTMLElement, Double> {
+    if (board == null || prefersReducedMotion()) return emptyMap()
+    val out = HashMap<org.w3c.dom.HTMLElement, Double>()
+    boardSlideTargets(board).forEach { el ->
+        cardContentY(el)?.let { out[el] = it }
     }
+    return out
+}
+
+private fun animateBoardSlide(board: org.w3c.dom.HTMLElement?, before: Map<org.w3c.dom.HTMLElement, Double>?) {
+    if (board == null || before.isNullOrEmpty() || prefersReducedMotion()) return
+    val candidates = before.entries.filter { (el, _) -> el.isConnected && !el.classList.contains("carried") }
+    if (candidates.isEmpty()) return
+    candidates.forEach { (el, _) ->
+        val oldTimer = el.asDynamic().__slideTimer
+        if (oldTimer != null) {
+            window.clearTimeout(oldTimer as Int)
+            el.asDynamic().__slideTimer = null
+        }
+        el.style.transition = "none"
+        el.style.transform = ""
+    }
+    val moving = mutableListOf<Pair<org.w3c.dom.HTMLElement, Double>>()
+    val still = mutableListOf<org.w3c.dom.HTMLElement>()
+    candidates.forEach { (el, prevY) ->
+        val newY = cardContentY(el)
+        val dy = if (newY != null) prevY - newY else 0.0
+        if (abs(dy) >= 0.5) moving += el to dy else still += el
+    }
+    still.forEach { el ->
+        el.style.transition = ""
+        el.classList.remove("tc-sliding")
+    }
+    if (moving.isEmpty()) return
+    moving.forEach { (el, dy) ->
+        el.style.transform = "translateY(${dy}px)"
+        el.classList.add("tc-sliding")
+    }
+    @Suppress("UNUSED_EXPRESSION")
+    board.offsetHeight
+    moving.forEach { (el, _) ->
+        el.style.transition = "transform ${SLIDE_MS}ms $SLIDE_EASE"
+        el.style.transform = ""
+        val timer = window.setTimeout({
+            el.style.transition = ""
+            el.classList.remove("tc-sliding")
+            el.asDynamic().__slideTimer = null
+        }, SLIDE_MS + 30)
+        el.asDynamic().__slideTimer = timer
+    }
+}
+
+private fun updateGhostPrio(ghost: org.w3c.dom.HTMLElement?, priority: Int, pulse: Boolean) {
+    if (ghost == null) return
+    ghost.setAttribute("data-preview-prio", "P$priority")
+    val host = ghost.querySelector(".prio-host") as? org.w3c.dom.HTMLElement ?: return
+    val prio = host.querySelector(".prio:not(.prio-pulse)") as? org.w3c.dom.HTMLElement ?: return
+    for (p in 0..4) prio.classList.remove("p$p")
+    prio.classList.add("p$priority")
+    prio.setAttribute("title", "P$priority ${PRIO_NAME[priority]}")
+    val pathD = iconPath(PRIO_ICON[priority])
+    prio.querySelector("path")?.setAttribute("d", pathD)
+    if (pulse && !prefersReducedMotion()) {
+        host.querySelectorAll(".prio-pulse").asList().forEach { (it as? Element)?.remove() }
+        val burst = document.createElement("span") as org.w3c.dom.HTMLElement
+        burst.className = "prio-pulse prio p$priority"
+        burst.setAttribute("aria-hidden", "true")
+        val ico = document.createElement("span") as org.w3c.dom.HTMLElement
+        ico.className = "ico"
+        ico.setAttribute("aria-hidden", "true")
+        val svg = document.createElementNS(SVG_NS, "svg")
+        svg.setAttribute("class", "i")
+        svg.setAttribute("viewBox", "0 -960 960 960")
+        val path = document.createElementNS(SVG_NS, "path")
+        path.setAttribute("d", pathD)
+        svg.appendChild(path)
+        ico.appendChild(svg)
+        burst.appendChild(ico)
+        host.appendChild(burst)
+        window.setTimeout({ burst.remove() }, 950)
+    }
+}
+
+/** Empty tinted gap of the carried card's own height where it would land. */
+@Composable
+private fun DropGap(height: Double) {
+    Div({
+        classes("tc-drop")
+        attr("aria-hidden", "true")
+        style { property("height", "${height}px") }
+    })
 }
 
 /** Half the space between two lanes, so that a card in between is always over one. */
@@ -836,12 +967,22 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
 
     /** The card in the air, its height, and where it would land. */
     var carried by remember { mutableStateOf<BoardRow?>(null) }
+    val canMove = Permissions.can("ITEMS_WRITE", Config.project)
     var panning by remember { mutableStateOf(false) }
     var middleScrolling by remember { mutableStateOf(false) }
     var height by remember { mutableStateOf(0.0) }
     var overLane by remember { mutableStateOf<String?>(null) }
     var overIndex by remember { mutableStateOf<Int?>(null) }
     val current by rememberUpdatedState(ordered)
+    val slideRef = remember { object { var before: Map<org.w3c.dom.HTMLElement, Double>? = null } }
+    val ghostRef = remember { object { var el: org.w3c.dom.HTMLElement? = null; var prio: Int? = null } }
+
+    DisposableEffect(carried?.id, overLane, overIndex) {
+        val snap = slideRef.before
+        slideRef.before = null
+        animateBoardSlide(boardEl, snap)
+        onDispose { }
+    }
 
     val landing = remember {
         object : Landing {
@@ -849,9 +990,20 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
             private fun home() = current.filter { it.state == carried?.state }.indexOfFirst { it.id == carried?.id }
             private fun others(state: String) = current.filter { it.state == state && it.id != carried?.id }
 
+            override fun ghost(el: org.w3c.dom.HTMLElement?) {
+                ghostRef.el = el
+                if (el == null) ghostRef.prio = null
+            }
+
             override fun lift(row: org.w3c.dom.HTMLElement) {
-                carried = current.firstOrNull { it.id == row.getAttribute("data-drag") }
+                val card = current.firstOrNull { it.id == row.getAttribute("data-drag") }
+                slideRef.before = captureSlidePositions(boardEl)
+                carried = card
                 height = row.getBoundingClientRect().height
+                overLane = card?.state
+                overIndex = card?.let { c -> current.filter { it.state == c.state }.indexOfFirst { it.id == c.id }.takeIf { it >= 0 } }
+                ghostRef.prio = card?.priority
+                card?.let { updateGhostPrio(ghostRef.el, it.priority, pulse = false) }
             }
 
             override fun aim(x: Double, y: Double): Boolean {
@@ -861,13 +1013,27 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                     x >= box.left - LANE_REACH && x < box.right + LANE_REACH && y >= box.top - LANE_REACH && y < box.bottom + LANE_REACH
                 }
                 val state = lane?.getAttribute("data-lane")
-                overIndex = when {
+                val nextIndex = when {
                     lane == null || state == null -> null
                     BacklogPrefs.sort != Sort.Priority && state == card.state -> home()
                     BacklogPrefs.sort != Sort.Priority || state == "done" -> 0
                     else -> landingIndex(lane, y, overIndex.takeIf { overLane == state }).coerceAtMost(others(state).size)
                 }
-                overLane = state
+                if (state != overLane || nextIndex != overIndex) {
+                    slideRef.before = captureSlidePositions(boardEl)
+                    overLane = state
+                    overIndex = nextIndex
+                }
+                val nextPrio = if (state != null && state != "done" && nextIndex != null) {
+                    landingPrio(card.priority, others(state), nextIndex)
+                } else {
+                    card.priority
+                }
+                if (ghostRef.prio != nextPrio) {
+                    val shouldPulse = ghostRef.prio != null
+                    ghostRef.prio = nextPrio
+                    updateGhostPrio(ghostRef.el, nextPrio, pulse = shouldPulse)
+                }
                 return lane != null
             }
 
@@ -880,7 +1046,10 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 Moves.put(card, state, others(state), overIndex ?: return, data, me)
             }
 
-            override fun end() { carried = null; overLane = null; overIndex = null }
+            override fun end() {
+                slideRef.before = captureSlidePositions(boardEl)
+                carried = null; overLane = null; overIndex = null
+            }
         }
     }
 
@@ -1072,7 +1241,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 val lane = ordered.filter { it.state == st }
                 val others = lane.filter { it.id != carried?.id }
                 val gapAt = overIndex.takeIf { overLane == st }
-                val gap = @Composable { carried?.let { key("gap") { DropGap(it, landingPrio(it.priority, others, gapAt ?: 0), height) } } }
+                val gap = @Composable { carried?.let { key("gap") { DropGap(height) } } }
                 Section({
                     classes("lane")
                     if (overLane == st) classes("over")
@@ -1098,7 +1267,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                     attr("role", "link")
                                     attr("tabindex", "0")
                                     attr("data-href", Route.Item(r.id).path)
-                                    attr("data-drag", r.id)
+                                    if (canMove) attr("data-drag", r.id)
                                     if (!hasFooter) classes("no-foot")
                                     if (ordered.indexOf(r) == Ui.focus) classes("kf")
                                     onClick { e ->
@@ -1112,6 +1281,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         Div({ classes("row", "tc-proj-head") }) {
                                             ProjectMark(targetName, "xs", r.linkedProject)
                                             Span({ classes("tc-proj-name", "ell") }) { Text(targetName) }
+                                            if (r.waits) UnapprovedPill()
                                             Span({ classes("end") }) { BoardPrio(r.id, r.priority, label = false) }
                                         }
                                         if (projDesc.isNotBlank()) {
@@ -1139,6 +1309,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                         Div({ classes("row") }) {
                                             if (r.kind != "task") KindBadge(r.kind)
                                             Span({ classes("key") }) { Text(r.id) }
+                                            if (r.waits) UnapprovedPill()
                                             Span({ classes("end") }) { BoardPrio(r.id, r.priority, label = false) }
                                         }
                                         Div({ classes("ttl") }) { Text(r.title) }
@@ -1185,7 +1356,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
                 }
                 Div({ classes("done-lane-body") }) {
-                    if (overLane == "done") carried?.let { DropGap(it, it.priority, height) }
+                    if (overLane == "done") carried?.let { key("done-gap") { DropGap(height) } }
                     if (recentDone.isNotEmpty()) {
                         Div({ classes("done-lane-cards", "fade") }) {
                             recentDone.forEach { r ->
@@ -1212,6 +1383,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                                                 if (r.kind != "task") KindBadge(r.kind)
                                                 Span({ classes("key") }) { Text(r.id) }
                                             }
+                                            if (r.waits) UnapprovedPill()
                                             val whenDone = ago(r.completedAt.ifBlank { r.updated })
                                             if (whenDone.isNotEmpty()) Span({ classes("end", "small", "mut") }) { Text(whenDone) }
                                         }

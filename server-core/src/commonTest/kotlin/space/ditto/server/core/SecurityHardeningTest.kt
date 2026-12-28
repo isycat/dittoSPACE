@@ -516,7 +516,7 @@ class SecurityHardeningTest {
     @Test
     fun githubWebhooksFailClosedResyncRequiresAdminAndStatusHidesPrivateProjects() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val member = Member(id = "bob", name = "Bob", role = "member")
+        val member = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(owner)
@@ -566,8 +566,8 @@ class SecurityHardeningTest {
     @Test
     fun privateDmsAndChannelsAreStrictlyIsolatedFromOutsiders() = testApplication {
         val alice = Member(id = "alice", name = "Alice", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
-        val charlie = Member(id = "charlie", name = "Charlie", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
+        val charlie = Member(id = "charlie", name = "Charlie", role = "contributor")
         val guest = Member(id = "guest", name = "Guest", role = "default")
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -656,7 +656,7 @@ class SecurityHardeningTest {
     @Test
     fun sessionCsrfLogoutWikiPreviewBacklogWhitespaceAndAccessHardeningWork() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val projAdmin = Member(id = "bob", name = "Bob", role = "member")
+        val projAdmin = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(owner)
@@ -746,8 +746,8 @@ class SecurityHardeningTest {
     @Test
     fun bugReportsPrivateProjectIsolationChatPrivateChannelsAndDnsIpValidatorsHold() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
-        val charlie = Member(id = "charlie", name = "Charlie", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
+        val charlie = Member(id = "charlie", name = "Charlie", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(owner)

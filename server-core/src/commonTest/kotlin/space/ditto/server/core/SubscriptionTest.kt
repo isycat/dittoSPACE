@@ -50,11 +50,11 @@ import kotlin.test.assertTrue
 class SubscriptionTest {
     private val people = listOf(
         Member(id = "alex", name = "Alex", role = "owner"),
-        Member(id = "mina", name = "Mina", role = "member"),
+        Member(id = "mina", name = "Mina", role = "contributor"),
         Member(id = "guest", name = "Guest", role = "default"),
     )
     private val alex = SubscriptionActor("alex", "owner", "Alex")
-    private val mina = SubscriptionActor("mina", "member", "Mina")
+    private val mina = SubscriptionActor("mina", "contributor", "Mina")
     private val chat = ChatService(InMemoryChatStore())
     private val store = InMemorySubscriptionStore()
     private var now = 1_800_000_000_000L
@@ -282,8 +282,8 @@ class SubscriptionTest {
         service.subscribe(mina, "releases", toolkit)
         service.receive("repo.example", "org.example:toolkit", "1.0.0", "")
         val post = posts().last()
-        assertFailsWith<ChatException> { chat.editMessage("releases", post.seq, "repo.example", "changed", actorRole = "member") }
-        assertEquals(listOf("mina"), chat.toggleReaction("releases", post.seq, "mina", "+1", true, actorRole = "member").reactions["+1"])
+        assertFailsWith<ChatException> { chat.editMessage("releases", post.seq, "repo.example", "changed", actorRole = "contributor") }
+        assertEquals(listOf("mina"), chat.toggleReaction("releases", post.seq, "mina", "+1", true, actorRole = "contributor").reactions["+1"])
     }
 
     @Test

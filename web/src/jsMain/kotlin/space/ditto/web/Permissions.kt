@@ -60,6 +60,12 @@ object Permissions {
         return "ADMIN" in granted || perm in granted
     }
 
+    /** Whether it is known that the signed-in user does not hold [perm]. False while permissions load, so nothing flickers. */
+    fun lacks(perm: String): Boolean {
+        if (can(perm)) return false
+        return cache[cacheKey(currentSessionKey(), "")] != null
+    }
+
     /** Whether the signed-in user holds at least one of [perms] globally or on [project]. */
     fun canAny(vararg perms: String, project: String? = null): Boolean =
         perms.any { can(it, project) }

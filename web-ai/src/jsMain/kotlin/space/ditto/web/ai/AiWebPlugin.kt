@@ -20,8 +20,8 @@ class AiWebPlugin(
     override val name: String = "ai"
 
     override val navItems: List<WebNavItem> = listOf(
-        WebNavItem(id = "coordinators", label = "Robots", route = "/coordinators", icon = "smart_toy", section = "Robots", showInBottomNav = true),
-        WebNavItem(id = "deliveries", label = "Deliveries", route = "/deliveries", icon = "send", section = "Robots"),
+        WebNavItem(id = "coordinators", label = "Robots", route = "/coordinators", icon = "smart_toy", section = "Robots", showInBottomNav = true, permission = "ROBOTS_READ"),
+        WebNavItem(id = "deliveries", label = "Deliveries", route = "/deliveries", icon = "send", section = "Robots", permission = "DELIVERIES_READ"),
     )
 
     override val itemEnumTags: List<EnumTagSpec> = listOf(

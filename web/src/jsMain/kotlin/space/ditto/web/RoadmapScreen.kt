@@ -31,7 +31,7 @@ import kotlin.js.json
  * backend from the items. One GET /api/roadmap/{project} per visit and after each write (no Firestore reads).
  */
 class RoadmapLink(val type: String, val url: String, val label: String, val item: String = "")
-class RoadmapItem(val id: String, val project: String, val title: String, val state: String, val kind: String, val links: List<RoadmapLink> = emptyList())
+class RoadmapItem(val id: String, val project: String, val title: String, val state: String, val kind: String, val links: List<RoadmapLink> = emptyList(), val approved: Boolean = true)
 class RoadmapProgress(val done: Int, val open: Int, val total: Int, val byState: Map<String, Int>)
 class RoadmapEntry(
     val slug: String, val title: String, val section: String, val state: String, val target: String, val doneAt: String,
@@ -64,7 +64,7 @@ private fun parseEntry(d: dynamic): RoadmapEntry {
     if (raw != null) for (k in js("Object").keys(raw).unsafeCast<Array<String>>()) bs[k] = (raw[k] as? Int) ?: 0
     val items = (d.items as? Array<dynamic>)?.map {
         val ls = (it.links as? Array<dynamic>)?.map(::parseLink).orEmpty()
-        RoadmapItem(str(it.id), str(it.project), str(it.title), str(it.state), str(it.kind), ls)
+        RoadmapItem(str(it.id), str(it.project), str(it.title), str(it.state), str(it.kind), ls, it.approved != false)
     }.orEmpty()
     val dls = (d.done_links as? Array<dynamic>)?.map(::parseLink).orEmpty()
     return RoadmapEntry(str(d.slug), str(d.title), str(d.section), str(d.state), str(d.target), str(d.done_at), str(d.sha),
@@ -376,6 +376,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData, canWri
                         A(href, { classes("t"); onClick { ev -> if (here && !ev.ctrlKey && !ev.metaKey && ev.button.toInt() == 0) { ev.preventDefault(); Ui.openItem(it.id) } } }) { Text(it.title) }
                     }
                     Div({ classes("side", "key") }) {
+                        if (!it.approved) UnapprovedPill()
                         it.links.take(3).forEach { l ->
                             val safeHref = Sanitize.safeUrl(l.url, allowRelative = false, allowFragment = false) ?: return@forEach
                             A(safeHref, { classes("chip"); attr("target", "_blank"); attr("rel", "noopener noreferrer"); attr("title", safeHref) }) {

@@ -294,6 +294,8 @@ class ChatService(
     }
 
     suspend fun canAccessChannel(ch: ChannelRecord, actorId: String, actorRole: String): Boolean {
+        // Robots talk here, also in private channels somebody untrusted was added to.
+        if (!accessControl.isTrusted(actorId, actorRole, ch.project.takeIf { it.isNotBlank() })) return false
         if (!ch.public) {
             return actorId.isNotBlank() && actorId in ch.owners
         }
@@ -312,6 +314,16 @@ class ChatService(
             throw ChatException("forbidden", "cannot access private channel ${ch.id}")
         }
     }
+
+    /** Whether the actor may post in [ch] and change what they posted there. */
+    suspend fun canWriteIn(ch: ChannelRecord, actorId: String, actorRole: String): Boolean =
+        accessControl.can(actorId, actorRole, writePermission(ch))
+
+    private fun writePermission(ch: ChannelRecord): Permission =
+        if (ch.public) Permission.CHANNELS_POST_PUBLIC else Permission.CHANNELS_POST_PRIVATE
+
+    private suspend fun requireCanWrite(ch: ChannelRecord, actorId: String, actorRole: String) =
+        accessControl.require(actorId, actorRole, writePermission(ch))
 
     suspend fun getChannel(id: String): ChannelRecord? = findOrEnsureChannel(id)
 
@@ -424,6 +436,8 @@ class ChatService(
                 val isChannelOwner = actorId in ch.owners
                 if (!isChannelOwner) {
                     accessControl.require(actorId, actorRole, Permission.CHANNELS_OWNERS_WRITE)
+                } else {
+                    requireCanWrite(ch, actorId, actorRole)
                 }
                 if (ch.project.isNotBlank() && !accessControl.can(actorId, actorRole, Permission.ADMIN)) {
                     requireChannelAccess(ch, actorId, actorRole)
@@ -483,10 +497,8 @@ class ChatService(
         listenerRole: String = actorRole,
     ): ChatMessageDto {
         val before = findOrEnsureChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+        requireCanWrite(before, author, actorRole)
         requireChannelAccess(before, author, actorRole)
-        if (before.public) {
-            accessControl.require(author, actorRole, Permission.CHANNELS_POST_PUBLIC)
-        }
         // Older DMs between robots stay readable, but robots cannot add to them.
         if (before.isDm && actorRole == ROBOT_ROLE) requireNoRobotDm(before.owners, author, actorIsRobot = true)
         val trimmed = text.trim()
@@ -682,6 +694,7 @@ class ChatService(
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         if (existing.author != actorId || existing.subscription != null) throw ChatException("forbidden", "only the author can edit")
+        requireCanWrite(ch, actorId, actorRole)
         val trimmed = newText.trim()
         if (trimmed.isEmpty()) throw ChatException("invalid", "message text is required")
         if (trimmed.length > 16_000) throw ChatException("too_large", "message too large")
@@ -707,6 +720,8 @@ class ChatService(
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         if (existing.author != actorId && !isOwner) {
             accessControl.require(actorId, actorRole, Permission.MESSAGES_DELETE_OTHERS)
+        } else if (!isAdmin && !accessControl.can(actorId, actorRole, Permission.MESSAGES_DELETE_OTHERS)) {
+            requireCanWrite(ch, actorId, actorRole)
         }
         val updated = existing.copy(text = "", deleted = true, reactions = emptyMap())
         store.saveMessage(channelId, updated)
@@ -729,6 +744,7 @@ class ChatService(
         if (ch.public) {
             accessControl.require(actorId, actorRole, Permission.CHANNELS_READ_PUBLIC)
         }
+        accessControl.require(actorId, actorRole, Permission.REACTIONS_WRITE)
         val all = store.listMessages(channelId)
         val existing = all.firstOrNull { it.seq == seq }?.let(::normalizeMessage) ?: throw ChatException("not_found", "message #$seq not found")
         val clean = emoji.trim()

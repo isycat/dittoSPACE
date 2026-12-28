@@ -86,7 +86,7 @@ suspend fun loadMembers(): Map<String, Person> = try {
     ms.associate {
         val id = it.id as String
         val name = (it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: id
-        val role = (it.role as String?)?.ifBlank { null } ?: "member"
+        val role = (it.role as String?)?.ifBlank { null } ?: "contributor"
         id to Person(id, name, false, role)
     }
 } catch (_: Throwable) { emptyMap() }

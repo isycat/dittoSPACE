@@ -58,7 +58,7 @@ class AiSecurityHardeningTest {
     @Test
     fun oauthHardeningEnforcesAdminAuthzRedirectAllowlistClientBindingAndCsprng() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val member = Member(id = "bob", name = "Bob", role = "member")
+        val member = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(owner)
@@ -161,7 +161,7 @@ class AiSecurityHardeningTest {
     @Test
     fun mcpBlocksSsrfSvgUploadsPrivateProjectsTraversalAndCrossCoordSpoofing() = testApplication {
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val member = Member(id = "bob", name = "Bob", role = "member")
+        val member = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(owner)

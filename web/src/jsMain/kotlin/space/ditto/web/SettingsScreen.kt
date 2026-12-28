@@ -57,7 +57,7 @@ private val sections get() = listOf(
 /** Pairing a PC is for waking robot apps on it. A local vault server cannot do that. */
 private val showDevices get() = Features.ai && !Config.local
 
-private val ROLE_ORDER = listOf("owner", "member", "robot", "dittospace assistant", "default")
+private val ROLE_ORDER = listOf("owner", "contributor", "visitor", "robot", "dittospace assistant", "default")
 private val SYSTEM_ROLES = setOf("owner", "default")
 private val AI_ROLES = setOf("robot", "dittospace assistant")
 
@@ -96,7 +96,7 @@ private val PERM_LABELS = mapOf(
     "PROJECT_ICON_WRITE" to "Change project icon",
     "BACKLOG_READ" to "Backlog",
     "ITEMS_CREATE" to "Create items",
-    "ITEMS_CREATE_APPROVED" to "Pre-approved items",
+    "ITEMS_CREATE_APPROVED" to "Trusted: items need no approval",
     "ITEMS_APPROVE" to "Approve items",
     "ITEMS_COUNT_UNAPPROVED" to "Count unapproved items",
     "ITEMS_READ_UNAPPROVED" to "Read unapproved items",
@@ -111,6 +111,7 @@ private val PERM_LABELS = mapOf(
     "WIKI_DELETE" to "Delete wiki pages",
     "CHANNELS_READ_PUBLIC" to "Public chat",
     "CHANNELS_POST_PUBLIC" to "Post chat",
+    "CHANNELS_POST_PRIVATE" to "Post in private chats",
     "CHANNELS_CREATE_PUBLIC" to "Create public channels",
     "CHANNELS_CREATE_PRIVATE" to "Private channels",
     "CHANNELS_TOPIC_WRITE" to "Change channel topic",
@@ -118,6 +119,7 @@ private val PERM_LABELS = mapOf(
     "CHANNELS_DELETE" to "Delete channels",
     "CHANNELS_OWNERS_WRITE" to "Change any channel's owners",
     "MESSAGES_DELETE_OTHERS" to "Delete others' messages",
+    "REACTIONS_WRITE" to "React with emoji",
     "ANNOUNCEMENTS_SEND" to "Send announcements",
     "SUBSCRIPTIONS_MANAGE" to "Follow releases",
     "SOURCES_WRITE" to "Manage release sources",
@@ -476,7 +478,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var savingActors by remember { mutableStateOf(emptySet<String>()) }
     var optimisticRoles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(policy) { optimisticRoles = emptyMap() }
+    LaunchedEffect(policy) { optimisticRoles = optimisticRoles.filterKeys { it in savingActors } }
 
     val knownIds = people.map { it.id }.toSet()
     val extraActors = if (canEditAccess) {
@@ -553,11 +555,8 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                         optimisticRoles = optimisticRoles + (row.actorId to nextRole)
                                         scope.launch {
                                             try {
-                                                val nextActors = policy.actors.toMutableMap()
-                                                val existingKey = nextActors.keys.firstOrNull { it.equals(row.actorId, ignoreCase = true) }
-                                                if (existingKey != null && existingKey != row.actorId) nextActors.remove(existingKey)
-                                                nextActors[row.actorId] = listOf(nextRole)
-                                                api("PUT", "/api/access", json("actors" to stringListMapToJs(nextActors)))
+                                                // Only this person's: the others may have changed since the page read them.
+                                                api("PUT", "/api/access", json("set_actors" to stringListMapToJs(mapOf(row.actorId to listOf(nextRole)))))
                                                 onReload()
                                                 Ui.toast("${row.displayName} role set to ${roleLabel(nextRole)}")
                                             } catch (e: Throwable) {
@@ -1120,7 +1119,7 @@ private fun Projects(
         }
     }
     LaunchedEffect(policy) {
-        optimisticProjAccess = emptyMap()
+        optimisticProjAccess = optimisticProjAccess.filterKeys { it in savingAccess }
     }
     LaunchedEffect(Dlg.cur) {
         if (Dlg.cur !== visibilityConfirmSpec) visibilityConfirmSpec = null
@@ -1155,11 +1154,8 @@ private fun Projects(
         val raw = savedRawAccess(pol, projectId)
         val hidden = raw.filter { (id, roles) -> hiddenRobot(pol, id, roles) }
         val merged = nextVisible + hidden
-        val nextProjects = pol.projects.toMutableMap()
-        val existingKey = nextProjects.keys.firstOrNull { it.equals(projectId, ignoreCase = true) }
-        if (existingKey != null && existingKey != projectId) nextProjects.remove(existingKey)
-        if (merged.isEmpty()) nextProjects.remove(projectId) else nextProjects[projectId] = merged
-        api("PUT", "/api/access", json("projects" to projectAccessMapToJs(nextProjects)))
+        // Only this project's: the others may have changed since the page read them.
+        api("PUT", "/api/access", json("set_projects" to projectAccessMapToJs(mapOf(projectId to merged))))
     }
 
     fun updateProjectAccess(
@@ -1563,7 +1559,7 @@ private fun Projects(
                                                                 label = label,
                                                                 lead = { Avatar(id, "xs") },
                                                             ) {
-                                                                val nextVisible = visibleAccess + (id to listOf("member"))
+                                                                val nextVisible = visibleAccess + (id to listOf("contributor"))
                                                                 updateProjectAccess(
                                                                     p = p,
                                                                     pol = pol,
@@ -1583,7 +1579,7 @@ private fun Projects(
                                     val busyAccess = p.id in savingAccess
                                     sortedAccess.forEach { (actorId, actorRoles) ->
                                         val label = actorDisplayLabel(actorId, peopleById[actorId])
-                                        val activeRole = actorRoles.firstOrNull() ?: "member"
+                                        val activeRole = actorRoles.firstOrNull() ?: "contributor"
                                         E("div", "set-prow") {
                                             E("span", "set-plab", title = label) { T(label) }
                                             E("div", "set-pval") {
@@ -1871,6 +1867,8 @@ private fun VaultFiles() {
 
 @Composable
 private fun GitHub() {
+    // The server tells this only to somebody whose items need no approval.
+    if (Permissions.lacks("ITEMS_CREATE_APPROVED")) return
     var reload by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     val canGithubAdmin = Permissions.can("GITHUB_ADMIN")

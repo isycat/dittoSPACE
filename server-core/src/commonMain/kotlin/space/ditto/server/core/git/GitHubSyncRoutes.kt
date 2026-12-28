@@ -112,6 +112,10 @@ class GitHubSyncRoutes(
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.OVERVIEW_READ)) {
                     return@requireMember
                 }
+                if (!accessControl.isTrusted(p.member.id, p.member.role)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden"}""")
+                    return@requireMember
+                }
                 val allProjects = runCatching { backlog?.listProjects().orEmpty() }.getOrDefault(emptyList())
                 val projects = allProjects
                     .filter { proj ->

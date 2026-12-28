@@ -90,15 +90,20 @@ data class ItemRecord(
             createdBy.equals("anonymous", ignoreCase = true) || (createdBy.isBlank() && "bug-report" in tags)
 
         /**
-         * Reads a stored `approved` value. Anything but `true` is unapproved. Without a value, an item that waits
-         * for approval or came from outside is unapproved, and ordinary work is approved.
+         * Reads a stored `approved` value. Anything but `true` is unapproved. Without a value, an item stored in the old
+         * waiting state or from outside is unapproved, and ordinary work is approved. [state] is the stored one, before [readState].
          */
         fun readApproved(stored: String?, createdBy: String, state: String, tags: List<String>): Boolean =
             if (stored.isNullOrBlank()) {
-                !state.equals(BacklogService.WAITING_STATE, ignoreCase = true) && !isReportFromOutside(createdBy, tags)
+                !state.equals(OLD_WAITING_STATE, ignoreCase = true) && !isReportFromOutside(createdBy, tags)
             } else {
                 stored.trim().equals("true", ignoreCase = true)
             }
+
+        /** Reads a stored state. Waiting for approval used to be one; it says nothing about the work, so such an item is in the inbox. */
+        fun readState(stored: String): String = if (stored.equals(OLD_WAITING_STATE, ignoreCase = true)) "inbox" else stored
+
+        private const val OLD_WAITING_STATE = "triage"
     }
 }
 
@@ -269,8 +274,14 @@ class BacklogService(
     private suspend fun <T> changing(project: String, action: suspend () -> T): T =
         projectWrites.withLock(project.trim().lowercase(), action)
 
-    private val allowedStates = setOf("inbox", "triage", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped", "wontfix")
+    private val allowedStates = setOf("inbox", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "project", "epic", "chore", "spike", "decision")
+
+    private fun requireState(state: String) {
+        if (state in allowedStates) return
+        val hint = if (state.equals("triage", ignoreCase = true)) ". Approval is separate from the state; new reports are in inbox" else ""
+        throw BacklogException("bad_enum", "invalid state: $state$hint")
+    }
 
     fun setRoadmapSubPrefixResolver(resolver: suspend (project: String, slug: String) -> String?) {
         roadmapSubPrefixResolver = resolver
@@ -476,6 +487,8 @@ class BacklogService(
         tag: String? = null,
         visible: (ItemRecord) -> Boolean = { true },
     ): Pair<List<ItemRecord>, Int> {
+        // An empty list would read as "nothing waits".
+        if (state?.trim().equals("triage", ignoreCase = true)) requireState("triage")
         val rawTokens = q?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotEmpty() }
         var sortBy = ""
         val terms = mutableListOf<String>()
@@ -491,7 +504,7 @@ class BacklogService(
             .asSequence()
             .filter(visible)
             .map(::normalizeItem)
-            .filter { state.isNullOrBlank() || it.state.equals(state, ignoreCase = true) }
+            .filter { state.isNullOrBlank() || it.state.equals(state.trim(), ignoreCase = true) }
             .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
             .filter { assignee.isNullOrBlank() || assignee in it.assignees }
             .toList()
@@ -578,7 +591,13 @@ class BacklogService(
         if (proj == null) throw BacklogException("not_found", "project $project not found")
         val cleanKind = kind.trim().lowercase()
         if (cleanKind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
-        if (state !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+        requireState(state)
+        if (!accessControl.can(actorId, actorRole, Permission.ITEMS_WRITE, project = proj.id)) {
+            // Planning an item is changing it: who does it, when, and how soon is not for the sender to say.
+            val planned = assignees.any { it.isNotBlank() } || roadmap.isNotBlank() || deadline.isNotBlank() ||
+                priority.lowercase() != "p2" || cleanKind == "project"
+            if (planned) accessControl.require(actorId, actorRole, Permission.ITEMS_WRITE, project = proj.id)
+        }
         val cleanTitle = title.replace(Regex("[\\r\\n\\u0000-\\u001F\\u007F\\u2028\\u2029]+"), " ").trim()
         if (cleanKind != "project" && cleanTitle.isEmpty()) throw BacklogException("invalid", "title is required")
         val cleanAssignees = assignees.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -714,12 +733,11 @@ class BacklogService(
         requireReviewer(actorId, actorRole, project)
         val (cur, next) = changing(project) {
             val cur = getItem(project, id)
-            val waiting = cur.state == WAITING_STATE
-            if (cur.approved && !waiting) return@changing cur to cur
+            if (cur.approved) return@changing cur to cur
             if (version != null && version != reviewVersion(cur)) {
                 throw BacklogException("stale", "${cur.id} changed after you opened it. Read it again.")
             }
-            val next = reviewed(cur, approved = true, state = if (waiting) "backlog" else cur.state, actorId = actorId)
+            val next = reviewed(cur, approved = true, state = cur.state, actorId = actorId)
             store.saveItem(next)
             cur to next
         }
@@ -739,7 +757,7 @@ class BacklogService(
         accessControl.require(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = project)
     }
 
-    /** Turns down an item that waits for approval: it moves to `dropped` and stays unapproved. */
+    /** Turns down an unapproved item: it moves to `dropped` and stays unapproved. */
     suspend fun dismissItem(
         project: String,
         id: String,
@@ -750,7 +768,7 @@ class BacklogService(
         val (cur, next) = changing(project) {
             val cur = getItem(project, id)
             if (cur.state == "dropped" && !cur.approved) return@changing cur to cur
-            if (cur.approved && cur.state != WAITING_STATE) throw BacklogException("invalid", "${cur.id} is not waiting for approval")
+            if (cur.approved) throw BacklogException("invalid", "${cur.id} is already approved")
             val next = reviewed(cur, approved = false, state = "dropped", actorId = actorId)
             store.saveItem(next)
             cur to next
@@ -804,7 +822,7 @@ class BacklogService(
                 throw BacklogException("stale", "item changed since $baseSha (current: ${cur.sha})")
             }
             val cleanState = state?.trim()?.lowercase()
-            if (cleanState != null && cleanState !in allowedStates) throw BacklogException("bad_enum", "invalid state: $state")
+            if (cleanState != null) requireState(cleanState)
             val cleanKind = kind?.trim()?.lowercase()
             if (cleanKind != null && cleanKind !in allowedKinds) throw BacklogException("bad_enum", "invalid kind: $kind")
             val nextKind = cleanKind ?: cur.kind
@@ -858,9 +876,6 @@ class BacklogService(
             }
             val nextState = cleanState ?: cur.state
             val stateChanged = nextState != cur.state
-            if (stateChanged && !cur.approved && cur.state == WAITING_STATE) {
-                throw BacklogException("invalid", "${cur.id} is waiting for approval: approve or dismiss it")
-            }
             val nextCompletedAt = when {
                 stateChanged && nextState == "done" -> now
                 stateChanged && cur.state == "done" && nextState != "done" -> ""
@@ -1060,9 +1075,6 @@ class BacklogService(
     }
 
     companion object {
-        /** State of a report from outside until someone with ITEMS_APPROVE approves or dismisses it. */
-        const val WAITING_STATE = "triage"
-
         /** Identifies everything a robot would get for [item], as `task_get` sends it. `sha` is not content. */
         fun reviewVersion(item: ItemRecord): String =
             Rs256Verifier.sha256(CoreJson.encodeToString(item.copy(sha = "")).encodeToByteArray())

@@ -18,6 +18,9 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.booleanOrNull
@@ -64,7 +67,7 @@ class AccessControlTest {
     @Test
     fun defaultRoleIsReadOnlyCreatesUnapprovedIssuesAndOwnerApproves() = testApplication {
         val guest = Member(id = "guest1", name = "Guest", role = "default")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val remy = Member(id = "remy", name = "Remy", role = "owner")
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -236,11 +239,11 @@ class AccessControlTest {
         val ac = AccessControl(github = gh)
 
         // Alice gets power_member permissions from config/access.yaml
-        assertTrue(ac.can("alice", "member", Permission.ROBOTS_TALK))
-        assertTrue(ac.can("alice", "member", Permission.ITEMS_CREATE_APPROVED))
-        assertFalse(ac.can("alice", "member", Permission.ADMIN))
+        assertTrue(ac.can("alice", "contributor", Permission.ROBOTS_TALK))
+        assertTrue(ac.can("alice", "contributor", Permission.ITEMS_CREATE_APPROVED))
+        assertFalse(ac.can("alice", "contributor", Permission.ADMIN))
 
-        val alice = Member(id = "alice", name = "Alice", role = "member")
+        val alice = Member(id = "alice", name = "Alice", role = "contributor")
         val remy = Member(id = "remy", name = "Remy", role = "owner")
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -275,12 +278,12 @@ class AccessControlTest {
         }
         assertEquals(HttpStatusCode.OK, okPut.status)
         assertTrue(files["config/access.yaml"]!!.second.contains("bob: [owner]"))
-        assertTrue(ac.can("bob", "member", Permission.ADMIN))
+        assertTrue(ac.can("bob", "contributor", Permission.ADMIN))
     }
 
     @Test
     fun overviewReadsBoardsFromFirestoreWithoutCallingBacklogListItems() = testApplication {
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { if (it == "bob") MemberPrincipal(bob) else null }
 
         // BacklogStore that explodes if listItems is called — proving Firestore fast-path was used!
@@ -351,7 +354,7 @@ class AccessControlTest {
     @Test
     fun putAccessRefusesLeavingNobodyWithAdmin() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val alice = Member(id = "alice", name = "Alice", role = "member")
+        val alice = Member(id = "alice", name = "Alice", role = "contributor")
         val ac = AccessControl(membersProvider = { listOf(remy, alice) })
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -366,7 +369,7 @@ class AccessControlTest {
         val dropAdminPerm = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"roles":{"default":["PROJECTS_READ"],"member":["PROJECTS_READ"],"owner":["PROJECTS_READ"]}}""")
+            setBody("""{"roles":{"default":["PROJECTS_READ"],"contributor":["PROJECTS_READ"],"owner":["PROJECTS_READ"]}}""")
         }
         assertEquals(HttpStatusCode.BadRequest, dropAdminPerm.status)
         assertTrue(dropAdminPerm.bodyAsText().contains("no_admin_remaining"))
@@ -375,7 +378,7 @@ class AccessControlTest {
         val demoteLastOwner = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"actors":{"remy":["member"]}}""")
+            setBody("""{"actors":{"remy":["contributor"]}}""")
         }
         assertEquals(HttpStatusCode.BadRequest, demoteLastOwner.status)
         assertTrue(demoteLastOwner.bodyAsText().contains("no_admin_remaining"))
@@ -395,11 +398,48 @@ class AccessControlTest {
         val handoff = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"actors":{"remy":["member"],"alice":["owner"]}}""")
+            setBody("""{"actors":{"remy":["contributor"],"alice":["owner"]}}""")
         }
         assertEquals(HttpStatusCode.OK, handoff.status)
-        assertTrue(ac.can("alice", "member", Permission.ADMIN))
+        assertTrue(ac.can("alice", "contributor", Permission.ADMIN))
         assertFalse(ac.can("remy", "owner", Permission.ADMIN))
+    }
+
+    @Test
+    fun oneChangeToAPersonOrProjectLeavesTheOthersAsTheyAre() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val pat = Member(id = "pat", name = "Pat", role = "hider")
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(roles = AccessConfig.DEFAULT.roles + ("hider" to setOf(Permission.PROJECTS_VISIBILITY))),
+            membersProvider = { listOf(remy, pat) },
+        )
+        application { routing { ac.install(this, SessionVerifier { MemberPrincipal(if (it == "remy") remy else pat) }) } }
+        suspend fun put(body: String, who: String = "remy") = client.put("/api/access") {
+            cookie("__session", who)
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.status
+
+        // Any number of robots can have the role, also when they get it at the same moment.
+        val robots = listOf("alpha-1", "alpha-2", "alpha-3")
+        coroutineScope {
+            robots.map { async { put("""{"set_actors":{"$it":["dittospace assistant"]}}""") } }.awaitAll()
+        }.forEach { assertEquals(HttpStatusCode.OK, it) }
+        for (robot in robots) assertTrue(ac.can(robot, "robot", Permission.LAWBOOK_WRITE), robot)
+        assertEquals(HttpStatusCode.OK, put("""{"set_actors":{"Alpha-2":[]}}"""))
+        assertEquals(setOf("alpha-1", "alpha-3"), ac.config().actors.keys)
+
+        assertEquals(HttpStatusCode.OK, put("""{"set_projects":{"one":{"pat":["owner"]}}}"""))
+        assertEquals(HttpStatusCode.OK, put("""{"set_projects":{"two":{"pat":["owner"]}}}"""))
+        assertEquals(setOf("one", "two"), ac.config().projects.keys)
+        assertEquals(HttpStatusCode.OK, put("""{"set_projects":{"one":{}}}"""))
+        assertEquals(setOf("two"), ac.config().projects.keys)
+
+        // The same guards as for replacing everything.
+        assertEquals(HttpStatusCode.BadRequest, put("""{"set_actors":{"remy":["default"]}}"""))
+        assertEquals(HttpStatusCode.BadRequest, put("""{"set_actors":{"alpha-1":["nobody"]}}"""))
+        assertEquals(HttpStatusCode.Forbidden, put("""{"set_actors":{"pat":["owner"]},"private_projects":[]}""", who = "pat"))
+        assertEquals(HttpStatusCode.Forbidden, put("""{"set_projects":{"two":{}},"private_projects":[]}""", who = "pat"))
     }
 
     @Test
@@ -477,13 +517,13 @@ class AccessControlTest {
         val customConfig = AccessConfig(
             roles = mapOf(
                 "default" to setOf(Permission.PROJECTS_READ, Permission.WIKI_READ_PUBLIC),
-                "member" to setOf(Permission.PROJECTS_READ, Permission.BACKLOG_READ),
+                "contributor" to setOf(Permission.PROJECTS_READ, Permission.BACKLOG_READ),
                 "chat_only" to setOf(Permission.CHANNELS_READ_PUBLIC),
                 "owner" to setOf(Permission.ADMIN),
             ),
             actors = mapOf(
                 "alice" to listOf("chat_only"),
-                "bob" to listOf("member", "chat_only"),
+                "bob" to listOf("contributor", "chat_only"),
                 "remy" to listOf("owner"),
             ),
         )
@@ -497,10 +537,11 @@ class AccessControlTest {
 
         val cases = listOf(
             "stranger" to "default",
-            "plain_member" to "member",
-            "alice" to "member", // token still says member, live override says chat_only!
-            "bob" to "default", // token still says default, live override says member + chat_only!
-            "remy" to "member", // promoted to owner without re-login!
+            "plain_member" to "contributor",
+            "old_token" to "member", // signed in before "member" became "contributor"
+            "alice" to "contributor", // token still says contributor, live override says chat_only!
+            "bob" to "default", // token still says default, live override says contributor + chat_only!
+            "remy" to "contributor", // promoted to owner without re-login!
         )
         for ((actorId, tokenRole) in cases) {
             assertEquals(ac.can(actorId, tokenRole, Permission.ADMIN), evalRules(actorId, tokenRole, "admin"), "ADMIN for $actorId")
@@ -513,8 +554,8 @@ class AccessControlTest {
     @Test
     fun createChannelForPrivateProjectEnforcesProjectViewPermission() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
-        val cara = Member(id = "cara", name = "Cara", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
+        val cara = Member(id = "cara", name = "Cara", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "remy" -> MemberPrincipal(remy)
@@ -526,7 +567,7 @@ class AccessControlTest {
         val ac = AccessControl(
             initialConfig = AccessConfig.DEFAULT.copy(
                 privateProjects = setOf("secret"),
-                projects = mapOf("secret" to mapOf("cara" to listOf("member"))),
+                projects = mapOf("secret" to mapOf("cara" to listOf("contributor"))),
             ),
         )
         val chatStore = InMemoryChatStore()
@@ -544,11 +585,11 @@ class AccessControlTest {
 
         // Direct service calls: non-member and unrelated robot are denied (including mixed-case project name)
         val bobErr = assertFailsWith<AccessDeniedException> {
-            chat.createChannel("secret-ops", project = "secret", actorId = "bob", actorRole = "member")
+            chat.createChannel("secret-ops", project = "secret", actorId = "bob", actorRole = "contributor")
         }
         assertEquals(Permission.PROJECTS_READ, bobErr.permission)
         val mixedCaseErr = assertFailsWith<AccessDeniedException> {
-            chat.createChannel("secret-ops-2", project = "Secret", actorId = "bob", actorRole = "member")
+            chat.createChannel("secret-ops-2", project = "Secret", actorId = "bob", actorRole = "contributor")
         }
         assertEquals(Permission.PROJECTS_READ, mixedCaseErr.permission)
         val robotErr = assertFailsWith<AccessDeniedException> {
@@ -559,9 +600,9 @@ class AccessControlTest {
         // Owner and project-scoped member are allowed, and non-member can still create a public-project channel
         val ownerCh = chat.createChannel("secret-owner", project = "secret", actorId = "remy", actorRole = "owner")
         assertEquals("secret", ownerCh.project)
-        val caraCh = chat.createChannel("secret-cara", project = "secret", actorId = "cara", actorRole = "member")
+        val caraCh = chat.createChannel("secret-cara", project = "secret", actorId = "cara", actorRole = "contributor")
         assertEquals("secret", caraCh.project)
-        val pubCh = chat.createChannel("pub-room", project = "pub", actorId = "bob", actorRole = "member")
+        val pubCh = chat.createChannel("pub-room", project = "pub", actorId = "bob", actorRole = "contributor")
         assertEquals("pub", pubCh.project)
 
         // HTTP POST /api/chat/channels enforces the same rule
@@ -609,30 +650,30 @@ class AccessControlTest {
         val secretMsg = chat.postMessage("secret-room", "remy", "classified needle", actorRole = "owner")
 
         // ChatService enforces actual non-owner role across operations
-        assertEquals(false, chat.canAccessChannel(chat.getChannel("secret-room")!!, "bob", actorRole = "member"))
-        assertEquals(listOf("general"), chat.listChannels("bob", actorRole = "member").map { it.id })
-        assertFailsWith<ChatException> { chat.readMessages("secret-room", "bob", actorRole = "member") }
-        assertFailsWith<ChatException> { chat.postMessage("secret-room", "bob", "hi", actorRole = "member") }
-        assertFailsWith<ChatException> { chat.markRead("secret-room", "bob", actorRole = "member") }
-        assertFailsWith<ChatException> { chat.patchChannel("secret-room", "bob", topic = "nope", actorRole = "member") }
-        assertFailsWith<ChatException> { chat.toggleReaction("secret-room", secretMsg.seq, "bob", "+1", true, actorRole = "member") }
-        assertFailsWith<ChatException> { chat.togglePin("secret-room", secretMsg.seq, true, actorId = "bob", actorRole = "member") }
-        assertFailsWith<ChatException> { chat.deleteMessage("secret-room", secretMsg.seq, "bob", actorRole = "member") }
-        val delChErr = assertFailsWith<AccessDeniedException> { chat.deleteChannel("secret-room", actorRole = "member", actorId = "bob") }
+        assertEquals(false, chat.canAccessChannel(chat.getChannel("secret-room")!!, "bob", actorRole = "contributor"))
+        assertEquals(listOf("general"), chat.listChannels("bob", actorRole = "contributor").map { it.id })
+        assertFailsWith<ChatException> { chat.readMessages("secret-room", "bob", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.postMessage("secret-room", "bob", "hi", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.markRead("secret-room", "bob", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.patchChannel("secret-room", "bob", topic = "nope", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.toggleReaction("secret-room", secretMsg.seq, "bob", "+1", true, actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.togglePin("secret-room", secretMsg.seq, true, actorId = "bob", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chat.deleteMessage("secret-room", secretMsg.seq, "bob", actorRole = "contributor") }
+        val delChErr = assertFailsWith<AccessDeniedException> { chat.deleteChannel("secret-room", actorRole = "contributor", actorId = "bob") }
         assertEquals(Permission.CHANNELS_DELETE, delChErr.permission)
         assertFailsWith<AccessDeniedException> { chat.postMessage("general", "guest1", "nope", actorRole = "default") }
         assertEquals(listOf(secretMsg.seq), chat.togglePin("secret-room", secretMsg.seq, true, actorId = "remy", actorRole = "owner"))
 
         // ChatExtensions enforces actual non-owner role across search, DMs, and announcements
-        assertTrue(chatExt.search("needle", actorId = "bob", actorRole = "member").isEmpty())
+        assertTrue(chatExt.search("needle", actorId = "bob", actorRole = "contributor").isEmpty())
         assertEquals(1, chatExt.search("needle", actorId = "remy", actorRole = "owner").size)
         assertFailsWith<AccessDeniedException> { chatExt.openDm("guest1", listOf("bob"), actorRole = "default") }
 
         val ann = chatExt.createAnnouncement(author = "remy", kind = "info", text = "Owner only", recipients = listOf("remy"))
-        assertFalse(chatExt.canViewAnnouncement(ann, "bob", actorRole = "member"))
-        assertTrue(chatExt.listAnnouncements(actorId = "bob", actorRole = "member").isEmpty())
-        assertFailsWith<ChatException> { chatExt.getAnnouncement(ann.id, "bob", actorRole = "member") }
-        assertFailsWith<ChatException> { chatExt.markAnnouncement(ann.id, "bob", ack = true, actorRole = "member") }
+        assertFalse(chatExt.canViewAnnouncement(ann, "bob", actorRole = "contributor"))
+        assertTrue(chatExt.listAnnouncements(actorId = "bob", actorRole = "contributor").isEmpty())
+        assertFailsWith<ChatException> { chatExt.getAnnouncement(ann.id, "bob", actorRole = "contributor") }
+        assertFailsWith<ChatException> { chatExt.markAnnouncement(ann.id, "bob", ack = true, actorRole = "contributor") }
         assertEquals(1, chatExt.listAnnouncements(actorId = "remy", actorRole = "owner").size)
         assertTrue("remy" in chatExt.markAnnouncement(ann.id, "remy", ack = true, actorRole = "owner").ackedBy)
 
@@ -649,13 +690,13 @@ class AccessControlTest {
             backlog.deleteItem("alpha", report.id, "guest1", actorRole = "default")
         }
         assertFailsWith<AccessDeniedException> {
-            backlog.approveItem("alpha", report.id, "bob", actorRole = "member")
+            backlog.approveItem("alpha", report.id, "bob", actorRole = "contributor")
         }
         assertFailsWith<AccessDeniedException> {
-            backlog.dismissItem("alpha", report.id, "bob", actorRole = "member")
+            backlog.dismissItem("alpha", report.id, "bob", actorRole = "contributor")
         }
         assertFailsWith<AccessDeniedException> {
-            backlog.migrateItemId("alpha", report.id, explicitPrefix = "AL-X", actorId = "bob", actorRole = "member")
+            backlog.migrateItemId("alpha", report.id, explicitPrefix = "AL-X", actorId = "bob", actorRole = "contributor")
         }
         val approved = backlog.approveItem("alpha", report.id, "remy", actorRole = "owner")
         assertTrue(approved.approved)

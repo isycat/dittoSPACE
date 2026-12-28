@@ -70,8 +70,9 @@ class OverviewRoutes(
                 }
                 val snap = computeOverviewSnapshot(p)
                 val extra = linkedMapOf<String, JsonElement>()
-                for (c in contributors) {
-                    extra.putAll(c.contribute())
+                // These count robots and their messages.
+                if (accessControl.can(p.member.id, p.member.role, Permission.ROBOTS_READ)) {
+                    for (c in contributors) extra.putAll(c.contribute())
                 }
                 val byProjectObj = buildJsonObject { snap.byProject.forEach { (k, v) -> put(k, v) } }
                 val byStateObj = buildJsonObject { snap.byState.forEach { (k, v) -> put(k, v) } }
@@ -142,6 +143,7 @@ class OverviewRoutes(
         put("kind", item.kind)
         if (item.linkedProject.isNotBlank()) put("linked_project", item.linkedProject)
         put("state", item.state)
+        put("approved", item.approved)
         put("priority", item.priority.uppercase())
         if (item.deadline.isNotBlank()) {
             put("deadline", item.deadline)
@@ -202,12 +204,13 @@ class OverviewRoutes(
                 if (arr != null && arr.isNotEmpty()) {
                     for (el in arr) {
                         val obj = el.jsonObject
-                        val state = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val stored = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val state = ItemRecord.readState(stored)
                         if (isClosedState(state)) continue
                         val approved = ItemRecord.readApproved(
                             stored = obj["approved"]?.jsonPrimitive?.contentOrNull,
                             createdBy = obj["reporter"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            state = state,
+                            state = stored,
                             tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
                         )
                         if (!approved && !seesUnapproved) continue
@@ -229,6 +232,7 @@ class OverviewRoutes(
                                 title = rowTitle,
                                 kind = rowKind,
                                 state = state.ifBlank { "backlog" },
+                                approved = approved,
                                 priority = (obj["priority"]?.jsonPrimitive?.contentOrNull
                                     ?: obj["enum_tags"]?.jsonObject?.get("priority")?.jsonPrimitive?.contentOrNull
                                     ?: "P2"),
@@ -244,7 +248,8 @@ class OverviewRoutes(
                     continue
                 }
                 val countsObj = runCatching { doc.fields["counts"]?.jsonObject }.getOrNull() ?: continue
-                for ((state, countEl) in countsObj) {
+                for ((stored, countEl) in countsObj) {
+                    val state = ItemRecord.readState(stored)
                     if (isClosedState(state)) continue
                     val n = countEl.jsonPrimitive.content.toIntOrNull() ?: 0
                     if (n <= 0) continue
@@ -275,7 +280,7 @@ class OverviewRoutes(
             todayDays = todayDays,
         ).copy(
             waitingApproval = openItems
-                .filter { !it.approved || it.state == BacklogService.WAITING_STATE }
+                .filter { !it.approved }
                 .filter { accessControl.can(p.member.id, p.member.role, Permission.ITEMS_APPROVE, project = it.project) }
                 .sortedBy { it.createdAt },
         )

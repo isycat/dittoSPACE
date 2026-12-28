@@ -292,7 +292,7 @@ class AuthProfileTest {
         val verifier = SessionVerifier { cookie ->
             when (cookie) {
                 "owner-cookie" -> MemberPrincipal(owner)
-                "member-cookie" -> MemberPrincipal(Member(id = "alex", name = "Alex", role = "member", google = "alex@example.com"))
+                "member-cookie" -> MemberPrincipal(Member(id = "alex", name = "Alex", role = "contributor", google = "alex@example.com"))
                 else -> null
             }
         }
@@ -316,7 +316,7 @@ class AuthProfileTest {
         val forbidden = client.post("/api/members") {
             cookie("__session", "member-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"member"}""")
+            setBody("""{"id":"robin","name":"Robin","google":"robin@example.com","role":"contributor"}""")
         }
         assertEquals(HttpStatusCode.Forbidden, forbidden.status)
 
@@ -324,7 +324,7 @@ class AuthProfileTest {
         val badRole = client.post("/api/members") {
             cookie("__session", "owner-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"ghost"}""")
+            setBody("""{"id":"robin","name":"Robin","google":"robin@example.com","role":"ghost"}""")
         }
         assertEquals(HttpStatusCode.BadRequest, badRole.status)
 
@@ -332,29 +332,29 @@ class AuthProfileTest {
         val created = client.post("/api/members") {
             cookie("__session", "owner-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"id":"sylvia","name":"Sylvia","google":"sylvia@example.com","role":"member"}""")
+            setBody("""{"id":"robin","name":"Robin","google":"robin@example.com","role":"contributor"}""")
         }
         assertEquals(HttpStatusCode.Created, created.status)
         val createdJson = CoreJson.parseToJsonElement(created.bodyAsText()).jsonObject["member"]!!.jsonObject
-        assertEquals("sylvia", createdJson["id"]?.jsonPrimitive?.content)
-        assertEquals("Sylvia", createdJson["name"]?.jsonPrimitive?.content)
-        assertEquals("member", createdJson["role"]?.jsonPrimitive?.content)
+        assertEquals("robin", createdJson["id"]?.jsonPrimitive?.content)
+        assertEquals("Robin", createdJson["name"]?.jsonPrimitive?.content)
+        assertEquals("contributor", createdJson["role"]?.jsonPrimitive?.content)
 
         // Immediately listed by GET /api/members with no restart
         val listResp = client.get("/api/members") { cookie("__session", "owner-cookie") }
         assertEquals(HttpStatusCode.OK, listResp.status)
         val membersArr = CoreJson.parseToJsonElement(listResp.bodyAsText()).jsonObject["members"]!!.jsonArray
-        assertEquals(setOf("remy", "sylvia"), membersArr.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet())
+        assertEquals(setOf("remy", "robin"), membersArr.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet())
 
         // Stored in runtime MemberStore
         assertEquals(1, memberStore.listMembers().size)
-        assertEquals("sylvia@example.com", memberStore.listMembers().single().google)
+        assertEquals("robin@example.com", memberStore.listMembers().single().google)
 
         // Duplicate handle -> 409
         val dupHandle = client.post("/api/members") {
             cookie("__session", "owner-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"id":"sylvia","name":"Sylvia 2","google":"other@example.com","role":"member"}""")
+            setBody("""{"id":"robin","name":"Robin 2","google":"other@example.com","role":"contributor"}""")
         }
         assertEquals(HttpStatusCode.Conflict, dupHandle.status)
 
@@ -362,7 +362,7 @@ class AuthProfileTest {
         val dupEmail = client.post("/api/members") {
             cookie("__session", "owner-cookie")
             contentType(ContentType.Application.Json)
-            setBody("""{"id":"sylvia2","name":"Sylvia 2","google":"sylvia@example.com","role":"member"}""")
+            setBody("""{"id":"robin2","name":"Robin 2","google":"robin@example.com","role":"contributor"}""")
         }
         assertEquals(HttpStatusCode.Conflict, dupEmail.status)
     }

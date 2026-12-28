@@ -36,7 +36,8 @@ data class BoardRow(
     val description: String = "",
     val approved: Boolean = true,
 ) {
-    val waits: Boolean get() = invalid == null && (!approved || state == WAITING_STATE)
+    /** Waits for approval. That says nothing about its state. */
+    val waits: Boolean get() = invalid == null && !approved
 }
 
 /** [waitingRev] changes when the unapproved items may have changed. They are not in the board document. */
@@ -80,9 +81,7 @@ data class Item(
     val deadline: String = "",
     val linkedProject: String = "",
     val approved: Boolean = true,
-) {
-    val waits: Boolean get() = !approved || state == WAITING_STATE
-}
+)
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
 private fun strOrNull(v: dynamic): String? = if (v == null || v == undefined) null else v.toString()
@@ -119,7 +118,9 @@ fun parseBoard(project: String, d: dynamic): Board {
 /** One row of the board doc, or of GET /api/items (same field names). */
 fun parseBoardRow(r: dynamic): BoardRow =
         BoardRow(
-            id = str(r.id), kind = str(r.kind, "task"), title = str(r.title), state = str(r.state, "inbox"),
+            id = str(r.id), kind = str(r.kind, "task"), title = str(r.title),
+            // Boards saved by older servers can still hold the old waiting state.
+            state = str(r.state, "inbox").let { if (it == "triage") "inbox" else it },
             priority = parsePriority(r.enum_tags?.priority ?: r.priority), assignees = strList(r.assignees), area = str(r.area),
             updated = str(r.updated, str(r.updated_at)), claim = parseClaim(r.claim), invalid = strOrNull(r.invalid)?.ifEmpty { null },
             enumTags = parseEnumTags(r.enum_tags), tags = strList(r.tags), comments = intOrNull(r.comments) ?: 0,
@@ -180,10 +181,7 @@ val STATES: Map<String, StateInfo> = linkedMapOf(
 /** Where a new item can start. The first is preselected. */
 val NEW_ITEM_STATES = listOf("inbox", "backlog")
 
-/** The state of a report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
-const val WAITING_STATE = "triage"
-private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn")
-fun stateInfo(s: String) = if (s == WAITING_STATE) WAITING_INFO else STATES[s] ?: StateInfo(s, "help", "line")
+fun stateInfo(s: String) = STATES[s] ?: StateInfo(s, "help", "line")
 
 /** Backlog list order (mockup p_items.py) and board lane order. */
 val LIST_ORDER = listOf("inbox", "ready", "in_progress", "review", "blocked", "backlog")

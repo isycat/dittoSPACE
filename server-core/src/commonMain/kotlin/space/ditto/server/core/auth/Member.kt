@@ -47,7 +47,7 @@ fun mergeMembers(base: List<Member>, extra: List<Member>): List<Member> {
 data class Member(
     val id: String,
     val name: String = "",
-    val role: String = "member",
+    val role: String = Roles.CONTRIBUTOR,
     val google: String = "",
     val githubId: Long = 0L,
     val github: String = "",
@@ -161,7 +161,7 @@ fun parseMembersYaml(yaml: String): List<Member> {
             members += Member(
                 id = id,
                 name = m["name"].orEmpty().trim(),
-                role = m["role"].orEmpty().trim().ifEmpty { "member" },
+                role = Roles.canonical(m["role"].orEmpty().trim().ifEmpty { Roles.CONTRIBUTOR }),
                 google = google,
                 githubId = m["github_id"]?.trim()?.toLongOrNull() ?: 0L,
                 github = m["github"].orEmpty().trim(),

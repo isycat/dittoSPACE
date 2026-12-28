@@ -191,7 +191,7 @@ fun OverviewRobotsCell(projectId: String) {
 fun OverviewScreen() {
     var reload by remember { mutableStateOf(0) }
     val load = useApi("/api/overview", reload to Ui.itemsCreated) { parseOverview(it) }
-    val hasAiPlugin = LocalWebPlugins.current.plugins.any { it.name == "ai" }
+    val hasAiPlugin = LocalWebPlugins.current.plugins.any { it.name == "ai" } && !Permissions.lacks("ROBOTS_READ")
     val coords = if (hasAiPlugin) {
         useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
     } else {
@@ -498,7 +498,8 @@ private fun LiveAttention(coords: List<Coord>, o: Overview, onReload: () -> Unit
 private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>, onReload: () -> Unit) {
     val canWriteProjects = Permissions.can("PROJECTS_WRITE")
     val canEditAnyProject = canWriteProjects || Projects.list.any { !it.hidden && Permissions.can("PROJECTS_WRITE", it.id) }
-    val pluginCols = LocalWebPlugins.current.overviewProjectColumns
+    // Every column so far is about robots.
+    val pluginCols = if (Permissions.lacks("ROBOTS_READ")) emptyList() else LocalWebPlugins.current.overviewProjectColumns
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var colsOpen by remember { mutableStateOf(false) }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1074,6 +1075,7 @@ private fun OverviewPriorityItemRow(item: OverviewItem) {
             val (dLbl, dTone) = deadlineDisplay(item.deadline, item.daysUntil)
             E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule", "s"); T(dLbl) }
         }
+        if (!item.approved) UnapprovedPill()
         StatePill(item.state)
         if (item.assignees.isNotEmpty()) Avatars(item.assignees.take(2))
     }
@@ -1100,6 +1102,7 @@ private fun LiveComingUp(items: List<OverviewItem>) {
                         E("div", "t ell") { T(item.title) }
                         E("div", "sub ell") { T("${item.id}, $projName") }
                     }
+                    if (!item.approved) UnapprovedPill()
                     E("span", "pill due-chip $dTone", title = "Deadline: ${item.deadline}") { Icon("schedule"); T(dLbl) }
                 }
             }

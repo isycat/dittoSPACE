@@ -105,6 +105,8 @@ fun Md(html: String, cls: String = "", ticks: Map<Int, Boolean> = emptyMap(), on
     }
 }
 
+fun iconPath(name: String): String = ICON_PATHS[name] ?: ""
+
 @Composable
 fun Icon(name: String, cls: String = "") {
     val d = ICON_PATHS[name] ?: ""
@@ -259,18 +261,18 @@ fun Lbl(text: String) {
  * writes go through the web API, which is not part of proof 7.
  */
 @Composable
-fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean = false, onToggle: (String) -> Unit = {}) {
+fun Reactions(counts: Map<String, List<String>>, me: String?, compact: Boolean = false, canReact: Boolean = true, onToggle: (String) -> Unit = {}) {
     Span({ classes("rx") }) {
         val (on, off) = REACTIONS.partition { (code, _) -> (counts[code]?.size ?: 0) > 0 }
         on.forEach { (code, emoji) ->
             val who = counts[code].orEmpty()
             Button({
                 classes(if (me != null && me in who) "me" else "n")
-                onClick { onToggle(code) }
+                if (canReact) onClick { onToggle(code) } else { classes("fixed"); attr("aria-disabled", "true") }
                 attr("title", "$emoji ${who.joinToString(", ")}"); attr("aria-label", "$emoji ${who.size}: ${who.joinToString(", ")}")
             }) { Span({ classes("e") }) { Text(emoji) }; Text(who.size.toString()) }
         }
-        Button({ classes("z", "addrx"); attr("title", "Add reaction"); attr("aria-label", "Add reaction"); onClick { e -> openRxPicker(e.nativeEvent) { code -> onToggle(code) } } }) { Icon("add_reaction", "s") }
+        if (canReact) Button({ classes("z", "addrx"); attr("title", "Add reaction"); attr("aria-label", "Add reaction"); onClick { e -> openRxPicker(e.nativeEvent) { code -> onToggle(code) } } }) { Icon("add_reaction", "s") }
     }
 }
 

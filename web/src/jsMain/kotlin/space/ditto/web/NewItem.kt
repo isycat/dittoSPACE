@@ -90,6 +90,9 @@ fun NewItemDialog(s: SessionState.Member) {
     val linkableProjects = Projects.list.filter { !it.hidden && it.id != targetProject }
     val pickedLinked = Projects.byId(linkedProject)
     val canCreateHere = Permissions.can("ITEMS_CREATE", targetProject)
+    // Without it, who does the item and when is not the sender's to say, and the server refuses it.
+    val canPlan = Permissions.can("ITEMS_WRITE", targetProject)
+    val waits = !Permissions.can("ITEMS_CREATE_APPROVED", targetProject)
     val canSubmit = !busy && canCreateHere && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
     fun create() {
         if (!canSubmit) return
@@ -115,7 +118,7 @@ fun NewItemDialog(s: SessionState.Member) {
                 Ui.newItem = false
                 Ui.itemsCreated++
                 Ui.openItem(id, targetProject)
-                Ui.toast("$id created")
+                Ui.toast(if (waits) "$id sent in. It waits for approval." else "$id created")
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not create the item") } finally { busy = false }
         }
     }
@@ -152,7 +155,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     onEscape = { Ui.newItem = false },
                 )
                 E("div", "row wrap", "gap:6px") {
-                    listOf("task", "bug", "feature", "spec", "project").forEach { k ->
+                    listOfNotNull("task", "bug", "feature", "spec", "project".takeIf { canPlan }).forEach { k ->
                         E("button", "chip", attrs = mapOf("aria-pressed" to (kind == k).toString()), onClick = { kind = k }) { KindBadge(k); T(k.replaceFirstChar { it.uppercase() }) }
                     }
                 }
@@ -261,58 +264,62 @@ fun NewItemDialog(s: SessionState.Member) {
                     T(chosenName)
                     Icon("expand_more", "s")
                 }
-                Button({
-                    classes("chip")
-                    attr("aria-label", "Epic")
-                    attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        e.stopPropagation()
-                        val epicItems = listOf(
-                            MenuItem("flag", "No epic", checked = selectedEpic.isEmpty()) { selectedEpic = "" },
-                        ) + epics.map { ep ->
-                            val suffix = if (ep.subPrefix.isNotEmpty()) " ($projKey-${ep.subPrefix})" else ""
-                            MenuItem("flag", "${ep.title}$suffix", checked = ep.slug == selectedEpic) { selectedEpic = ep.slug }
+                if (canPlan) {
+                    Button({
+                        classes("chip")
+                        attr("aria-label", "Epic")
+                        attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            val epicItems = listOf(
+                                MenuItem("flag", "No epic", checked = selectedEpic.isEmpty()) { selectedEpic = "" },
+                            ) + epics.map { ep ->
+                                val suffix = if (ep.subPrefix.isNotEmpty()) " ($projKey-${ep.subPrefix})" else ""
+                                MenuItem("flag", "${ep.title}$suffix", checked = ep.slug == selectedEpic) { selectedEpic = ep.slug }
+                            }
+                            openMenu(e.nativeEvent, epicItems)
                         }
-                        openMenu(e.nativeEvent, epicItems)
+                    }) {
+                        Icon("flag", "s")
+                        T(activeEpic?.title ?: "No epic")
+                        Icon("expand_more", "s")
                     }
-                }) {
-                    Icon("flag", "s")
-                    T(activeEpic?.title ?: "No epic")
-                    Icon("expand_more", "s")
                 }
                 E("span", "pill mono", title = "Auto-assigned item ID prefix") {
                     T("$previewPrefix-#")
                 }
-                Button({
-                    classes("chip")
-                    attr("aria-label", "State: ${stateInfo(state).label}")
-                    attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        e.stopPropagation()
-                        openMenu(e.nativeEvent, NEW_ITEM_STATES.map { st ->
-                            MenuItem(stateInfo(st).icon, stateInfo(st).label, checked = st == state) { state = st }
-                        })
+                if (canPlan) {
+                    Button({
+                        classes("chip")
+                        attr("aria-label", "State: ${stateInfo(state).label}")
+                        attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            openMenu(e.nativeEvent, NEW_ITEM_STATES.map { st ->
+                                MenuItem(stateInfo(st).icon, stateInfo(st).label, checked = st == state) { state = st }
+                            })
+                        }
+                    }) {
+                        StateIcon(state)
+                        T(stateInfo(state).label)
+                        Icon("expand_more", "s")
                     }
-                }) {
-                    StateIcon(state)
-                    T(stateInfo(state).label)
-                    Icon("expand_more", "s")
-                }
-                Button({
-                    classes("chip")
-                    attr("aria-label", "Priority")
-                    attr("aria-haspopup", "menu")
-                    onClick { e ->
-                        e.stopPropagation()
-                        openMenu(e.nativeEvent, (0..4).map { p ->
-                            MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == prio) { prio = p }
-                        })
+                    Button({
+                        classes("chip")
+                        attr("aria-label", "Priority")
+                        attr("aria-haspopup", "menu")
+                        onClick { e ->
+                            e.stopPropagation()
+                            openMenu(e.nativeEvent, (0..4).map { p ->
+                                MenuItem(PRIO_ICON[p], PRIO_NAME[p], lead = { Prio(p) }, checked = p == prio) { prio = p }
+                            })
+                        }
+                    }) {
+                        Prio(prio)
+                        Icon("expand_more", "s")
                     }
-                }) {
-                    Prio(prio)
-                    Icon("expand_more", "s")
+                    DateField(deadline, "Deadline", cls = "chip", empty = "Deadline") { deadline = it }
                 }
-                DateField(deadline, "Deadline", cls = "chip", empty = "Deadline") { deadline = it }
                 E("div", "row end", "gap:8px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
                     E("button", "btn", attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }

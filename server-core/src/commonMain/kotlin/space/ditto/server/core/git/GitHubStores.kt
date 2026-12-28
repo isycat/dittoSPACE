@@ -468,7 +468,7 @@ class GitHubBacklogStore(
                 project = proj,
                 title = title,
                 kind = kind,
-                state = state,
+                state = ItemRecord.readState(state),
                 priority = priority,
                 assignees = assignees,
                 tags = tags,
@@ -700,7 +700,7 @@ class GitHubBacklogStore(
                     project = project,
                     title = frontTitle,
                     kind = frontKind,
-                    state = frontState,
+                    state = ItemRecord.readState(frontState),
                     priority = normalizePriority(front.str("priority") ?: enumTags["priority"]),
                     assignees = assignees,
                     tags = tags,
@@ -1090,7 +1090,10 @@ class GitHubBacklogStore(
      * (`GET /api/items?approval=waiting`). A new [waitingRev] tells open boards to ask again.
      */
     private suspend fun writeBoard(fs: FirestoreClient, project: String, rows: List<JsonObject>, waitingRev: String) {
-        val visible = rows.filter { isApprovedRow(project, it) }
+        val visible = rows.filter { isApprovedRow(project, it) }.map { row ->
+            val state = (row["state"] as? JsonPrimitive)?.contentOrNull ?: return@map row
+            JsonObject(row + ("state" to JsonPrimitive(ItemRecord.readState(state))))
+        }
         val (isPriv, allowedMembers) = projectAccessFields(project)
         val boardFields = buildJsonObject {
             put("rows", JsonArray(visible))
@@ -2099,7 +2102,7 @@ class GitHubBacklogStore(
                 project = canonicalProject,
                 title = title,
                 kind = kind,
-                state = state,
+                state = ItemRecord.readState(state),
                 priority = priority,
                 assignees = parseList("assignees"),
                 tags = tags,

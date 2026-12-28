@@ -722,7 +722,7 @@ class BugReportRoutes(
                 }
 
                 val bodyMd = buildItemMarkdown(report, type, vibe, finalDesc, screenshotUrl, links, actorId, principal != null)
-                val initialState = if (preApproved) "backlog" else "triage"
+                val initialState = if (preApproved) "backlog" else "inbox"
                 val item = backlog.createItem(
                     project = targetProject,
                     title = finalTitle,

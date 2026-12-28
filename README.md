@@ -113,7 +113,7 @@ Cloud sessions read connectors only when they start. After adding the connector,
 
 **The Approve page** shows the `[ ] dittoSPACE` title, "Connect <app>", the install it's for (for example "Claude account 2") and which address it returns to. Press **Approve**.
 - If it says **Sign in to connect**, sign in to the web app first. You come straight back to Approve.
-- If it says **Only the owner can connect apps**, you're signed in as a member and the owner has to approve it.
+- If it says **Only the owner can connect apps**, you're signed in without the owner role and the owner has to approve it.
 - The app only waits a few minutes for you (the companion gives Codex 10). If Approve fails, or you find an old Approve tab, start the sign-in again to get a fresh page.
 
 **Is it really connected?** **Settings › Apps** says **Connected** only after the app has actually called dittoSPACE, not just signed in. "Signed in" means it has a sign-in but hasn't made a call yet. Codex may ask you to allow dittoSPACE's tools the first time a thread uses them.

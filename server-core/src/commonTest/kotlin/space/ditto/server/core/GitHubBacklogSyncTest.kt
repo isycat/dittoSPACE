@@ -655,7 +655,7 @@ class GitHubBacklogSyncTest {
     @Test
     fun githubAppManifestFlowExchangesCodeSavesSecretAndActivatesWebhook() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier {
             when (it) {
                 "remy" -> MemberPrincipal(remy)

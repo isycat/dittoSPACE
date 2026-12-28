@@ -243,7 +243,7 @@ class PermissionsHardeningTest {
         ac.saveConfig(
             ac.config().copy(
                 roles = AccessConfig.DEFAULT.roles + ("viewer" to setOf(Permission.PROJECTS_READ)),
-                projects = mapOf("stealth" to mapOf("bob" to listOf("member"), "carol" to listOf("viewer"))),
+                projects = mapOf("stealth" to mapOf("bob" to listOf("contributor"), "carol" to listOf("viewer"))),
             ),
             authorId = "remy",
         )
@@ -394,30 +394,30 @@ class PermissionsHardeningTest {
         )
 
         // Non-recipient member 'charlie' sees NONE in list view and is forbidden on single view for all
-        assertEquals(emptyList(), ext.listAnnouncements(actorId = "charlie", actorRole = "member"))
+        assertEquals(emptyList(), ext.listAnnouncements(actorId = "charlie", actorRole = "contributor"))
         for (id in listOf(annForBob.id, annForTeam.id, annNoRecipients.id)) {
-            val err = assertFailsWith<ChatException> { ext.getAnnouncement(id, actorId = "charlie", actorRole = "member") }
+            val err = assertFailsWith<ChatException> { ext.getAnnouncement(id, actorId = "charlie", actorRole = "contributor") }
             assertEquals("forbidden", err.code)
         }
 
         // Recipient 'bob' sees ONLY annForBob in list and single view; forbidden on others
-        val bobList = ext.listAnnouncements(actorId = "bob", actorRole = "member")
+        val bobList = ext.listAnnouncements(actorId = "bob", actorRole = "contributor")
         assertEquals(listOf(annForBob.id), bobList.map { it.id })
-        assertEquals(annForBob.id, ext.getAnnouncement(annForBob.id, actorId = "bob", actorRole = "member").id)
-        assertEquals(annForBob.id, ext.getAnnouncement(annForBob.id, actorId = "BOB", actorRole = "member").id)
-        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annForTeam.id, actorId = "bob", actorRole = "member") }.code)
-        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annNoRecipients.id, actorId = "bob", actorRole = "member") }.code)
+        assertEquals(annForBob.id, ext.getAnnouncement(annForBob.id, actorId = "bob", actorRole = "contributor").id)
+        assertEquals(annForBob.id, ext.getAnnouncement(annForBob.id, actorId = "BOB", actorRole = "contributor").id)
+        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annForTeam.id, actorId = "bob", actorRole = "contributor") }.code)
+        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annNoRecipients.id, actorId = "bob", actorRole = "contributor") }.code)
 
         // Group recipient 'dave' sees ONLY annForTeam
-        assertEquals(listOf(annForTeam.id), ext.listAnnouncements(actorId = "dave", actorRole = "member").map { it.id })
-        assertEquals(annForTeam.id, ext.getAnnouncement(annForTeam.id, actorId = "dave", actorRole = "member").id)
-        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annForBob.id, actorId = "dave", actorRole = "member") }.code)
+        assertEquals(listOf(annForTeam.id), ext.listAnnouncements(actorId = "dave", actorRole = "contributor").map { it.id })
+        assertEquals(annForTeam.id, ext.getAnnouncement(annForTeam.id, actorId = "dave", actorRole = "contributor").id)
+        assertEquals("forbidden", assertFailsWith<ChatException> { ext.getAnnouncement(annForBob.id, actorId = "dave", actorRole = "contributor") }.code)
 
         // Author 'alice' (plain member) sees all of her own announcements in list & single view
-        val aliceList = ext.listAnnouncements(actorId = "alice", actorRole = "member").map { it.id }.toSet()
+        val aliceList = ext.listAnnouncements(actorId = "alice", actorRole = "contributor").map { it.id }.toSet()
         assertEquals(setOf(annForBob.id, annForTeam.id, annNoRecipients.id), aliceList)
         for (id in listOf(annForBob.id, annForTeam.id, annNoRecipients.id)) {
-            assertEquals(id, ext.getAnnouncement(id, actorId = "alice", actorRole = "member").id)
+            assertEquals(id, ext.getAnnouncement(id, actorId = "alice", actorRole = "contributor").id)
         }
 
         // Owner 'remy' (Permission.ADMIN) sees all announcements in list & single view
@@ -435,7 +435,7 @@ class PermissionsHardeningTest {
     @Test
     fun putAccessRefusesUnknownRolesInActorsProjectsAndYamlAndAcceptsValidRoles() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val ac = AccessControl(membersProvider = { listOf(remy, bob) })
         val verifier = SessionVerifier { tok ->
             when (tok) {
@@ -498,17 +498,17 @@ class PermissionsHardeningTest {
         val okJsonRes = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"actors":{"bob":["Member"]},"projects":{"stealth":{"bob":["Dittospace Assistant"]}}}""")
+            setBody("""{"actors":{"bob":["Contributor"]},"projects":{"stealth":{"bob":["Dittospace Assistant"]}}}""")
         }
         assertEquals(HttpStatusCode.OK, okJsonRes.status)
-        assertEquals(listOf("Member"), ac.config().actors["bob"])
+        assertEquals(listOf("Contributor"), ac.config().actors["bob"])
         assertEquals(listOf("Dittospace Assistant"), ac.config().projects["stealth"]?.get("bob"))
 
         // 5. Removing a role from roles while still referenced by an actor/project -> 400 invalid_role
         val dropReferencedRole = client.put("/api/access") {
             cookie("__session", "remy")
             contentType(ContentType.Application.Json)
-            setBody("""{"roles":{"default":["PROJECTS_READ"],"member":["PROJECTS_READ"],"owner":["ADMIN"]}}""")
+            setBody("""{"roles":{"default":["PROJECTS_READ"],"contributor":["PROJECTS_READ"],"owner":["ADMIN"]}}""")
         }
         assertEquals(HttpStatusCode.BadRequest, dropReferencedRole.status)
         val dropJson = CoreJson.parseToJsonElement(dropReferencedRole.bodyAsText()).jsonObject

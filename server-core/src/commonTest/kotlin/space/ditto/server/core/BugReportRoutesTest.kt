@@ -52,7 +52,7 @@ class BugReportRoutesTest {
     @Test
     fun stagePreviewAndSubmitHonoursAnonymousAndProjectScopedAccessControl() = testApplication {
         val erin = Member(id = "erin", name = "Erin", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { tok ->
             when (tok) {
                 "erin" -> MemberPrincipal(erin)
@@ -62,14 +62,15 @@ class BugReportRoutesTest {
         }
         // Bob is only pre-approved on example3d, NOT on examplecad; Erin is owner (pre-approved everywhere).
         val accessYaml = """
+            version: 3
             roles:
               default: [PROJECTS_READ, WIKI_READ_PUBLIC, ITEMS_CREATE]
-              member: [PROJECTS_READ, BACKLOG_READ, ITEMS_CREATE, ITEMS_WRITE]
+              contributor: [PROJECTS_READ, BACKLOG_READ, ITEMS_CREATE, ITEMS_WRITE]
               project_approver: [ITEMS_CREATE, ITEMS_CREATE_APPROVED, ITEMS_APPROVE]
               owner: [ADMIN]
             actors:
               erin: [owner]
-              bob: [member]
+              bob: [contributor]
             projects:
               example3d:
                 bob: [project_approver]
@@ -133,7 +134,7 @@ class BugReportRoutesTest {
         val shotResp = client.get("/api/reports/stage/$token1/screenshot")
         assertEquals(HttpStatusCode.OK, shotResp.status)
 
-        // 3. Submit anonymously -> createdBy="anonymous", approved=false, state="triage"
+        // 3. Submit anonymously -> createdBy="anonymous", approved=false, state="inbox"
         val anonSubmit = client.post("/api/reports/stage/$token1/submit") {
             contentType(ContentType.Application.Json)
             setBody("""{"type":"bug"}""")
@@ -143,7 +144,7 @@ class BugReportRoutesTest {
         assertEquals("D3D-1", anonItem["id"]?.jsonPrimitive?.content)
         assertEquals("anonymous", anonItem["created_by"]?.jsonPrimitive?.content)
         assertEquals(false, anonItem["approved"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("triage", anonItem["state"]?.jsonPrimitive?.content)
+        assertEquals("inbox", anonItem["state"]?.jsonPrimitive?.content)
 
         val stored1 = assertNotNull(store.getItem("example3d", "D3D-1"))
         assertTrue(stored1.bodyMd.contains("![Feedback screenshot](/img/2026-"))
@@ -181,7 +182,7 @@ class BugReportRoutesTest {
         assertEquals(true, bobD3dItem["approved"]?.jsonPrimitive?.booleanOrNull)
         assertEquals("backlog", bobD3dItem["state"]?.jsonPrimitive?.content)
 
-        // 5. Bob submits on examplecad -> NOT pre-approved (approved=false, state="triage")!
+        // 5. Bob submits on examplecad -> NOT pre-approved (approved=false, state="inbox")!
         val stage3 = client.post("/api/reports/stage") {
             contentType(ContentType.Application.Json)
             setBody(CoreJson.encodeToString(stagePayload.copy(project = "examplecad", app = "examplecad", description = "Bob's CAD bug")))
@@ -196,7 +197,7 @@ class BugReportRoutesTest {
         val bobCadItem = CoreJson.parseToJsonElement(bobCadSubmit.bodyAsText()).jsonObject
         assertEquals("bob", bobCadItem["created_by"]?.jsonPrimitive?.content)
         assertEquals(false, bobCadItem["approved"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals("triage", bobCadItem["state"]?.jsonPrimitive?.content)
+        assertEquals("inbox", bobCadItem["state"]?.jsonPrimitive?.content)
 
         // 6. Erin (owner) submits on examplecad -> pre-approved == true!
         val stage4 = client.post("/api/reports/stage") {
@@ -308,13 +309,13 @@ class BugReportRoutesTest {
         assertFalse(item.title.contains('\n'))
         assertFalse(item.title.contains('\r'))
         assertFalse(item.approved)
-        assertEquals("triage", item.state)
+        assertEquals("inbox", item.state)
 
         // Round-trip through GitHubBacklogStore YAML frontmatter renderer/parser must NOT allow self-approval!
         val renderedMd = space.ditto.server.core.git.GitHubBacklogStore.renderItemMarkdown(item)
         val reparsed = space.ditto.server.core.git.GitHubBacklogStore.parseItemMarkdown("example3d", item.id, "sha", renderedMd)
         assertFalse(reparsed.approved, "frontmatter injection must not flip approved to true")
-        assertEquals("triage", reparsed.state, "frontmatter injection must not flip state to backlog")
+        assertEquals("inbox", reparsed.state, "frontmatter injection must not flip state to backlog")
 
         // Body must NOT contain raw <details>/<summary> HTML, control chars, or BiDi overrides
         assertFalse(item.bodyMd.contains("<details>"), "must use native markdown, not raw <details> HTML")
@@ -422,7 +423,7 @@ class BugReportRoutesTest {
             assertEquals(HttpStatusCode.Created, resp.status)
             val obj = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject
             assertEquals(false, obj["approved"]?.jsonPrimitive?.booleanOrNull, "every type waits for approval")
-            assertEquals("triage", obj["state"]?.jsonPrimitive?.content)
+            assertEquals("inbox", obj["state"]?.jsonPrimitive?.content)
             backlog.getItem("example", obj["id"]!!.jsonPrimitive.content)
         }
 

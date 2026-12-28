@@ -178,7 +178,7 @@ Rules:
 members:
   - id: alex
     name: Alex
-    role: owner            # owner | member
+    role: owner            # owner | contributor | visitor | default, or a role made in Settings
     google: "<owner's Google email>"
     github_id: 1000001    # numeric id, from Firebase providerData
     github: alex
@@ -589,7 +589,23 @@ The companion's query must filter `device == <own>`, with `state in (pending, re
 
 ### 3.6 Who may do what
 
-| Action | Owner | Member | Coordinator (MCP) | Companion | GitHub webhook |
+Roles are sets of permissions in `config/access.yaml`, changed in Settings. A person has one for the whole workspace and can have another one in a project, which adds to it.
+
+- **Owner** may do everything.
+- **Contributor** does the ordinary work: items, comments, wiki, chat. New people get this role. It was called `member` until DS-105. Files, sign-ins and open pages with the old name keep working, and a saved file gets the new name with its next change.
+- **Visitor** is anybody from outside. They read the projects, items and roadmaps that are not private and the wiki pages under `public/`, and they send in items, which wait for approval. They see their own waiting items and nobody else's.
+- **Default** is for somebody without a role of their own.
+
+`CHANNELS_POST_PRIVATE` (write in the private channels and direct messages one is in) and `REACTIONS_WRITE` came with the visitor role. Roles saved before have both.
+
+**Trust.** `ITEMS_CREATE_APPROVED` marks whom the workspace trusts. A person without it is kept apart from robots, whatever else their roles say (`AccessConfig.effectiveForPerson`):
+- Nothing they do reaches a robot: no chat, direct message, mention, wake, comment, reaction, assignment or edit. An item they send in does not exist for robots until somebody with `ITEMS_APPROVE` approves it. From then on it is an ordinary item, and its sender can't change it.
+- They see no chat, robots, deliveries or laws. They do read items that robots wrote.
+- A picture they upload can be opened by them alone until an approved item shows it.
+
+A new permission is out of their reach until it is added to `WITHOUT_TRUST`. Add only what neither writes where robots read nor shows robots or chat.
+
+| Action | Owner | Contributor | Coordinator (MCP) | Companion | GitHub webhook |
 |---|---|---|---|---|---|
 | Read items, boards, chat | ✓ | ✓ | ✓ (tools) | — | — |
 | Create/edit items, comment, chat | ✓ | ✓ | ✓ | — | — |
@@ -827,13 +843,13 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 
 - Only events whose actor is a member (web), a coordinator (MCP, with loop rules), or a GitHub user with `author_association` OWNER, MEMBER or COLLABORATOR wake coordinators [plan, review G6].
 - Everyone else (including bots) → `trust: triage`. Triage list on the project overview; a member approves (→ `triage.approved` event, which wakes) or dismisses. At most 50 triage events stored per repo per day; the rest are dropped and counted.
-- Reports sent from an app (`/api/reports/stage`) by someone without `ITEMS_CREATE_APPROVED` become items in state `triage`, `approved: false`. They show under "Needs you" on the Overview for whoever has `ITEMS_APPROVE`, and above the project's backlog and board. Those lists offer Read and Dismiss; Approve is only at the end of the report's own page, so nobody approves a title they have not read past. With the AI module on, that page shows every field a robot would get as plain text, with invisible characters marked (`GET /api/items/{project}/{id}/review`). Approve sends back the `version` it returned, and the server refuses (409) if the report has changed since. Approve (`POST /api/items/{project}/{id}/approve`) moves the item to `backlog`; Dismiss (`.../dismiss`) moves it to `dropped` and leaves it unapproved. Neither wakes a coordinator.
+- Reports sent from an app (`/api/reports/stage`) by someone without `ITEMS_CREATE_APPROVED` become items in state `inbox`, `approved: false`. Approval is a property of its own, not a state: an unapproved item has an ordinary state, which can change without approving it. Whoever may read it sees it in its place on the board and in every list, marked "Unapproved", and the filter `is:unapproved` finds them all. It also shows under "Needs you" on the Overview for whoever has `ITEMS_APPROVE`, with Read and Dismiss. Approve is only at the end of the report's own page, so nobody approves a title they have not read past. With the AI module on, that page shows every field a robot would get as plain text, with invisible characters marked (`GET /api/items/{project}/{id}/review`). Approve sends back the `version` it returned, and the server refuses (409) if the report has changed since. Approve (`POST /api/items/{project}/{id}/approve`) changes only the approval; Dismiss (`.../dismiss`) moves it to `dropped` and leaves it unapproved. Neither wakes a coordinator.
 - A report can be any feedback. On its page (`/report/{token}`) the person must choose a type: `bug`, `feature`, `question` or `general`. They can also choose a vibe: `very_unhappy`, `unhappy`, `neutral`, `happy`, `very_happy`, `confused`, which is not a step on that scale, or any other single emoji, sent as the emoji itself. An application can pass both as `type` and `vibe` in `POST /api/reports/stage`. The page then starts with them selected, and what is selected at Submit is filed. A missing or unknown value there never fails the request; it means nothing is selected. Submit without a type is refused (400). The item gets the kind `bug`, `feature` or `task`, the tag `feedback` and one for the type (`bug-report`, `feature-request`, `question`; none for general), and shows type and vibe in its text. The approval rules above and below are the same for every type.
 - A report can carry files, any kind of them: the person attaches or drops them on its page, and an app can send them once it has the token. `POST /api/reports/stage` answers with `files_url`, `screenshot_url` and `limits`. `POST` each file's bytes as the body to `files_url?name=<file name>`, with its `Content-Type`; `POST` a picture's bytes to `screenshot_url`; `DELETE {files_url}/{id}` takes a file off again. This works until the report is sent.
 - Limits: 25 MB per file, the picture included; 10 files and 50 MB per report, the picture included; one report sent in 30 seconds per person, or per address when nobody is signed in. A refusal names its limit: 413 `{"error":"too_large","limit":"file|report|files","message":"…"}`, or 429 `{"error":"too_soon","message":"…"}` with `Retry-After`. It never drops the report: the page keeps what was written, marks a file as "Too big to send", and sends the rest. A picture inside the JSON (base64) may be 10 MB at most.
 - The page lists name and size of each file. Text files open in place, inside a box of limited height, as plain text. On Submit the files are kept with the item, which links to them (`GET /api/files/{id}/{name}`, for people who can sign in, always as a download). Files of a report that was never sent are deleted after an hour.
 - Strangers can write reports, so three permissions guard unapproved items (`config/access.yaml`, changed only on the website by someone with `ADMIN`): `ITEMS_COUNT_UNAPPROVED` gives the number per project and nothing else (`task_count_unapproved`), `ITEMS_READ_UNAPPROVED` makes the items exist at all, and `ITEMS_APPROVE` together with it allows Approve and Dismiss. Robots have only the count by default, the owner has all three. Without the read permission an unapproved item is in no list, search, total, link or inbox, its pictures are not found, and its id answers like an unknown one (`BacklogView`). Once approved it is an ordinary item.
-- A stored item whose `approved` value is not `true`, or is missing on a report or in state `triage`, counts as unapproved. A state change cannot take an item out of `triage`; only Approve and Dismiss do.
+- A stored item whose `approved` value is not `true`, or is missing on a report, counts as unapproved. Items stored in the former state `triage` are read as `inbox` and, unless marked approved, are unapproved. Setting or filtering by `triage` is refused.
 - Everyone with access to the data repo reads its files and its history, so a new unapproved item is not written there. Its only copy is its Firestore document (`held: true`, the whole item file in `file_md`), and saving it fails when Firestore does. Approve stores the approval, pushes the file and then drops the held copy; a restart in between repeats the push. A dismissed report stays in Firestore. Unapproved items that were in the repo before this rule stay there.
 - Event bodies are stored capped (4 KB) and returned only inside `untrusted`. Coordinators act on type + link.
 - Agent-made assignments are marked `via agent` in the log and in the event.

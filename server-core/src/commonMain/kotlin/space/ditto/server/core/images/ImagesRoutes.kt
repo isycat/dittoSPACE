@@ -116,7 +116,10 @@ class ImagesRoutes(
                         call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"upload permission required"}""")
                         return@post
                     }
-                    FileScope(project = safeProj)
+                    // Without a place nobody but the uploader can open it until an approved item shows it.
+                    FileScope(project = safeProj).takeIf {
+                        accessControl.isTrusted(principal.member.id, principal.member.role, project = safeProj)
+                    }
                 }
 
                 rawSpace != null -> {
@@ -253,6 +256,10 @@ class ImagesRoutes(
                     !accessControl.can(principal.member.id, principal.member.role, Permission.CHANNELS_POST_PUBLIC, project = proj)
                 ) {
                     call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PUBLIC required"}""")
+                    return false
+                }
+                if (!ch.public && !chatSvc.canWriteIn(ch, principal.member.id, principal.member.role)) {
+                    call.respondJson(HttpStatusCode.Forbidden, """{"error":"forbidden","message":"CHANNELS_POST_PRIVATE required"}""")
                     return false
                 }
             }

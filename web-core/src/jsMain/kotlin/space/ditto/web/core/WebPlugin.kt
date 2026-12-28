@@ -14,6 +14,8 @@ data class WebNavItem(
     val icon: String,
     val section: String = "Add-ons",
     val showInBottomNav: Boolean = false,
+    /** The permission its page needs. Without it the entry is not shown. */
+    val permission: String? = null,
 )
 
 /** Item enum-tag definition contributed by core or an optional plugin (e.g. :web-ai contributes "model"). */

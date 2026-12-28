@@ -47,6 +47,11 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 and checks what is saved, also with an older server.
 
 `node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in, and that they open in the dialog over the page you were on.
+
+`node web/test/roles.mjs` gives two people another role at nearly the same time, and checks that both keep it.
+
+`node web/test/visitor.mjs` opens the pages as a visitor, who may only read and send in items, and checks that nothing else is offered. A new action goes in there too.
+
 `node web/test/edit.mjs` ticks boxes in an item's description, and edits an item, the laws and a wiki page in the Live editor, and checks what is saved.
 
 `node web/test/scroll.mjs` scrolls every board column, and the board, with the middle mouse button.

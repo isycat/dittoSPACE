@@ -5,11 +5,12 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Permission
+import space.ditto.server.core.chat.ChatService
 
 /**
  * The backlog as one person or robot may see it. Strangers can send in reports, so without
  * [Permission.ITEMS_READ_UNAPPROVED] an unapproved item does not exist here: it is in no list or total, and
- * reading or changing it fails as for an unknown id.
+ * reading or changing it fails as for an unknown id. Whoever sent it in still sees it.
  */
 class BacklogView internal constructor(
     private val service: BacklogService,
@@ -18,7 +19,11 @@ class BacklogView internal constructor(
     private val actorRole: String,
 ) {
     private suspend fun canSee(item: ItemRecord): Boolean =
-        item.approved || accessControl.can(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = item.project)
+        item.approved || isOwn(item) || accessControl.can(actorId, actorRole, Permission.ITEMS_READ_UNAPPROVED, project = item.project)
+
+    /** People follow what they sent in. Never robots: somebody from outside may have a robot's name. */
+    private fun isOwn(item: ItemRecord): Boolean =
+        actorRole != ChatService.ROBOT_ROLE && actorId.isNotBlank() && item.createdBy == actorId
 
     suspend fun listItemsWithTotal(
         project: String? = null,
@@ -29,8 +34,8 @@ class BacklogView internal constructor(
         limit: Int = 50,
         tag: String? = null,
     ): Pair<List<ItemRecord>, Int> {
-        val readable = service.unapprovedItems(project).distinctBy { it.project }.filter { canSee(it) }.map { it.project }.toSet()
-        return service.listItemsWithTotal(project, q, state, kind, assignee, limit, tag) { it.approved || it.project in readable }
+        val readable = service.unapprovedItems(project).filter { canSee(it) }.map { it.id }.toSet()
+        return service.listItemsWithTotal(project, q, state, kind, assignee, limit, tag) { it.approved || it.id in readable }
     }
 
     suspend fun listItems(

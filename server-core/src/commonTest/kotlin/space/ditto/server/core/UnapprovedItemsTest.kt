@@ -49,7 +49,7 @@ import kotlin.test.assertTrue
 /** Who may count, read and approve unapproved items, and that missing or odd approval data means unapproved. */
 class UnapprovedItemsTest {
     private val report = ItemRecord(
-        id = "D3D-1", project = "example3d", title = "secret title", kind = "bug", state = "triage", tags = listOf("bug-report"),
+        id = "D3D-1", project = "example3d", title = "secret title", kind = "bug", state = "inbox", tags = listOf("bug-report"),
         bodyMd = "secret text", approved = false, createdBy = "anonymous",
     )
 
@@ -60,7 +60,12 @@ class UnapprovedItemsTest {
     fun missingOrOddApprovalOfAReportMeansUnapproved() {
         assertFalse(parse("state: backlog", "created_by: anonymous").approved)
         assertFalse(parse("state: backlog", "tags: [bug-report]").approved, "the first reports have no author")
-        assertFalse(parse("state: triage", "created_by: bob").approved)
+        for (approval in listOf(emptyArray(), arrayOf("approved: false"))) {
+            val old = parse("state: triage", "created_by: bob", *approval)
+            assertEquals("inbox" to false, old.state to old.approved, "waiting used to be a state")
+            val saved = GitHubBacklogStore.parseItemMarkdown("example3d", "D3D-1", "s", GitHubBacklogStore.renderItemMarkdown(old))
+            assertEquals("inbox" to false, saved.state to saved.approved)
+        }
         for (odd in listOf("false", "yes", "maybe", "[true]", "\"false\"")) {
             assertFalse(parse("state: backlog", "created_by: erin", "approved: $odd").approved, odd)
         }
@@ -144,12 +149,12 @@ class UnapprovedItemsTest {
         suspend fun sees(role: String) = s.seenBy("x", role).listItems().size == 2
         suspend fun counts(role: String) = s.seenBy("x", role).countUnapproved(listOf("example3d"))
 
-        assertEquals(mapOf("robot" to false, "member" to false, "counter" to false, "reader" to true, "owner" to true),
-            listOf("robot", "member", "counter", "reader", "owner").associateWith { sees(it) })
+        assertEquals(mapOf("robot" to false, "contributor" to false, "counter" to false, "reader" to true, "owner" to true),
+            listOf("robot", "contributor", "counter", "reader", "owner").associateWith { sees(it) })
         for (role in listOf("robot", "counter", "owner")) assertEquals(mapOf("example3d" to 1), counts(role), role)
-        for (role in listOf("member", "reader", "default")) assertEquals(emptyMap(), counts(role), role)
+        for (role in listOf("contributor", "reader", "default")) assertEquals(emptyMap(), counts(role), role)
 
-        for (role in listOf("robot", "member", "reader", "approver")) {
+        for (role in listOf("robot", "contributor", "reader", "approver")) {
             assertFailsWith<AccessDeniedException>(role) { s.approveItem("example3d", "D3D-1", "x", role) }
             assertFailsWith<AccessDeniedException>(role) { s.dismissItem("example3d", "D3D-1", "x", role) }
         }
@@ -161,7 +166,8 @@ class UnapprovedItemsTest {
     @Test
     fun aStateChangeIsNoWayAroundApproval() = runTest {
         val s = service()
-        assertFailsWith<BacklogException> { s.updateItem("example3d", "D3D-1", "erin", state = "ready", actorRole = "owner") }
+        assertFalse(s.updateItem("example3d", "D3D-1", "erin", state = "ready", actorRole = "owner").approved)
+        assertFailsWith<BacklogException> { s.seenBy("x", "robot").getItem("example3d", "D3D-1") }
         assertFalse(s.updateItem("example3d", "D3D-1", "erin", priority = "p1", actorRole = "owner").approved)
     }
 
@@ -172,7 +178,7 @@ class UnapprovedItemsTest {
         val verifier = SessionVerifier { id ->
             when (id) {
                 "erin" -> MemberPrincipal(Member(id = "erin", role = "owner"))
-                "bob" -> MemberPrincipal(Member(id = "bob", role = "member"))
+                "bob" -> MemberPrincipal(Member(id = "bob", role = "contributor"))
                 else -> null
             }
         }

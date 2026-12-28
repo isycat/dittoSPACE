@@ -564,6 +564,7 @@ class RoadmapRoutes(
                         put("project", it.project)
                         put("title", it.title)
                         put("state", it.state)
+                        put("approved", it.approved)
                         put("kind", it.kind)
                         put("links", kotlinx.serialization.json.buildJsonArray {
                             for (l in it.links) {

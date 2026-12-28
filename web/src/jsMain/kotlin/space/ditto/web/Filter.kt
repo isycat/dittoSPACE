@@ -28,7 +28,7 @@ class Filter(val text: String) {
         "priority", "p" -> prioIn(r.priority, t.value)
         "tag" -> t.value in r.effectiveTags().map { it.lowercase() }
         "type", "kind" -> r.kind == t.value
-        "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
+        "state", "is" -> if (t.value == "unapproved") r.waits else r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
         "assignee" -> (if (t.value == "me") me else t.value)?.let { who -> r.assignees.any { it.equals(who, ignoreCase = true) } } ?: false
         "attention" -> matchesAttention(r, t.value, me, isOwner)
         "coordinator", "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")

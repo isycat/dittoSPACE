@@ -155,10 +155,15 @@ private val CORE_BOTTOM = listOf(
 @Composable
 private fun Shell(s: SessionState.Member, board: BoardState) {
     val plugins = LocalWebPlugins.current
-    val pluginRail = plugins.navItems.map { Dest(Route.Later(it.id), it.icon, it.label) }
+    val pluginNav = plugins.navItems.filterNot { item -> item.permission?.let(Permissions::lacks) == true }
+    val pluginRail = pluginNav.map { Dest(Route.Later(it.id), it.icon, it.label) }
     val roadmapOn = Projects.roadmapEnabled(Config.project)
-    val rail = (if (roadmapOn) CORE_RAIL else CORE_RAIL.filterNot { it.route == Route.Roadmap }) + pluginRail
-    val bottom = CORE_BOTTOM + plugins.navItems.filter { it.showInBottomNav }.map { Dest(Route.Later(it.id), it.icon, it.label) }
+    val hidden = setOfNotNull(
+        Route.Roadmap.takeIf { !roadmapOn },
+        Route.Later("chat").takeIf { Permissions.lacks("CHANNELS_READ_PUBLIC") },
+    )
+    val rail = CORE_RAIL.filterNot { it.route in hidden } + pluginRail
+    val bottom = CORE_BOTTOM.filterNot { it.route in hidden } + pluginNav.filter { it.showInBottomNav }.map { Dest(Route.Later(it.id), it.icon, it.label) }
     val bottomRoutes = bottom.map { it.route }.toSet()
     val route = Ui.route
     val navRoute = when (route) {
@@ -225,7 +230,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
                     "activity", "flow" -> FlowScreen()
-                    "chat" -> ChatScreen(s)
+                    "chat" -> if (Permissions.lacks("CHANNELS_READ_PUBLIC")) NoSuchPage() else ChatScreen(s)
                     "settings" -> SettingsScreen()
                     else -> {
                         val owner = plugins.findOwner(route.name)

@@ -163,8 +163,8 @@ class CompanionControlRoutesTest {
             ),
         )
         val owner = Member(id = "erin", name = "Erin", role = "owner")
-        val member = Member(id = "bob", name = "Bob", role = "member")
-        val helper = Member(id = "helper", name = "Helper", role = "member")
+        val member = Member(id = "bob", name = "Bob", role = "contributor")
+        val helper = Member(id = "helper", name = "Helper", role = "contributor")
         val guest = Member(id = "guest", name = "Guest", role = "default")
         val verifier = SessionVerifier { tok ->
             when (tok) {

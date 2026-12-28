@@ -33,7 +33,7 @@ class AiModuleTest {
     @Test
     fun aiPluginHandlesLawbookMentionWakesAndMcpTokenBudgets() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
-        val bob = Member(id = "bob", name = "Bob", role = "member")
+        val bob = Member(id = "bob", name = "Bob", role = "contributor")
         val verifier = SessionVerifier { token ->
             when (token) {
                 "remy" -> MemberPrincipal(remy)

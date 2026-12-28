@@ -37,7 +37,7 @@ import kotlin.test.assertTrue
 
 class ProjectChannelAndPrivateCreateTest {
     private val owner = Member(id = "remy", name = "Remy", role = "owner")
-    private val bob = Member(id = "bob", name = "Bob", role = "member")
+    private val bob = Member(id = "bob", name = "Bob", role = "contributor")
     private val guest = Member(id = "guest1", name = "Guest", role = "default")
 
     private val verifier = SessionVerifier { tok ->

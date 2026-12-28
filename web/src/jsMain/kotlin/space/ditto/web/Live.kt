@@ -102,6 +102,7 @@ data class OverviewItem(
     val updatedAt: String = "",
     val completedAt: String = "",
     val createdBy: String = "",
+    val approved: Boolean = true,
 )
 
 data class Overview(
@@ -228,6 +229,7 @@ private fun parseOverviewItem(x: dynamic) = OverviewItem(
     updatedAt = s(x.updated_at),
     completedAt = s(x.completed_at),
     createdBy = s(x.created_by),
+    approved = x.approved != false,
 )
 
 private fun parseNestedCounts(v: dynamic): Map<String, Map<String, Int>> =

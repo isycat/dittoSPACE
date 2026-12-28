@@ -594,6 +594,7 @@ class BacklogRoutes(
                     val project = call.parameters["project"].orEmpty()
                     requireProjectAccess(p, project)
                     accessControl.require(p.member.id, p.member.role, Permission.BACKLOG_READ, project = project.takeIf { it.isNotBlank() })
+                    accessControl.require(p.member.id, p.member.role, Permission.REACTIONS_WRITE, project = project.takeIf { it.isNotBlank() })
                     val req = decode<ItemReactionReq>(call)
                     val item = itemsFor(p).toggleReaction(
                         project = project,

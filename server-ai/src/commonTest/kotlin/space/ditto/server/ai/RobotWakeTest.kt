@@ -66,7 +66,7 @@ class RobotWakeTest {
     private val subscriptions = SubscriptionService(
         store = InMemorySubscriptionStore(),
         chat = chat,
-        members = { listOf(Member(id = "erin", role = "owner"), Member(id = "mina", role = "member")) },
+        members = { listOf(Member(id = "erin", role = "owner"), Member(id = "mina", role = "contributor")) },
         nowMillis = { now },
     )
 
@@ -112,7 +112,7 @@ class RobotWakeTest {
     fun aMemberWhoMayNotTalkToRobotsDoesNotWakeThemThroughASubscription() = robotTest {
         subscriptions.addSource(SubscriptionActor("erin", "owner"), "repo.example", "")
         val wanted = SubscriptionCommand.Subscribe("repo.example", "org.example:toolkit", mention = "all")
-        subscriptions.subscribe(SubscriptionActor("mina", "member"), "alpha", wanted)
+        subscriptions.subscribe(SubscriptionActor("mina", "contributor"), "alpha", wanted)
         assertEquals(1, subscriptions.receive("repo.example", "org.example:toolkit", "1.0.0", "").posted)
         assertEquals(0, fired.size)
     }

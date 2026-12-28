@@ -23,6 +23,7 @@ import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.Permission
+import space.ditto.server.core.auth.Roles
 import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.requireMember
@@ -59,7 +60,7 @@ private data class AddMemberRequest(
     val name: String = "",
     val google: String = "",
     @SerialName("github_id") val githubId: String = "",
-    val role: String = "member",
+    val role: String = Roles.CONTRIBUTOR,
 )
 
 @Serializable
@@ -189,11 +190,14 @@ class ProfileRoutes(
         if (images != null) installPictures(routing, images)
 
         routing.get("/api/members") {
-            call.requireMember(verifier) {
+            call.requireMember(verifier) { p ->
                 val list = membersProvider()
+                val seesAll = accessControl == null || accessControl.isTrusted(p.member.id, p.member.role)
                 val arr = buildJsonArray {
                     for (m in list) {
-                        add(buildMemberView(m, store.getProfile(m.id)))
+                        val view = buildMemberView(m, store.getProfile(m.id))
+                        // Items show who wrote them, so everybody gets names and pictures.
+                        add(if (seesAll || m.id == p.member.id) view else JsonObject(view - "role" - "status"))
                     }
                 }
                 val out = buildJsonObject { put("members", arr) }
@@ -267,7 +271,7 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
-                val cleanRole = SecurityValidators.safeHeaderValue(req.role).trim().ifEmpty { "member" }
+                val cleanRole = Roles.canonical(SecurityValidators.safeHeaderValue(req.role).trim().ifEmpty { Roles.CONTRIBUTOR })
                 if (accessControl != null) {
                     val knownRoles = accessControl.config().roles.keys
                     if (knownRoles.none { it.equals(cleanRole, ignoreCase = true) }) {

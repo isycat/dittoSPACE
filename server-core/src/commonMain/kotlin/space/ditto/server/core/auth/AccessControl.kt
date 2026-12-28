@@ -39,6 +39,9 @@ enum class Permission {
     BACKLOG_READ,
     CHANNELS_READ_PUBLIC,
     CHANNELS_POST_PUBLIC,
+
+    /** Write in the private channels and direct messages one is in. */
+    CHANNELS_POST_PRIVATE,
     CHANNELS_CREATE_PUBLIC,
     CHANNELS_CREATE_PRIVATE,
     CHANNELS_TOPIC_WRITE,
@@ -46,6 +49,9 @@ enum class Permission {
     CHANNELS_DELETE,
     CHANNELS_OWNERS_WRITE,
     MESSAGES_DELETE_OTHERS,
+
+    /** React with emoji to messages, items and comments. */
+    REACTIONS_WRITE,
     ANNOUNCEMENTS_SEND,
     SUBSCRIPTIONS_MANAGE,
     SOURCES_WRITE,
@@ -100,6 +106,18 @@ class AccessDeniedException(
     override val message: String = "missing permission: ${permission.name}",
 ) : RuntimeException(message)
 
+/** Names of the built-in roles that people get. */
+object Roles {
+    const val CONTRIBUTOR = "contributor"
+    const val VISITOR = "visitor"
+
+    /** What [CONTRIBUTOR] was called before DS-105. Saved files, sign-in tokens and open pages can still hold it. */
+    const val OLD_CONTRIBUTOR = "member"
+
+    fun canonical(role: String): String =
+        if (role.trim().equals(OLD_CONTRIBUTOR, ignoreCase = true)) CONTRIBUTOR else role
+}
+
 @Serializable
 data class RolePolicy(
     val name: String,
@@ -114,7 +132,56 @@ data class AccessConfig(
     @SerialName("private_projects") val privateProjects: Set<String> = emptySet(),
     @SerialName("revoked_project_robots") val revokedProjectRobots: Map<String, Set<String>> = emptyMap(),
 ) {
+    /** The permissions of [role], also by its old name, or null when there is no such role. */
+    fun permissionsOf(role: String): Set<Permission>? =
+        roles[role] ?: roles[role.lowercase()] ?: roles[Roles.canonical(role)]
+
+    /**
+     * This config with the "member" role under its new name, in the role list and wherever it is assigned.
+     * A config that defines both names is left alone: there "member" is a role somebody made.
+     */
+    fun withCurrentRoleNames(): AccessConfig {
+        val old = roles.keys.firstOrNull { it.trim().equals(Roles.OLD_CONTRIBUTOR, ignoreCase = true) }
+        if (old != null && roles.keys.any { it.equals(Roles.CONTRIBUTOR, ignoreCase = true) }) return this
+        return renameRole(old ?: Roles.OLD_CONTRIBUTOR, Roles.CONTRIBUTOR)
+    }
+
+    internal fun renameRole(from: String, to: String): AccessConfig {
+        fun renamed(name: String) = if (name.trim().equals(from.trim(), ignoreCase = true)) to else name
+        fun assigned(people: Map<String, List<String>>) = people.mapValues { (_, names) -> names.map(::renamed).distinct() }
+        return copy(
+            roles = roles.mapKeys { (name, _) -> renamed(name) },
+            actors = assigned(actors),
+            projects = projects.mapValues { (_, people) -> assigned(people) },
+        )
+    }
+
     companion object {
+        /**
+         * All that somebody can have whose items need approval, that is, without [Permission.ITEMS_CREATE_APPROVED].
+         * Robots must never meet what such a person does, and such a person must never meet a robot, so nothing that
+         * writes where robots read, or that shows robots or chat, may be added here. An approved item is the one way through.
+         */
+        private val WITHOUT_TRUST = setOf(
+            Permission.PROJECTS_READ,
+            Permission.BACKLOG_READ,
+            Permission.OVERVIEW_READ,
+            Permission.ITEMS_CREATE,
+            Permission.ITEMS_COUNT_UNAPPROVED,
+            Permission.ITEMS_READ_UNAPPROVED,
+            // The step that lets an item through, so having it is the owner's word already.
+            Permission.ITEMS_APPROVE,
+            Permission.WIKI_READ_PUBLIC,
+            Permission.WIKI_READ_PRIVATE,
+        )
+
+        fun isTrusted(perms: Set<Permission>): Boolean =
+            Permission.ITEMS_CREATE_APPROVED in perms || Permission.ADMIN in perms
+
+        /** What a person whose roles add up to [perms] can really do. */
+        fun effectiveForPerson(perms: Set<Permission>): Set<Permission> =
+            if (isTrusted(perms)) perms else perms intersect WITHOUT_TRUST
+
         val DEFAULT = AccessConfig(
             roles = mapOf(
                 "default" to setOf(
@@ -122,11 +189,21 @@ data class AccessConfig(
                     Permission.WIKI_READ_PUBLIC,
                     Permission.ITEMS_CREATE,
                 ),
-                "member" to setOf(
+                // Somebody from outside: sees what is public, and sends in items that wait for approval.
+                Roles.VISITOR to setOf(
+                    Permission.PROJECTS_READ,
+                    Permission.BACKLOG_READ,
+                    Permission.OVERVIEW_READ,
+                    Permission.ITEMS_CREATE,
+                    Permission.WIKI_READ_PUBLIC,
+                ),
+                Roles.CONTRIBUTOR to setOf(
                     Permission.PROJECTS_READ,
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_POST_PRIVATE,
+                    Permission.REACTIONS_WRITE,
                     Permission.CHANNELS_CREATE_PUBLIC,
                     Permission.CHANNELS_TOPIC_WRITE,
                     Permission.CHANNELS_PIN,
@@ -136,6 +213,8 @@ data class AccessConfig(
                     Permission.DELIVERIES_READ,
                     Permission.OVERVIEW_READ,
                     Permission.ITEMS_CREATE,
+                    // Approval is for what strangers send in.
+                    Permission.ITEMS_CREATE_APPROVED,
                     Permission.ITEMS_WRITE,
                     Permission.WIKI_READ_PUBLIC,
                     Permission.WIKI_READ_PRIVATE,
@@ -147,6 +226,8 @@ data class AccessConfig(
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_POST_PRIVATE,
+                    Permission.REACTIONS_WRITE,
                     Permission.CHANNELS_CREATE_PUBLIC,
                     Permission.CHANNELS_TOPIC_WRITE,
                     Permission.CHANNELS_PIN,
@@ -171,6 +252,8 @@ data class AccessConfig(
                     Permission.BACKLOG_READ,
                     Permission.CHANNELS_READ_PUBLIC,
                     Permission.CHANNELS_POST_PUBLIC,
+                    Permission.CHANNELS_POST_PRIVATE,
+                    Permission.REACTIONS_WRITE,
                     Permission.CHANNELS_CREATE_PUBLIC,
                     Permission.CHANNELS_TOPIC_WRITE,
                     Permission.CHANNELS_PIN,
@@ -204,9 +287,18 @@ private data class PutAccessReq(
     val roles: Map<String, List<String>>? = null,
     val actors: Map<String, List<String>>? = null,
     val projects: Map<String, Map<String, List<String>>>? = null,
+    /** The roles of these people only; an empty list takes theirs away. [actors] replaces everyone's. */
+    @SerialName("set_actors") val setActors: Map<String, List<String>>? = null,
+    /** The people of these projects only; an empty map removes them all. [projects] replaces every project's. */
+    @SerialName("set_projects") val setProjects: Map<String, Map<String, List<String>>>? = null,
     @SerialName("private_projects") val privateProjects: List<String>? = null,
     val yaml: String? = null,
 )
+
+/** This map with the entries of [changes] in place of its own, whatever the case of their names. Empty ones are left out. */
+private fun <V> Map<String, V>.withChanges(changes: Map<String, V>, isEmpty: (V) -> Boolean): Map<String, V> =
+    filterKeys { mine -> changes.keys.none { it.trim().equals(mine.trim(), ignoreCase = true) } } +
+        changes.filterValues { !isEmpty(it) }
 
 /**
  * Unified permission-driven access control for humans and robots.
@@ -253,7 +345,7 @@ class AccessControl(
     )
 
     private val lock = SynchronizedObject()
-    private var loaded = Loaded(initialConfig)
+    private var loaded = Loaded(initialConfig.withCurrentRoleNames())
     private val refresh = SingleFlight(git.scope)
 
     /** One change to the config at a time. Reading it never waits for this. */
@@ -342,7 +434,7 @@ class AccessControl(
                 .filterKeys { it.isNotEmpty() }
                 .mapValues { (_, ids) -> ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
                 .filterValues { it.isNotEmpty() },
-        )
+        ).withCurrentRoleNames()
         val gh = github
         if (gh != null) {
             val saved = git.runQueued("save $ACCESS_YAML_PATH", SAVE_WAIT) {
@@ -413,9 +505,10 @@ class AccessControl(
 
     suspend fun hasRole(actorId: String, roleName: String, project: String? = null): Boolean {
         val cfg = config()
-        if (cfg.actors[actorId]?.any { it.equals(roleName, ignoreCase = true) } == true) return true
+        val wanted = Roles.canonical(roleName)
+        if (cfg.actors[actorId]?.any { it.equals(wanted, ignoreCase = true) } == true) return true
         val projRoles = projectRolesFor(cfg, actorId, project)
-        return projRoles.any { it.equals(roleName, ignoreCase = true) }
+        return projRoles.any { it.equals(wanted, ignoreCase = true) }
     }
 
     private fun projectRolesFor(cfg: AccessConfig, actorId: String, project: String?): List<String> {
@@ -531,7 +624,7 @@ class AccessControl(
         val roleMap = candidate.roles
         if (roleMap.isEmpty()) return false
         fun rolesGrantAdmin(roleNames: List<String>): Boolean = roleNames.any { r ->
-            val perms = roleMap[r] ?: roleMap[r.lowercase()] ?: roleMap["default"] ?: emptySet()
+            val perms = candidate.permissionsOf(r) ?: roleMap["default"] ?: emptySet()
             Permission.ADMIN in perms
         }
         val memberById = linkedMapOf<String, Member>()
@@ -560,9 +653,8 @@ class AccessControl(
         val out = linkedSetOf<String>()
         for ((actorId, roles) in projectEntry) {
             val ok = roles.any { r ->
-                val perms = cfg.roles[r]
-                    ?: cfg.roles[r.lowercase()]
-                    ?: AccessConfig.DEFAULT.roles[r.lowercase()].orEmpty()
+                val perms = cfg.permissionsOf(r)
+                    ?: AccessConfig.DEFAULT.permissionsOf(r).orEmpty()
                 Permission.PROJECTS_READ in perms || Permission.ADMIN in perms
             }
             if (ok) out += actorId
@@ -581,9 +673,8 @@ class AccessControl(
         val projRoles = projectRolesFor(cfg, actorId, projectId)
         if (projRoles.isEmpty()) return false
         for (r in projRoles) {
-            val perms = cfg.roles[r]
-                ?: cfg.roles[r.lowercase()]
-                ?: AccessConfig.DEFAULT.roles[r.lowercase()].orEmpty()
+            val perms = cfg.permissionsOf(r)
+                ?: AccessConfig.DEFAULT.permissionsOf(r).orEmpty()
             if (Permission.PROJECTS_READ in perms || Permission.ADMIN in perms) {
                 return true
             }
@@ -608,11 +699,18 @@ class AccessControl(
         val roleNames = globalRoles + projectRolesFor(cfg, actorId, project)
         val out = linkedSetOf<Permission>()
         for (r in roleNames) {
-            val perms = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+            val perms = cfg.permissionsOf(r) ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
             out += perms
         }
-        return out
+        return if (role.trim().equals("robot", ignoreCase = true)) out else AccessConfig.effectiveForPerson(out)
     }
+
+    /**
+     * Whether what this actor writes needs no approval. Without that they are kept apart from robots and chat,
+     * see [AccessConfig.effectiveForPerson].
+     */
+    suspend fun isTrusted(actorId: String, role: String, project: String? = null): Boolean =
+        role.trim().equals("robot", ignoreCase = true) || AccessConfig.isTrusted(effectivePermissions(actorId, role, project))
 
     suspend fun can(actorId: String, role: String = "default", permission: Permission, project: String? = null): Boolean {
         val perms = effectivePermissions(actorId, role, project)
@@ -697,113 +795,124 @@ class AccessControl(
                     call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
                     return@requireMember
                 }
-                val cur = config()
-                if (!canWriteAccess) {
-                    // Caller only holds PROJECTS_VISIBILITY: allow modifying private_projects only.
-                    if (!req.yaml.isNullOrBlank() || req.roles != null || req.actors != null || req.projects != null || req.privateProjects == null) {
+                // From reading to saving in one go, so that two changes at once both count.
+                saveMutex.withLock {
+                    val cur = config()
+                    if (!canWriteAccess) {
+                        // Caller only holds PROJECTS_VISIBILITY: allow modifying private_projects only.
+                        if (
+                            !req.yaml.isNullOrBlank() || req.roles != null || req.actors != null || req.projects != null ||
+                            req.setActors != null || req.setProjects != null || req.privateProjects == null
+                        ) {
+                            call.respondJson(
+                                HttpStatusCode.Forbidden,
+                                """{"error":"forbidden","permission":"ACCESS_WRITE","message":"ACCESS_WRITE permission required"}""",
+                            )
+                            return@requireMember
+                        }
+                    }
+                    val asked = when {
+                        !req.yaml.isNullOrBlank() -> {
+                            val parsed = parseAccessYaml(req.yaml)
+                            val mergedRevoked = if (parsed.revokedProjectRobots.isNotEmpty()) {
+                                parsed.revokedProjectRobots
+                            } else {
+                                updateRevokedProjectRobots(cur, parsed.projects, cur.revokedProjectRobots)
+                            }
+                            parsed.copy(revokedProjectRobots = mergedRevoked)
+                        }
+                        req.roles != null || req.actors != null || req.projects != null || req.setActors != null || req.setProjects != null || req.privateProjects != null -> {
+                            val nextRoles = if (req.roles != null) {
+                                val parsedRoles = linkedMapOf<String, Set<Permission>>()
+                                for ((roleName, permNames) in req.roles) {
+                                    val set = linkedSetOf<Permission>()
+                                    for (pn in permNames) {
+                                        val perm = parsePermission(pn)
+                                        if (perm == null) {
+                                            val err = buildJsonObject {
+                                                put("error", "invalid_permission")
+                                                put("message", "unknown permission: $pn")
+                                            }
+                                            call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
+                                            return@requireMember
+                                        }
+                                        set += perm
+                                    }
+                                    parsedRoles[roleName.trim()] = set
+                                }
+                                parsedRoles
+                            } else {
+                                cur.roles
+                            }
+                            val nextProjects = (req.projects ?: cur.projects).withChanges(req.setProjects.orEmpty()) { it.isEmpty() }
+                            val nextRevoked = if (req.projects != null || req.setProjects != null) {
+                                updateRevokedProjectRobots(cur, nextProjects, cur.revokedProjectRobots)
+                            } else {
+                                cur.revokedProjectRobots
+                            }
+                            AccessConfig(
+                                roles = nextRoles,
+                                actors = (req.actors ?: cur.actors).withChanges(req.setActors.orEmpty()) { it.isEmpty() },
+                                projects = nextProjects,
+                                privateProjects = req.privateProjects?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
+                                    ?: cur.privateProjects,
+                                revokedProjectRobots = nextRevoked,
+                            )
+                        }
+                        else -> {
+                            call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles, actors, projects, or yaml required"}""")
+                            return@requireMember
+                        }
+                    }
+                    // A page opened before the rename sends the old name, and knows neither "visitor" nor its permissions.
+                    val fromOldPage = req.roles != null &&
+                        req.roles.keys.any { it.trim().equals(Roles.OLD_CONTRIBUTOR, ignoreCase = true) } &&
+                        req.roles.keys.none { it.trim().equals(Roles.CONTRIBUTOR, ignoreCase = true) }
+                    val nextConfig = if (fromOldPage) upgradedToContributor(asked) else asked.withCurrentRoleNames()
+                    val knownMembers = runCatching { membersProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
+                    if (!hasRemainingAdmin(nextConfig, knownMembers, p.member)) {
+                        val err = buildJsonObject {
+                            put("error", "no_admin_remaining")
+                            put("message", "Cannot save: this change would leave nobody with admin access. Keep at least one admin so nobody is locked out.")
+                        }
+                        call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
+                        return@requireMember
+                    }
+                    val unknownRoles = findUnknownRoles(nextConfig)
+                    if (unknownRoles.isNotEmpty()) {
+                        val err = buildJsonObject {
+                            put("error", "invalid_role")
+                            put("unknown_roles", buildJsonArray { unknownRoles.forEach { add(JsonPrimitive(it)) } })
+                            put("message", "unknown role(s): ${unknownRoles.joinToString(", ")}")
+                        }
+                        call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
+                        return@requireMember
+                    }
+                    val escalationError = checkNoPrivilegeEscalation(
+                        caller = p.member,
+                        before = cur,
+                        after = nextConfig,
+                        knownMembers = knownMembers,
+                    )
+                    if (escalationError != null) {
+                        val (code, msg) = escalationError
+                        val err = buildJsonObject {
+                            put("error", code)
+                            put("message", msg)
+                        }
+                        call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
+                        return@requireMember
+                    }
+                    if (cur.privateProjects != nextConfig.privateProjects && !can(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY)) {
                         call.respondJson(
                             HttpStatusCode.Forbidden,
-                            """{"error":"forbidden","permission":"ACCESS_WRITE","message":"ACCESS_WRITE permission required"}""",
+                            """{"error":"forbidden","permission":"PROJECTS_VISIBILITY","message":"PROJECTS_VISIBILITY permission required to change project visibility"}""",
                         )
                         return@requireMember
                     }
+                    val saved = saveConfigLocked(nextConfig, p.member.id)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
                 }
-                val nextConfig = when {
-                    !req.yaml.isNullOrBlank() -> {
-                        val parsed = parseAccessYaml(req.yaml)
-                        val mergedRevoked = if (parsed.revokedProjectRobots.isNotEmpty()) {
-                            parsed.revokedProjectRobots
-                        } else {
-                            updateRevokedProjectRobots(cur, parsed.projects, cur.revokedProjectRobots)
-                        }
-                        parsed.copy(revokedProjectRobots = mergedRevoked)
-                    }
-                    req.roles != null || req.actors != null || req.projects != null || req.privateProjects != null -> {
-                        val nextRoles = if (req.roles != null) {
-                            val parsedRoles = linkedMapOf<String, Set<Permission>>()
-                            for ((roleName, permNames) in req.roles) {
-                                val set = linkedSetOf<Permission>()
-                                for (pn in permNames) {
-                                    val perm = parsePermission(pn)
-                                    if (perm == null) {
-                                        val err = buildJsonObject {
-                                            put("error", "invalid_permission")
-                                            put("message", "unknown permission: $pn")
-                                        }
-                                        call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
-                                        return@requireMember
-                                    }
-                                    set += perm
-                                }
-                                parsedRoles[roleName.trim()] = set
-                            }
-                            parsedRoles
-                        } else {
-                            cur.roles
-                        }
-                        val nextProjects = req.projects ?: cur.projects
-                        val nextRevoked = if (req.projects != null) {
-                            updateRevokedProjectRobots(cur, nextProjects, cur.revokedProjectRobots)
-                        } else {
-                            cur.revokedProjectRobots
-                        }
-                        AccessConfig(
-                            roles = nextRoles,
-                            actors = req.actors ?: cur.actors,
-                            projects = nextProjects,
-                            privateProjects = req.privateProjects?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
-                                ?: cur.privateProjects,
-                            revokedProjectRobots = nextRevoked,
-                        )
-                    }
-                    else -> {
-                        call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles, actors, projects, or yaml required"}""")
-                        return@requireMember
-                    }
-                }
-                val knownMembers = runCatching { membersProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
-                if (!hasRemainingAdmin(nextConfig, knownMembers, p.member)) {
-                    val err = buildJsonObject {
-                        put("error", "no_admin_remaining")
-                        put("message", "Cannot save: this change would leave nobody with admin access. Keep at least one admin so nobody is locked out.")
-                    }
-                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
-                    return@requireMember
-                }
-                val unknownRoles = findUnknownRoles(nextConfig)
-                if (unknownRoles.isNotEmpty()) {
-                    val err = buildJsonObject {
-                        put("error", "invalid_role")
-                        put("unknown_roles", buildJsonArray { unknownRoles.forEach { add(JsonPrimitive(it)) } })
-                        put("message", "unknown role(s): ${unknownRoles.joinToString(", ")}")
-                    }
-                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
-                    return@requireMember
-                }
-                val escalationError = checkNoPrivilegeEscalation(
-                    caller = p.member,
-                    before = cur,
-                    after = nextConfig,
-                    knownMembers = knownMembers,
-                )
-                if (escalationError != null) {
-                    val (code, msg) = escalationError
-                    val err = buildJsonObject {
-                        put("error", code)
-                        put("message", msg)
-                    }
-                    call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
-                    return@requireMember
-                }
-                if (cur.privateProjects != nextConfig.privateProjects && !can(p.member.id, p.member.role, Permission.PROJECTS_VISIBILITY)) {
-                    call.respondJson(
-                        HttpStatusCode.Forbidden,
-                        """{"error":"forbidden","permission":"PROJECTS_VISIBILITY","message":"PROJECTS_VISIBILITY permission required to change project visibility"}""",
-                    )
-                    return@requireMember
-                }
-                val saved = saveConfig(nextConfig, p.member.id)
-                call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
             }
         }
     }
@@ -828,7 +937,7 @@ class AccessControl(
         fun permsOfRoles(cfg: AccessConfig, roleNames: List<String>): Set<Permission> {
             val out = linkedSetOf<Permission>()
             for (r in roleNames) {
-                val p = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+                val p = cfg.permissionsOf(r) ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
                 out += expand(p)
             }
             return out
@@ -917,10 +1026,12 @@ class AccessControl(
          * for every role, custom role, and actor override (DS-84).
          */
         fun firestoreAccessSummary(cfg: AccessConfig): Pair<Map<String, Map<String, Boolean>>, Map<String, Map<String, Boolean>>> {
-            fun flagsOf(perms: Set<Permission>): Map<String, Boolean> {
+            fun flagsOf(granted: Set<Permission>): Map<String, Boolean> {
+                val perms = AccessConfig.effectiveForPerson(granted)
                 val admin = Permission.ADMIN in perms
                 return mapOf(
                     "admin" to admin,
+                    "trusted" to AccessConfig.isTrusted(perms),
                     "projects_read" to (admin || Permission.PROJECTS_READ in perms),
                     "backlog_read" to (admin || Permission.BACKLOG_READ in perms),
                     "channels_read_public" to (admin || Permission.CHANNELS_READ_PUBLIC in perms),
@@ -930,11 +1041,13 @@ class AccessControl(
             for ((roleName, perms) in cfg.roles) {
                 roleFlags[roleName] = flagsOf(perms)
             }
+            // A sign-in token keeps the old name until it is renewed, and the rules look the role up by it.
+            roleFlags[Roles.CONTRIBUTOR]?.let { flags -> roleFlags.getOrPut(Roles.OLD_CONTRIBUTOR) { flags } }
             val actorFlags = linkedMapOf<String, Map<String, Boolean>>()
             for ((actorId, roleNames) in cfg.actors) {
                 val union = linkedSetOf<Permission>()
                 for (r in roleNames) {
-                    val perms = cfg.roles[r] ?: cfg.roles[r.lowercase()] ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
+                    val perms = cfg.permissionsOf(r) ?: cfg.roles["default"] ?: AccessConfig.DEFAULT.roles["default"].orEmpty()
                     union += perms
                 }
                 actorFlags[actorId] = flagsOf(union)
@@ -1008,7 +1121,7 @@ class AccessControl(
                 .trim()
 
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
-            appendLine("version: 2")
+            appendLine("version: 3")
             appendLine("roles:")
             for ((roleName, perms) in cfg.roles) {
                 val safeRole = safeYamlToken(roleName)
@@ -1175,13 +1288,35 @@ class AccessControl(
                     }
                 }
             }
-            return AccessConfig(
+            val parsed = AccessConfig(
                 roles = roles.mapValues { it.value.toSet() },
                 actors = actors.mapValues { it.value.distinct() },
                 projects = projects.mapValues { (_, m) -> m.mapValues { (_, l) -> l.distinct() } },
                 privateProjects = privateProjects.toSet(),
                 revokedProjectRobots = revokedProjectRobots.mapValues { it.value.toSet() },
             )
+            return if (version < 3) upgradedToContributor(parsed) else parsed.withCurrentRoleNames()
+        }
+
+        /**
+         * Brings a config saved before DS-105 up to date: "member" becomes "contributor" with the same permissions
+         * and people, and "visitor" is added. From version 3 on the file is as somebody left it, so a deleted
+         * visitor role stays deleted.
+         */
+        internal fun upgradedToContributor(cfg: AccessConfig): AccessConfig {
+            if (cfg.roles.isEmpty()) return cfg
+            fun named(name: String) = cfg.roles.keys.firstOrNull { it.trim().equals(name, ignoreCase = true) }
+            // A role somebody had already called "contributor" must not take over the members, nor they it.
+            val taken = named(Roles.CONTRIBUTOR)?.takeIf { named(Roles.OLD_CONTRIBUTOR) != null }
+            val renamed = (if (taken != null) cfg.renameRole(taken, "custom $taken") else cfg).withCurrentRoleNames()
+            // These two needed no permission before, so every saved role could do them.
+            // Contributors were trusted all along, and without approved items they could no longer chat.
+            val roles = renamed.roles.mapValues { (name, perms) ->
+                val before = perms + Permission.CHANNELS_POST_PRIVATE + Permission.REACTIONS_WRITE
+                if (name == Roles.CONTRIBUTOR && named(Roles.OLD_CONTRIBUTOR) != null) before + Permission.ITEMS_CREATE_APPROVED else before
+            }
+            if (named(Roles.VISITOR) != null) return renamed.copy(roles = roles)
+            return renamed.copy(roles = roles + (Roles.VISITOR to AccessConfig.DEFAULT.roles.getValue(Roles.VISITOR)))
         }
 
         private fun stripYamlComment(line: String): String {

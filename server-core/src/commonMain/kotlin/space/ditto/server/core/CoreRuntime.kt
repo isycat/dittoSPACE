@@ -298,7 +298,8 @@ class CoreRuntime(
             val chatExtensions = ChatExtensions(chatService, chatStore, accessControl = accessControl).apply {
                 addGroupResolver { g ->
                     when (g.lowercase()) {
-                        "all-people", "everyone" -> membersProvider().map { it.id }
+                        // Robots find people through this too, so it names nobody they are kept apart from.
+                        "all-people", "everyone" -> membersProvider().filter { accessControl.isTrusted(it.id, it.role) }.map { it.id }
                         else -> emptyList()
                     }
                 }

@@ -6,9 +6,13 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.http.decodeURLPart
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
@@ -140,7 +144,7 @@ class HeldItemsTest {
 
     private suspend fun BacklogService.report(title: String = "SECRET title"): ItemRecord = createItem(
         project = "demo", title = title, actorId = "anonymous", actorRole = "default", kind = "bug",
-        state = "triage", tags = listOf("bug-report"), bodyMd = "SECRET text",
+        state = "inbox", tags = listOf("bug-report"), bodyMd = "SECRET text",
     )
 
     private fun test(block: suspend World.() -> Unit) = runBlocking { World().block() }
@@ -176,7 +180,7 @@ class HeldItemsTest {
         val listed = restarted.listItems("demo").single()
         assertFalse(listed.approved)
         for (read in listOf(listed, restarted.getItem("demo", id), server().getItem("demo", id), server().findItemById(id)!!)) {
-            assertEquals(listOf("SECRET title", "SECRET text", "triage", "anonymous"), listOf(read.title, read.bodyMd, read.state, read.createdBy))
+            assertEquals(listOf("SECRET title", "SECRET text", "inbox", "anonymous"), listOf(read.title, read.bodyMd, read.state, read.createdBy))
             assertEquals(before.comments, read.comments)
         }
         assertEquals("DEM-2", restarted.report("next").id, "its number is taken")
@@ -191,7 +195,7 @@ class HeldItemsTest {
         until { !held("DEM-1") && file("DEM-1") != null }
         val file = GitHubBacklogStore.parseItemMarkdown("demo", "DEM-1", "s", file("DEM-1")!!)
         assertTrue(file.approved)
-        assertEquals(listOf("SECRET title", "SECRET text", "backlog"), listOf(file.title, file.bodyMd, file.state))
+        assertEquals(listOf("SECRET title", "SECRET text", "inbox"), listOf(file.title, file.bodyMd, file.state))
         assertEquals(1, file.comments.size)
         assertFalse("file_md" in docs["items/demo~DEM-1"]!!)
         assertFalse("held" in docs["boards/demo"].toString(), "${docs["boards/demo"]}")
@@ -304,7 +308,7 @@ class HeldItemsTest {
     @Test
     fun aReportThatIsAlreadyInTheRepoStaysThere() = test {
         files["items/demo/DEM-1.md"] = GitHubBacklogStore.renderItemMarkdown(
-            ItemRecord(id = "DEM-1", project = "demo", title = "old", state = "triage", bodyMd = "Text", approved = false, createdBy = "anonymous"),
+            ItemRecord(id = "DEM-1", project = "demo", title = "old", state = "inbox", bodyMd = "Text", approved = false, createdBy = "anonymous"),
         )
         val s = server()
         s.dismissItem("demo", "DEM-1", "erin", actorRole = "owner")
@@ -318,7 +322,7 @@ class HeldItemsTest {
         val world = World()
         val s = world.server()
         s.report()
-        val verifier = SessionVerifier { id -> MemberPrincipal(Member(id = id, role = if (id == "erin") "owner" else "member")) }
+        val verifier = SessionVerifier { id -> MemberPrincipal(Member(id = id, role = if (id == "erin") "owner" else "contributor")) }
         application { routing { OverviewRoutes(verifier, s, firestore = world.database).install(this) } }
         assertTrue("SECRET" in client.get("/api/overview") { cookie("__session", "erin") }.bodyAsText())
         val other = client.get("/api/overview") { cookie("__session", "bob") }
@@ -329,7 +333,7 @@ class HeldItemsTest {
     private fun board(world: World) = world.docs["boards/demo"]!!
     private fun rev(world: World) = board(world)["waiting_rev"].toString()
 
-    private val people = SessionVerifier { id -> MemberPrincipal(Member(id = id, role = if (id == "erin") "owner" else "member")) }
+    private val people = SessionVerifier { id -> MemberPrincipal(Member(id = id, role = if (id == "erin") "owner" else "contributor")) }
 
     /** The board document is read straight from Firestore, so it is what a member sees whatever the server says. */
     @Test
@@ -338,15 +342,15 @@ class HeldItemsTest {
         val s = world.server()
         world.pushOrdinary(s, "ordinary")
         s.report()
-        // A member's own new item is unapproved as well, in an ordinary state.
-        val inbox = s.createItem(project = "demo", title = "SECRET inbox", actorId = "bob", actorRole = "member", state = "inbox")
+        // Someone without a role can create an item in an ordinary state, which is unapproved as well.
+        val inbox = s.createItem(project = "demo", title = "SECRET inbox", actorId = "guest", actorRole = "default", state = "inbox")
         assertFalse(inbox.approved)
         application { routing { BacklogRoutes(people, s).install(this) } }
 
         suspend fun ids(path: String, who: String) = CoreJson.parseToJsonElement(client.get(path) { cookie("__session", who) }.bodyAsText())
             .jsonObject["rows"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet()
 
-        assertFalse("SECRET" in board(world).toString() || "triage" in board(world).toString(), "${board(world)}")
+        assertFalse("SECRET" in board(world).toString() , "${board(world)}")
         val onBoard = Regex("DEM-\\d+").findAll(board(world)["rows"].toString()).map { it.value }.toSet()
         val waiting = "/api/items?project=demo&approval=waiting"
         assertEquals(setOf("DEM-1"), onBoard)
@@ -370,6 +374,25 @@ class HeldItemsTest {
     }
 
     @Test
+    fun aMembersOwnItemNeedsNoApproval() = testApplication {
+        val world = World()
+        val s = world.server()
+        application { routing { BacklogRoutes(people, s).install(this) } }
+        val created = client.post("/api/items") {
+            cookie("__session", "bob")
+            contentType(ContentType.Application.Json)
+            setBody("""{"project":"demo","title":"from a member","state":"inbox"}""")
+        }
+        assertEquals(HttpStatusCode.Created, created.status)
+        assertTrue("DEM-1" in board(world)["rows"].toString())
+        for (who in listOf("bob", "carol")) {
+            assertEquals(HttpStatusCode.OK, client.get("/api/items/demo/DEM-1") { cookie("__session", who) }.status, who)
+        }
+        assertEquals("DEM-1", s.seenBy("a-robot", "robot").getItem("demo", "DEM-1").id)
+        assertFalse(s.report().approved, "strangers still need approval")
+    }
+
+    @Test
     fun theWaitingListOfAPrivateProjectIsRefusedToOutsiders() = testApplication {
         val world = World()
         world.files["config/projects.yaml"] = "projects:\n  - id: demo\n    key: DEM\n    name: Demo\n    private: true\n"
@@ -388,7 +411,7 @@ class HeldItemsTest {
     @Test
     fun anUnapprovedItemInAnyStateCanBeDismissed() = test {
         val s = server()
-        val item = s.createItem(project = "demo", title = "SECRET", actorId = "bob", actorRole = "member", state = "inbox")
+        val item = s.createItem(project = "demo", title = "SECRET", actorId = "guest", actorRole = "default", state = "inbox")
         assertEquals("dropped", s.dismissItem("demo", item.id, "erin", actorRole = "owner").state)
         val ordinary = pushOrdinary(s, "ordinary")
         assertFailsWith<BacklogException> { s.dismissItem("demo", ordinary.id, "erin", actorRole = "owner") }
@@ -427,7 +450,7 @@ class HeldItemsTest {
             docs["boards/demo"] = FirestoreClient.encodeFields(buildJsonObject {
                 put("rows", buildJsonArray {
                     add(row("DEM-1", "ordinary", "backlog", true))
-                    add(row("DEM-2", "SECRET title", "triage", false))
+                    add(row("DEM-2", "SECRET title", "inbox", false))
                 })
             })
             val restarted = server()

@@ -148,7 +148,7 @@ class LocalVaultServerTest {
             assertEquals("garden", runtime.chat.getChannel("garden")?.project)
             runtime.chat.postMessage("general", author = "local", text = "note for @local", actorRole = "owner")
             val dm = runtime.chatExtensions.openDm("local", listOf("sam"), actorRole = "owner")
-            runtime.chat.postMessage(dm.id, author = "sam", text = "hi", actorRole = "member")
+            runtime.chat.postMessage(dm.id, author = "sam", text = "hi", actorRole = "contributor")
             client.send(HttpMethod.Patch, "/api/me", """{"status":"Digging"}""")
 
             val changed = client.send(HttpMethod.Patch, "/api/me", """{"handle":"@Robin"}""")

@@ -115,7 +115,7 @@ object FileAccessPolicy {
         if (clean.isEmpty()) return false
         val ch = chat?.getChannel(clean) ?: return false
         if (!ch.public) {
-            return actorId.isNotBlank() && actorId in ch.owners
+            return chat.canAccessChannel(ch, actorId, actorRole)
         }
         val projectScope = ch.project.trim().takeIf { it.isNotEmpty() }
         if (projectScope != null && !canViewProject(actorId, actorRole, projectScope, accessControl, backlog)) {
@@ -207,6 +207,9 @@ object FileAccessPolicy {
                 return FileAccessResult.NOT_FOUND
             }
         }
+
+        // Somebody untrusted uploaded it: it has no place until an approved item shows it, but they see it themselves.
+        if (actorRole != ChatService.ROBOT_ROLE && actorId.isNotBlank() && storedMeta?.uploadedBy == actorId) return FileAccessResult.ALLOWED
 
         val explicitScopes = storedMeta?.allScopes().orEmpty()
         if (explicitScopes.isNotEmpty()) {

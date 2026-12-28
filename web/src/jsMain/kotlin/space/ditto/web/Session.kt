@@ -219,7 +219,7 @@ object Session {
                         (serverMid != null && claims.mid != serverMid)
                     val fresh = if (!claimsStale) claims else user.getIdTokenResult(true).await().claims
                     features.join()
-                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "member", fresh.mid as String?)
+                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "contributor", fresh.mid as String?)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }
                 403 -> state = SessionState.NotMember(user)
