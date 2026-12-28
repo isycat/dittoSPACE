@@ -4,7 +4,7 @@ name: Build and deploy
 #
 # To deploy a commit of main, run the workflow "Tag a release" or push a tag release-<version> (release-1.2.0) yourself.
 # The tag is tested and built, then the server and website go live, the server image is published as
-# ghcr.io/<owner>/<repository>:<version>, and the Windows companion is built, signed, uploaded to GCS, and attached
+# ghcr.io/<owner>/<repository>:<version>, and the Windows companion is built, signed, and attached
 # to the GitHub Release for that tag.
 #
 # Only release-* tags can sign in to Google or read COMPANION_RELEASE_KEY (environment: companion-release), so pull
@@ -61,12 +61,24 @@ jobs:
         if: steps.skip.outputs.redundant != 'true'
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/8.*
+            ~/.gradle/caches/jars-*
+            ~/.gradle/caches/transforms-*
+            ~/.gradle/nodejs
             ~/.gradle/wrapper
             ~/.konan
-          key: gradle-linux-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+            ~/.npm
+          key: gradle-deps-linux-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts', 'web/kotlin-js-store/package-lock.json') }}
           restore-keys: |
-            gradle-linux-
+            gradle-deps-linux-
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.skip.outputs.redundant != 'true'
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-buildcache-linux-${{ github.sha }}
+          restore-keys: |
+            gradle-buildcache-linux-
       # Docker's own builder can't write the image as files on every version.
       - if: steps.skip.outputs.redundant != 'true'
         run: docker buildx create --use --driver docker-container --buildkitd-flags "--allow-insecure-entitlement network.host"
@@ -83,6 +95,13 @@ jobs:
           path: |
             build/deploy/package
             build/deploy/image
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/release-')
+        with:
+          name: web-dist
+          path: web/build/dist/js/productionExecutable
           if-no-files-found: error
           retention-days: 1
 
@@ -150,7 +169,7 @@ jobs:
           skopeo copy "oci:$RUNNER_TEMP/build/image" "docker://ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#release-}"
 
   companion:
-    needs: deploy
+    needs: build
     if: startsWith(github.ref, 'refs/tags/release-')
     runs-on: windows-latest
     timeout-minutes: 45
@@ -166,32 +185,41 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: "22"
+          name: web-dist
+          path: ${{ runner.temp }}/web-dist
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/8.*
+            ~/.gradle/caches/jars-*
+            ~/.gradle/caches/transforms-*
             ~/.gradle/wrapper
             ~/.konan
-          key: gradle-win-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+          key: gradle-deps-win-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
           restore-keys: |
-            gradle-win-
+            gradle-deps-win-
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-buildcache-win-${{ github.sha }}
+          restore-keys: |
+            gradle-buildcache-win-
       - name: Build and sign Windows companion
         id: build_companion
         shell: pwsh
         env:
           COMPANION_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_KEY }}
+          WEB_DIST: ${{ runner.temp }}/web-dist
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:COMPANION_RELEASE_KEY) { throw 'COMPANION_RELEASE_KEY is not set in environment companion-release' }
           $public = ($env:COMPANION_RELEASE_KEY | & java tools/release-sign/ReleaseSign.java public).Trim()
           if ($LASTEXITCODE -ne 0 -or $public.Length -ne 128) { throw 'failed to derive public key from COMPANION_RELEASE_KEY' }
 
-          .\gradlew.bat --no-daemon :web:jsBrowserDistribution -x kotlinStorePackageLock
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\gradlew.bat --no-daemon :companion:mingwX64Test :companion:linkReleaseExecutableMingwX64 "-PreleasePublicKey=$public"
+          .\gradlew.bat --no-daemon :companion:mingwX64Test :companion:linkReleaseExecutableMingwX64 "-PreleasePublicKey=$public" "-PwebDistDir=$env:WEB_DIST"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'

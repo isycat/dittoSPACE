@@ -12,6 +12,9 @@ kotlin {
                 outputFileName = "app.js"
                 cssSupport { enabled.set(false) }
             }
+            webpackTask {
+                sourceMaps = false
+            }
         }
         binaries.executable()
     }

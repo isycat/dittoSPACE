@@ -18,7 +18,8 @@ val generateEmbeddedWeb by tasks.registering {
     group = "build"
     description = "Embeds the compiled :web production distribution (gzipped scripts + CSS/HTML/PNG) into the native binary."
     mustRunAfter(":web:jsBrowserDistribution")
-    val webDistDir = rootProject.layout.projectDirectory.dir("web/build/dist/js/productionExecutable")
+    val webDistOverride = providers.gradleProperty("webDistDir").orNull?.takeIf { it.isNotBlank() }
+    val webDistDir = if (webDistOverride != null) file(webDistOverride) else rootProject.file("web/build/dist/js/productionExecutable")
     inputs.dir(webDistDir).optional()
     outputs.dir(generatedWebDir)
 
@@ -26,7 +27,7 @@ val generateEmbeddedWeb by tasks.registering {
         val outDir = generatedWebDir.get().asFile.resolve("space/ditto/companion")
         outDir.mkdirs()
         val outFile = outDir.resolve("EmbeddedWebAssets.kt")
-        val distRoot = webDistDir.asFile
+        val distRoot = webDistDir
 
         val entries = linkedMapOf<String, ByteArray>()
         if (distRoot.isDirectory) {
