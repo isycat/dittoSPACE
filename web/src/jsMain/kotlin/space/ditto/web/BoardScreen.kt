@@ -454,7 +454,7 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
     val active = (if (meOn) 1 else 0) + others.count { filter.has("assignee:${it.key.lowercase()}") }
     Div({ classes("anchor") }) {
         Button({
-            classes("chip"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            classes("chip"); attr("title", "Assignee"); attr("aria-label", "Assignee"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
             onClick { e ->
                 if (!open) {
                     val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
@@ -469,7 +469,7 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
                 open = !open
             }
         }) {
-            Text("Assignee"); if (active > 0) B({ classes("num") }) { Text(" $active") }; Icon("expand_more")
+            Icon("person"); if (active > 0) B({ classes("num") }) { Text("$active") }; Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
