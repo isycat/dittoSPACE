@@ -31,8 +31,15 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
         may("note", "A short note, up to 140 characters."),
         may("project", "Only show this project."),
     ),
-    "pause" to listOf(may("reason", "Why, up to 140 characters. People see it on the website.")),
-    "unpause" to listOf(must("owner_asked", "True only if your owner asked you, in their own words, to unpause.", "boolean")),
+    "lawbook_set" to listOf(must("body_md", "Full markdown content of the workspace lawbook.")),
+    "pause" to listOf(
+        may("reason", "Why, up to 140 characters. People see it on the website."),
+        may("target", "Another coordinator id to pause. Omit to pause yourself. Requires ROBOTS_MANAGE permission."),
+    ),
+    "unpause" to listOf(
+        may("owner_asked", "Required (true) when unpausing yourself: true only if your owner asked you, in their own words, to unpause.", "boolean"),
+        may("target", "Another coordinator id to unpause. Omit to unpause yourself. Requires ROBOTS_MANAGE permission."),
+    ),
     "project_set_icon" to listOf(
         PROJECT,
         may("icon", "An emoji or an https image URL."),

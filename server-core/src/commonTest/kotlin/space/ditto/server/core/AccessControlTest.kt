@@ -29,6 +29,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
+import space.ditto.server.core.auth.AccessConfig
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
 import space.ditto.server.core.auth.Member
@@ -439,5 +440,35 @@ class AccessControlTest {
         val yaml = AccessControl.renderAccessYaml(ac.config())
         val reparsed = AccessControl.parseAccessYaml(yaml)
         assertTrue("secret-claude" in reparsed.revokedProjectRobots["secret"].orEmpty())
+    }
+
+    @Test
+    fun dittospaceAssistantRoleHasRobotsManageAndLawbookWriteAndRoundTripsYaml() = runTest {
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(
+                actors = mapOf("ds-assistant-bot" to listOf("dittospace assistant")),
+            ),
+        )
+
+        // Normal robot lacks ROBOTS_MANAGE and LAWBOOK_WRITE
+        assertFalse(ac.can("plain-bot", "robot", Permission.ROBOTS_MANAGE))
+        assertFalse(ac.can("plain-bot", "robot", Permission.LAWBOOK_WRITE))
+
+        // dittospace assistant has both plus standard robot permissions
+        assertTrue(ac.can("ds-assistant-bot", "robot", Permission.ROBOTS_MANAGE))
+        assertTrue(ac.can("ds-assistant-bot", "robot", Permission.LAWBOOK_WRITE))
+        assertTrue(ac.can("ds-assistant-bot", "robot", Permission.ROBOTS_TALK))
+        assertFalse(ac.can("ds-assistant-bot", "robot", Permission.ADMIN))
+
+        // Owner has everything
+        assertTrue(ac.can("remy", "owner", Permission.ROBOTS_MANAGE))
+        assertTrue(ac.can("remy", "owner", Permission.LAWBOOK_WRITE))
+
+        // YAML round-trip preserves role name with space
+        val yaml = AccessControl.renderAccessYaml(ac.config())
+        val reparsed = AccessControl.parseAccessYaml(yaml)
+        assertTrue(Permission.ROBOTS_MANAGE in reparsed.roles["dittospace assistant"].orEmpty())
+        assertTrue(Permission.LAWBOOK_WRITE in reparsed.roles["dittospace assistant"].orEmpty())
+        assertEquals(listOf("dittospace assistant"), reparsed.actors["ds-assistant-bot"])
     }
 }

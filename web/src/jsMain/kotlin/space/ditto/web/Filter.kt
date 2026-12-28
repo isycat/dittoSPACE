@@ -17,9 +17,9 @@ class Filter(val text: String) {
 
     val isEmpty get() = terms.isEmpty()
 
-    fun matches(r: BoardRow, me: String?): Boolean = terms.all { t -> hit(t, r, me) != t.neg }
+    fun matches(r: BoardRow, me: String?, isOwner: Boolean = false): Boolean = terms.all { t -> hit(t, r, me, isOwner) != t.neg }
 
-    private fun hit(t: Term, r: BoardRow, me: String?): Boolean = when (t.key) {
+    private fun hit(t: Term, r: BoardRow, me: String?, isOwner: Boolean): Boolean = when (t.key) {
         null -> t.value in r.id.lowercase() ||
             t.value in r.title.lowercase() ||
             t.value in r.displayTitle().lowercase() ||
@@ -29,7 +29,8 @@ class Filter(val text: String) {
         "tag" -> t.value in r.effectiveTags().map { it.lowercase() }
         "type", "kind" -> r.kind == t.value
         "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
-        "assignee" -> (if (t.value == "me") me else t.value)?.let { it in r.assignees } ?: false
+        "assignee" -> (if (t.value == "me") me else t.value)?.let { who -> r.assignees.any { it.equals(who, ignoreCase = true) } } ?: false
+        "attention" -> matchesAttention(r, t.value, me, isOwner)
         "coordinator", "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")
         "has" -> when (t.value) {
             "deadline", "due" -> r.deadline.isNotBlank()
@@ -49,6 +50,23 @@ class Filter(val text: String) {
             }
         }
         else -> r.enumTags[t.key].orEmpty().any { it.lowercase() == t.value }
+    }
+
+    companion object {
+        fun matchesAttention(r: BoardRow, target: String, me: String?, isOwner: Boolean): Boolean {
+            val waiting = r.enumTags["waiting"].orEmpty().filterNot { it.equals("none", ignoreCase = true) }
+            if (target.equals("me", ignoreCase = true)) {
+                val byId = !me.isNullOrBlank() && (
+                    r.assignees.any { it.equals(me, ignoreCase = true) } ||
+                        waiting.any { it.equals(me, ignoreCase = true) }
+                    )
+                val byRole = (isOwner && waiting.any { it.equals("owner", ignoreCase = true) }) ||
+                    waiting.any { it.equals("human", ignoreCase = true) }
+                return byId || byRole
+            }
+            return r.assignees.any { it.equals(target, ignoreCase = true) } ||
+                waiting.any { it.equals(target, ignoreCase = true) }
+        }
     }
 
     /** `p1`, `P0..P2` */

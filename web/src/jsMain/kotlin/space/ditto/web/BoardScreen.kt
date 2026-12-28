@@ -170,6 +170,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     val data = LocalData.current
     val filter = Filter(BacklogPrefs.filter)
     val me = me(s)
+    val isOwner = s.role == "owner"
     val rows = Moves.shown((board as? BoardState.Ready)?.board?.rows.orEmpty())
     // Any board change may be an item moving to done: refresh the done list (a backend call, no Firestore read).
     androidx.compose.runtime.LaunchedEffect(Config.project, rows.map { it.id + it.state }.hashCode(), board is BoardState.Ready) {
@@ -177,7 +178,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     }
     val doneMode = listView && BacklogPrefs.done && board is BoardState.Ready
     val doneRows = if (DoneItems.project == Config.project) DoneItems.rows else emptyList()
-    val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me) }
+    val shown = if (doneMode) doneRows.filter { filter.isEmpty || filter.matches(it, me, isOwner) } else rows.filter { it.invalid != null && filter.isEmpty || it.invalid == null && filter.matches(it, me, isOwner) }
 
     Div({ classes("pagehead", "boardhead"); style { property("gap", "10px") } }) {
         ProjectViews(route)
@@ -186,7 +187,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
         ProjectFollowers(Config.project)
         SortMenu()
     }
-    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, me, boardScroll)
+    if (board is BoardState.Ready) FilterChips(board.board, rows, filter, listView, me, isOwner, boardScroll)
     val waiting = if (doneMode) emptyList() else shown.filter { it.invalid == null && it.state == WAITING_STATE }
     WaitingCard(Config.project, waiting)
     when (board) {
@@ -210,7 +211,7 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
             listView -> if (waiting.isEmpty() || waiting.size < shown.size) ListView(shown - waiting.toSet(), filter, me)
             else -> {
                 val recentDone = doneRows
-                    .filter { filter.isEmpty || filter.matches(it, me) }
+                    .filter { filter.isEmpty || filter.matches(it, me, isOwner) }
                     .sortedByDescending { parseTimestampMillis(it.completedAt.ifBlank { it.updated }).let { t -> if (t.isNaN()) 0.0 else t } }
                     .take(5)
                 LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me, boardScroll)
@@ -239,7 +240,8 @@ private fun FilterInput() {
 @Composable
 private fun SortMenu() {
     Button({
-        classes("chip"); attr("aria-haspopup", "menu"); attr("title", "Sort")
+        classes("chip", "sortbtn"); attr("aria-haspopup", "menu")
+        attr("title", "Sort: ${BacklogPrefs.sort.label}"); attr("aria-label", "Sort: ${BacklogPrefs.sort.label}")
         onClick { e ->
             openMenu(e.nativeEvent, Sort.entries.map { o -> MenuItem("", o.label, checked = o == BacklogPrefs.sort) { BacklogPrefs.setSort(o) } })
         }
@@ -248,9 +250,9 @@ private fun SortMenu() {
     }
 }
 
-/** Open/Done, Priority, Type, enum tags, Tags, and Assignee filters (with Me first in Assignee). */
+/** Open/Done, Priority, Type, enum tags (waiting merged into attention), Tags, and Attention/Assignee filter. */
 @Composable
-private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, boardScroll: BoardScrollCtrl) {
+private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, isOwner: Boolean, boardScroll: BoardScrollCtrl) {
     val ok = rows.filter { it.invalid == null }
     Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
         // On List view: a real Open/Done toggle. On Board view: read-only counts with matching width (Done is a column there).
@@ -276,11 +278,13 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
         }
         PriorityMenu(ok, filter)
         KeyMenu("type", "Type", ok.map { it.kind })
-        (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags).forEach { spec ->
-            KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
-        }
+        (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags)
+            .filterNot { it.key == "waiting" }
+            .forEach { spec ->
+                KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
+            }
         KeyMenu("tag", "Tags", ok.flatMap { it.effectiveTags() })
-        AssigneeMenu(ok, filter, me)
+        AssigneeMenu(ok, filter, me, isOwner)
         if (!listView) {
             Div({ classes("row", "boardtools") }) {
                 BoardColumnsMenu()
@@ -438,23 +442,29 @@ private fun KeyMenu(key: String, label: String, values: List<String>, enumKey: S
     }
 }
 
-/** Assignee filter dropdown: always shown, with "Me" on the first line (even with count 0). */
+/** Attention filter (assignee OR waiting): always shown as a person icon, with "Me" on the first line (even with count 0). */
 @Composable
-private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
+private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?, isOwner: Boolean) {
     var open by remember { mutableStateOf(false) }
     var alignRight by remember { mutableStateOf(false) }
     var clampLeft by remember { mutableStateOf<Int?>(null) }
     val names = LocalPeople.current
-    val meCount = if (me.isNullOrBlank()) 0 else ok.count { r -> r.assignees.any { it.equals(me, ignoreCase = true) } }
-    val others = ok.flatMap { it.assignees }
-        .filter { me.isNullOrBlank() || !it.equals(me, ignoreCase = true) }
-        .groupingBy { it }.eachCount().entries
-        .sortedWith(compareBy({ -it.value }, { it.key }))
-    val meOn = filter.has("assignee:me")
-    val active = (if (meOn) 1 else 0) + others.count { filter.has("assignee:${it.key.lowercase()}") }
+    val meCount = ok.count { r -> Filter.matchesAttention(r, "me", me, isOwner) }
+    val assignedIds = ok.flatMap { it.assignees }.map { it.lowercase() }.toSet()
+    val candidateKeys = ok.flatMap { r ->
+        r.assignees + r.enumTags["waiting"].orEmpty().filterNot { it.equals("none", ignoreCase = true) }
+    }.filter { v ->
+        me.isNullOrBlank() || !v.equals(me, ignoreCase = true)
+    }.distinctBy { it.lowercase() }
+    val others = candidateKeys
+        .map { v -> v to ok.count { r -> Filter.matchesAttention(r, v, me, isOwner) } }
+        .filter { it.second > 0 }
+        .sortedWith(compareBy({ -it.second }, { it.first.lowercase() }))
+    val meOn = filter.has("attention:me")
+    val active = (if (meOn) 1 else 0) + others.count { filter.has("attention:${it.first.lowercase()}") }
     Div({ classes("anchor") }) {
         Button({
-            classes("chip"); attr("title", "Assignee"); attr("aria-label", "Assignee"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
+            classes("chip"); attr("title", "Attention (assignee or waiting)"); attr("aria-label", "Attention (assignee or waiting)"); attr("aria-pressed", (active > 0).toString()); attr("aria-haspopup", "menu"); attr("aria-expanded", open.toString())
             onClick { e ->
                 if (!open) {
                     val rect = (e.nativeEvent.target as? org.w3c.dom.Element)?.closest("button")?.getBoundingClientRect()
@@ -480,7 +490,7 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
             }) {
                 Div({
                     classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString())
-                    onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("assignee:me")) }
+                    onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("attention:me")) }
                 }) {
                     Icon("person", "s")
                     Span { Text("Me") }
@@ -490,15 +500,20 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
                 if (others.isNotEmpty()) {
                     Div({ classes("mdiv"); attr("role", "separator") })
                     others.forEach { (v, n) ->
-                        val term = "assignee:${v.lowercase()}"
+                        val term = "attention:${v.lowercase()}"
                         val on = filter.has(term)
+                        val isPerson = v in names || v.lowercase() in assignedIds
                         val displayName = names[v]?.name ?: v
                         Div({
                             classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
                             onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                         }) {
-                            Avatar(v, "xs")
-                            Span({ classes("ell") }) { Text(displayName) }
+                            if (isPerson) {
+                                Avatar(v, "xs")
+                                Span({ classes("ell") }) { Text(displayName) }
+                            } else {
+                                Span({ classes("etag", "e-waiting") }) { Text(v) }
+                            }
                             Span({ classes("mi-cnt", "num") }) { Text(n.toString()) }
                             if (on) Span({ classes("mchk") }) { Icon("check") }
                         }
@@ -510,8 +525,8 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?) {
                         classes("mi", "mclear"); attr("role", "menuitem")
                         onClick {
                             var t = BacklogPrefs.filter
-                            if (meOn) t = Filter(t).toggle("assignee:me")
-                            others.filter { filter.has("assignee:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("assignee:${it.key.lowercase()}") }
+                            if (meOn) t = Filter(t).toggle("attention:me")
+                            others.filter { filter.has("attention:${it.first.lowercase()}") }.forEach { t = Filter(t).toggle("attention:${it.first.lowercase()}") }
                             BacklogPrefs.setFilter(t)
                         }
                     }) {

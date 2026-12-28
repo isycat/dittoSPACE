@@ -1499,7 +1499,7 @@ class CoordinatorRegistry(
 
         routing.post("/api/coordinators/{id}/pause") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()
@@ -1520,7 +1520,7 @@ class CoordinatorRegistry(
 
         routing.post("/api/coordinators/{id}/resume") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_MANAGE)) {
                     return@requireMember
                 }
                 val id = call.parameters["id"].orEmpty()

@@ -115,7 +115,7 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
   const carry = async (from, to) => {
     if (!finger) await tab("Input.dispatchMouseEvent", { type: "mouseMoved", ...from });
     await pointer("down", from.x, from.y);
-    if (finger) await sleep(350);
+    if (finger) await sleep(450);
     const steps = quick ? 2 : 8;
     for (let i = 1; i <= steps; i++) {
       await pointer("move", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);

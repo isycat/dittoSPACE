@@ -57,15 +57,19 @@ private val sections get() = listOf(
 /** Pairing a PC is for waking robot apps on it. A local vault server cannot do that. */
 private val showDevices get() = Features.ai && !Config.local
 
-private val ROLE_ORDER = listOf("owner", "member", "robot", "default")
+private val ROLE_ORDER = listOf("owner", "member", "robot", "dittospace assistant", "default")
+private val SYSTEM_ROLES = setOf("owner", "default")
+private val AI_ROLES = setOf("robot", "dittospace assistant")
 
 /** Permissions that only mean something with robots. */
-private val ROBOT_PERMS = setOf("CHAT_DM_ROBOT", "ROBOTS_READ", "ROBOTS_TALK", "DELIVERIES_READ")
+private val ROBOT_PERMS = setOf("CHAT_DM_ROBOT", "ROBOTS_READ", "ROBOTS_TALK", "ROBOTS_MANAGE", "LAWBOOK_WRITE", "DELIVERIES_READ")
 
-private fun rolesOf(policy: AccessPolicy): List<String> =
-    (ROLE_ORDER.filter { it in policy.roles } + policy.roles.keys.filterNot { it in ROLE_ORDER }.sorted())
+private fun rolesOf(roles: Map<String, List<String>>): List<String> =
+    (ROLE_ORDER.filter { it in roles } + roles.keys.filterNot { it in ROLE_ORDER }.sorted())
         .ifEmpty { ROLE_ORDER }
-        .filter { Features.ai || it != "robot" }
+        .filter { Features.ai || it.lowercase() !in AI_ROLES }
+
+private fun rolesOf(policy: AccessPolicy): List<String> = rolesOf(policy.roles)
 
 private fun shownPerms(perms: List<String>) = if (Features.ai) perms else perms.filter { it !in ROBOT_PERMS }
 
@@ -85,6 +89,8 @@ private val PERM_LABELS = mapOf(
     "CHAT_DM_ROBOT" to "DM coordinators",
     "ROBOTS_READ" to "View coordinators",
     "ROBOTS_TALK" to "Talk to coordinators",
+    "ROBOTS_MANAGE" to "Pause/unpause robots",
+    "LAWBOOK_WRITE" to "Edit lawbook",
     "DELIVERIES_READ" to "Deliveries",
     "OVERVIEW_READ" to "Overview",
     "ITEMS_CREATE" to "Create items",
@@ -327,7 +333,7 @@ fun SettingsScreen() {
     fun renderSection(id: String) {
         when (id) {
             "s-people" -> People(access) { accessTick++ }
-            "s-roles" -> Roles(access)
+            "s-roles" -> Roles(access, onReload = { accessTick++ }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-projects" -> Projects(access, onReload = { accessTick++ }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-devices" -> if (showDevices) Devices()
             "s-apps" -> Apps()
@@ -575,46 +581,204 @@ private fun <T> Loaded(l: Load<T>, what: String, body: @Composable (T) -> Unit) 
 }
 
 @Composable
-private fun Roles(access: Load<AccessPolicy>) {
+private fun Roles(
+    access: Load<AccessPolicy>,
+    onReload: () -> Unit,
+    onUndo: (String, suspend () -> Unit) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val policy = (access as? Load.Ready)?.value
+    var expandedRole by remember { mutableStateOf<String?>(null) }
+    var optimisticRoles by remember { mutableStateOf<Map<String, List<String>>?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val latestRoles = remember { arrayOf<Map<String, List<String>>>(emptyMap()) }
+    LaunchedEffect(policy) { optimisticRoles = null }
+
     E("section", "set-sec", attrs = mapOf("id" to "s-roles")) {
         E("div", "set-sh") {
             E("h2") { T("Roles") }
         }
-        Loaded(access, "roles") { policy ->
-            val orderedRoles = rolesOf(policy)
+        Loaded(access, "roles") { pol ->
+            val rolesMap = optimisticRoles ?: pol.roles
+            latestRoles[0] = rolesMap
+            val orderedRoles = rolesOf(rolesMap)
+            val knownOrder = PERM_LABELS.keys.toList()
+            val rawPerms = pol.allPermissions.ifEmpty { knownOrder }
+            val allPerms = shownPerms(
+                knownOrder.filter { it in rawPerms } + rawPerms.filterNot { it in knownOrder }.sorted(),
+            )
+
+            fun saveRoles(
+                nextRoles: Map<String, List<String>>,
+                onSuccess: () -> Unit = {},
+                errorPrefix: String = "Could not update roles",
+            ) {
+                val prevOpt = optimisticRoles
+                saving = true
+                optimisticRoles = nextRoles
+                scope.launch {
+                    try {
+                        api("PUT", "/api/access", json("roles" to stringListMapToJs(nextRoles)))
+                        onReload()
+                        onSuccess()
+                    } catch (e: Throwable) {
+                        optimisticRoles = prevOpt
+                        Ui.toast("$errorPrefix: ${e.message}")
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+
             E("div", "set-list") {
                 orderedRoles.forEach { roleName ->
-                    val perms = shownPerms(policy.roles[roleName].orEmpty())
-                    val isAdmin = "ADMIN" in perms || roleName.equals("owner", ignoreCase = true)
+                    val rawRolePerms = rolesMap[roleName].orEmpty()
+                    val perms = shownPerms(rawRolePerms)
+                    val isOwnerRole = roleName.equals("owner", ignoreCase = true)
+                    val isAdmin = "ADMIN" in rawRolePerms || isOwnerRole
                     val summary = when {
                         isAdmin -> "Everything"
                         perms.size == 1 -> "1 permission"
                         else -> "${perms.size} permissions"
                     }
+                    val expanded = pol.canEdit && expandedRole == roleName
                     E("div", "set-piece") {
-                        E("div", "set-row") {
-                            E("span", "set-name") {
-                                E("span", "set-name-main") { T(roleLabel(roleName)) }
+                        if (pol.canEdit) {
+                            Button({
+                                classes("set-row", "set-proj-head")
+                                attr("type", "button")
+                                attr("aria-expanded", expanded.toString())
+                                onClick { expandedRole = if (expanded) null else roleName }
+                            }) {
+                                E("span", "set-name") {
+                                    E("span", "set-name-main") { T(roleLabel(roleName)) }
+                                }
+                                E("span", "set-val") { T(summary) }
                             }
-                            E("span", "set-val") { T(summary) }
+                        } else {
+                            E("div", "set-row") {
+                                E("span", "set-name") {
+                                    E("span", "set-name-main") { T(roleLabel(roleName)) }
+                                }
+                                E("span", "set-val") { T(summary) }
+                            }
                         }
-                        E("div", "set-role-perms") {
-                            T(
-                                when {
-                                    isAdmin -> "Workspace admin"
-                                    perms.isEmpty() -> "No permissions"
-                                    else -> perms.joinToString(" · ") { permLabel(it) }
-                                },
-                            )
+
+                        if (!expanded) {
+                            E("div", "set-role-perms") {
+                                T(
+                                    when {
+                                        isAdmin -> "Workspace admin"
+                                        perms.isEmpty() -> "No permissions"
+                                        else -> perms.joinToString(" · ") { permLabel(it) }
+                                    },
+                                )
+                            }
+                        } else {
+                            E("div", "set-role-body") {
+                                if (isOwnerRole) {
+                                    E("div", "set-subempty") { T("Owners always have every permission.") }
+                                } else {
+                                    E("div", "set-perm-grid") {
+                                        allPerms.forEach { perm ->
+                                            val has = perm in rawRolePerms
+                                            Button({
+                                                classes("set-perm-chip")
+                                                if (has) classes("on")
+                                                attr("type", "button")
+                                                attr("aria-pressed", has.toString())
+                                                if (saving) attr("disabled", "")
+                                                onClick {
+                                                    if (saving) return@onClick
+                                                    val cur = latestRoles[0][roleName].orEmpty()
+                                                    val nextPerms = if (perm in cur) cur - perm else (cur + perm).distinct()
+                                                    val nextRoles = latestRoles[0].toMutableMap().apply { put(roleName, nextPerms) }
+                                                    saveRoles(nextRoles, errorPrefix = "Could not update ${roleLabel(roleName)}")
+                                                }
+                                            }) {
+                                                if (has) Icon("check")
+                                                T(permLabel(perm))
+                                            }
+                                        }
+                                    }
+                                    if (roleName.lowercase() !in SYSTEM_ROLES) {
+                                        E("div", "set-role-foot") {
+                                            Button({
+                                                classes("btn", "txt", "errt")
+                                                attr("type", "button")
+                                                if (saving) attr("disabled", "")
+                                                onClick {
+                                                    if (saving) return@onClick
+                                                    val removedPerms = latestRoles[0][roleName].orEmpty()
+                                                    Dlg.confirm(
+                                                        title = "Delete ${roleLabel(roleName)}?",
+                                                        body = "Removes this role from workspace access rules. Anyone still assigned only to it falls back to Default permissions.",
+                                                        ok = "Delete role",
+                                                        danger = true,
+                                                    ) {
+                                                        val nextRoles = latestRoles[0] - roleName
+                                                        api("PUT", "/api/access", json("roles" to stringListMapToJs(nextRoles)))
+                                                        optimisticRoles = nextRoles
+                                                        if (expandedRole == roleName) expandedRole = null
+                                                        onReload()
+                                                        onUndo("Deleted role ${roleLabel(roleName)}") {
+                                                            val restored = latestRoles[0] + (roleName to removedPerms)
+                                                            api("PUT", "/api/access", json("roles" to stringListMapToJs(restored)))
+                                                            optimisticRoles = restored
+                                                            onReload()
+                                                            Ui.toast("Restored role ${roleLabel(roleName)}")
+                                                        }
+                                                    }
+                                                }
+                                            }) { T("Delete role") }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            if (!policy.canEdit) {
-                val mine = shownPerms(policy.permissions)
+            if (pol.canEdit) {
+                E("div", "set-act") {
+                    E(
+                        "button",
+                        "btn tonal",
+                        attrs = mapOf("type" to "button"),
+                        onClick = {
+                            Dlg.form(
+                                title = "New role",
+                                fields = listOf(
+                                    Dlg.Field("name", "Role name", placeholder = "e.g. triage or dittospace assistant"),
+                                ),
+                                ok = "Create",
+                                okIcon = "add",
+                            ) { vals ->
+                                val rawName = vals["name"].orEmpty().trim()
+                                val cleanName = rawName.replace(Regex("[:\\[\\],#]"), "").trim()
+                                if (cleanName.isEmpty()) throw Exception("Enter a valid role name.")
+                                val cur = latestRoles[0]
+                                if (cur.keys.any { it.equals(cleanName, ignoreCase = true) }) {
+                                    throw Exception("A role named \"$cleanName\" already exists.")
+                                }
+                                val nextRoles = cur + (cleanName to emptyList())
+                                api("PUT", "/api/access", json("roles" to stringListMapToJs(nextRoles)))
+                                optimisticRoles = nextRoles
+                                expandedRole = cleanName
+                                onReload()
+                                Ui.toast("Created role ${roleLabel(cleanName)}")
+                            }
+                        },
+                    ) {
+                        Icon("add")
+                        T("New role")
+                    }
+                }
+            } else {
+                val mine = shownPerms(pol.permissions)
                 val countTxt = if (mine.size == 1) "1 permission" else "${mine.size} permissions"
                 E("div", "set-role-note") {
-                    T("Your role: ${roleLabel(policy.role)} ($countTxt)")
+                    T("Your role: ${roleLabel(pol.role)} ($countTxt)")
                 }
             }
         }

@@ -199,13 +199,13 @@ class LawbookService(
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     return@requireMember
                 }
-                val canEdit = accessControl.can(p.member.id, p.member.role, Permission.ADMIN)
+                val canEdit = accessControl.can(p.member.id, p.member.role, Permission.LAWBOOK_WRITE)
                 call.respondJson(HttpStatusCode.OK, formatLawbookResponse(current(), canEdit))
             }
         }
         routing.put("/api/lawbook") {
             call.requireMember(verifier) { p ->
-                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) {
+                if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.LAWBOOK_WRITE)) {
                     return@requireMember
                 }
                 val raw = call.receiveBoundedText(256 * 1024)
