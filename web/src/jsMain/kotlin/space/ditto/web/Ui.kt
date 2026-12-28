@@ -47,7 +47,7 @@ sealed interface Route {
     data object Backlog : Route { override val path get() = withBasePath("/p/${Config.project}/items") }
     data object Board : Route { override val path get() = withBasePath("/p/${Config.project}/board") }
     data object Roadmap : Route { override val path get() = withBasePath("/p/${Config.project}/roadmap") }
-    data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${Config.project}/items/$id") }
+    data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${ItemHome.of(id)}/items/$id") }
     /** Browser review & submit page for a feedback sent from an app (/report/{token}). */
     data class ReportSubmit(val token: String) : Route { override val path get() = withBasePath("/report/$token") }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
@@ -97,8 +97,34 @@ fun parseRoute(path: String): Route {
 /** Current location as an app path: a legacy #/… hash wins, so old links keep working. */
 private fun currentPath(): String = window.location.hash.takeIf { it.startsWith("#/") } ?: stripBasePath(window.location.pathname)
 
-/** ?item={id} on the current URL. */
-private fun itemParam(): String? = org.w3c.dom.url.URLSearchParams(window.location.search).get("item")?.takeIf { it.isNotBlank() }
+/** The project of each item that was opened over a page of another project. All others belong to [Config.project]. */
+object ItemHome {
+    private val projects = mutableMapOf<String, String>()
+    private val PROJECT_ID = Regex("[a-z0-9_-]+")
+
+    fun of(id: String): String = projects[id.uppercase()] ?: Config.project
+
+    fun set(id: String, project: String) {
+        val p = project.trim().lowercase()
+        if (PROJECT_ID.matches(p)) projects[id.uppercase()] = p
+    }
+
+    /** The item [oldId] is now called [newId]. */
+    fun rename(oldId: String, newId: String) { projects[oldId.uppercase()]?.let { projects[newId.uppercase()] = it } }
+}
+
+/** ?item={id} on the current URL, with &project={project} when the item is from another project than the page. */
+private fun itemParam(): String? {
+    val params = org.w3c.dom.url.URLSearchParams(window.location.search)
+    val id = params.get("item")?.takeIf { it.isNotBlank() } ?: return null
+    params.get("project")?.let { ItemHome.set(id, it) }
+    return id
+}
+
+private fun itemUrl(id: String): String {
+    val home = ItemHome.of(id)
+    return window.location.pathname + "?item=" + encodeURIComponent(id) + if (home == Config.project) "" else "&project=" + encodeURIComponent(home)
+}
 
 private external fun encodeURIComponent(s: String): String
 
@@ -149,6 +175,8 @@ object Ui {
     var keys: Boolean by mutableStateOf(false)
     var menu: Boolean by mutableStateOf(false)
     var newItem: Boolean by mutableStateOf(false)
+    /** Goes up with every item created here, so a page that stays open can show it. */
+    var itemsCreated: Int by mutableStateOf(0)
     /** Open emoji picker, drawn in the top-level overlay layer so no pane clips it. */
     var rxPick: space.ditto.web.ui.RxPick? by mutableStateOf(null)
     var popMenu: space.ditto.web.ui.PopMenu? by mutableStateOf(null)
@@ -224,9 +252,10 @@ object Ui {
 
     fun go(r: Route) = navigate(r.path)
 
-    /** Open an item from a list or the board: as a modal over the current view (?item=). */
-    fun openItem(id: String) {
-        val url = window.location.pathname + "?item=" + encodeURIComponent(id)
+    /** Open an item from a list or the board: as a modal over the current view (?item=). [project] is its project when that may not be the open one. */
+    fun openItem(id: String, project: String = "") {
+        if (project.isNotBlank()) ItemHome.set(id, project)
+        val url = itemUrl(id)
         if (modalItem == null) { window.history.pushState(null, "", url); modalPushed = true; pushes++ } else window.history.replaceState(null, "", url)
         modalItem = id
     }
@@ -243,9 +272,9 @@ object Ui {
      */
     fun replaceItemId(oldId: String, canonicalId: String, inModal: Boolean = false) {
         if (canonicalId.isBlank() || oldId == canonicalId) return
+        ItemHome.rename(oldId, canonicalId)
         if (inModal || (modalItem != null && modalItem.equals(oldId, ignoreCase = true))) {
-            val url = window.location.pathname + "?item=" + encodeURIComponent(canonicalId)
-            window.history.replaceState(null, "", url)
+            window.history.replaceState(null, "", itemUrl(canonicalId))
             modalItem = canonicalId
             return
         }

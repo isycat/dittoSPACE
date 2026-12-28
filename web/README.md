@@ -46,7 +46,7 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
 and checks what is saved, also with an older server.
 
-`node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in.
+`node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in, and that they open in the dialog over the page you were on.
 `node web/test/edit.mjs` ticks boxes in an item's description, and edits an item, the laws and a wiki page in the Live editor, and checks what is saved.
 
 `node web/test/scroll.mjs` scrolls every board column, and the board, with the middle mouse button.

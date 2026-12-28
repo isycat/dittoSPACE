@@ -99,7 +99,7 @@ object FirestoreData : DataSource {
         return if (snap.exists()) parsePeople(snap.data()) else emptyMap()
     }
 
-    private fun path(id: String) = "/api/items/${Config.project}/$id"
+    private fun path(id: String) = "/api/items/${ItemHome.of(id)}/$id"
 
     /** Item detail from the backlog API (one read when opened; refreshed after each write from this tab). */
     override fun watchItem(id: String, onNext: (Item?) -> Unit, onError: (String) -> Unit): () -> Unit {
@@ -221,7 +221,7 @@ object RestData : DataSource {
     private var itemListeners = mapOf<String, List<(Item?) -> Unit>>()
     private var boardListeners = mapOf<String, List<(Board?) -> Unit>>()
 
-    private fun path(id: String) = "/api/items/${Config.project}/$id"
+    private fun path(id: String) = "/api/items/${ItemHome.of(id)}/$id"
 
     private suspend fun fetchBoard(project: String): Board {
         val d = api("GET", "/api/items?project=$project&limit=2000")

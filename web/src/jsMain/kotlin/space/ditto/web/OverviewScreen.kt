@@ -190,7 +190,7 @@ fun OverviewRobotsCell(projectId: String) {
 @Composable
 fun OverviewScreen() {
     var reload by remember { mutableStateOf(0) }
-    val load = useApi("/api/overview", reload) { parseOverview(it) }
+    val load = useApi("/api/overview", reload to Ui.itemsCreated) { parseOverview(it) }
     val hasAiPlugin = LocalWebPlugins.current.plugins.any { it.name == "ai" }
     val coords = if (hasAiPlugin) {
         useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -114,8 +115,6 @@ object Roadmaps {
     /** All entries a new link may point at (open ones first), for the item picker. */
     fun choices(): List<RoadmapEntry> = open?.entries.orEmpty() + done?.entries.orEmpty()
 
-    fun titleOf(slug: String): String? = choices().firstOrNull { it.slug == slug }?.title
-
     suspend fun create(title: String, section: String, target: String, body: String, subPrefix: String = "") {
         val p = project ?: Config.project
         val payload = json("title" to title, "section" to section, "target" to target, "body_md" to body)
@@ -163,7 +162,7 @@ fun RoadmapScreen(project: String, board: BoardState, s: SessionState.Member) {
         }
         return
     }
-    LaunchedEffect(project) { Roadmaps.load(project) }
+    LaunchedEffect(project, Ui.itemsCreated) { Roadmaps.load(project) }
     val canWrite = Permissions.can("ROADMAP_WRITE", project)
     val filter = Filter(BacklogPrefs.filter)
     val me = me(s)
@@ -480,11 +479,20 @@ private fun entryMenu(e: RoadmapEntry): List<space.ditto.web.ui.MenuItem> {
 fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     val data = LocalData.current
     val canWrite = Permissions.can("ITEMS_WRITE", item.project.ifBlank { Config.project })
-    LaunchedEffect(Config.project) { if (Roadmaps.project != Config.project) Roadmaps.load(Config.project) }
+    val project = item.project.ifBlank { Config.project }
+    // [Roadmaps] holds the open project's entries, which the page under the item may be showing.
+    var others by remember(project) { mutableStateOf(emptyList<RoadmapEntry>()) }
+    LaunchedEffect(project, Config.project) {
+        if (project != Config.project) others = try {
+            parseRoadmap(api("GET", "/api/roadmap/$project")).entries + parseRoadmap(api("GET", "/api/roadmap/$project?state=done")).entries
+        } catch (_: Throwable) { emptyList() }
+        else if (Roadmaps.project != project) Roadmaps.load(project)
+    }
+    val entries = if (project != Config.project) others else if (Roadmaps.project == project) Roadmaps.choices() else emptyList()
     val cur = item.roadmap?.trim().orEmpty()
-    val known = Roadmaps.titleOf(cur)
+    val known = entries.firstOrNull { it.slug == cur }?.title
     if (canWrite) {
-        Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, data, inModal) } }) {
+        Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, project, entries, data, inModal) } }) {
             Icon("flag", "s")
             Span({ classes("grow", "ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
             Icon("expand_more", "s")
@@ -497,15 +505,15 @@ fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     }
 }
 
-private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
-    val es = (if (Roadmaps.project == Config.project) Roadmaps.choices() else emptyList()).filter { it.state != "dropped" }
+private fun pickRoadmap(item: Item, project: String, entries: List<RoadmapEntry>, data: DataSource, inModal: Boolean) {
+    val es = entries.filter { it.state != "dropped" }
     if (es.isEmpty()) {
-        Dlg.confirm("No roadmap entries", "${Config.projectName} has no roadmap entries yet. Open the roadmap to add one.", "Open roadmap", danger = false) {
-            Ui.go(Route.Roadmap)
+        Dlg.confirm("No roadmap entries", "${Projects.byId(project)?.name ?: project} has no roadmap entries yet. Open the roadmap to add one.", "Open roadmap", danger = false) {
+            Ui.navigate("/p/$project/roadmap")
         }
         return
     }
-    val projKey = Projects.keyOf(Config.project)
+    val projKey = Projects.keyOf(project)
     val opts = listOf("" to "None") + es.map {
         val tagPart = if (it.subPrefix.isNotEmpty()) " ($projKey-${it.subPrefix})" else ""
         val donePart = if (it.state == "done") " (done)" else ""
@@ -514,7 +522,7 @@ private fun pickRoadmap(item: Item, data: DataSource, inModal: Boolean) {
     val cur = item.roadmap?.trim().orEmpty().takeIf { s -> opts.any { it.first == s } } ?: ""
     Dlg.form("Roadmap entry for ${item.id}", listOf(Dlg.Field("slug", "Entry", cur, options = opts, required = false,)), "Save") { v ->
         val chosenSlug = v["slug"].orEmpty().trim()
-        api("PATCH", "/api/items/${Config.project}/${item.id}", json("roadmap" to chosenSlug))
+        api("PATCH", "/api/items/${ItemHome.of(item.id)}/${item.id}", json("roadmap" to chosenSlug))
         reloadItemData(item.id)
         if (Roadmaps.project == Config.project) Roadmaps.refresh()
         val chosenEntry = es.firstOrNull { it.slug == chosenSlug }

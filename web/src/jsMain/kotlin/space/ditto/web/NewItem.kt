@@ -27,7 +27,7 @@ import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.tagHue
 
-/** New item dialog (FAB, `c`): project, kind, title, description, state, priority. Creates through the data source and opens the new item. */
+/** New item dialog (FAB, `c`): project, kind, title, description, state, priority. Creates through the data source and opens the new item over the current page. */
 @Composable
 fun NewItemDialog(s: SessionState.Member) {
     if (!Ui.newItem) return
@@ -112,9 +112,9 @@ fun NewItemDialog(s: SessionState.Member) {
                     tags = finalTags,
                     state = state,
                 )
-                if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
-                Ui.go(Route.Item(id))
+                Ui.itemsCreated++
+                Ui.openItem(id, targetProject)
                 Ui.toast("$id created")
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not create the item") } finally { busy = false }
         }

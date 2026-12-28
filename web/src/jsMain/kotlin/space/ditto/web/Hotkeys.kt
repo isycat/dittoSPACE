@@ -14,7 +14,12 @@ object Hotkeys {
     /** Item ids in on-screen order for j/k on the current list or board. Set by the screen. */
     var rows: List<String> = emptyList()
     /** The open item, for y and Shift+G. */
-    var item: Item? = null
+    val item: Item? get() = shown.lastOrNull()
+    private val shown = mutableListOf<Item>()
+
+    /** An item in a dialog lies over the page, which may itself be an item. */
+    fun shown(item: Item, inDialog: Boolean) { if (inDialog) shown.add(item) else shown.add(0, item) }
+    fun gone(item: Item) { shown.remove(item) }
 
     private var gPending = -1e9
 

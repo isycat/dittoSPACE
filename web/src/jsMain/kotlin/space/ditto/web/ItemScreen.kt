@@ -83,8 +83,9 @@ fun ItemScreen(id: String, s: SessionState.Member, inModal: Boolean = false) {
     }
     val ready = load as? ItemLoad.Ready
     DisposableEffect(ready?.item) {
-        Hotkeys.item = ready?.item
-        onDispose { Hotkeys.item = null }
+        val item = ready?.item ?: return@DisposableEffect onDispose { }
+        Hotkeys.shown(item, inModal)
+        onDispose { Hotkeys.gone(item) }
     }
     when (val l = load) {
         ItemLoad.Loading -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading $id…") } }
@@ -762,7 +763,7 @@ private fun LinkRow(item: Item, l: Link, canWrite: Boolean) {
             classes("ib", "s"); attr("title", "Remove link"); attr("aria-label", "Remove link to $text")
             onClick {
                 scope.launch {
-                    try { api("DELETE", "/api/items/${Config.project}/${item.id}/links", json("type" to l.type, "url" to l.url)); reloadItemData(item.id); Ui.toast("Link removed") }
+                    try { api("DELETE", "/api/items/${ItemHome.of(item.id)}/${item.id}/links", json("type" to l.type, "url" to l.url)); reloadItemData(item.id); Ui.toast("Link removed") }
                     catch (e: Throwable) { Ui.toast(e.message ?: "Could not remove the link") }
                 }
             }
@@ -784,7 +785,7 @@ private fun addItemLink(item: Item) {
         }
         val body = if (typ == "wiki") json("type" to typ, "id" to tgt, "label" to v["label"].orEmpty().trim())
         else json("type" to typ, "url" to tgt, "label" to v["label"].orEmpty().trim())
-        api("POST", "/api/items/${Config.project}/${item.id}/links", body)
+        api("POST", "/api/items/${ItemHome.of(item.id)}/${item.id}/links", body)
         reloadItemData(item.id)
         Ui.toast("Link added")
     }
