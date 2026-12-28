@@ -25,14 +25,28 @@
 .linkrow .note { font-size: 11px; line-height: 14px; color: var(--mut); white-space: nowrap; }
 .searchbar > .ico { display: contents !important; }
 
-/* ---------- Shell: the top bar never rearranges ----------
-   The [ ] mark stays centred over the rail column (--rail-w / 2), and when the rail is open the wordmark
-   starts at var(--rail-w) + var(--page-pad-l), aligned with the page content under it on every screen.
-   With the rail closed or on mobile (<600px), the bar keeps its existing layout. */
+/* ---------- Shell: the top bar ----------
+   The [ ] mark stays centred over the rail (--rail-w / 2). With the rail open, what follows it starts on the left edge
+   of the page's content: the wordmark, and under 800px the project menu in its place.
+   Under 660px Create is only its plus, and under 600px the bar is a phone's. */
+.top .btn.top-create { height: 40px; min-height: 40px; padding: 0 14px; gap: 6px; border-radius: 20px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.top .btn.top-create > .ico .i { width: 16px; height: 16px; margin: 0; }
+.top > .anchor > .ib { width: 32px; height: 32px; border-radius: 50%; }
+.top > .itempath { gap: 4px; }
+.top .itemproj { gap: 8px; color: inherit; text-decoration: none; }
+.top .itempath > :not(a.itemproj) { flex: none; }
 @media (min-width: 600px) {
   .app { grid-template-areas: "top top" "rail page"; }
   .app .top, .app.rail-closed .top { padding-left: calc(var(--rail-w) / 2 - 22px); }
-  .app:not(.rail-closed) .top > .brand { margin-left: calc(var(--rail-w) / 2 - 22px + var(--page-pad-l) - 12px); }
+  .app:not(.rail-closed) .top > button.mark.logo { margin-right: calc(var(--rail-w) / 2 - 22px + var(--page-pad-l) - 10px); }
+  /* The key hint shows only in a search of 300px or wider, which is 276px inside its padding. */
+  .searchbar { container-type: inline-size; }
+  @container (max-width: 275.9px) { .searchbar .kbds { display: none; } }
+}
+@media (max-width: 799px) { .top > .brand { display: none; } }
+@media (max-width: 659px) {
+  .top .btn.top-create { width: 44px; padding: 0; }
+  .top .btn.top-create > .word, .top .itemproj { display: none; }
 }
 .top > button.mark.logo, .app.rail-closed .top > button.mark.logo { display: grid !important; animation: none; }
 
@@ -43,13 +57,14 @@
 .rail .dest { flex-shrink: 0; }
 /* plain mark: one thin [ ] with a clear empty space, no tile ever */
 button.mark.logo, button.mark.logo:hover, button.mark.logo:active { background: transparent !important; border-color: transparent !important; border-radius: 12px; }
-button.mark.logo svg { width: 76%; height: 76%; }
+button.mark.logo svg { width: 24px; height: 24px; }
 button.mark.logo:hover { color: var(--on-pri-c); }
 button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 .projname { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ink); white-space: nowrap; }
-.top .projname { font-weight: 500; } .top .mark.sm { width: 24px; height: 24px; } .top .projpill > .ico > .i { width: 14px; height: 14px; }
-.top .brand { font-size: 22px; margin-right: 8px; text-decoration: none; }
-.top .projpill { padding: 0 10px 0 8px; gap: 8px; border-radius: 10px; background: var(--raised); min-height: 40px; color: inherit; text-decoration: none; }
+.top .projname { font-weight: 500; } .top .mark.sm { width: 20px; height: 20px; } .top .projpill > .ico > .i { width: 16px; height: 16px; flex: none; }
+.top .brand { font-size: 22px; margin-right: 12px; text-decoration: none; }
+.top .projpill { height: 40px; padding: 0 12px; gap: 8px; border-radius: 12px; background: var(--fld); box-shadow: inset 0 0 0 1px var(--edge); color: inherit; }
+.top :is(.projpill, .itemproj) .projname, .top :is(.projpill, .itemproj) .projname > .nw { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* bracket bounce on the fixed mark: wide when the sidebar is open, narrow when it is hidden */
 .toggled:not(.rail-closed) .top > button.mark.logo .bl { animation: bl-wide .6s ease-out; }
 .toggled:not(.rail-closed) .top > button.mark.logo .br { animation: br-wide .6s ease-out; }
@@ -57,8 +72,7 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .toggled.rail-closed .top > button.mark.logo .br { animation: br-shut .6s ease-out; }
 @media (max-width: 599px) {
   .app.rail-closed { grid-template-columns: minmax(0, 1fr); }
-  .app .top, .app.rail-closed .top { padding-left: 12px; }
-  .top { position: relative; z-index: 81; background: var(--bg); }
+  .app .top, .app.rail-closed .top { height: 56px; gap: 8px; padding: 0 16px 0 8px; position: relative; z-index: 81; background: var(--bg); }
   .bottom { position: relative; z-index: 81; }
   /* phone: the drawer is the sidebar; the mark stays put and follows the drawer state */
   .app .top > button.mark.logo .bl { transform: translateX(-1px); animation: none; }
@@ -541,7 +555,6 @@ a.at { text-decoration: none; }
 }
 /* Touch: tap targets at least 40-44px, hover-only controls always reachable. */
 :where([data-touch]) .send .picstrip .pic .ib, :where([data-touch]) .rooms .h .ib, :where([data-touch]) .ftag .ib, :where([data-touch]) .ftag .ib.s { min-width: 0; min-height: 0; }
-:where([data-touch]) .top .top-create { min-width: 40px; min-height: 40px; }
 :where([data-touch]) .asgbtn { min-height: 40px; min-width: 40px; justify-content: center; }
 :where([data-touch]) .rx button, :where([data-touch]) .rxrow .rx button { min-height: 36px; min-width: 40px; }
 :where([data-touch]) .linkbtn { min-height: 36px; }
@@ -553,7 +566,6 @@ a.at { text-decoration: none; }
   .rail > .hints.rail-scroll > .hintlist { gap: 4px; padding: 6px 0; }
   .rail .dest .dl { display: none; }
 
-  .top { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
   h1 { font-size: 22px; }
   .chat { grid-template-columns: minmax(0, 1fr) !important; } .chat > .rooms, .chat > .people { display: none !important; }
   .itemmodal { top: 4px !important; bottom: 4px !important; }
@@ -673,15 +685,16 @@ a.at { text-decoration: none; }
   .chat > .rooms a { min-height: 48px; }
 }
 
-/* Phone top bar: the project pill truncates cleanly and never collides with adjacent icons. */
+/* Phone top bar: the project menu fills the free room, and the search is an icon. */
 @media (max-width: 599px) {
-  .top { padding-right: 10px; gap: 6px; }
-  .top .projpill { gap: 6px; padding: 0 10px 0 8px; min-height: 40px; max-width: min(198px, 50vw); min-width: 0; flex: 0 1 auto; overflow: hidden; }
-  .top .projpill .projname { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .top .projpill .projname > .nw { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .top .projpill > .mark, .top .projpill > .i { flex: none; }
+  .top .projpill { flex: 1 1 0; height: 48px; padding: 0 16px; }
+  .top .projpill .projname { flex: 1 1 auto; font-size: 16px; line-height: 24px; text-align: left; }
+  .top .projpill > .ico > .i { width: 20px; height: 20px; }
+  .top .searchbar { flex: none; width: 48px; min-width: 0; height: 48px; margin: 0 0 0 auto; padding: 0; justify-content: center; background: none; box-shadow: none; }
+  .top .searchbar > :not(.ico) { display: none; }
   .top .searchbar > .ico .i { width: 24px; height: 24px; }
-  .top .top-create { width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 12px; }
+  .top .btn.top-create { width: 48px; }
+  .top .btn.top-create > .ico .i { width: 20px; height: 20px; }
   .top:has(> .projpill) > button.mark.logo { display: none !important; }
   .chips-x { padding-right: 16px; }
 }

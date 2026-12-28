@@ -145,7 +145,7 @@ const checkSizes = (origin, last) => inTab(chrome, SCREENS.desktop, async ({ tab
   }
 });
 
-/** A finger hits the Create button up to 24 px from its middle, though it is drawn 32 px high, and no further. */
+/** A finger hits the Create button up to 24 px from its middle, though it is drawn 40 px high. Chrome itself moves a tap a few px beyond an edge onto the button, so a miss is 11 px from it. */
 const checkPressArea = (origin) => inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
   const opened = () => run("!!document.querySelector('.newitem')");
   const tap = async (x, y) => {
@@ -158,13 +158,13 @@ const checkPressArea = (origin) => inTab(chrome, SCREENS.desktop, async ({ tab, 
   await shows("One picker for every reference");
   const { x, y, height } = await run(`(() => { const b = [...document.querySelectorAll(".top button")].find((e) => e.offsetWidth && e.innerText.includes("Create")).getBoundingClientRect();
     return { x: b.x + b.width / 2, y: b.y + b.height / 2, height: b.height }; })()`);
-  if (height !== 32) problems.push(`the Create button is ${height} px high`);
+  if (height !== 40) problems.push(`the Create button is ${height} px high`);
   await tap(x, y + 22);
   if (!(await opened())) problems.push("a tap 22 px from the middle of Create does nothing");
   await open(`${origin}${p}/items`);
   await shows("One picker for every reference");
-  await tap(x, y + 27);
-  if (await opened()) problems.push("a tap 27 px from the middle of Create opens it");
+  await tap(x, y + 31);
+  if (await opened()) problems.push("a tap 31 px from the middle of Create opens it");
 });
 
 /** A window under 600 px wide has the finger's sizes, also with a mouse, and keeps them when it grows. */
@@ -178,6 +178,33 @@ const checkNarrow = (origin) => inTab(chrome, { width: 599, height: 900, mobile:
   if (!(await larger())) problems.push("sizes change when the window grows");
 });
 
+/** The top bar at each width where it changes: the parts that show, their height and how wide some of them are. */
+const checkTopBar = (origin) => inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
+  await open(`${origin}${p}/items`);
+  await shows("One picker for every reference");
+  for (const width of [1200, 800, 799, 660, 659, 600, 599, 390]) {
+    await tab("Emulation.setDeviceMetricsOverride", { width, height: 900, mobile: false, deviceScaleFactor: 1 });
+    await sleep(2 * SETTLE_MS);
+    const is = JSON.parse(await run(`(() => {
+      const box = (s) => { const r = document.querySelector(".top " + s)?.getBoundingClientRect(); return r?.width ? { left: r.left, right: r.right, width: r.width, height: r.height } : null; };
+      return JSON.stringify({ bar: document.querySelector(".top").offsetHeight, logo: box("> .logo"), word: box("> .brand"), menu: box(".projpill"), search: box(".searchbar"), keys: box(".kbds"), create: box(".top-create"), me: box(".av") });
+    })()`));
+    const phone = width < 600, expect = (what, value, wanted) => { if (value !== wanted) problems.push(`top bar at ${width} px: ${what} is ${value}, not ${wanted}`); };
+    expect("its height", is.bar, phone ? 56 : 64);
+    expect("the logo", !!is.logo, !phone);
+    expect("the wordmark", !!is.word, width >= 800);
+    expect("the left edge", (is.word ?? is.menu).left, phone ? 8 : 104);
+    expect("the project menu's height", is.menu.height, phone ? 48 : 40);
+    expect("the search's height", is.search.height, phone ? 48 : 40);
+    expect("the search's width is right", phone ? is.search.width === 48 : is.search.width >= 218 && is.search.width <= 480, true);
+    expect("the key hint", !!is.keys, !phone && is.search.width >= 300);
+    expect("Create's height", is.create.height, 40);
+    expect("Create has its word", is.create.width > 48, width >= 660);
+    expect("the avatar's width", is.me.width, 32);
+    expect("the right padding", width - is.me.right, phone ? 16 : 24);
+  }
+});
+
 if (flags["signed-in"]) await fillFirestore();
 const chrome = await startChrome();
 let failed = 0, total = 0;
@@ -188,7 +215,8 @@ try {
     const jobs = Object.keys(SCREENS).flatMap((screen) => Object.entries(PAGES).filter(([id, page]) => (!only.length || only.includes(id)) && (name !== "preview" || page.preview)).map(([id, page]) => ({ id, screen, run: () => check(origin, name, page, screen) })));
     if (name === "local" && (!only.length || only.includes("sizes"))) {
       for (const last of ["", "mouse", "touch"]) jobs.unshift({ id: `sizes (last: ${last || "none"})`, screen: "laptop", run: () => checkSizes(origin, last) });
-      jobs.unshift({ id: "press area", screen: "laptop", run: () => checkPressArea(origin) }, { id: "sizes", screen: "narrow", run: () => checkNarrow(origin) });
+      jobs.unshift({ id: "press area", screen: "laptop", run: () => checkPressArea(origin) }, { id: "sizes", screen: "narrow", run: () => checkNarrow(origin) },
+        { id: "top bar", screen: "every width", run: () => checkTopBar(origin) });
     }
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {

@@ -198,21 +198,13 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             if (Permissions.can("ITEMS_CREATE", Config.project)) {
                 Button({
-                    classes("btn", "hide-c")
+                    classes("btn", "top-create")
                     attr("title", "New item  C")
                     attr("aria-label", "New item")
                     onClick { newItem() }
                 }) {
                     Icon("add")
-                    Text("Create")
-                }
-                Button({
-                    classes("ib", "on", "only-c", "top-create")
-                    attr("title", "New item")
-                    attr("aria-label", "New item")
-                    onClick { newItem() }
-                }) {
-                    Icon("add")
+                    Span({ classes("word") }) { Text("Create") }
                 }
             }
             UserMenu(s)
@@ -380,12 +372,12 @@ private fun TopLeft(route: Route) {
         }
     }
     when (route) {
-        is Route.Item -> Div({ classes("row"); style { property("gap", "4px") } }) {
+        is Route.Item -> Div({ classes("row", "itempath") }) {
             A(Route.Backlog.path, { classes("ib"); attr("title", "Back  Backspace"); attr("aria-label", "Back") }) { Icon("arrow_back") }
-            A(Route.Backlog.path, { classes("row", "hide-c"); style { property("gap", "8px"); property("color", "inherit"); property("text-decoration", "none") } }) {
+            A(Route.Backlog.path, { classes("row", "itemproj") }) {
                 ProjectMark(); ProjectWordmark(Config.projectName)
             }
-            Span({ classes("faint", "hide-c") }) { Text("/") }
+            Span({ classes("faint", "itemproj") }) { Text("/") }
             Span({ classes("key"); style { property("font-size", "14px") } }) { Text(route.id) }
         }
         Route.Backlog, Route.Board, Route.Roadmap, is Route.Wiki -> {
