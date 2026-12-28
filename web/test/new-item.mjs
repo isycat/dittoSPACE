@@ -3,9 +3,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { answer, project } from "./data.mjs";
-import { inTab, startChrome, startSite } from "./site.mjs";
+import { inTab, sleep, startChrome, startSite } from "./site.mjs";
 
-const LIMIT_MS = 60_000;
+const LIMIT_MS = 60_000, CLICK_LIMIT_MS = 10_000;
 const pictures = process.argv[2];
 const SCREENS = { desktop: { width: 1440, height: 900, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
 
@@ -22,9 +22,12 @@ let failed = false;
 for (const [screen, size] of Object.entries(SCREENS)) for (const pick of [null, "Backlog"]) {
   const name = `${screen}, ${pick ? `${pick} picked` : "nothing picked"}`;
   const problems = await inTab(chrome, size, async ({ tab, run, shows, open, problems }) => {
-    const click = async (selector, text) => {
-      const found = await run(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.trim().endsWith(${JSON.stringify(text)})); b?.click(); return !!b; })()`);
-      if (!found) problems.push(`no "${text}" to click`);
+    /** Clicks once the control is there and enabled. */
+    const click = async (selector, text = "") => {
+      for (const end = Date.now() + CLICK_LIMIT_MS; Date.now() < end; await sleep(50)) {
+        if (await run(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => !e.disabled && e.innerText.trim().endsWith(${JSON.stringify(text)})); b?.click(); return !!b; })()`)) return;
+      }
+      throw new Error(`no "${text || selector}" to click`);
     };
     const picture = async (part) => {
       if (pictures) writeFileSync(join(pictures, `new-item-${screen}-${part}.png`), Buffer.from((await tab("Page.captureScreenshot")).data, "base64"));
@@ -36,11 +39,10 @@ for (const [screen, size] of Object.entries(SCREENS)) for (const pick of [null, 
     await shows("Cancel");
     await tab("Input.insertText", { text: "Example title" });
     if (pick) {
-      await run(`document.querySelector('.newitem-foot [aria-label^="State"]').click()`);
-      await shows(pick);
+      await click('.newitem-foot [aria-label^="State"]');
+      if (pictures) await sleep(400); // the menu's motion
       await picture("menu");
       await click('[role^="menuitem"]', pick);
-      await shows(pick);
     }
     await picture(pick ?? "default");
     created.length = 0;
