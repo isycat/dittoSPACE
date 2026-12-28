@@ -110,14 +110,60 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .inp.finp input::-webkit-search-cancel-button { display: none; }
 
 .chip.static { cursor: default; } .chip.static:hover { background: none; }
-.chips-x { flex-wrap: nowrap !important; }
-:where(html:not([data-touch])) .chips-x { --ctl-s: 36px; --seg: 36px; }
+.chips-x { flex-wrap: nowrap !important; gap: 8px; }
+@media (min-width: 600px) {
+  :where(html:not([data-touch])) .chips-x { --ctl-s: 32px; --seg: 36px; gap: 8px; }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip {
+    min-height: 32px;
+    height: 32px;
+    border-radius: 12px;
+    padding: 0 16px;
+    gap: 4px;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--mut);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:has(> :is(.ico, .prio):first-child) {
+    padding-left: 8px;
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:has(> :is(.ico, .prio):last-child) {
+    padding-right: 8px;
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip .i,
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip > .ico:last-child:not(:first-child) .i {
+    width: 18px;
+    height: 18px;
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is(button, a, [role=button]):hover {
+    background: var(--hov);
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on) {
+    border-radius: 9999px;
+    background: var(--sec-c);
+    color: var(--on-sec-c);
+    box-shadow: none;
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on):hover {
+    background: color-mix(in srgb, var(--sec-c), var(--on-sec-c) 8%);
+  }
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on) .prio {
+    color: inherit;
+  }
+  :where(html:not([data-touch])) .boardhead .onerobot {
+    min-height: 32px;
+    height: 32px;
+    border-radius: 12px;
+  }
+}
 @media (max-width: 599px) {
   .chips-x { gap: 4px !important; }
   .chips-x .seg > * { padding: 0 6px; font-size: 13px; }
   .chips-x .chip { padding: 0 6px; font-size: 13px; }
 }
-.keymenu { left: 0; top: 40px; width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; }
+.keymenu { left: 0; top: 36px; width: 240px; max-width: calc(100vw - 16px); max-height: 60vh; overflow: auto; }
 .keymenu.has-hints { overflow: hidden; }
 .keymenu.robotsmenu { width: min(320px, calc(100vw - 16px)); }
 .hints.keymenu-scroll { max-height: calc(60vh - 8px); }

@@ -254,7 +254,7 @@ private fun SortMenu() {
 @Composable
 private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, listView: Boolean, me: String?, isOwner: Boolean, boardScroll: BoardScrollCtrl) {
     val ok = rows.filter { it.invalid == null }
-    Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px"); property("gap", "6px") } }) {
+    Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px") } }) {
         // On List view: a real Open/Done toggle. On Board view: read-only counts with matching width (Done is a column there).
         val doneN = DoneItems.total.takeIf { DoneItems.project == Config.project }
         if (listView) {
@@ -395,7 +395,10 @@ private fun KeyMenu(key: String, label: String, values: List<String>, enumKey: S
                 open = !open
             }
         }) {
-            Text(label); if (active > 0) B({ classes("num") }) { Text(" $active") }; Icon("expand_more")
+            if (active > 0) Icon("check")
+            Span { Text(label) }
+            if (active > 0) B({ classes("num") }) { Text(active.toString()) }
+            Icon("expand_more")
         }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })

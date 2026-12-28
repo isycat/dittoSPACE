@@ -142,7 +142,7 @@ fun ProjectFollowers(project: String) {
                 val only = (owners + fans).first().id
                 Avatar(only, "s"); Span({ classes("hide-c") }) { T(space.ditto.web.ui.LocalPeople.current[only]?.name ?: only) }
             } else {
-                Icon("smart_toy", "s")
+                Icon("smart_toy")
                 Span({ classes("hide-c") }) { T("Robots") }
                 E("b", "num") { T(total.toString()) }
                 Icon("expand_more")
@@ -150,7 +150,7 @@ fun ProjectFollowers(project: String) {
         }
         if (open) {
             E("div", "scrim-clear", onClick = { open = false })
-            E("div", "pop sheet keymenu has-hints align-end robotsmenu", "top:44px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
+            E("div", "pop sheet keymenu has-hints align-end robotsmenu", "top:36px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
                 ScrollHints("keymenu-scroll", nav = false) {
                     E("div", "mh") { T("Project robots") }
                     if (owners.isEmpty() && fans.isEmpty()) {
