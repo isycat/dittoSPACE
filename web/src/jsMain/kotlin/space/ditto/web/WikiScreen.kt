@@ -664,7 +664,7 @@ private fun WikiEditor(space: String, path: String, page: WPage?, tree: List<WEn
             E("button", "btn" + if (busy) " dis" else "", title = "Save  Ctrl+S", onClick = { save() }) { Icon("check"); T(if (busy) "Saving…" else if (creating) "Create page" else "Save") }
         }
         E("div", "row wrap", "gap:8px;margin-bottom:12px") {
-            E("div", "seg sm", attrs = mapOf("role" to "radiogroup", "aria-label" to "Kind")) {
+            E("div", "seg sm", attrs = mapOf("role" to "radiogroup", "aria-label" to "Type")) {
                 KIND_LABEL.forEach { (k, label) ->
                     E("button", "", attrs = mapOf("role" to "radio", "aria-pressed" to (k == kind).toString()), onClick = { kind = k }) { Icon(KIND_ICON_W[k] ?: "article", "s"); E("span", "hide-c") { T(label) } }
                 }

@@ -23,7 +23,7 @@ class Filter(val text: String) {
         null -> t.value in r.id.lowercase() || t.value in r.title.lowercase()
         "priority", "p" -> prioIn(r.priority, t.value)
         "tag" -> t.value in r.tags.map { it.lowercase() }
-        "kind" -> r.kind == t.value
+        "type", "kind" -> r.kind == t.value
         "state", "is" -> r.state == t.value || (t.value == "open" && r.state != "done" && r.state != "dropped")
         "assignee" -> (if (t.value == "me") me else t.value)?.let { it in r.assignees } ?: false
         "coordinator", "agent" -> r.assignees.any { it.endsWith("-coord") } == (t.value != "no")

@@ -241,8 +241,8 @@ fun AnnounceView(s: SessionState.Member) {
                 }
             }
 
-            E("div", "lab") { T("Kind") }
-            E("div", "seg", "align-self:flex-start", attrs = mapOf("role" to "group", "aria-label" to "Announcement kind")) {
+            E("div", "lab") { T("Type") }
+            E("div", "seg", "align-self:flex-start", attrs = mapOf("role" to "group", "aria-label" to "Announcement type")) {
                 E("button", attrs = mapOf("aria-pressed" to (kind == "message").toString()), onClick = { kind = "message" }) {
                     Icon("forum", "s"); T("Message")
                 }

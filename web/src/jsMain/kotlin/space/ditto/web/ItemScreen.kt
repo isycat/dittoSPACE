@@ -172,12 +172,12 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     Div({ classes("row", "itemtop") }) {
                         Button({
                             classes("ib", "kindbtn")
-                            attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                            attr("title", "Change type"); attr("aria-haspopup", "menu")
                             onClick { e ->
                                 e.stopPropagation()
                                 space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
                                     space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
-                                        write { data.patch(item.id, json("kind" to k)); Ui.toast("Kind updated") }
+                                        write { data.patch(item.id, json("kind" to k)); Ui.toast("Type updated") }
                                     }
                                 })
                             }
@@ -429,16 +429,16 @@ private fun Sidebar(item: Item, inModal: Boolean = false) {
                         }
                     }) { Prio(item.priority); Span({ classes("mut") }) { Text(PRIO_NAME[item.priority]) } }
                 }
-                DTerm { Text("Kind") }
+                DTerm { Text("Type") }
                 DDescription {
                     Button({
                         classes("kvbtn")
-                        attr("title", "Change kind"); attr("aria-haspopup", "menu")
+                        attr("title", "Change type"); attr("aria-haspopup", "menu")
                         onClick { e ->
                             e.stopPropagation()
                             space.ditto.web.ui.openMenu(e.nativeEvent, listOf("task", "bug", "feature", "spec").map { k ->
                                 space.ditto.web.ui.MenuItem(KIND_ICON[k] ?: "assignment", k.replaceFirstChar { it.uppercase() }, lead = { KindBadge(k) }, checked = k == item.kind) {
-                                    patchField("Kind", json("kind" to k))
+                                    patchField("Type", json("kind" to k))
                                 }
                             })
                         }

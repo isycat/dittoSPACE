@@ -242,7 +242,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
             }
         }
         ToggleChip("assignee:me", "Assigned to me", "person")
-        KeyMenu("kind", "Kind", ok.map { it.kind })
+        KeyMenu("type", "Type", ok.map { it.kind })
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags).forEach { spec ->
             KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() })
         }
