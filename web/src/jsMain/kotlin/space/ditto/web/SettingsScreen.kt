@@ -1995,10 +1995,13 @@ fun connectApps(device: String? = null, label: String = "your apps") {
     }
 }
 
-/** Settings › Apps: each app a coordinator runs in, with its real state and a one-click Connect. */
+/** Settings › Apps: segmented pieces straight on the window ground (DS-ALIGN-51). */
 @Composable
 private fun Apps() {
-    Sec("s-apps", "Apps") {
+    E("section", "set-sec", attrs = mapOf("id" to "s-apps")) {
+        E("div", "set-sh") {
+            E("h2") { T("Apps") }
+        }
         SourcesSettings()
         if (Features.ai) ConnectedApps()
     }
@@ -2014,13 +2017,22 @@ private fun ConnectedApps() {
         E("div", "lab") { T("Connected apps") }
         if (!Config.local && canManageRobots) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }
-    if (Config.local) E("div", "set") {
-        E("div", "l") { E("b") { T("Add an app") }; E("div") { T("Add this MCP server to the app, then sign in from there.") } }
-        CopyLine(Config.backendOrigin.trimEnd('/') + "/mcp")
+    if (Config.local) {
+        E("div", "set-list", "margin-bottom:8px") {
+            E("div", "set-piece") {
+                E("div", "set-app-head") {
+                    E("div", "set-app-info") {
+                        E("div", "set-app-title") { T("Add an app") }
+                        E("div", "set-app-sub") { T("Add this MCP server to the app, then sign in from there.") }
+                    }
+                    E("div", "set-app-end") { CopyLine(Config.backendOrigin.trimEnd('/') + "/mcp") }
+                }
+            }
+        }
     }
     val list = (rts as? Load.Ready)?.value
-    if (list == null) { E("p", "mut") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return }
-    if (list.isEmpty()) { E("p", "mut") { T("No apps yet.") }; return }
+    if (list == null) { E("div", "set-empty") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return }
+    if (list.isEmpty()) { E("div", "set-empty") { T("No apps yet.") }; return }
     E("div", "set-list") {
         list.forEach { r ->
             val (tone, label) = useShown(r.state, r.lastSeen)

@@ -22,8 +22,8 @@
 .btn:is(:disabled, .dis) { opacity: .38; cursor: default; pointer-events: none; }
 
 /* Popups, menus and quick search hold the smaller set; dialogs use 40px controls. */
-:where(html:not([data-touch])) :is(.pop, .cmdk-box) { --ctl-s: 32px; --seg: 32px; --field: 32px; }
-:where(html:not([data-touch])) .itemmodal.dsdlg { --ctl: 40px; --ctl-pad: 18px; --ctl-s: 40px; --seg: 40px; --field: 40px; }
+:where(html:not([data-touch])) :is(.pop, .cmdk-box:not(.newitem)) { --ctl-s: 32px; --seg: 32px; --field: 32px; }
+:where(html:not([data-touch])) :is(.itemmodal.dsdlg, .cmdk-box.newitem) { --ctl: 40px; --ctl-pad: 18px; --ctl-s: 40px; --seg: 40px; --field: 40px; }
 :where(html:not([data-touch])) .chat > .side .chip { min-height: 28px; }
 
 /* Icon button */

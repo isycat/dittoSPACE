@@ -112,8 +112,9 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 .chip.static { cursor: default; } .chip.static:hover { background: none; }
 .chips-x { flex-wrap: nowrap !important; gap: 8px; }
 @media (min-width: 600px) {
+  :where(html:not([data-touch])) .seg.viewseg { --seg: 40px; }
   :where(html:not([data-touch])) .chips-x { --ctl-s: 32px; --seg: 36px; gap: 8px; }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip {
     min-height: 32px;
     height: 32px;
     border-radius: 12px;
@@ -126,30 +127,30 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--line);
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:has(> :is(.ico, .prio):first-child) {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:has(> :is(.ico, .prio):first-child) {
     padding-left: 8px;
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:has(> :is(.ico, .prio):last-child) {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:has(> :is(.ico, .prio):last-child) {
     padding-right: 8px;
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip .i,
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip > .ico:last-child:not(:first-child) .i {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip .i,
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip > .ico:last-child:not(:first-child) .i {
     width: 18px;
     height: 18px;
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is(button, a, [role=button]):hover {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:is(button, a, [role=button]):hover {
     background: var(--hov);
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on) {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:is([aria-pressed=true], [aria-checked=true], .on) {
     border-radius: 9999px;
     background: var(--sec-c);
     color: var(--on-sec-c);
     box-shadow: none;
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on):hover {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:is([aria-pressed=true], [aria-checked=true], .on):hover {
     background: color-mix(in srgb, var(--sec-c), var(--on-sec-c) 8%);
   }
-  :where(html:not([data-touch])) :is(.chips-x, .boardhead) .chip:is([aria-pressed=true], [aria-checked=true], .on) .prio {
+  :where(html:not([data-touch])) :is(.chips-x, .boardhead, .co-filters) .chip:is([aria-pressed=true], [aria-checked=true], .on) .prio {
     color: inherit;
   }
   :where(html:not([data-touch])) .boardhead .onerobot {
@@ -850,6 +851,18 @@ a.wnode { padding-left: 34px; }
 .wtitle { font-size: 32px; line-height: 40px; font-weight: 500; margin: 0 0 8px; }
 .wmeta { margin-bottom: 16px; }
 :where(html:not([data-touch])) .wmeta .chip { min-height: 28px; }
+.wback-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
+.wback-cols.single { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 599px) {
+  .wback-cols { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .wback-cols:not(.single) > .set-list:first-child > .set-piece:last-child { border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
+  .wback-cols:not(.single) > .set-list:last-child > .set-piece:first-child { border-top-left-radius: 4px; border-top-right-radius: 4px; }
+}
+.wback-row { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; font-size: 13px; line-height: 18px; color: var(--ink); text-decoration: none !important; transition: background .15s; }
+.wback-row:hover { background: var(--hov); }
+.wback-row .i { width: 16px; height: 16px; color: var(--mut); }
+.wback-row .wback-id { font-size: 12px; color: var(--mut); flex: none; }
+:where([data-touch]) .wback-row { min-height: 44px; font-size: 14px; }
 .chip.wst-accepted { background: var(--ok-c); color: var(--ok); border-color: transparent; }
 .chip.wst-superseded { text-decoration: line-through; }
 .wtoc { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; border-left: 1px solid var(--line); padding-left: 12px; }

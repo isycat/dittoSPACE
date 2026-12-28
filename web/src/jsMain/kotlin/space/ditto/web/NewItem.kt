@@ -313,7 +313,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     Icon("expand_more", "s")
                 }
                 DateField(deadline, "Deadline", cls = "chip", empty = "Deadline") { deadline = it }
-                E("div", "row end", "gap:6px") {
+                E("div", "row end", "gap:8px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
                     E("button", "btn", attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }

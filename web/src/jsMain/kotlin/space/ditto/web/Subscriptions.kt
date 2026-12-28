@@ -132,18 +132,24 @@ fun SourcesSettings() {
         T("A source sends events here, such as a new release of a package. In any channel, type "); E("code", "cmd") { T(SubscriptionCommands.SUBSCRIBE) }; T(" to follow one.")
     }
     val list = Subscriptions.sources
-    if (list == null) E("p", "mut small") { T(Subscriptions.problem?.let { "Couldn't load the sources: $it" } ?: "Loading sources…") }
-    else if (list.isEmpty()) E("p", "mut small") { T("No sources yet.") }
-    list?.forEach { s ->
-        val seen = s.lastEventAt.isNotEmpty()
-        E("div", "set", attrs = if (canWriteSources && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (canWriteSources && !s.configured) ({ sourceMenu(s) }) else null) {
-            E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
-            E("div", "l") {
-                E("b", "mono srcname") { T(s.name) }
-                val used = when (s.channels) { 0 -> "No channels yet"; 1 -> "1 channel subscribed"; else -> "${s.channels} channels subscribed" }
-                E("div") { T(listOf(s.description, used).filter { it.isNotEmpty() }.joinToString(" · ")) }
+    if (list == null) E("div", "set-empty") { T(Subscriptions.problem?.let { "Couldn't load the sources: $it" } ?: "Loading sources…") }
+    else if (list.isEmpty()) E("div", "set-empty") { T("No sources yet.") }
+    else E("div", "set-list") {
+        list.forEach { s ->
+            val seen = s.lastEventAt.isNotEmpty()
+            E("div", "set-piece", attrs = if (canWriteSources && !s.configured) mapOf("tabindex" to "0") else emptyMap(), menu = if (canWriteSources && !s.configured) ({ sourceMenu(s) }) else null) {
+                E("div", "set-app-head") {
+                    E("span", "av sys") { Icon("apps"); E("i", "st " + if (seen) "ok" else "warn") }
+                    E("div", "set-app-info") {
+                        E("div", "set-app-title mono") { T(s.name) }
+                        val used = when (s.channels) { 0 -> "No channels yet"; 1 -> "1 channel subscribed"; else -> "${s.channels} channels subscribed" }
+                        E("div", "set-app-sub") { T(listOf(s.description, used).filter { it.isNotEmpty() }.joinToString(" · ")) }
+                    }
+                    E("div", "set-app-end") {
+                        E("span", if (seen) "pill" else "pill warn") { T(if (seen) "Last event ${ago(s.lastEventAt)}" else "Waiting for the first event") }
+                    }
+                }
             }
-            E("span", if (seen) "pill" else "pill warn") { T(if (seen) "Last event ${ago(s.lastEventAt)}" else "Waiting for the first event") }
         }
     }
 }

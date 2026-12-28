@@ -150,7 +150,8 @@ object Roadmaps {
 }
 
 @Composable
-fun RoadmapScreen(project: String) {
+fun RoadmapScreen(project: String, board: BoardState, s: SessionState.Member) {
+    BacklogPrefs.sync()
     if (!Projects.roadmapEnabled(project)) {
         Div({ classes("pagehead"); style { property("gap", "12px") } }) {
             ProjectViews(Route.Roadmap)
@@ -164,20 +165,80 @@ fun RoadmapScreen(project: String) {
     }
     LaunchedEffect(project) { Roadmaps.load(project) }
     val canWrite = Permissions.can("ROADMAP_WRITE", project)
-    Div({ classes("pagehead"); style { property("gap", "12px") } }) {
+    val filter = Filter(BacklogPrefs.filter)
+    val me = me(s)
+    val isOwner = Permissions.can("ADMIN")
+    val boardRows = (board as? BoardState.Ready)?.board?.rows.orEmpty().filter { it.invalid == null }
+    val rowById = boardRows.associateBy { it.id }
+
+    Div({ classes("pagehead", "boardhead"); style { property("gap", "10px") } }) {
         ProjectViews(Route.Roadmap)
-        Div({ classes("seg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
-            Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
-                Text("Open"); Roadmaps.open?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
-            }
-            Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
-                Text("Done"); Roadmaps.done?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(it.entries.size.toString()) } }
-            }
-        }
         Span({ classes("grow") })
         if (canWrite) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
     }
-    val data = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
+    Div({ classes("row", "wrap", "chips-x"); style { property("margin", "0 0 16px") } }) {
+        Div({ classes("seg", "sm", "openseg"); attr("role", "group"); attr("aria-label", "Show open or done entries") }) {
+            Button({ attr("aria-pressed", (!Roadmaps.showDone).toString()); onClick { Roadmaps.showDone = false } }) {
+                Text("Open")
+                Roadmaps.open?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(" ${it.entries.size}") } }
+            }
+            Button({ attr("aria-pressed", Roadmaps.showDone.toString()); onClick { Roadmaps.showDone = true } }) {
+                Text("Done")
+                Roadmaps.done?.let { org.jetbrains.compose.web.dom.B({ classes("num") }) { Text(" ${it.entries.size}") } }
+            }
+        }
+        PriorityFilterChip(boardRows, filter)
+        KeyFilterChip("type", "Type", boardRows.map { it.kind })
+        (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags)
+            .filterNot { it.key in setOf("waiting", "difficulty", "risk", "model") }
+            .forEach { spec ->
+                KeyFilterChip(spec.key, spec.label, boardRows.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
+            }
+        KeyFilterChip("tag", "Tags", boardRows.flatMap { it.effectiveTags() })
+        AssigneeFilterChip(boardRows, filter, me, isOwner)
+    }
+    val rawData = if (Roadmaps.project != project) null else if (Roadmaps.showDone) Roadmaps.done else Roadmaps.open
+    val data = if (rawData == null || filter.isEmpty) {
+        rawData
+    } else {
+        val matchedEntries = rawData.entries.mapNotNull { entry ->
+            val matchedItems = entry.items.filter { ri ->
+                val row = rowById[ri.id]
+                if (row != null) {
+                    filter.matches(row, me, isOwner)
+                } else {
+                    val synthetic = BoardRow(
+                        id = ri.id,
+                        kind = ri.kind,
+                        title = ri.title,
+                        state = ri.state,
+                        priority = 2,
+                        assignees = emptyList(),
+                        area = "",
+                        updated = "",
+                        claim = null,
+                        invalid = null,
+                    )
+                    filter.matches(synthetic, me, isOwner)
+                }
+            }
+            if (matchedItems.isEmpty()) null else RoadmapEntry(
+                slug = entry.slug,
+                title = entry.title,
+                section = entry.section,
+                state = entry.state,
+                target = entry.target,
+                doneAt = entry.doneAt,
+                sha = entry.sha,
+                progress = entry.progress,
+                items = matchedItems,
+                invalid = entry.invalid,
+                doneLinks = entry.doneLinks,
+                subPrefix = entry.subPrefix,
+            )
+        }
+        RoadmapData(rawData.project, rawData.sections, matchedEntries, rawData.unlinked, rawData.noEntry)
+    }
     val err = Roadmaps.error
     when {
         err != null && data == null -> Div({ classes("banner", "err"); attr("role", "alert") }) {
@@ -185,7 +246,7 @@ fun RoadmapScreen(project: String) {
             Button({ classes("btn", "txt"); onClick { Roadmaps.load(project) } }) { Icon("refresh"); Text("Try again") }
         }
         data == null -> Div({ classes("card", "empty") }) { Span({ classes("mut") }) { Text("Loading roadmap…") } }
-        else -> RoadmapBody(data, Roadmaps.showDone, canWrite)
+        else -> RoadmapBody(data, Roadmaps.showDone, canWrite, filtered = !filter.isEmpty)
     }
 }
 
@@ -193,7 +254,7 @@ fun RoadmapScreen(project: String) {
 @Composable
 fun ProjectViews(current: Route) {
     val roadmapOn = Projects.roadmapEnabled(Config.project)
-    Div({ classes("seg") }) {
+    Div({ classes("seg", "viewseg") }) {
         A(Route.Backlog.path, { if (current == Route.Backlog) attr("aria-current", "page") }) { Icon("list"); Span({ classes("hide-c") }) { Text("List") } }
         A(Route.Board.path, { if (current == Route.Board) attr("aria-current", "page") }) { Icon("view_kanban"); Span({ classes("hide-c") }) { Text("Board") } }
         if (roadmapOn) A(Route.Roadmap.path, { if (current == Route.Roadmap) attr("aria-current", "page") }) { Icon("flag"); Span({ classes("hide-c") }) { Text("Roadmap") } }
@@ -201,7 +262,7 @@ fun ProjectViews(current: Route) {
 }
 
 @Composable
-private fun RoadmapBody(d: RoadmapData, doneView: Boolean, canWrite: Boolean) {
+private fun RoadmapBody(d: RoadmapData, doneView: Boolean, canWrite: Boolean, filtered: Boolean = false) {
     if (!doneView && (d.unlinked.isNotEmpty())) {
         val n = d.unlinked.values.sum()
         Div({ classes("notice", "rmnote") }) {
@@ -219,11 +280,12 @@ private fun RoadmapBody(d: RoadmapData, doneView: Boolean, canWrite: Boolean) {
             Span({ classes("kind", "spec", "big-kind") }) { Icon("flag", "l") }
             P({ classes("mut") }) {
                 Text(when {
+                    filtered -> "No roadmap entry matches this filter."
                     doneView -> "Nothing on this roadmap is finished yet."
                     else -> "${Config.projectName} has no roadmap entries yet."
                 })
             }
-            if (!doneView && canWrite) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
+            if (!doneView && !filtered && canWrite) Button({ classes("btn"); onClick { newEntry() } }) { Icon("add"); Text("New entry") }
         }
         return
     }

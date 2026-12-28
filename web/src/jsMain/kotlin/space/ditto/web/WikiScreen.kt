@@ -441,15 +441,32 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
             ChildPages(p)
             if (p.backlinks.isNotEmpty() || p.itemBacklinks.isNotEmpty()) {
                 E("h3", "wsub") { T("Linked from") }
-                E("div", "row wrap", "gap:6px") {
+                val allLinks = buildList<Pair<String, @Composable () -> Unit>> {
                     p.backlinks.forEach { b ->
-                        E("a", "chip", href = wikiUrl(b.space, b.path)) { Icon("link", "s"); T(b.title + if (b.space != p.space) " · " + (WikiUi.spaces.firstOrNull { it.id == b.space }?.name ?: b.space) else "") }
+                        val label = b.title + if (b.space != p.space) " · " + (WikiUi.spaces.firstOrNull { it.id == b.space }?.name ?: b.space) else ""
+                        add(wikiUrl(b.space, b.path) to {
+                            Icon("link", "s")
+                            E("span", "ell") { T(label) }
+                        })
                     }
                     p.itemBacklinks.forEach { it ->
-                        E("a", "chip", href = "/p/${it.project}/items/${it.id}") {
+                        add("/p/${it.project}/items/${it.id}" to {
                             StateIcon(it.state)
-                            E("span", "mono") { T(it.id) }
-                            if (it.title.isNotEmpty()) T(" ${it.title}")
+                            E("span", "mono wback-id") { T(it.id) }
+                            if (it.title.isNotEmpty()) E("span", "ell") { T(it.title) }
+                        })
+                    }
+                }
+                val columns = if (allLinks.size <= 1) listOf(allLinks) else {
+                    val mid = (allLinks.size + 1) / 2
+                    listOf(allLinks.subList(0, mid), allLinks.subList(mid, allLinks.size))
+                }
+                E("div", "wback-cols" + if (columns.size == 1) " single" else "") {
+                    columns.forEach { col ->
+                        E("div", "set-list") {
+                            col.forEach { (href, content) ->
+                                E("a", "set-piece wback-row", href = href) { content() }
+                            }
                         }
                     }
                 }

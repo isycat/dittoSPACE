@@ -814,6 +814,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                 val isVis = OverviewPrefs.isColVisible(col.key, col.defaultVisible)
                                 Div({
                                     classes("mi")
+                                    if (isVis) classes("on")
                                     attr("data-drag", col.key); attr("data-group", "")
                                     attr("role", "menuitemcheckbox"); attr("aria-checked", isVis.toString()); attr("title", "Drag to change the order")
                                     onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }

@@ -218,7 +218,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
-                Route.Roadmap -> RoadmapScreen(Config.project)
+                Route.Roadmap -> RoadmapScreen(Config.project, board, s)
                 is Route.Item -> ItemScreen(route.id, s)
                 is Route.ReportSubmit -> ReportSubmitScreen(route.token, s)
                 is Route.Wiki -> WikiScreen(route)

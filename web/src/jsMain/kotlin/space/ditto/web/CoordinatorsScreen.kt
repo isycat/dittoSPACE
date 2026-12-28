@@ -96,7 +96,7 @@ private fun Coord.toRow(): AgentRow {
 /** Coordinators or the lawbook, beside the page's title. */
 @Composable
 private fun RobotTabs(tab: String, onPick: (String) -> Unit) {
-    E("div", "seg", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
+    E("div", "seg viewseg", attrs = mapOf("role" to "tablist", "aria-label" to "Robots sections")) {
         listOf(Triple("coordinators", "smart_toy", "Coordinators"), Triple("lawbook", "gavel", "Lawbook")).forEach { (id, icon, label) ->
             E("button", attrs = mapOf("role" to "tab", "aria-pressed" to (id == tab).toString()), onClick = { onPick(id) }) { Icon(icon, "s"); T(label) }
         }
@@ -298,7 +298,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                         openMenu(ev.nativeEvent, items)
                     }
                 }) {
-                    Icon("alarm", "s")
+                    Icon(if (wakeFilter.isNotEmpty()) "check" else "alarm")
                     T(
                         when (wakeFilter) {
                             "" -> "Wake status"
@@ -306,7 +306,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                             else -> "Wake: $wakeFilter"
                         },
                     )
-                    Icon("expand_more", "s")
+                    Icon("expand_more")
                 }
                 Button({
                     classes("chip")
@@ -323,9 +323,9 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                         openMenu(ev.nativeEvent, items)
                     }
                 }) {
-                    Icon("computer", "s")
+                    Icon(if (runtimeFilter.isNotEmpty()) "check" else "computer")
                     T(if (runtimeFilter.isEmpty()) "Runtime" else "Runtime: $runtimeFilter")
-                    Icon("expand_more", "s")
+                    Icon("expand_more")
                 }
                 if (hasFilter) {
                     E("button", "btn sm txt", attrs = mapOf("type" to "button"), onClick = {
