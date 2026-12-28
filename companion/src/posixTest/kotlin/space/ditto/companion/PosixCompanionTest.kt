@@ -1,12 +1,19 @@
 // Compiled into both the Linux and the macOS target (see build.gradle.kts).
 package space.ditto.companion
 
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondRedirect
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
 import kotlinx.coroutines.runBlocking
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.fileExists
 import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.writeFileBytes
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -38,6 +45,27 @@ class PosixCompanionTest {
         assertFailsWith<UpdateException> { replaceInstalled(installed, "program", "no archive".encodeToByteArray(), unpackTar) }
         assertFailsWith<UpdateException> { replaceInstalled(installed, "program", "empty".encodeToByteArray()) { _, _ -> 0 } }
         assertEquals("old", read(installed))
+    }
+
+    /** The real HTTP client of this system, with redirects like those of GitHub Releases. */
+    @Test
+    fun aSignedBuildIsDownloadedThroughRedirects() = runBlocking {
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            routing {
+                get("/latest/{asset}") { call.respondRedirect("/cdn/${call.parameters["asset"]}", permanent = false) }
+                get("/cdn/{asset}") { call.respondBytes(DummyRelease.files.getValue("/${call.parameters["asset"]}")) }
+            }
+        }.start(wait = false)
+        try {
+            val url = "http://127.0.0.1:${server.engine.resolvedConnectors().first().port}/latest"
+            var installed: ByteArray? = null
+            installNewerBuild(url, build = 200, publicKey = DummyRelease.KEY, platform = "windows-amd64") { installed = it }
+            assertNull(installed)
+            installNewerBuild(url, build = 199, publicKey = DummyRelease.KEY, platform = "windows-amd64") { installed = it }
+            assertContentEquals(DummyRelease.exe, installed)
+        } finally {
+            server.stop(0, 0)
+        }
     }
 
     @Test
