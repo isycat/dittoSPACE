@@ -346,4 +346,98 @@ class AccessControlTest {
         assertEquals(2, items["by_state"]!!.jsonObject["ready"]?.jsonPrimitive?.intOrNull)
         assertEquals(1, items["by_state"]!!.jsonObject["in_progress"]?.jsonPrimitive?.intOrNull)
     }
+
+    @Test
+    fun putAccessRefusesLeavingNobodyWithAdmin() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val alice = Member(id = "alice", name = "Alice", role = "member")
+        val ac = AccessControl(membersProvider = { listOf(remy, alice) })
+        val verifier = SessionVerifier { tok ->
+            when (tok) {
+                "remy" -> MemberPrincipal(remy)
+                "alice" -> MemberPrincipal(alice)
+                else -> null
+            }
+        }
+        application { routing { ac.install(this, verifier) } }
+
+        // 1. Removing ADMIN from owner role via JSON is refused
+        val dropAdminPerm = client.put("/api/access") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"roles":{"default":["PROJECTS_READ"],"member":["PROJECTS_READ"],"owner":["PROJECTS_READ"]}}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, dropAdminPerm.status)
+        assertTrue(dropAdminPerm.bodyAsText().contains("no_admin_remaining"))
+
+        // 2. Demoting the last owner via actors JSON is refused
+        val demoteLastOwner = client.put("/api/access") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"actors":{"remy":["member"]}}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, demoteLastOwner.status)
+        assertTrue(demoteLastOwner.bodyAsText().contains("no_admin_remaining"))
+
+        // 3. Removing ADMIN via raw YAML is refused
+        val yamlLockout = client.put("/api/access") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody(CoreJson.encodeToString(buildJsonObject {
+                put("yaml", "roles:\n  owner: [PROJECTS_READ]\nactors:\n  remy: [member]\n")
+            }))
+        }
+        assertEquals(HttpStatusCode.BadRequest, yamlLockout.status)
+        assertTrue(yamlLockout.bodyAsText().contains("no_admin_remaining"))
+
+        // 4. Promoting alice to owner while demoting remy is allowed because an admin remains
+        val handoff = client.put("/api/access") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"actors":{"remy":["member"],"alice":["owner"]}}""")
+        }
+        assertEquals(HttpStatusCode.OK, handoff.status)
+        assertTrue(ac.can("alice", "member", Permission.ADMIN))
+        assertFalse(ac.can("remy", "owner", Permission.ADMIN))
+    }
+
+    @Test
+    fun privateProjectGrantsOwnRobotsAndRemembersOwnerRemoval() = testApplication {
+        val remy = Member(id = "remy", name = "Remy", role = "owner")
+        val ac = AccessControl(membersProvider = { listOf(remy) })
+        val verifier = SessionVerifier { if (it == "remy") MemberPrincipal(remy) else null }
+        ac.setProjectRobotsProvider { proj -> if (proj == "secret") listOf("secret-claude") else emptyList() }
+        application { routing { ac.install(this, verifier) } }
+
+        // Confirm baseline: a robot without a project grant cannot view a private project
+        assertFalse(ac.canViewProject("secret-claude", "robot", "secret", isPrivate = true))
+
+        // Making the project private automatically grants its own robot access, not other projects' robots
+        ac.setProjectPrivate("secret", true, "remy")
+        assertTrue(ac.canViewProject("secret-claude", "robot", "secret", isPrivate = true))
+        assertFalse(ac.canViewProject("other-claude", "robot", "secret", isPrivate = true))
+
+        // A robot registering later for the private project also gets access
+        ac.ensureProjectRobotsAccess("secret", listOf("secret-codex"), authorId = "secret-codex")
+        assertTrue(ac.canViewProject("secret-codex", "robot", "secret", isPrivate = true))
+
+        // Owner removes secret-claude via PUT /api/access; it stays out even if it registers again
+        val removeRes = client.put("/api/access") {
+            cookie("__session", "remy")
+            contentType(ContentType.Application.Json)
+            setBody("""{"projects":{"secret":{"secret-codex":["robot"]}}}""")
+        }
+        assertEquals(HttpStatusCode.OK, removeRes.status)
+        assertFalse(ac.canViewProject("secret-claude", "robot", "secret", isPrivate = true))
+        assertTrue(ac.canViewProject("secret-codex", "robot", "secret", isPrivate = true))
+
+        // Re-registering does not silently re-add a robot removed by an owner
+        ac.ensureProjectRobotsAccess("secret", listOf("secret-claude"), authorId = "secret-claude")
+        assertFalse(ac.canViewProject("secret-claude", "robot", "secret", isPrivate = true))
+
+        // YAML round-trip preserves revoked_project_robots
+        val yaml = AccessControl.renderAccessYaml(ac.config())
+        val reparsed = AccessControl.parseAccessYaml(yaml)
+        assertTrue("secret-claude" in reparsed.revokedProjectRobots["secret"].orEmpty())
+    }
 }

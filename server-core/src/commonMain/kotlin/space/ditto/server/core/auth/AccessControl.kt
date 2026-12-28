@@ -76,6 +76,7 @@ data class AccessConfig(
     val actors: Map<String, List<String>> = emptyMap(),
     val projects: Map<String, Map<String, List<String>>> = emptyMap(),
     @SerialName("private_projects") val privateProjects: Set<String> = emptySet(),
+    @SerialName("revoked_project_robots") val revokedProjectRobots: Map<String, Set<String>> = emptyMap(),
 ) {
     companion object {
         val DEFAULT = AccessConfig(
@@ -146,7 +147,13 @@ class AccessControl(
     private val cacheTtlMillis: Long = 60_000L,
     private val nowMillis: () -> Long = ::currentEpochMillis,
     private val git: GitWorker = GitWorker.shared,
+    private val membersProvider: (suspend () -> List<Member>)? = null,
 ) {
+    private var projectRobotsProvider: (suspend (projectId: String) -> List<String>)? = null
+
+    fun setProjectRobotsProvider(provider: suspend (projectId: String) -> List<String>) {
+        projectRobotsProvider = provider
+    }
     private data class Loaded(
         val config: AccessConfig,
         val sha: String? = null,
@@ -220,6 +227,11 @@ class AccessControl(
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() }
                 .toSet(),
+            revokedProjectRobots = newConfig.revokedProjectRobots
+                .mapKeys { (proj, _) -> proj.trim().lowercase() }
+                .filterKeys { it.isNotEmpty() }
+                .mapValues { (_, ids) -> ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
+                .filterValues { it.isNotEmpty() },
         )
         val gh = github
         if (gh != null) {
@@ -269,11 +281,107 @@ class AccessControl(
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
         val norm = projectId.trim().lowercase()
         privateOverrides[norm] = isPrivate
+        val robots = if (isPrivate) runCatching { projectRobotsProvider?.invoke(norm).orEmpty() }.getOrDefault(emptyList()) else emptyList()
         return saveMutex.withLock {
             val cur = config()
             val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
-            saveConfigLocked(cur.copy(privateProjects = nextPrivate), authorId)
+            val nextProjects = if (isPrivate && robots.isNotEmpty()) {
+                grantProjectRobotsMap(cur, norm, robots)
+            } else {
+                cur.projects
+            }
+            saveConfigLocked(cur.copy(privateProjects = nextPrivate, projects = nextProjects), authorId)
         }
+    }
+
+    /**
+     * Ensures [robotIds] registered for private project [projectId] have the `robot` role on that project,
+     * unless an owner explicitly removed them (tracked in `revokedProjectRobots`).
+     */
+    suspend fun ensureProjectRobotsAccess(
+        projectId: String,
+        robotIds: Collection<String>,
+        authorId: String = "system",
+    ): AccessConfig {
+        val norm = projectId.trim().lowercase()
+        val cleanRobots = robotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (norm.isEmpty() || cleanRobots.isEmpty()) return config()
+        return saveMutex.withLock {
+            val cur = config()
+            val nextProjects = grantProjectRobotsMap(cur, norm, cleanRobots)
+            if (nextProjects == cur.projects) cur else saveConfigLocked(cur.copy(projects = nextProjects), authorId)
+        }
+    }
+
+    private fun grantProjectRobotsMap(
+        cfg: AccessConfig,
+        normProject: String,
+        robotIds: Collection<String>,
+    ): Map<String, Map<String, List<String>>> {
+        val revoked = cfg.revokedProjectRobots[normProject].orEmpty()
+        val existingKey = cfg.projects.keys.firstOrNull { it.equals(normProject, ignoreCase = true) }
+        val existingEntry = existingKey?.let { cfg.projects[it] }.orEmpty()
+        val updatedEntry = existingEntry.toMutableMap()
+        var changed = false
+        for (robotId in robotIds) {
+            if (revoked.any { it.equals(robotId, ignoreCase = true) }) continue
+            if (updatedEntry.keys.any { it.equals(robotId, ignoreCase = true) }) continue
+            updatedEntry[robotId] = listOf("robot")
+            changed = true
+        }
+        if (!changed) return cfg.projects
+        val nextProjects = cfg.projects.toMutableMap()
+        if (existingKey != null && existingKey != normProject) nextProjects.remove(existingKey)
+        nextProjects[normProject] = updatedEntry
+        return nextProjects
+    }
+
+    private fun updateRevokedProjectRobots(
+        before: AccessConfig,
+        afterProjects: Map<String, Map<String, List<String>>>,
+        baseRevoked: Map<String, Set<String>>,
+    ): Map<String, Set<String>> {
+        val nextRevoked = baseRevoked.mapValues { it.value.toMutableSet() }.toMutableMap()
+        val allProjects = (before.projects.keys + afterProjects.keys).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        for (proj in allProjects) {
+            val prevActors = before.projects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty().keys
+            val nextActors = afterProjects.entries.firstOrNull { it.key.equals(proj, ignoreCase = true) }?.value.orEmpty().keys
+            val set = nextRevoked.getOrPut(proj) { linkedSetOf() }
+            // Explicitly re-added -> clear revocation.
+            for (added in nextActors) {
+                set.removeAll { it.equals(added, ignoreCase = true) }
+            }
+            // Explicitly removed -> remember so re-registering doesn't silently re-grant access.
+            for (removed in prevActors) {
+                if (nextActors.none { it.equals(removed, ignoreCase = true) }) {
+                    set += removed
+                }
+            }
+            if (set.isEmpty()) nextRevoked.remove(proj)
+        }
+        return nextRevoked
+    }
+
+    private fun hasRemainingAdmin(candidate: AccessConfig, members: List<Member>, caller: Member): Boolean {
+        val roleMap = candidate.roles
+        if (roleMap.isEmpty()) return false
+        fun rolesGrantAdmin(roleNames: List<String>): Boolean = roleNames.any { r ->
+            val perms = roleMap[r] ?: roleMap[r.lowercase()] ?: roleMap["default"] ?: emptySet()
+            Permission.ADMIN in perms
+        }
+        val memberById = linkedMapOf<String, Member>()
+        members.forEach { memberById[it.id] = it }
+        if (caller.id !in memberById) memberById[caller.id] = caller
+        for ((id, member) in memberById) {
+            val effRoles = candidate.actors[id]?.takeIf { it.isNotEmpty() }
+                ?: listOf(member.role.trim().ifEmpty { "default" })
+            if (rolesGrantAdmin(effRoles)) return true
+        }
+        for ((actorId, actorRoles) in candidate.actors) {
+            if (actorId in memberById) continue
+            if (rolesGrantAdmin(actorRoles)) return true
+        }
+        return false
     }
 
     /** Returns actor IDs granted `PROJECTS_READ` or `ADMIN` on [projectId] via `config/access.yaml`. */
@@ -422,7 +530,15 @@ class AccessControl(
                 }
                 val cur = config()
                 val nextConfig = when {
-                    !req.yaml.isNullOrBlank() -> parseAccessYaml(req.yaml)
+                    !req.yaml.isNullOrBlank() -> {
+                        val parsed = parseAccessYaml(req.yaml)
+                        val mergedRevoked = if (parsed.revokedProjectRobots.isNotEmpty()) {
+                            parsed.revokedProjectRobots
+                        } else {
+                            updateRevokedProjectRobots(cur, parsed.projects, cur.revokedProjectRobots)
+                        }
+                        parsed.copy(revokedProjectRobots = mergedRevoked)
+                    }
                     req.roles != null || req.actors != null || req.projects != null || req.privateProjects != null -> {
                         val nextRoles = if (req.roles != null) {
                             val parsedRoles = linkedMapOf<String, Set<Permission>>()
@@ -446,18 +562,34 @@ class AccessControl(
                         } else {
                             cur.roles
                         }
+                        val nextProjects = req.projects ?: cur.projects
+                        val nextRevoked = if (req.projects != null) {
+                            updateRevokedProjectRobots(cur, nextProjects, cur.revokedProjectRobots)
+                        } else {
+                            cur.revokedProjectRobots
+                        }
                         AccessConfig(
                             roles = nextRoles,
                             actors = req.actors ?: cur.actors,
-                            projects = req.projects ?: cur.projects,
+                            projects = nextProjects,
                             privateProjects = req.privateProjects?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
                                 ?: cur.privateProjects,
+                            revokedProjectRobots = nextRevoked,
                         )
                     }
                     else -> {
                         call.respondJson(HttpStatusCode.BadRequest, """{"error":"invalid","message":"roles, actors, projects, or yaml required"}""")
                         return@requireMember
                     }
+                }
+                val knownMembers = runCatching { membersProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
+                if (!hasRemainingAdmin(nextConfig, knownMembers, p.member)) {
+                    val err = buildJsonObject {
+                        put("error", "no_admin_remaining")
+                        put("message", "Cannot save: this change would leave nobody with admin access. Keep at least one admin so nobody is locked out.")
+                    }
+                    call.respondJson(HttpStatusCode.BadRequest, CoreJson.encodeToString(err))
+                    return@requireMember
                 }
                 val saved = saveConfig(nextConfig, p.member.id)
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
@@ -544,6 +676,15 @@ class AccessControl(
                     appendLine("private_projects: [${safePrivs.joinToString(", ")}]")
                 }
             }
+            if (cfg.revokedProjectRobots.isNotEmpty()) {
+                appendLine("revoked_project_robots:")
+                for ((projId, ids) in cfg.revokedProjectRobots) {
+                    val safeProj = safeYamlToken(projId)
+                    val safeIds = ids.map(::safeYamlToken).filter { it.isNotEmpty() }.sorted()
+                    if (safeProj.isEmpty() || safeIds.isEmpty()) continue
+                    appendLine("  $safeProj: [${safeIds.joinToString(", ")}]")
+                }
+            }
         }
 
         /**
@@ -555,7 +696,8 @@ class AccessControl(
             val actors = linkedMapOf<String, MutableList<String>>()
             val projects = linkedMapOf<String, MutableMap<String, MutableList<String>>>()
             val privateProjects = linkedSetOf<String>()
-            var section = "" // "roles" | "actors" | "projects" | "private_projects"
+            val revokedProjectRobots = linkedMapOf<String, MutableSet<String>>()
+            var section = "" // "roles" | "actors" | "projects" | "private_projects" | "revoked_project_robots"
             var currentKey = ""
             var currentProject = ""
             var projectIndent = -1
@@ -571,6 +713,7 @@ class AccessControl(
                         trimmed == "roles:" -> { section = "roles"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "actors:" -> { section = "actors"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed == "projects:" -> { section = "projects"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
+                        trimmed == "revoked_project_robots:" -> { section = "revoked_project_robots"; currentKey = ""; currentProject = ""; projectIndent = -1; continue }
                         trimmed.startsWith("private_projects:") -> {
                             section = "private_projects"; currentKey = ""; currentProject = ""; projectIndent = -1
                             val rest = trimmed.removePrefix("private_projects:").trim()
@@ -595,6 +738,7 @@ class AccessControl(
                     when (section) {
                         "roles" -> parsePermission(item)?.let { roles.getOrPut(currentKey) { linkedSetOf() }.add(it) }
                         "actors" -> actors.getOrPut(currentKey) { mutableListOf() }.add(item)
+                        "revoked_project_robots" -> revokedProjectRobots.getOrPut(currentKey.lowercase()) { linkedSetOf() }.add(item)
                         "projects" -> if (currentProject.isNotEmpty()) {
                             projects.getOrPut(currentProject) { linkedMapOf() }
                                 .getOrPut(currentKey) { mutableListOf() }
@@ -621,6 +765,11 @@ class AccessControl(
                             val list = actors.getOrPut(k) { mutableListOf() }
                             list += parseInlineList(v)
                         }
+                        "revoked_project_robots" -> {
+                            currentKey = k.lowercase()
+                            val set = revokedProjectRobots.getOrPut(currentKey) { linkedSetOf() }
+                            set += parseInlineList(v)
+                        }
                         "projects" -> {
                             if (v.isEmpty() && (projectIndent < 0 || indent <= projectIndent)) {
                                 projectIndent = indent
@@ -642,6 +791,7 @@ class AccessControl(
                 actors = actors.mapValues { it.value.distinct() },
                 projects = projects.mapValues { (_, m) -> m.mapValues { (_, l) -> l.distinct() } },
                 privateProjects = privateProjects.toSet(),
+                revokedProjectRobots = revokedProjectRobots.mapValues { it.value.toSet() },
             )
         }
 

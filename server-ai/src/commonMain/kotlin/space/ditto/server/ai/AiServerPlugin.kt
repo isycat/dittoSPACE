@@ -78,6 +78,9 @@ class AiServerPlugin(
     override fun install(routing: Routing) {
         chat?.addListener(coordinators)
         backlog?.addListener(coordinators)
+        accessControl.setProjectRobotsProvider { projId ->
+            coordinators.list().filter { it.project.equals(projId, ignoreCase = true) }.map { it.id }
+        }
         chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
         chatExtensions?.addGroupResolver { g ->
             val all = coordinators.list().filter { it.enabled }

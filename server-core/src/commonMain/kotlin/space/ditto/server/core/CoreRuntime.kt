@@ -230,7 +230,7 @@ class CoreRuntime(
             }
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
-            val accessControl = AccessControl(github = ghClient)
+            val accessControl = AccessControl(github = ghClient, membersProvider = membersProvider)
             val roadmapService = RoadmapService(github = ghClient)
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs, accessControl = accessControl) else InMemoryBacklogStore()
             val backlogService = BacklogService(

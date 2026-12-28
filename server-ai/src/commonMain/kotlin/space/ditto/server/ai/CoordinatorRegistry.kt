@@ -311,6 +311,20 @@ class CoordinatorRegistry(
 
         removeAppNames()
         stateLoaded = true
+        syncPrivateProjectRobots()
+    }
+
+    /** Ensures robots registered for already-private projects have access unless explicitly removed by an owner. */
+    suspend fun syncPrivateProjectRobots() {
+        val byProject = coordinators.values
+            .filter { it.project.isNotBlank() }
+            .groupBy { it.project.trim().lowercase() }
+        for ((proj, recs) in byProject) {
+            val isPriv = runCatching { accessControl.isProjectPrivate(proj, dtoPrivate = projectPrivateResolver(proj)) }.getOrDefault(false)
+            if (isPriv) {
+                runCatching { accessControl.ensureProjectRobotsAccess(proj, recs.map { it.id }, authorId = "system") }
+            }
+        }
     }
 
     suspend fun register(record: CoordinatorRecord): CoordinatorRecord {
@@ -326,6 +340,12 @@ class CoordinatorRegistry(
             if (cur?.wakePromptAsked == ClaudeWakeSetup.ASKED) normalized.copy(wakePromptAsked = cur.wakePromptAsked) else normalized
         } ?: normalized
         persistCoordinator(safeId)
+        if (saved.project.isNotBlank()) {
+            val isPriv = runCatching { accessControl.isProjectPrivate(saved.project, dtoPrivate = projectPrivateResolver(saved.project)) }.getOrDefault(false)
+            if (isPriv) {
+                runCatching { accessControl.ensureProjectRobotsAccess(saved.project, listOf(saved.id), authorId = saved.id) }
+            }
+        }
         return saved
     }
 
