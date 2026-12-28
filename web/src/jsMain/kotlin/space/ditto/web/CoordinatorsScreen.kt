@@ -15,6 +15,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
+import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
 
@@ -226,14 +227,21 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     if (coords is Load.Failed && coords.message != "demo") E("div", "banner warn", "margin-bottom:16px") {
         Icon("cloud_off"); E("div", "grow") { T("Could not load coordinators (${coords.message}).") }
     }
-    rowsAll.filter { it.paused }.forEach { p ->
-        E("div", "banner err", "margin-bottom:16px") {
-            Icon("pause")
-            E("div", "grow", "flex-basis:220px") {
-                E("b", "who bot") { T(p.id) }
-                T(" is paused. ${p.note}.")
+    val paused = rowsAll.filter { it.paused }
+    if (paused.isNotEmpty()) {
+        ScrollHints("co-paused-scroll", nav = false) {
+            E("div", "co-paused-list") {
+                paused.forEach { p ->
+                    E("div", "banner err co-paused-row") {
+                        Icon("pause")
+                        E("div", "grow", "flex-basis:220px;min-width:0") {
+                            E("b", "who bot") { T(p.id) }
+                            T(" is paused. ${p.note}.")
+                        }
+                        E("button", "btn sm", onClick = { resume(p) }) { T("Resume") }
+                    }
+                }
             }
-            E("button", "btn sm", onClick = { resume(p) }) { T("Resume") }
         }
     }
     if (rowsAll.isEmpty()) {
@@ -243,6 +251,11 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     WakeSummary(rowsAll.filter { it.live && !it.paused }, pick)
     E("div", "detail co" + if (a == null) " no-aside" else "", "--side:360px") {
         E("div", "col", "gap:16px") {
+            if (runtimes is Load.Ready) Runtimes(runtimes.value.map { rt ->
+                val mine = rowsAll.filter { it.runtime == rt.label || it.runtime == rt.id }
+                Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
+                    if (mine.any { it.wakesH < 0 }) null else mine.sumOf { it.wakesH }, rt.lastSeen, rt.state)
+            }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch codgh") { ProjectMark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "sm", project); E("h3") { T(Projects.list.firstOrNull { it.id == project }?.name ?: project) }; E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
@@ -252,11 +265,6 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                 }
             }
             }
-            if (runtimes is Load.Ready) Runtimes(runtimes.value.map { rt ->
-                val mine = rowsAll.filter { it.runtime == rt.label || it.runtime == rt.id }
-                Rt(rt.label, rt.id, rt.kind == "claude", rt.device, rt.coords,
-                    if (mine.any { it.wakesH < 0 }) null else mine.sumOf { it.wakesH }, rt.lastSeen, rt.state)
-            }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
         a?.let { AgentAside(it, owner, { if (it.paused) resume(it) else pause(it) }, { removeCoord(it) }, { reload++ }) }
         WakeSetupDialog { reload++ }
