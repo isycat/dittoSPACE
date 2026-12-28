@@ -303,10 +303,15 @@ pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px
 .steps > div { display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center; min-height: 32px; position: relative; } .steps .i { width: 16px; height: 16px; }
 
 /* ---------- Settings ---------- */
-.settings { display: grid; grid-template-columns: 220px minmax(0, 640px); gap: 24px; align-items: start; }
-.snav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
-.snav a { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-radius: 12px; color: var(--mut); font-size: 14px; line-height: 20px; font-weight: 500; text-decoration: none !important; }
-.snav a:hover { background: var(--hov); color: var(--ink); } .snav a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); } .snav .i { width: 18px; height: 18px; } .snav a:not([aria-current]) .ico { color: var(--mut); }
+.settings { display: flex; align-items: stretch; min-height: 100%; }
+.snav-dock { width: 220px; flex: none; background: var(--popbg); }
+.snav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; padding: 16px 12px; }
+.snav a { display: flex; align-items: center; gap: 10px; height: 28px; min-height: 28px; padding: 0 8px 0 10px; border-radius: 8px; color: var(--ink); font-size: 13px; line-height: 18px; font-weight: 500; text-decoration: none !important; }
+.snav a:hover { background: var(--hov); color: var(--ink); }
+.snav a[aria-current] { background: var(--sec-c); color: var(--on-sec-c); }
+.snav .i { width: 16px; height: 16px; }
+.snav a .ico { color: var(--mut); }
+.snav a[aria-current] .ico { color: var(--on-sec-c); }
 .snav-mobile { display: flex; flex-direction: column; gap: 2px; }
 .snav-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 0 14px; border-radius: 4px; background: var(--card); color: var(--ink); font-size: 15px; line-height: 20px; font-weight: 500; text-align: left; }
 .snav-row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
@@ -321,9 +326,11 @@ pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px
 
 /* ---------- Compact (phone) ---------- */
 @media (max-width: 839px) {
-  .detail, .settings, .cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .detail, .cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .settings { flex-direction: column; }
+  .snav-dock { width: auto; }
   .chat { grid-template-columns: minmax(0, 1fr); } .chat > .rooms, .chat > .people { display: none; }
-  .snav { position: static; flex-direction: row; overflow-x: auto; scrollbar-width: none; } .snav a { white-space: nowrap; }
+  .snav { position: static; flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 10px 16px; } .snav a { white-space: nowrap; }
 }
 @media (max-width: 599px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "page" "bottom"; }
