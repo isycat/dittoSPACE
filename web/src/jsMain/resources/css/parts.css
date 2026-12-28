@@ -229,7 +229,7 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 @property --fade-up { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --fade-down { syntax: "<length>"; inherits: false; initial-value: 0px; }
 .hints { position: relative; display: flex; flex-direction: column; overflow: hidden; }
-.hints > .hintlist { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; scroll-padding-block: 48px; transition: --fade-up .12s, --fade-down .12s; -webkit-mask-image: linear-gradient(transparent, #000 var(--fade-up), #000 calc(100% - var(--fade-down)), transparent); mask-image: linear-gradient(transparent, #000 var(--fade-up), #000 calc(100% - var(--fade-down)), transparent); }
+.hints > .hintlist { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-x: auto; overscroll-behavior-y: contain; scrollbar-width: none; scroll-padding-block: 48px; transition: --fade-up .12s, --fade-down .12s; -webkit-mask-image: linear-gradient(transparent, #000 var(--fade-up), #000 calc(100% - var(--fade-down)), transparent); mask-image: linear-gradient(transparent, #000 var(--fade-up), #000 calc(100% - var(--fade-down)), transparent); }
 .hints > .hintlist::-webkit-scrollbar { display: none; }
 .hints.up > .hintlist { --fade-up: 40px; }
 .hints.down > .hintlist { --fade-down: 40px; }
