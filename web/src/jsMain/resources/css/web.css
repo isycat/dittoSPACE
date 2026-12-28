@@ -261,6 +261,8 @@ button:disabled { cursor: default; }
 .dg > .h > span, .dg .pill, .dg .time, .dg .via, .dg .btn { white-space: nowrap; }
 .dg .pill { max-width: none; overflow: visible; }
 .dg > .r > * { min-width: 0; overflow: hidden; }
+/* Buttons fill this cell, and it must not cut off their focus ring. */
+.dg > .r > .end { overflow: visible; }
 .dg.codg > .r > :nth-child(1) > div { min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .codgh { margin: 0; padding: 4px 10px 0; min-height: 26px; } .codgh .mark.sm { width: 24px; height: 24px; } .codgh h3 { margin-right: 0; }
 .dg.codg .who { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -550,7 +552,10 @@ a.at { text-decoration: none; }
 .av > .raw > svg { width: 100%; height: 100%; display: block; }
 .av > img.avimg { position: absolute; inset: 0; }
 .it.rowlink { cursor: pointer; }
+/* Room for the focus ring of the title, which would be cut off; the row stays as high as it was. */
+.it.rowlink .ttl { padding: 4px; margin: -4px; }
 .it.rowlink .ttl a.t { color: inherit; text-decoration: none; }
+.it.rowlink .ttl a.t:focus-visible { outline-offset: 1px; }
 .it.rowlink .ttl a.t:hover { text-decoration: underline; }
 
 /* Assignee picker. */
