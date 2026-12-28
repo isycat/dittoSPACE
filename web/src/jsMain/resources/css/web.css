@@ -305,7 +305,9 @@ body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-sel
 .board .tc { position: relative; cursor: grab; }
 .board .tc:active { cursor: grabbing; }
 .board .tc button { cursor: pointer; }
-.board .tc:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+/* What fills its scrolling list from side to side has the focus ring inside, or the list cuts it off. */
+:is(.board .tc, .rail-scroll .dest, .rme-bar button, .ov-scroll > a, .ov-tbl-wrap :is(.ov-h-btn, .ov-more)):focus-visible { outline-offset: -2px; }
+@media (max-width: 599px) { .chips-x :is(.chip, .boardcols):focus-visible { outline-offset: -2px; } }
 
 /* The gap where a carried card lands. */
 .tc-drop { display: flex; flex-direction: column; gap: 6px; flex: none; box-sizing: border-box; padding: 10px 12px; border-radius: 14px; background: var(--pri-c); box-shadow: inset 0 0 0 2px var(--pri); color: var(--mut); font-size: 14px; line-height: 20px; }

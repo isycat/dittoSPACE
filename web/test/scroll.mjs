@@ -73,6 +73,19 @@ const problems = await inTab(chrome, SCREEN, async ({ tab, run, shows, open, pro
     expect(`${what}: ended`, (await at()).y[i] === ended.y[i] && !(await run(`!!document.querySelector(".middlemark")`)), ended.y[i]);
   }
 
+  // The focus ring of a card shows whole, also on the first and the last card of a column.
+  const rings = await run(`[...document.querySelectorAll(".board .hintlist")].flatMap((l) => {
+    const cards = l.querySelectorAll(".tc");
+    return [cards[0], cards[cards.length - 1]].map((c) => {
+      c.focus({ focusVisible: true });
+      const s = getComputedStyle(c), ring = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+      const r = c.getBoundingClientRect(), b = l.getBoundingClientRect();
+      return s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0 && r.left - ring >= b.left && r.right + ring <= b.right && r.top - ring >= b.top - .5 && r.bottom + ring <= b.bottom + .5;
+    });
+  })`);
+  expect("focus rings", rings.length === count * 2 && rings.every(Boolean), rings);
+  await run(`(() => { document.activeElement.blur(); document.querySelectorAll(".board .hintlist").forEach((l) => { l.scrollTop = 0; }); })()`);
+
   // It goes up again, and a click on a card or Escape ends it without doing anything else.
   const card = await run(`(() => { const l = document.querySelectorAll(".board .hintlist")[3]; l.scrollTop = 900; const r = l.getBoundingClientRect(); return { x: r.left + r.width / 2, y: 500 }; })()`);
   await press(card.x, card.y);
