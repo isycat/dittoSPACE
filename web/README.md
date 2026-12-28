@@ -46,6 +46,8 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
 and checks what is saved, also with an older server.
 
+`node web/test/new-item.mjs` creates items with the new item dialog and checks the state they start in.
+
 ## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)
 
 | Check | Result |

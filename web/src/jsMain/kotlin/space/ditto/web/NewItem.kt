@@ -22,11 +22,12 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.Prio
+import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.tagHue
 
-/** New item dialog (FAB, `c`): project, kind, title, description, priority. Creates through the data source and opens the new item. */
+/** New item dialog (FAB, `c`): project, kind, title, description, state, priority. Creates through the data source and opens the new item. */
 @Composable
 fun NewItemDialog(s: SessionState.Member) {
     if (!Ui.newItem) return
@@ -50,6 +51,7 @@ fun NewItemDialog(s: SessionState.Member) {
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("task") }
+    var state by remember { mutableStateOf(NEW_ITEM_STATES.first()) }
     var prio by remember { mutableStateOf(2) }
     var deadline by remember { mutableStateOf("") }
     var tags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -108,6 +110,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     deadline = deadline.trim(),
                     linkedProject = if (isProject) linkedProject else "",
                     tags = finalTags,
+                    state = state,
                 )
                 if (targetProject != Config.project) Projects.select(targetProject)
                 Ui.newItem = false
@@ -279,6 +282,21 @@ fun NewItemDialog(s: SessionState.Member) {
                 }
                 E("span", "pill mono", title = "Auto-assigned item ID prefix") {
                     T("$previewPrefix-#")
+                }
+                Button({
+                    classes("chip")
+                    attr("aria-label", "State: ${stateInfo(state).label}")
+                    attr("aria-haspopup", "menu")
+                    onClick { e ->
+                        e.stopPropagation()
+                        openMenu(e.nativeEvent, NEW_ITEM_STATES.map { st ->
+                            MenuItem(stateInfo(st).icon, stateInfo(st).label, checked = st == state) { state = st }
+                        })
+                    }
+                }) {
+                    StateIcon(state)
+                    T(stateInfo(state).label)
+                    Icon("expand_more", "s")
                 }
                 Button({
                     classes("chip")

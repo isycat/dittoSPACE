@@ -169,6 +169,9 @@ val STATES: Map<String, StateInfo> = linkedMapOf(
     "done" to StateInfo("Done", "check_circle", "ok"),
     "dropped" to StateInfo("Dropped", "cancel", "line"),
 )
+/** Where a new item can start. The first is preselected. */
+val NEW_ITEM_STATES = listOf("inbox", "backlog")
+
 /** A report from outside that nobody has approved yet. Not in [STATES]: it is left with Approve or Dismiss, not picked from a menu. */
 const val WAITING_STATE = "triage"
 private val WAITING_INFO = StateInfo("Waiting for approval", "schedule", "warn")

@@ -167,13 +167,14 @@ object SampleData : DataSource {
         deadline: String,
         linkedProject: String,
         tags: List<String>,
+        state: String,
     ): String {
         val n = (items.keys.mapNotNull { it.substringAfter("CAD-", "").toIntOrNull() }.maxOrNull() ?: 152) + 1
         val id = "CAD-$n"
         val at = Date().toISOString()
         val html = if (bodyMd.isNotBlank()) Markdown.toHtml(bodyMd) else ""
         items[id] = Item(
-            id, kind, "examplecad", title, "inbox", priority, "", null, null, emptyList(), me, emptyList(), at, at,
+            id, kind, "examplecad", title, state, priority, "", null, null, emptyList(), me, emptyList(), at, at,
             html, listOf(LogEntry("e1", at, me, null, "created this item", null)), emptyMap(),
             tags = tags,
             roadmap = roadmap.trim().ifEmpty { null }, bodyMd = bodyMd, deadline = deadline.trim(),
