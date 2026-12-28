@@ -249,8 +249,9 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
         KeyMenu("tag", "Tags", ok.flatMap { it.tags })
         KeyMenu("assignee", "Assignee", ok.flatMap { it.assignees }, people = true)
         if (!listView && !Ui.compact() && (boardScroll.canLeft || boardScroll.canRight)) {
-            Div({ classes("seg", "sm", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
+            Div({ classes("row", "boardnav"); attr("role", "group"); attr("aria-label", "Scroll board columns") }) {
                 Button({
+                    classes("ib")
                     attr("type", "button")
                     attr("title", "Scroll board left")
                     attr("aria-label", "Scroll board left")
@@ -258,6 +259,7 @@ private fun FilterChips(board: Board, rows: List<BoardRow>, filter: Filter, list
                     onClick { if (boardScroll.canLeft) boardScroll.scroll(-1) }
                 }) { Icon("chevron_left") }
                 Button({
+                    classes("ib")
                     attr("type", "button")
                     attr("title", "Scroll board right")
                     attr("aria-label", "Scroll board right")

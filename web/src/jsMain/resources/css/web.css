@@ -564,13 +564,13 @@ a.at { text-decoration: none; }
 .seg.openseg.readonly > span + span { position: relative; }
 .seg.openseg.readonly > span + span::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
 
-/* Desktop-only left/right board column steppers at the right end of the filter row. */
-.seg.boardnav { margin-left: auto; }
-.seg.boardnav > button { padding: 0 6px; min-width: 28px; }
-.seg.boardnav > button:disabled { opacity: .38; cursor: default; }
-.seg.boardnav > button:disabled:hover { background: transparent; color: var(--mut); }
-@media (max-width: 839px) { .seg.boardnav { display: none; } }
-:where([data-touch]) .seg.boardnav { display: none; }
+/* Desktop-only left/right board column icon steppers at the right end of the filter row. */
+.row.boardnav { margin-left: auto; gap: 2px; }
+.row.boardnav > .ib .i { width: 22px; height: 22px; }
+.row.boardnav > .ib:disabled { opacity: .35; cursor: default; }
+.row.boardnav > .ib:disabled:hover { background: transparent; color: var(--mut); }
+@media (max-width: 839px) { .row.boardnav { display: none; } }
+:where([data-touch]) .row.boardnav { display: none; }
 
 /* Editing a chat message in place. */
 .stream .msg .editbox, .tstream .msg .editbox { margin-top: 4px; }
