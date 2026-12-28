@@ -54,12 +54,18 @@ object Projects {
     /** The server has answered, so an empty [list] means that there are no projects. */
     var loaded: Boolean by mutableStateOf(false)
         private set
+    /** True when at least one non-hidden project exists. */
+    val hasAny: Boolean get() = list.any { !it.hidden }
     private var started = false
 
     fun start() {
         if (started) return
         started = true
-        if (Config.demo && !Config.demoApi) { list = listOf(ProjectInfo(Config.project, Config.projectName)); return }
+        if (Config.demo && !Config.demoApi) {
+            list = if (Config.project.isNotBlank()) listOf(ProjectInfo(Config.project, Config.projectName)) else emptyList()
+            loaded = true
+            return
+        }
         MainScope().launch { reload() }
     }
 
@@ -157,6 +163,9 @@ fun newProjectDialog(title: String = "New project", onCreated: () -> Unit = {}) 
         "repos" to repos,
     ))
     Projects.reload()
+    if (Config.project.isEmpty()) {
+        (res.project?.id as? String)?.takeIf { it.isNotBlank() }?.let { Projects.select(it) }
+    }
     onCreated()
     Ui.toast("Created project ${(res.project?.name as? String) ?: v["name"]}")
 }

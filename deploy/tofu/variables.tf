@@ -19,7 +19,8 @@ variable "image" {
 
 variable "team_name" {
   type        = string
-  description = "Name of the first project in dittoSPACE. You can add more in the app."
+  default     = "dittoSPACE"
+  description = "Name shown on the Google sign-in screen."
 }
 
 variable "owner" {

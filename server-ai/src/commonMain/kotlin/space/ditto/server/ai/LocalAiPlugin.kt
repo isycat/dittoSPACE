@@ -7,7 +7,13 @@ import space.ditto.server.core.local.LocalDocumentStore
  * The AI module for a local vault server. It keeps its data in `<vaultDir>/ai`, which is left as it is while the
  * module is off. [origin] is the server's own address, such as `http://127.0.0.1:18470`.
  */
-fun createLocalAiPlugin(runtime: CoreRuntime, vaultDir: String, origin: String): AiServerPlugin {
+fun createLocalAiPlugin(
+    runtime: CoreRuntime,
+    vaultDir: String,
+    origin: String,
+    aiManagementEnabled: Boolean = true,
+    mcpEnabled: Boolean = true,
+): AiServerPlugin {
     val aiDir = "${vaultDir.trimEnd('/', '\\')}/ai"
     return AiServerPlugin(
         verifier = runtime.verifier,
@@ -24,5 +30,7 @@ fun createLocalAiPlugin(runtime: CoreRuntime, vaultDir: String, origin: String):
         accessControl = runtime.accessControl,
         subscriptions = runtime.subscriptions,
         lawbook = LawbookService(accessControl = runtime.accessControl, localFile = "$aiDir/lawbook.md"),
+        aiManagementEnabled = aiManagementEnabled,
+        mcpEnabled = mcpEnabled,
     )
 }

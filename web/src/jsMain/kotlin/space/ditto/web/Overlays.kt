@@ -48,18 +48,21 @@ fun Palette(board: BoardState) {
         Hotkeys.item?.let { it ->
             add(Cmd("Actions", "link", "Copy link to ${it.id}", keys = listOf("Y")) { Hotkeys.copyLink(it.id) })
         }
-        if (canCreateItem) add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
+        if (proj.isNotEmpty() && canCreateItem) add(Cmd("Actions", "add", "New item", keys = listOf("C")) { Ui.newItem = true })
+        if (proj.isEmpty() && Projects.loaded && Permissions.can("PROJECTS_WRITE")) {
+            add(Cmd("Actions", "add", "Create your first project") { newProjectDialog("Create your first project") })
+        }
         if (canAnnounce) add(Cmd("Actions", "campaign", "New announcement", keys = listOf("G", "N")) { Ui.navigate("/chat/announcements") })
         add(Cmd("Actions", "keyboard", "Keyboard shortcuts", keys = listOf("?")) { Ui.keys = true })
         add(Cmd("Actions", "logout", "Sign out") { Session.signOutNow() })
         if (canOverview) add(Cmd("Go to", "home", "Overview") { Ui.go(Route.Later("overview")) })
-        if (canBacklog) {
+        if (proj.isNotEmpty() && canBacklog) {
             add(Cmd("Go to", "list", "Backlog", keys = listOf("G", "B")) { Ui.go(Route.Backlog) })
             add(Cmd("Go to", "view_kanban", "Board", keys = listOf("G", "K")) { Ui.go(Route.Board) })
             if (Projects.roadmapEnabled(proj)) add(Cmd("Go to", "flag", "Roadmap", keys = listOf("G", "R")) { Ui.go(Route.Roadmap) })
         }
         if (canChat) add(Cmd("Go to", "forum", "Chat") { Ui.go(Route.Later("chat")) })
-        if (canWiki) add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
+        if (proj.isNotEmpty() && canWiki) add(Cmd("Go to", "menu_book", "Wiki", keys = listOf("G", "W")) { Ui.go(Route.Wiki()) })
         if (Features.ai) {
             if (canRobots) {
                 add(Cmd("Go to", "smart_toy", "Robots") { Ui.go(Route.Later("coordinators")) })

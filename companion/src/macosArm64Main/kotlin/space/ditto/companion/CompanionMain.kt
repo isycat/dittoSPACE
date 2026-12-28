@@ -149,19 +149,33 @@ private class MenuBarApp(private val lock: SingleInstance) : NSObject(), NSAppli
         }
     }
 
-    /** Installs a newer build if there is one, then starts again. A failed check only skips the update. */
+    /** Installs a newer build if there is one, then starts again. Tells the user if the update check fails. */
     private fun restart() {
         if (restarting) return
         restarting = true
         val app = currentApp()
         scope.launch {
-            val result = try {
-                if (app == null) "skipped, not started from an app" else installNewerBuild { installMacUpdate(app, it) }
-            } catch (e: Exception) {
-                "skipped, ${e.message}"
+            val outcome = if (app == null) {
+                UpdateOutcome.Failed("not started from the installed dittoSPACE app.")
+            } else {
+                checkAndInstallUpdate { installMacUpdate(app, it) }
             }
-            CompanionLogger.log("update: $result")
+            CompanionLogger.log("update: ${outcome.logLine}")
             onMain {
+                if (outcome is UpdateOutcome.Failed) {
+                    NSApplication.sharedApplication.activateIgnoringOtherApps(true)
+                    val alert = NSAlert().apply {
+                        messageText = "Update could not be installed"
+                        informativeText = "dittoSPACE could not check for or install an update:\n${outcome.reason}\n\nRestart with the current build anyway?"
+                        addButtonWithTitle("Restart anyway")
+                        addButtonWithTitle("Cancel")
+                    }
+                    // First button ("Restart anyway") is NSAlertFirstButtonReturn = 1000L.
+                    if (alert.runModal() != 1000L) {
+                        restarting = false
+                        return@onMain
+                    }
+                }
                 localServer.stop()
                 lock.release()
                 if (app != null) runProgram(listOf("open", "-n", app, "--args", "--restarted"), wait = false)

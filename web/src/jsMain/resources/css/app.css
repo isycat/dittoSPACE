@@ -55,9 +55,11 @@ code { background: var(--sc-hh); padding: 1px 6px; border-radius: 6px; }
 .mark.xs { width: 22px; height: 22px; font: 700 10px/1 var(--md-sys-typescale-font); }
 .mark.lg { width: 56px; height: 56px; }
 
-.dest { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 84px; color: var(--mut); font-size: 12px; line-height: 16px; font-weight: 500; text-decoration: none !important; position: relative; }
+.dest { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 84px; color: var(--mut); font-size: 12px; line-height: 16px; font-weight: 500; text-decoration: none !important; position: relative; background: transparent; border: 0; padding: 0; font-family: inherit; }
 .dest .ind { width: 56px; height: 32px; border-radius: 12px; display: grid; place-items: center; transition: background .2s var(--std); }
 .dest:hover .ind { background: var(--hov); }
+.dest:disabled, .dest[aria-disabled="true"] { opacity: .38; cursor: not-allowed; }
+.dest:disabled:hover .ind, .dest[aria-disabled="true"]:hover .ind { background: transparent; }
 .dest[aria-current] { color: var(--ink); }
 .dest[aria-current] .ind { background: var(--sec-c); color: var(--lit); }
 .dest .bdg { position: absolute; top: 2px; left: 50px; }

@@ -126,6 +126,7 @@ object ServerEditorDialog {
     private var spin = 0
     private var onCancelCallback: (() -> Unit)? = null
     private var kind: ServerKind = ServerKind.LOCAL
+    private var mcpEnabled = true
     private var aiEnabled = false
     private var activityWatchEnabled = false
     private var onSaveCallback: ((ServerProfile) -> Unit)? = null
@@ -137,7 +138,7 @@ object ServerEditorDialog {
     private fun s(dp: Int, dpi: Int = currentDpi): Int = (dp * dpi / 96f).roundToInt()
 
     internal fun heightDp(kind: ServerKind, firstRun: Boolean = false): Int =
-        (if (kind == ServerKind.LOCAL) 400 else 240) + (if (firstRun) WELCOME_DP else 0)
+        (if (kind == ServerKind.LOCAL) 446 else 240) + (if (firstRun) WELCOME_DP else 0)
 
     private fun setFirstRun(on: Boolean) {
         firstRun = on
@@ -148,6 +149,7 @@ object ServerEditorDialog {
     private fun setFields(initial: ServerProfile) {
         editingId = initial.id
         kind = initial.kind
+        mcpEnabled = initial.mcpEnabled
         aiEnabled = initial.aiEnabled
         activityWatchEnabled = initial.activityWatchEnabled
     }
@@ -334,6 +336,7 @@ object ServerEditorDialog {
                 kind = ServerKind.LOCAL,
                 vaultDir = loc,
                 port = port,
+                mcpEnabled = mcpEnabled,
                 aiEnabled = aiEnabled,
                 activityWatchEnabled = activityWatchEnabled,
             )
@@ -537,9 +540,14 @@ object ServerEditorDialog {
             field(PORT_T_DP, fieldL + c.s(PORT_W_DP), editPort, preview?.port?.toString())
             c.drawText("No auth · never exposed outside localhost", fieldL, y(204), fieldR, y(222), GdiTheme.success, GdiTheme.fontMicro(dpi))
 
-            drawModule(c, w, 236, "ed:ai", "AI", "Robots, with their tab, settings and MCP.", aiEnabled, newHits) { aiEnabled = !aiEnabled }
+            drawModule(c, w, 236, "ed:mcp", "MCP", "Lets MCP clients read and update this vault at /mcp.", mcpEnabled, newHits) {
+                mcpEnabled = !mcpEnabled
+            }
+            drawModule(c, w, 282, "ed:ai", "AI management modules", "Robots, lawbook, wakes, and deliveries.", aiEnabled, newHits) {
+                aiEnabled = !aiEnabled
+            }
             val pushUrl = "http://127.0.0.1:${CompanionApp.currentConfig().activityPluginPort}/mcp"
-            drawModule(c, w, 282, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
+            drawModule(c, w, 328, "ed:aw", "ActivityWatch", "Shows ActivityWatch time sent to $pushUrl", activityWatchEnabled, newHits) {
                 activityWatchEnabled = !activityWatchEnabled
             }
         }

@@ -184,6 +184,9 @@ object Ui {
     /** Item shown in the quick-view modal (?item= on the current URL). */
     var modalItem: String? by mutableStateOf(itemParam())
         private set
+    /** True while the quick-view item modal has an open edit form, unsaved ticks, or typed comment draft. */
+    var modalEditing: Boolean by mutableStateOf(false)
+    var modalCommentDraft: Boolean by mutableStateOf(false)
     private var modalPushed = false
     /** History entries this page pushed itself; 0 means Back would leave the app, so "leave chat" goes to Overview. */
     private var pushes = 0
@@ -263,6 +266,8 @@ object Ui {
     fun closeItem() {
         if (modalItem == null) return
         modalItem = null
+        modalEditing = false
+        modalCommentDraft = false
         if (modalPushed) { modalPushed = false; window.history.back() } else window.history.replaceState(null, "", window.location.pathname)
     }
 

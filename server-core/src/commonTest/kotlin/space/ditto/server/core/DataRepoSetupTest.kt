@@ -109,7 +109,6 @@ class DataRepoSetupTest {
             dataRepo = "example/data",
             publicOrigin = "https://dittospace.example.com",
             firstOwner = alex,
-            firstProject = ProjectDto(id = "example-team", key = "EXAM", name = "Example Team"),
         )
         application { routing { routes.install(this) } }
     }
@@ -141,8 +140,7 @@ class DataRepoSetupTest {
         cloud.installed = true
         assertContains(open("/github/setup").bodyAsText(), "GitHub is connected")
         assertEquals(listOf(alex), parseMembersYaml(cloud.files.getValue("config/members.yaml")))
-        val project = GitHubBacklogStore.parseProjectsYaml(cloud.files.getValue("config/projects.yaml")).single().dto
-        assertEquals("example-team" to "Example Team", project.id to project.name)
+        assertNull(cloud.files["config/projects.yaml"], "setup must not create a default project")
     }
 
     @Test

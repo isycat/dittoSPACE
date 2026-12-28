@@ -83,18 +83,40 @@ class Updater(
     }
 }
 
-/** Downloads the newest build if it is newer than [build], and hands it to [install]. Returns a line for the log. */
-suspend fun installNewerBuild(
+/** Result of checking GitHub Releases for a newer companion build. */
+sealed interface UpdateOutcome {
+    val logLine: String
+
+    data class Installed(val version: String, val build: Long) : UpdateOutcome {
+        override val logLine: String get() = "installed $version (build $build)"
+    }
+
+    data class UpToDate(val currentBuild: Long) : UpdateOutcome {
+        override val logLine: String get() = "none newer than build $currentBuild"
+    }
+
+    /** The update could not be checked or installed; callers show [reason] instead of silently skipping. */
+    data class Failed(val reason: String) : UpdateOutcome {
+        override val logLine: String get() = "skipped, $reason"
+    }
+}
+
+/**
+ * Checks GitHub Releases for a build newer than [build], verifies its signature, and hands it to [install].
+ * Never throws; returns [UpdateOutcome.Failed] with a human-readable reason when an update cannot run or fails.
+ */
+suspend fun checkAndInstallUpdate(
     baseUrl: String = GITHUB_RELEASES_DOWNLOAD_URL,
     build: Long = COMPANION_BUILD,
     publicKey: String = RELEASE_PUBLIC_KEY,
     platform: String = UPDATE_PLATFORM,
     install: (ByteArray) -> Unit,
-): String {
-    if (publicKey.isBlank()) return "off, this build has no release key"
+): UpdateOutcome {
+    if (publicKey.isBlank()) return UpdateOutcome.Failed("this build has no release key, so it cannot self-update.")
+    if (build <= 0L) return UpdateOutcome.Failed("this build has no build number, so it cannot check for a newer release.")
     val http = createHttpClient()
     val root = baseUrl.trimEnd('/')
-    try {
+    return try {
         val updater = Updater(build, publicKey, platform) { path, maxBytes ->
             http.prepareGet(root + path) {
                 timeout { requestTimeoutMillis = DOWNLOAD_TIMEOUT_MILLIS }
@@ -105,12 +127,27 @@ suspend fun installNewerBuild(
                 body
             }
         }
-        val update = updater.findUpdate() ?: return "none newer than build $build"
+        val update = updater.findUpdate() ?: return UpdateOutcome.UpToDate(build)
         install(update.file)
-        return "installed ${update.version} (build ${update.build})"
+        UpdateOutcome.Installed(update.version, update.build)
+    } catch (e: Exception) {
+        val reason = e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "could not reach GitHub Releases."
+        UpdateOutcome.Failed(reason)
     } finally {
         http.close()
     }
+}
+
+/** Downloads the newest build if it is newer than [build], and hands it to [install]. Returns a line for the log. */
+suspend fun installNewerBuild(
+    baseUrl: String = GITHUB_RELEASES_DOWNLOAD_URL,
+    build: Long = COMPANION_BUILD,
+    publicKey: String = RELEASE_PUBLIC_KEY,
+    platform: String = UPDATE_PLATFORM,
+    install: (ByteArray) -> Unit,
+): String {
+    val outcome = checkAndInstallUpdate(baseUrl, build, publicKey, platform, install)
+    return outcome.logLine
 }
 
 private const val DOWNLOAD_TIMEOUT_MILLIS = 120_000L

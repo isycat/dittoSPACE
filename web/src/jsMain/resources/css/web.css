@@ -90,6 +90,9 @@ button.mark.logo:focus-visible { outline: 2px solid var(--pri); outline-offset: 
 }
 .card.empty.later { gap: 12px; min-height: 280px; align-content: center; justify-items: center; }
 .card.empty.later .big-kind { margin-bottom: 0; }
+.card.empty.first-run { gap: 12px; min-height: 300px; padding: 36px 24px; text-align: center; }
+.card.empty.first-run h2 { margin: 0; font-size: 20px; font-weight: 600; color: var(--ink); }
+.card.empty.first-run .first-run-copy { max-width: 420px; line-height: 1.5; }
 
 /* ---------- Backlog filter bar ---------- */
 .onerobot { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; border-radius: 8px; color: var(--mut); font-size: 12px; line-height: 20px; }
@@ -299,6 +302,8 @@ body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-sel
 .page[data-screen="board"] .board::-webkit-scrollbar { display: none; }
 .app.rail-closed .page[data-screen="board"] .board { padding-left: 24px; }
 .page[data-screen="board"] .board > .lane { height: 100%; overflow: hidden; background: var(--faint-card); border-radius: 16px 16px 0 0; }
+.page[data-screen="board"] .board:is(.overscrolling, .overscroll-bounce) > .lane { transform: translateX(var(--overscroll-x, 0px)); }
+.page[data-screen="board"] .board.overscroll-bounce > .lane { transition: transform 340ms cubic-bezier(.22, 1.28, .36, 1), background .2s, box-shadow .2s; }
 .lane > .hints.lanecards { flex: 1; min-height: 0; }
 .lane > .hints.lanecards > .hintlist { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
 .done-lane-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
@@ -313,6 +318,8 @@ body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-sel
 .board .tc button { cursor: pointer; }
 /* What fills its scrolling list from side to side has the focus ring inside, or the list cuts it off. */
 :is(.board .tc, .rail-scroll .dest, .rme-bar button, .ov-scroll > a, .ov-tbl-wrap :is(.ov-h-btn, .ov-more)):focus-visible { outline-offset: -2px; }
+:where([data-touch]) .chips-x .boardcols { width: var(--seg); height: var(--seg); }
+@media (max-width: 599px) { .chips-x .boardcols { width: var(--seg); height: var(--seg); } }
 @media (max-width: 599px) { .chips-x :is(.chip, .boardcols):focus-visible { outline-offset: -2px; } }
 
 /* Empty tinted gap where a carried card lands (no text, icons, or outline). */

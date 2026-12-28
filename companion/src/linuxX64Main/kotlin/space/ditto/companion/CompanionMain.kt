@@ -72,14 +72,16 @@ private fun runUntilStopped(lock: SingleInstance) {
 }
 
 private fun update() {
-    val result = try {
-        runBlocking { installNewerBuild { installLinuxUpdate(currentExecutablePath(), it) } }
-    } catch (e: Exception) {
-        fail("update failed: ${e.message}")
+    val outcome = runBlocking { checkAndInstallUpdate { installLinuxUpdate(currentExecutablePath(), it) } }
+    CompanionLogger.log("update: ${outcome.logLine}")
+    when (outcome) {
+        is UpdateOutcome.Failed -> fail("Update failed: ${outcome.reason}")
+        is UpdateOutcome.UpToDate -> println("Update: ${outcome.logLine}")
+        is UpdateOutcome.Installed -> {
+            println("Update: ${outcome.logLine}")
+            println("Quit dittoSPACE and start it again to use the new build.")
+        }
     }
-    CompanionLogger.log("update: $result")
-    println("Update: $result")
-    if (result.startsWith("installed")) println("Quit dittoSPACE and start it again to use the new build.")
 }
 
 fun main(args: Array<String>) {

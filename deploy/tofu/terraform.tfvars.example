@@ -10,9 +10,6 @@ region = "europe-west1"
 # Newer versions are listed under "Packages" on that repository's page.
 image = "ghcr.io/example/dittospace:1.0.2"
 
-# The name of your first project in dittoSPACE. You can add more in the app.
-team_name = "Example Team"
-
 # The private GitHub repository for your tasks and wiki, as owner/name.
 data_repo = "my-github-user/dittospace-data"
 

@@ -121,6 +121,7 @@ fun ProfileDialog(s: SessionState.Member) {
     }
     var avatar by remember { mutableStateOf(choiceOf(p)) }
     var busy by remember { mutableStateOf(false) }
+    var askDiscard by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { Profile.load(); Profile.me?.let { name = it.name.ifBlank { name }; status = it.status; avatar = choiceOf(it) } }
     val linked = (p?.providers?.ifEmpty { null } ?: s.user.providerData.map { it.providerId }).map(::providerName).distinct()
     // Each account's own photo, under its own name.
@@ -150,7 +151,7 @@ fun ProfileDialog(s: SessionState.Member) {
         inp.click()
     }
 
-    E("div", "itemscrim", onClick = { Profile.open = false })
+    E("div", "itemscrim", onClick = { if (!busy) askDiscard = true })
     E("div", "itemmodal dsdlg profile", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Edit profile")) {
         E("div", "imbar") {
             E("h3") { T("Edit profile") }
@@ -219,6 +220,11 @@ fun ProfileDialog(s: SessionState.Member) {
             }) { T(if (busy) "Saving…" else "Save") }
         }
     }
+    DiscardConfirmDialog(
+        open = askDiscard,
+        onContinue = { askDiscard = false },
+        onDiscard = { askDiscard = false; Profile.open = false },
+    )
 }
 
 /** Member id -> avatar picture URL (from /api/members and /api/me). Avatar() reads it, so a saved choice shows everywhere at once. */

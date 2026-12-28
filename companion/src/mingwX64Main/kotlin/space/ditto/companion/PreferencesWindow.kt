@@ -623,7 +623,11 @@ object PreferencesWindow {
             c.drawText(name, textL, y + c.s(9), nameR, y + c.s(29), GdiTheme.onSurface, GdiTheme.fontBold(dpi))
             c.drawChip(nameR + c.s(6), y + c.s(9), kindLabel, GdiTheme.surfaceHighest, GdiTheme.onSurfaceVariant)
             val sub = if (isLocal) {
-                val on = listOfNotNull("AI".takeIf { srv.aiEnabled }, "ActivityWatch".takeIf { srv.activityWatchEnabled })
+                val on = listOfNotNull(
+                    "MCP".takeIf { srv.mcpEnabled },
+                    "AI".takeIf { srv.aiEnabled },
+                    "ActivityWatch".takeIf { srv.activityWatchEnabled },
+                )
                 (listOf("127.0.0.1:${srv.port}") + on + srv.vaultDir).joinToString(" · ")
             } else {
                 srv.url

@@ -26,7 +26,6 @@ variables {
   project   = "my-gcp-project"
   region    = "europe-west1"
   image     = "ghcr.io/example/dittospace:1.0.0"
-  team_name = "Example Team!"
   data_repo = "my-github-user/dittospace-data"
   owner     = { handle = "alex", name = "Alex", google = "alex@example.com" }
 }
@@ -45,8 +44,8 @@ run "defaults" {
   assert {
     condition = {
       for e in google_cloud_run_v2_service.server.template[0].containers[0].env : e.name => e.value
-      if contains(["DS_BOARD", "DS_AI_ENABLED", "DS_SEARCH_ENGINES", "DS_WAKE_SECRET", "DS_OWNER_ID"], e.name)
-    } == { DS_BOARD = "example-team", DS_AI_ENABLED = "false", DS_SEARCH_ENGINES = "false", DS_OWNER_ID = "alex" }
+      if contains(["DS_BOARD", "DS_BOARD_NAME", "DS_AI_ENABLED", "DS_SEARCH_ENGINES", "DS_WAKE_SECRET", "DS_OWNER_ID"], e.name)
+    } == { DS_AI_ENABLED = "false", DS_SEARCH_ENGINES = "false", DS_OWNER_ID = "alex" }
     error_message = "wrong settings"
   }
   assert {
@@ -54,8 +53,11 @@ run "defaults" {
     error_message = "data must be protected"
   }
   assert {
-    condition     = jsondecode(restapi_object.google_sign_in.data).firebaseAuthInput.googleSigninProviderConfig.customerSupportEmail == "alex@example.com"
-    error_message = "Google sign-in must be turned on with the owner's address"
+    condition = (
+      jsondecode(restapi_object.google_sign_in.data).firebaseAuthInput.googleSigninProviderConfig.customerSupportEmail == "alex@example.com" &&
+      jsondecode(restapi_object.google_sign_in.data).firebaseAuthInput.googleSigninProviderConfig.publicDisplayName == "dittoSPACE"
+    )
+    error_message = "Google sign-in must be turned on with the owner's address and default display name"
   }
 }
 

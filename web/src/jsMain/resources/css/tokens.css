@@ -76,15 +76,15 @@
   --tile-violet: #9085e9;
   --tile-neutral: #22212b;
 
-  /* Code syntax highlighting (dark theme: violets, functions among them) */
-  --syn-kw: #9a74b1;
-  --syn-fn: #c0a5dc;
-  --syn-ty: #4d9dc1;
-  --syn-cm: #8a87be;
-  --syn-st: #9b8dc6;
-  --syn-nu: #af9bd2;
-  --syn-fd: #dfd1fa;
-  --syn-an: #a9a0e2;
+  /* Code syntax highlighting (Tokyo Night, MIT) */
+  --syn-kw: #bb9af7;
+  --syn-fn: #7aa2f7;
+  --syn-ty: #0db9d7;
+  --syn-cm: #51597d;
+  --syn-st: #9ece6a;
+  --syn-nu: #ff9e64;
+  --syn-fd: #7dcfff;
+  --syn-an: #e0af68;
 
   --md-sys-shape-xs: 8px;
   --md-sys-shape-sm: 12px;

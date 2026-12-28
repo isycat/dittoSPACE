@@ -33,7 +33,7 @@ fun firstVault() = ServerProfile(
     port = DEFAULT_LOCAL_PORT,
 )
 
-/** `--serve-local <vaultDir> [--port 18470] [--ai] [--activitywatch]`: only the server, until the program is stopped. */
+/** `--serve-local <vaultDir> [--port 18470] [--no-mcp] [--ai] [--activitywatch]`: only the server, until the program is stopped. */
 fun serveLocal(args: Array<String>): Boolean {
     val at = args.indexOf("--serve-local")
     if (at < 0) return false
@@ -43,6 +43,7 @@ fun serveLocal(args: Array<String>): Boolean {
         kind = ServerKind.LOCAL,
         vaultDir = args.getOrNull(at + 1)?.takeIf { it.isNotBlank() && !it.startsWith("--") } ?: CompanionPaths.defaultVaultDir(),
         port = (args.getOrNull(args.indexOf("--port") + 1)?.toIntOrNull() ?: DEFAULT_LOCAL_PORT).coerceIn(1024, 65535),
+        mcpEnabled = "--no-mcp" !in args,
         aiEnabled = "--ai" in args,
         activityWatchEnabled = "--activitywatch" in args,
     )

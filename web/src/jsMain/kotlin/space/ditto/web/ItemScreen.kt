@@ -137,6 +137,12 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
     // Boxes ticked in the description but not saved yet, with the text they were ticked in.
     var ticked by remember(item.id) { mutableStateOf(item.bodyMd to emptyMap<Int, Boolean>()) }
     val ticks = remember(ticked, item.bodyMd) { TaskBoxes.carry(ticked.first, ticked.second, item.bodyMd) }
+    if (inModal) {
+        androidx.compose.runtime.DisposableEffect(editing, ticks.isNotEmpty()) {
+            Ui.modalEditing = editing || ticks.isNotEmpty()
+            onDispose { Ui.modalEditing = false }
+        }
+    }
     fun startEdit(fromBody: Boolean) {
         editTitle = item.title
         editBody = TaskBoxes.apply(item.bodyMd, ticks)
@@ -320,7 +326,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                     else Event(e)
                 }
                 review?.copy?.let { copy -> LocalWebPlugins.current.plugins.forEach { it.RenderReviewSection(copy.fields) } }
-                if (canWrite) Composer(me) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
+                if (canWrite) Composer(me, inModal = inModal) { text -> write { data.comment(item.id, me ?: error("Your member id isn't known yet. Reload and try again."), text) } }
             }
         }
         Sidebar(item, inModal)
@@ -408,9 +414,15 @@ private fun Comment(
 }
 
 @Composable
-private fun Composer(me: String?, onSend: (String) -> Unit) {
+private fun Composer(me: String?, inModal: Boolean = false, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
+    if (inModal) {
+        androidx.compose.runtime.DisposableEffect(text.isNotBlank()) {
+            Ui.modalCommentDraft = text.isNotBlank()
+            onDispose { Ui.modalCommentDraft = false }
+        }
+    }
 
     Div({
         classes("composer"); style { property("position", "relative") }

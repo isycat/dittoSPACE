@@ -835,6 +835,73 @@ private fun Roles(
 }
 
 @Composable
+private fun ProjectNameRow(
+    projectId: String,
+    savedValue: String,
+    editable: Boolean,
+    busy: Boolean,
+    onSave: (String, () -> Unit) -> Unit,
+) {
+    var draft by remember(projectId, savedValue) { mutableStateOf(savedValue) }
+    val cancelled = remember(projectId) { booleanArrayOf(false) }
+
+    fun commit() {
+        val trimmed = draft.trim()
+        if (trimmed.isEmpty()) {
+            draft = savedValue
+            Ui.toast("Project name cannot be empty.")
+            return
+        }
+        if (trimmed == savedValue) {
+            if (draft != savedValue) draft = savedValue
+            return
+        }
+        onSave(trimmed) { draft = savedValue }
+    }
+
+    E("div", "set-prow") {
+        E("span", "set-plab") { T("Name") }
+        E("div", "set-pval") {
+            if (editable) {
+                Input(InputType.Text) {
+                    classes("inp", "set-inp", "prop")
+                    value(draft)
+                    attr("placeholder", "Project name")
+                    attr("aria-label", "Name for $savedValue")
+                    attr("autocomplete", "off")
+                    if (busy) attr("disabled", "")
+                    onInput { draft = it.value }
+                    onBlur {
+                        if (cancelled[0]) {
+                            cancelled[0] = false
+                            return@onBlur
+                        }
+                        commit()
+                    }
+                    onKeyDown { e ->
+                        when (e.key) {
+                            "Enter" -> {
+                                e.preventDefault()
+                                (e.currentTarget as? HTMLElement)?.blur()
+                            }
+                            "Escape" -> {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                cancelled[0] = true
+                                draft = savedValue
+                                (e.currentTarget as? HTMLElement)?.blur()
+                            }
+                        }
+                    }
+                }
+            } else {
+                E("span", "set-ptext") { T(savedValue) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProjectDescriptionRow(
     projectId: String,
     projectName: String,
@@ -1092,11 +1159,13 @@ private fun Projects(
     var expandedProject by remember { mutableStateOf<String?>(null) }
     var optimisticStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticPrivate by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var optimisticName by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticRoadmap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var optimisticDesc by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var optimisticTags by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var optimisticFields by remember { mutableStateOf<Map<String, Map<String, String>>>(emptyMap()) }
     var optimisticProjAccess by remember { mutableStateOf<Map<String, Map<String, List<String>>>>(emptyMap()) }
+    var savingName by remember { mutableStateOf(emptySet<String>()) }
     var savingStatus by remember { mutableStateOf(emptySet<String>()) }
     var savingVisibility by remember { mutableStateOf(emptySet<String>()) }
     var savingRoadmap by remember { mutableStateOf(emptySet<String>()) }
@@ -1107,6 +1176,7 @@ private fun Projects(
     var visibilityConfirmSpec by remember { mutableStateOf<Dlg.Spec?>(null) }
 
     LaunchedEffect(Projects.list, policy) {
+        optimisticName = optimisticName.filter { (id, v) -> Projects.byId(id)?.name != v }
         optimisticStatus = optimisticStatus.filter { (id, v) -> Projects.byId(id)?.status != v }
         optimisticRoadmap = optimisticRoadmap.filter { (id, v) -> Projects.byId(id)?.roadmapEnabled != v }
         optimisticDesc = optimisticDesc.filter { (id, v) -> Projects.byId(id)?.description != v }
@@ -1237,10 +1307,11 @@ private fun Projects(
     val q = query.trim().lowercase()
     val filtered = if (q.isEmpty()) allProjects else allProjects.filter { p ->
         val effStatus = optimisticStatus[p.id] ?: p.status
+        val effName = optimisticName[p.id] ?: p.name
         val effPriv = optimisticPrivate[p.id] ?: (p.private || (policy != null && p.id.lowercase() in policy.privateProjects))
         val effDesc = optimisticDesc[p.id] ?: p.description
         val effTags = optimisticTags[p.id] ?: p.tags
-        p.name.lowercase().contains(q) ||
+        effName.lowercase().contains(q) ||
             p.id.lowercase().contains(q) ||
             effDesc.lowercase().contains(q) ||
             effTags.any { it.lowercase().contains(q) } ||
@@ -1264,6 +1335,7 @@ private fun Projects(
             }
             else -> E("div", "set-list") {
                 filtered.forEach { p ->
+                    val effName = optimisticName[p.id] ?: p.name
                     val effStatus = optimisticStatus[p.id] ?: p.status
                     val statusLabel = projectStatusLabel(effStatus)
                     val isPrivate = optimisticPrivate[p.id] ?: (p.private || (policy != null && p.id.lowercase() in policy.privateProjects))
@@ -1277,9 +1349,9 @@ private fun Projects(
                             attr("aria-expanded", expanded.toString())
                             onClick { expandedProject = if (expanded) null else p.id }
                         }) {
-                            ProjectMark(p.name, "xs", p.id)
+                            ProjectMark(effName, "xs", p.id)
                             E("span", "set-name") {
-                                E("span", "set-name-main") { T(p.name) }
+                                E("span", "set-name-main") { T(effName) }
                             }
                             E("span", "set-val") { T(rightSummary) }
                         }
@@ -1302,6 +1374,35 @@ private fun Projects(
                             val effFields = optimisticFields[p.id] ?: p.customFields
 
                             E("div", "set-proj-body") {
+                                // 0. Name
+                                ProjectNameRow(
+                                    projectId = p.id,
+                                    savedValue = effName,
+                                    editable = canWriteProject,
+                                    busy = p.id in savingName,
+                                ) { nextName, revertDraft ->
+                                    val prevOpt = optimisticName[p.id]
+                                    val prevConfigName = Config.projectName
+                                    savingName = savingName + p.id
+                                    optimisticName = optimisticName + (p.id to nextName)
+                                    if (Config.project.equals(p.id, ignoreCase = true)) Config.projectName = nextName
+                                    scope.launch {
+                                        try {
+                                            api("PATCH", "/api/projects/${p.id}", json("name" to nextName))
+                                            Projects.reload()
+                                            onReload()
+                                            Ui.toast("Renamed project to $nextName")
+                                        } catch (e: Throwable) {
+                                            optimisticName = if (prevOpt == null) optimisticName - p.id else optimisticName + (p.id to prevOpt)
+                                            if (Config.project.equals(p.id, ignoreCase = true)) Config.projectName = prevConfigName
+                                            revertDraft()
+                                            Ui.toast("Could not rename project: ${e.message}")
+                                        } finally {
+                                            savingName = savingName - p.id
+                                        }
+                                    }
+                                }
+
                                 // 1. Status
                                 E("div", "set-prow") {
                                     E("span", "set-plab") { T("Status") }
@@ -2001,7 +2102,7 @@ private fun Apps() {
             E("h2") { T("Apps") }
         }
         SourcesSettings()
-        if (Features.ai) ConnectedApps()
+        if (Features.ai || (Config.local && Features.mcp)) ConnectedApps()
     }
     WakeSetupDialog { RuntimeRefresh.now() }
     NewSecretDialog()
@@ -2010,12 +2111,13 @@ private fun Apps() {
 @Composable
 private fun ConnectedApps() {
     val canManageRobots = Permissions.can("ROBOTS_MANAGE")
-    val rts = useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) }
+    val showRuntimes = Features.ai
+    val rts = if (showRuntimes) useApi("/api/runtimes", RuntimeRefresh.tick) { (it.runtimes as Array<dynamic>).map(::parseRuntime) } else null
     E("div", "sechead", "margin-top:20px") {
         E("div", "lab") { T("Connected apps") }
-        if (!Config.local && canManageRobots) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
+        if (!Config.local && showRuntimes && canManageRobots) E("button", "btn sm txt", title = "Connect every app on your paired PCs", onClick = { connectApps() }) { Icon("link"); T("Connect all") }
     }
-    if (Config.local) {
+    if (Config.local && Features.mcp) {
         E("div", "set-list", "margin-bottom:8px") {
             E("div", "set-piece") {
                 E("div", "set-app-head") {
@@ -2028,6 +2130,7 @@ private fun ConnectedApps() {
             }
         }
     }
+    if (!showRuntimes) return
     val list = (rts as? Load.Ready)?.value
     if (list == null) { E("div", "set-empty") { T(if (rts is Load.Loading) "Loading apps…" else "Apps show here once the backend is reachable.") }; return }
     if (list.isEmpty()) { E("div", "set-empty") { T("No apps yet.") }; return }

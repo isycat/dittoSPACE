@@ -17,7 +17,10 @@ import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.writeFileBytes
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** Runs the real download (including 302 redirects like GitHub Releases) and swap against a local server in `build/tmp`. */
 class SelfUpdateTest {
@@ -39,13 +42,28 @@ class SelfUpdateTest {
         writeFileBytes(exe, old)
         try {
             val url = "http://127.0.0.1:${server.engine.resolvedConnectors().first().port}/releases/latest/download"
-            SelfUpdate.installNewer(url, exe, build = 200, publicKey = DummyRelease.KEY)
+            val upToDate = SelfUpdate.checkAndInstall(url, exe, build = 200, publicKey = DummyRelease.KEY)
+            assertIs<UpdateOutcome.UpToDate>(upToDate)
             assertContentEquals(old, readFileBytes(exe))
 
-            SelfUpdate.installNewer(url, exe, build = 199, publicKey = DummyRelease.KEY)
+            val installed = SelfUpdate.checkAndInstall(url, exe, build = 199, publicKey = DummyRelease.KEY)
+            assertIs<UpdateOutcome.Installed>(installed)
+            assertEquals(200L, installed.build)
             assertContentEquals(DummyRelease.exe, readFileBytes(exe))
             assertContentEquals(old, readFileBytes("$exe.prev"))
             assertFalse(fileExists("$exe.new"))
+
+            val noKey = SelfUpdate.checkAndInstall(url, exe, build = 199, publicKey = "")
+            assertIs<UpdateOutcome.Failed>(noKey)
+            assertTrue(noKey.reason.contains("release key", ignoreCase = true))
+
+            val noBuild = SelfUpdate.checkAndInstall(url, exe, build = 0, publicKey = DummyRelease.KEY)
+            assertIs<UpdateOutcome.Failed>(noBuild)
+            assertTrue(noBuild.reason.contains("build number", ignoreCase = true))
+
+            val missing = SelfUpdate.checkAndInstall("$url/missing", exe, build = 199, publicKey = DummyRelease.KEY)
+            assertIs<UpdateOutcome.Failed>(missing)
+            assertTrue(missing.reason.contains("404"))
         } finally {
             server.stop(0, 0)
             deleteFile(exe)

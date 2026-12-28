@@ -3,7 +3,6 @@ data "google_project" "this" {
 }
 
 locals {
-  team_slug = trim(replace(lower(var.team_name), "/[^a-z0-9]+/", "-"), "-")
   run_url   = "https://dittospace-${data.google_project.this.number}.${var.region}.run.app"
   url       = var.public_url != "" ? trimsuffix(var.public_url, "/") : local.run_url
   from_ghcr = startswith(var.image, "ghcr.io/")
@@ -233,8 +232,6 @@ resource "google_cloud_run_v2_service" "server" {
           DS_OWNER_NAME          = var.owner.name
           DS_OWNER_GOOGLE        = var.owner.google
           DS_AUTH_PROVIDERS      = var.github_sign_in ? "google,github" : "google"
-          DS_BOARD               = local.team_slug
-          DS_BOARD_NAME          = var.team_name
           DS_AI_ENABLED          = tostring(var.ai_enabled)
           DS_SEARCH_ENGINES      = tostring(var.search_engines)
           DS_UPDATE_GCS          = "${google_storage_bucket.files.name}/companion-releases/"

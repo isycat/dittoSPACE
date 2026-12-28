@@ -1,6 +1,10 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.T
@@ -14,7 +18,10 @@ import space.ditto.web.ui.T
 @Composable
 fun ItemModal(s: SessionState.Member) {
     val id = Ui.modalItem ?: return
-    E("div", "itemscrim", onClick = { Ui.closeItem() })
+    var askDiscard by remember(id) { mutableStateOf(false) }
+    E("div", "itemscrim", onClick = {
+        if (Ui.modalEditing || Ui.modalCommentDraft) askDiscard = true else Ui.closeItem()
+    })
     E("div", "itemmodal", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to id)) {
         E("div", "imbar") {
             E("span", "key") { T(id) }
@@ -23,4 +30,9 @@ fun ItemModal(s: SessionState.Member) {
         }
         E("div", "imbody") { ItemScreen(id, s, inModal = true) }
     }
+    DiscardConfirmDialog(
+        open = askDiscard,
+        onContinue = { askDiscard = false },
+        onDiscard = { askDiscard = false; Ui.closeItem() },
+    )
 }

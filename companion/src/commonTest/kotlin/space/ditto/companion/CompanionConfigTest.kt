@@ -2,7 +2,9 @@ package space.ditto.companion
 
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.currentEpochMillis
+import space.ditto.server.core.deleteFile
 import space.ditto.server.core.ensureDir
+import space.ditto.server.core.writeFileBytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -146,19 +148,43 @@ class CompanionConfigTest {
     }
 
     @Test
-    fun modulesOfALocalVaultAreOffUntilTurnedOnForThatVault() {
+    fun serversSavedBeforeMcpHadItsOwnSwitchKeepWhatTheyHad() {
+        val path = "build/tmp/companion-mcp-test-${currentEpochMillis()}.json"
+        ensureDir("build/tmp")
+        fun load(servers: String) = CompanionConfigStore.run {
+            writeFileBytes(path, """{"servers":[$servers]}""".encodeToByteArray())
+            load(jsonPath = path, legacyYamlPath = "$path.missing").servers
+        }
+        val old = load("""{"id":"a","name":"A","kind":"LOCAL"},{"id":"b","name":"B","kind":"LOCAL","ai_enabled":true}""")
+        assertEquals(listOf(false, true), old.map { it.mcpEnabled })
+        assertEquals(listOf(false, true), old.map { it.aiEnabled })
+
+        // Saved with the switch, or made now: what it says, and on.
+        assertEquals(listOf(true), load("""{"id":"a","name":"A","kind":"LOCAL","mcp_enabled":true}""").map { it.mcpEnabled })
+        assertTrue(CompanionConfigStore.save(CompanionConfig(servers = old), path))
+        assertEquals(old, CompanionConfigStore.load(jsonPath = path, legacyYamlPath = "$path.missing").servers)
+        assertTrue(ServerProfile(id = "new", name = "New", kind = ServerKind.LOCAL).mcpEnabled)
+        deleteFile(path)
+    }
+
+    @Test
+    fun modulesOfALocalVaultDefaultToMcpOnAndAiOff() {
         // The companion-wide ActivityWatch switch of older versions does not turn it on for a vault.
+        // Local vaults default to MCP on and AI management modules off (DS-70).
         val old = CoreJson.decodeFromString<CompanionConfig>(
             """{"servers":[{"id":"v","name":"V","kind":"LOCAL","vault_dir":"C:\\\\v"}],"ai_enabled":true,"activity_plugin_enabled":true}""",
         )
-        assertFalse(old.servers.single().aiEnabled)
+        assertTrue(old.servers.single().mcpEnabled, "MCP must default to ON for local vaults")
+        assertFalse(old.servers.single().aiEnabled, "AI management modules must default to OFF for local vaults")
         assertFalse(old.servers.single().activityWatchEnabled)
         assertFalse(old.takesActivity())
         assertTrue(old.aiEnabled, "waking robot apps for a remote server is a setting of its own")
 
-        val on = old.copy(servers = old.servers.map { it.copy(aiEnabled = true, activityWatchEnabled = true) })
-        val again = CoreJson.decodeFromString<CompanionConfig>(CoreJson.encodeToString(CompanionConfig.serializer(), on))
-        assertEquals(on, again)
+        val custom = old.copy(servers = old.servers.map { it.copy(mcpEnabled = false, aiEnabled = true, activityWatchEnabled = true) })
+        val again = CoreJson.decodeFromString<CompanionConfig>(CoreJson.encodeToString(CompanionConfig.serializer(), custom))
+        assertEquals(custom, again)
+        assertFalse(again.servers.single().mcpEnabled)
+        assertTrue(again.servers.single().aiEnabled)
         assertTrue(again.takesActivity())
         assertFalse(again.copy(servers = again.servers.map { it.copy(kind = ServerKind.REMOTE) }).takesActivity())
     }

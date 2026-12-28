@@ -1102,7 +1102,15 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
         onDispose { stop?.invoke() }
     }
 
-    // Left-click drag on empty board/column background pans horizontally (and vertically inside a scrollable lane).
+    /** Diminishing rubber-band offset when pulling [over] px past a horizontal scroll edge. */
+    fun rubberBand(over: Double, maxPull: Double = 96.0): Double {
+    if (over == 0.0) return 0.0
+    val a = abs(over)
+    val pulled = (a * maxPull) / (a + maxPull * 1.8)
+    return if (over > 0.0) pulled else -pulled
+}
+
+/** Left-click drag on empty board/column background pans horizontally (with diminishing edge overscroll + bounce-back) and vertically inside a scrollable lane. */
     DisposableEffect(boardEl) {
         val b = boardEl
         if (b == null) {
@@ -1116,6 +1124,46 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
             var startLeft = 0.0
             var laneList: org.w3c.dom.HTMLElement? = null
             var startTop = 0.0
+            var overX = 0.0
+            var wheelOver = 0.0
+            var bounceTimer: Int? = null
+            var wheelTimer: Int? = null
+
+            fun cancelBounce() {
+                bounceTimer?.let { window.clearTimeout(it); bounceTimer = null }
+                wheelTimer?.let { window.clearTimeout(it); wheelTimer = null }
+                b.classList.remove("overscroll-bounce")
+            }
+
+            fun setOverscroll(px: Double) {
+                overX = px
+                if (abs(px) > 0.25 && !prefersReducedMotion()) {
+                    b.classList.add("overscrolling")
+                    b.style.setProperty("--overscroll-x", "${px}px")
+                } else {
+                    b.classList.remove("overscrolling")
+                    b.style.removeProperty("--overscroll-x")
+                }
+            }
+
+            fun releaseOverscroll() {
+                wheelOver = 0.0
+                if (abs(overX) <= 0.5 || prefersReducedMotion()) {
+                    cancelBounce()
+                    setOverscroll(0.0)
+                    return
+                }
+                overX = 0.0
+                b.classList.remove("overscrolling")
+                b.classList.add("overscroll-bounce")
+                b.style.setProperty("--overscroll-x", "0px")
+                bounceTimer?.let { window.clearTimeout(it) }
+                bounceTimer = window.setTimeout({
+                    bounceTimer = null
+                    b.classList.remove("overscroll-bounce")
+                    b.style.removeProperty("--overscroll-x")
+                }, 360)
+            }
 
             val stopPan: () -> Unit = {
                 if (armed || moved) {
@@ -1130,6 +1178,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                         b.classList.remove("panning")
                         kotlinx.browser.document.body?.style?.removeProperty("user-select")
                         try { b.asDynamic().releasePointerCapture(pid) } catch (_: Throwable) {}
+                        releaseOverscroll()
                         updateArrows()
                     }
                 }
@@ -1143,6 +1192,8 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 if (ptype == "mouse" && btn == 0 && target != null &&
                     target.closest(".tc, [data-drag], button, a, input, textarea, select, [role='button'], [role='link'], .hint") == null
                 ) {
+                    cancelBounce()
+                    if (abs(overX) > 0.25) setOverscroll(0.0)
                     armed = true
                     moved = false
                     pointerId = (pe.pointerId as? Number)?.toInt() ?: -1
@@ -1161,7 +1212,7 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                     if (((pe.pointerId as? Number)?.toInt() ?: -2) == pointerId) {
                         val dx = ((pe.clientX as? Number)?.toDouble() ?: startX) - startX
                         val dy = ((pe.clientY as? Number)?.toDouble() ?: startY) - startY
-                        if (!moved && (kotlin.math.abs(dx) > 4.0 || kotlin.math.abs(dy) > 4.0)) {
+                        if (!moved && (abs(dx) > 4.0 || abs(dy) > 4.0)) {
                             moved = true
                             panning = true
                             b.classList.add("panning")
@@ -1170,7 +1221,22 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                         }
                         if (moved) {
                             ev.preventDefault()
-                            b.scrollLeft = startLeft - dx
+                            val maxLeft = maxOf(0.0, (b.scrollWidth - b.clientWidth).toDouble())
+                            val desired = startLeft - dx
+                            when {
+                                desired < 0.0 -> {
+                                    b.scrollLeft = 0.0
+                                    setOverscroll(rubberBand(-desired))
+                                }
+                                desired > maxLeft -> {
+                                    b.scrollLeft = maxLeft
+                                    setOverscroll(-rubberBand(desired - maxLeft))
+                                }
+                                else -> {
+                                    b.scrollLeft = desired
+                                    if (overX != 0.0) setOverscroll(0.0)
+                                }
+                            }
                             laneList?.let { listEl ->
                                 if (listEl.scrollHeight > listEl.clientHeight + 1) {
                                     listEl.scrollTop = startTop - dy
@@ -1188,16 +1254,116 @@ private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCoun
                 }
             }
 
+            // Horizontal trackpad / Shift+wheel overscroll at left/right edges with smooth spring bounce-back.
+            val onWheel: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if (!moved && !prefersReducedMotion()) {
+                    val we = ev.asDynamic()
+                    val dx = (we.deltaX as? Number)?.toDouble() ?: 0.0
+                    val dy = (we.deltaY as? Number)?.toDouble() ?: 0.0
+                    if (abs(dx) > 0.5 && abs(dx) >= abs(dy)) {
+                        val maxLeft = maxOf(0.0, (b.scrollWidth - b.clientWidth).toDouble())
+                        val atLeft = b.scrollLeft <= 0.5 && dx < 0.0
+                        val atRight = b.scrollLeft >= maxLeft - 0.5 && dx > 0.0
+                        if (atLeft || atRight || wheelOver != 0.0) {
+                            cancelBounce()
+                            wheelOver = (wheelOver - dx).coerceIn(-600.0, 600.0)
+                            if ((b.scrollLeft <= 0.5 && wheelOver < 0.0) || (b.scrollLeft >= maxLeft - 0.5 && wheelOver > 0.0)) {
+                                wheelOver = 0.0
+                            }
+                            setOverscroll(rubberBand(wheelOver))
+                            wheelTimer = window.setTimeout({
+                                wheelTimer = null
+                                releaseOverscroll()
+                            }, 110)
+                        }
+                    }
+                }
+            }
+
+            // Touch horizontal swipe overscroll when dragging past the left or right edge.
+            var touchActive = false
+            var touchStartX = 0.0
+            var touchStartY = 0.0
+            var touchStartLeft = 0.0
+            var touchHorizontal: Boolean? = null
+
+            val onTouchStart: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                val te = ev.asDynamic()
+                val touches = te.touches
+                if (touches != null && (touches.length as Int) == 1 && carried == null) {
+                    val t = touches[0]
+                    touchActive = true
+                    touchStartX = (t.clientX as Number).toDouble()
+                    touchStartY = (t.clientY as Number).toDouble()
+                    touchStartLeft = b.scrollLeft
+                    touchHorizontal = null
+                    cancelBounce()
+                } else {
+                    touchActive = false
+                }
+            }
+
+            val onTouchMove: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if (touchActive && carried == null) {
+                    val te = ev.asDynamic()
+                    val touches = te.touches
+                    if (touches != null && (touches.length as Int) == 1) {
+                        val t = touches[0]
+                        val dx = (t.clientX as Number).toDouble() - touchStartX
+                        val dy = (t.clientY as Number).toDouble() - touchStartY
+                        if (touchHorizontal == null && (abs(dx) > 6.0 || abs(dy) > 6.0)) {
+                            touchHorizontal = abs(dx) > abs(dy)
+                        }
+                        if (touchHorizontal == true) {
+                            val maxLeft = maxOf(0.0, (b.scrollWidth - b.clientWidth).toDouble())
+                            val desired = touchStartLeft - dx
+                            when {
+                                desired < 0.0 -> {
+                                    b.scrollLeft = 0.0
+                                    setOverscroll(rubberBand(-desired))
+                                }
+                                desired > maxLeft -> {
+                                    b.scrollLeft = maxLeft
+                                    setOverscroll(-rubberBand(desired - maxLeft))
+                                }
+                                overX != 0.0 -> setOverscroll(0.0)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val onTouchEnd: (org.w3c.dom.events.Event) -> Unit = {
+                if (touchActive) {
+                    touchActive = false
+                    touchHorizontal = null
+                    if (abs(overX) > 0.25) releaseOverscroll()
+                }
+            }
+
+            val passiveOpt = js("({passive:true})")
             b.addEventListener("pointerdown", onDown)
             window.addEventListener("pointermove", onMove)
             window.addEventListener("pointerup", onUp)
             window.addEventListener("pointercancel", onUp)
+            b.asDynamic().addEventListener("wheel", onWheel, passiveOpt)
+            b.asDynamic().addEventListener("touchstart", onTouchStart, passiveOpt)
+            b.asDynamic().addEventListener("touchmove", onTouchMove, passiveOpt)
+            b.asDynamic().addEventListener("touchend", onTouchEnd, passiveOpt)
+            b.asDynamic().addEventListener("touchcancel", onTouchEnd, passiveOpt)
             onDispose {
+                cancelBounce()
+                setOverscroll(0.0)
                 stopPan()
                 b.removeEventListener("pointerdown", onDown)
                 window.removeEventListener("pointermove", onMove)
                 window.removeEventListener("pointerup", onUp)
                 window.removeEventListener("pointercancel", onUp)
+                b.removeEventListener("wheel", onWheel)
+                b.removeEventListener("touchstart", onTouchStart)
+                b.removeEventListener("touchmove", onTouchMove)
+                b.removeEventListener("touchend", onTouchEnd)
+                b.removeEventListener("touchcancel", onTouchEnd)
             }
         }
     }

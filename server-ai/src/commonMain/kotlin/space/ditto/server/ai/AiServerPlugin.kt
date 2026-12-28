@@ -72,116 +72,127 @@ class AiServerPlugin(
     ),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
     private val subscriptions: SubscriptionService? = null,
+    private val aiManagementEnabled: Boolean = true,
+    private val mcpEnabled: Boolean = true,
 ) : ServerPlugin {
-    override val name: String = "ai"
+    override val name: String = if (aiManagementEnabled) "ai" else "mcp"
+    override val reportedNames: List<String> = buildList {
+        if (aiManagementEnabled) add("ai")
+        if (mcpEnabled) add("mcp")
+    }
 
     override fun install(routing: Routing) {
-        chat?.addListener(coordinators)
-        backlog?.addListener(coordinators)
         if (chat != null && backlog != null && !chat.hasProjectsProvider) {
             chat.setProjectsProvider { backlog.listProjects().map { it.id } }
             backlog.addProjectListener { project -> chat.syncProjectChannel(project.id) }
         }
-        accessControl.setProjectRobotsProvider { projId ->
-            coordinators.list().filter { it.project.equals(projId, ignoreCase = true) }.map { it.id }
-        }
-        chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
-        chatExtensions?.addGroupResolver { g ->
-            val all = coordinators.list().filter { it.enabled }
-            when {
-                g.equals("all-agents", ignoreCase = true) || g.equals("everyone", ignoreCase = true) -> all.map { it.id }
-                g.startsWith("participants:", ignoreCase = true) -> {
-                    val proj = g.substringAfter(':').trim()
-                    all.filter { it.project.equals(proj, ignoreCase = true) }.map { it.id }
+        if (aiManagementEnabled) {
+            chat?.addListener(coordinators)
+            backlog?.addListener(coordinators)
+            accessControl.setProjectRobotsProvider { projId ->
+                coordinators.list().filter { it.project.equals(projId, ignoreCase = true) }.map { it.id }
+            }
+            chatExtensions?.addRobotTargetResolver { id -> coordinators.get(id) != null }
+            chatExtensions?.addGroupResolver { g ->
+                val all = coordinators.list().filter { it.enabled }
+                when {
+                    g.equals("all-agents", ignoreCase = true) || g.equals("everyone", ignoreCase = true) -> all.map { it.id }
+                    g.startsWith("participants:", ignoreCase = true) -> {
+                        val proj = g.substringAfter(':').trim()
+                        all.filter { it.project.equals(proj, ignoreCase = true) }.map { it.id }
+                    }
+                    g.startsWith("runtime:", ignoreCase = true) -> {
+                        val rt = g.substringAfter(':').trim()
+                        all.filter { it.runtime.equals(rt, ignoreCase = true) }.map { it.id }
+                    }
+                    else -> emptyList()
                 }
-                g.startsWith("runtime:", ignoreCase = true) -> {
-                    val rt = g.substringAfter(':').trim()
-                    all.filter { it.runtime.equals(rt, ignoreCase = true) }.map { it.id }
-                }
-                else -> emptyList()
+            }
+            chatExtensions?.setAnnouncementResendHandler { announcementId, agentId, text, author ->
+                coordinators.resendAnnouncementWake(announcementId, agentId, text, author)
+            }
+            chat?.setChannelAgentListener { _, project, agentId, added ->
+                if (project.isNotBlank()) coordinators.setChannelSubscription(project, agentId, added)
+            }
+            overview?.addContributor {
+                val coords = coordinators.list()
+                val delivs = coordinators.wakesWithin(CoordinatorRegistry.DAY_MS)
+                val byStatus = coords.groupingBy { c ->
+                    when {
+                        !c.enabled -> "disabled"
+                        c.paused -> "paused"
+                        else -> "idle"
+                    }
+                }.eachCount()
+                val byDelivState = delivs.groupingBy { it.state }.eachCount()
+                mapOf(
+                    "coordinators_total" to JsonPrimitive(coords.size),
+                    "coordinators" to buildJsonObject {
+                        put("total", coords.size)
+                        put("by_status", buildJsonObject { byStatus.forEach { (k, v) -> put(k, v) } })
+                    },
+                    "deliveries_last_24h" to buildJsonObject { byDelivState.forEach { (k, v) -> put(k, v) } },
+                )
+            }
+
+            routing.get("/api/ai/status") {
+                val payload = CoreJson.encodeToString(AiStatusDto(enabled = true, module = "server-ai"))
+                call.respondText(payload, ContentType.Application.Json, HttpStatusCode.OK)
+            }
+
+            if (verifier != null) {
+                lawbook.install(routing, verifier)
+                coordinators.install(routing, verifier)
+                CompanionRoutes(
+                    verifier = verifier,
+                    companionAuth = companionAuth,
+                    coordinators = coordinators,
+                    github = github,
+                    claudeWakeStore = claudeWakeStore,
+                    accessControl = accessControl,
+                ).install(routing)
             }
         }
-        chatExtensions?.setAnnouncementResendHandler { announcementId, agentId, text, author ->
-            coordinators.resendAnnouncementWake(announcementId, agentId, text, author)
-        }
-        chat?.setChannelAgentListener { _, project, agentId, added ->
-            if (project.isNotBlank()) coordinators.setChannelSubscription(project, agentId, added)
-        }
-        overview?.addContributor {
-            val coords = coordinators.list()
-            val delivs = coordinators.wakesWithin(CoordinatorRegistry.DAY_MS)
-            val byStatus = coords.groupingBy { c ->
-                when {
-                    !c.enabled -> "disabled"
-                    c.paused -> "paused"
-                    else -> "idle"
-                }
-            }.eachCount()
-            val byDelivState = delivs.groupingBy { it.state }.eachCount()
-            mapOf(
-                "coordinators_total" to JsonPrimitive(coords.size),
-                "coordinators" to buildJsonObject {
-                    put("total", coords.size)
-                    put("by_status", buildJsonObject { byStatus.forEach { (k, v) -> put(k, v) } })
-                },
-                "deliveries_last_24h" to buildJsonObject { byDelivState.forEach { (k, v) -> put(k, v) } },
-            )
-        }
 
-        routing.get("/api/ai/status") {
-            val payload = CoreJson.encodeToString(AiStatusDto(enabled = true, module = "server-ai"))
-            call.respondText(payload, ContentType.Application.Json, HttpStatusCode.OK)
-        }
+        if (mcpEnabled) {
+            OAuthMetadataRoutes(publicOrigin).install(routing)
 
-        OAuthMetadataRoutes(publicOrigin).install(routing)
+            val oauthServer = if (verifier != null) {
+                OAuthServer(
+                    sessionVerifier = verifier,
+                    firestore = firestore,
+                    legacyStateLoader = legacyStateLoader,
+                    accessControl = accessControl,
+                    publicOrigin = publicOrigin,
+                    http = http,
+                ).also { it.install(routing) }
+            } else {
+                null
+            }
 
-        val oauthServer = if (verifier != null) {
-            OAuthServer(
-                sessionVerifier = verifier,
-                firestore = firestore,
-                legacyStateLoader = legacyStateLoader,
-                accessControl = accessControl,
-                publicOrigin = publicOrigin,
-                http = http,
-            ).also { it.install(routing) }
-        } else {
-            null
-        }
-
-        if (verifier != null) {
-            lawbook.install(routing, verifier)
-            coordinators.install(routing, verifier)
-            CompanionRoutes(
-                verifier = verifier,
-                companionAuth = companionAuth,
-                coordinators = coordinators,
-                github = github,
-                claudeWakeStore = claudeWakeStore,
-                accessControl = accessControl,
-            ).install(routing)
-        }
-
-        val combinedMcpAuth = McpAuthenticator { tok ->
-            oauthServer?.authenticate(tok) ?: mcpAuth?.authenticate(tok)
-        }
-        if (oauthServer != null || mcpAuth != null) {
-            McpHandler(
-                auth = combinedMcpAuth,
-                coordinators = coordinators,
-                lawbook = lawbook,
-                chat = chat,
-                chatExtensions = chatExtensions,
-                backlog = backlog,
-                roadmap = roadmap,
-                wiki = wiki,
-                imageStore = imageStore,
-                publicOrigin = publicOrigin,
-                http = http,
-                firestore = firestore,
-                accessControl = accessControl,
-                dnsResolver = dnsResolver,
-                subscriptions = subscriptions,
-            ).install(routing)
+            val combinedMcpAuth = McpAuthenticator { tok ->
+                oauthServer?.authenticate(tok) ?: mcpAuth?.authenticate(tok)
+            }
+            if (oauthServer != null || mcpAuth != null) {
+                McpHandler(
+                    auth = combinedMcpAuth,
+                    coordinators = coordinators,
+                    lawbook = lawbook,
+                    chat = chat,
+                    chatExtensions = chatExtensions,
+                    backlog = backlog,
+                    roadmap = roadmap,
+                    wiki = wiki,
+                    imageStore = imageStore,
+                    publicOrigin = publicOrigin,
+                    http = http,
+                    firestore = firestore,
+                    accessControl = accessControl,
+                    dnsResolver = dnsResolver,
+                    subscriptions = subscriptions,
+                    aiManagementEnabled = aiManagementEnabled,
+                ).install(routing)
+            }
         }
     }
 }

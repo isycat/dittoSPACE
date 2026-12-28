@@ -5,6 +5,9 @@ import kotlin.native.OsFamily
 import kotlin.native.Platform
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.deleteFile
 import space.ditto.server.core.ensureDir
@@ -31,7 +34,9 @@ data class ServerProfile(
     @SerialName("vault_dir") val vaultDir: String = "",
     /** Loopback port for local vault server (always binds strictly to 127.0.0.1). */
     val port: Int = DEFAULT_LOCAL_PORT,
-    /** Local vaults only: runs the AI module (robots, MCP) in this server. */
+    /** Local vaults only: exposes the `/mcp` endpoint (with OAuth) so MCP clients can connect. ON for a new server. */
+    @SerialName("mcp_enabled") val mcpEnabled: Boolean = true,
+    /** Local vaults only: runs the AI management modules (robots, lawbook, wakes, deliveries). Default OFF. */
     @SerialName("ai_enabled") val aiEnabled: Boolean = false,
     /** Local vaults only: takes time from ActivityWatch and shows it on this server's pages. */
     @SerialName("activitywatch_enabled") val activityWatchEnabled: Boolean = false,
@@ -167,7 +172,8 @@ object CompanionConfigStore {
         val jsonBytes = readFileBytes(jsonPath)
         if (jsonBytes != null) {
             val parsed = runCatching {
-                CoreJson.decodeFromString<CompanionConfig>(jsonBytes.decodeToString())
+                val text = jsonBytes.decodeToString()
+                keepMcpAsItWas(CoreJson.decodeFromString<CompanionConfig>(text), CoreJson.parseToJsonElement(text).jsonObject)
             }.getOrNull()
             if (parsed != null) return parsed
         }
@@ -178,6 +184,16 @@ object CompanionConfigStore {
             return migrated
         }
         return CompanionConfig()
+    }
+
+    /** MCP was part of the AI switch before it had one of its own, so a server saved without `mcp_enabled` keeps what it had. */
+    private fun keepMcpAsItWas(config: CompanionConfig, saved: JsonObject): CompanionConfig {
+        val servers = saved["servers"]?.jsonArray ?: return config
+        return config.copy(
+            servers = config.servers.mapIndexed { i, server ->
+                if ("mcp_enabled" in servers[i].jsonObject) server else server.copy(mcpEnabled = server.aiEnabled)
+            },
+        )
     }
 
     fun save(

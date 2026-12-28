@@ -101,6 +101,7 @@ object CompanionApp : PreferencesCallbacks {
     private val activityPlugin = ActivityPluginManager(activityStore)
     private var trayHwnd: HWND? = null
     private var restarting = false
+    private var pendingUpdateError: String? = null
 
     /** The local vault that the first-run dialog waits for. It is saved once its server answers. */
     private var firstVault: ServerProfile? = null
@@ -143,7 +144,7 @@ object CompanionApp : PreferencesCallbacks {
         // Must run BEFORE any window/UI call so Windows renders at true native DPI (never blurry DWM scaling).
         WindowsPlatform.initUiRuntime()
 
-        // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470] [--ai] [--activitywatch]`)
+        // Optional foreground local server mode for CLI/testing (`--serve-local <vaultDir> [--port 18470] [--no-mcp] [--ai] [--activitywatch]`)
         val serveIdx = args.indexOf("--serve-local")
         if (serveIdx >= 0) {
             val vaultDir = args.getOrNull(serveIdx + 1)?.takeIf { it.isNotBlank() } ?: CompanionPaths.defaultVaultDir()
@@ -156,6 +157,7 @@ object CompanionApp : PreferencesCallbacks {
                     kind = ServerKind.LOCAL,
                     vaultDir = vaultDir,
                     port = port.coerceIn(1024, 65535),
+                    mcpEnabled = "--no-mcp" !in args,
                     aiEnabled = "--ai" in args,
                     activityWatchEnabled = "--activitywatch" in args,
                 ),
@@ -441,9 +443,23 @@ object CompanionApp : PreferencesCallbacks {
             return 0
         }
         if (msg.toInt() == WM_RESTART) {
-            localServer.stop()
-            WindowsPlatform.restartSelf()
-            trayHwnd?.let { DestroyWindow(it) }
+            val err = pendingUpdateError
+            pendingUpdateError = null
+            if (err != null) {
+                restarting = false
+                refreshTrayIcon()
+                ConfirmDialog.ask(
+                    owner = PreferencesWindow.visibleHwnd(),
+                    title = "Update could not be installed",
+                    text = "dittoSPACE could not check for or install an update:\n$err\n\nRestart with the current build anyway?",
+                    action = "Restart anyway",
+                    kind = ButtonKind.MAIN,
+                ) {
+                    finishRestartNow()
+                }
+                return 0
+            }
+            finishRestartNow()
             return 0
         }
         if (msg.toInt() == WM_DESTROY) {
@@ -495,19 +511,25 @@ object CompanionApp : PreferencesCallbacks {
         }
     }
 
-    /** Installs a newer build from GitHub Releases if available, then starts again. A failed check only skips the update. */
+    private fun finishRestartNow() {
+        localServer.stop()
+        WindowsPlatform.restartSelf()
+        trayHwnd?.let { DestroyWindow(it) }
+    }
+
+    /** Installs a newer build from GitHub Releases if available, then starts again. Tells the user if the update check fails. */
     private fun restart() {
         if (restarting) return
         restarting = true
+        pendingUpdateError = null
         refreshTrayIcon()
         val hwnd = trayHwnd
         restartScope.launch {
-            val result = try {
-                SelfUpdate.installNewer()
-            } catch (e: Exception) {
-                "skipped, ${e.message}"
+            val outcome = SelfUpdate.checkAndInstall()
+            CompanionLogger.log("update: ${outcome.logLine}")
+            if (outcome is UpdateOutcome.Failed) {
+                pendingUpdateError = outcome.reason
             }
-            CompanionLogger.log("update: $result")
             PostMessageW(hwnd, WM_RESTART.toUInt(), 0u, 0)
         }
     }

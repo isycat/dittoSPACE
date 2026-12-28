@@ -19,6 +19,9 @@ object Features {
     /** Robots: their pages, settings, mentions and marks. Off as well for somebody who may not see robots. */
     val ai: Boolean get() = "ai" in modules && !Permissions.lacks("ROBOTS_READ")
 
+    /** MCP endpoint (`/mcp`) is mounted on this server. */
+    val mcp: Boolean get() = "mcp" in modules
+
     /** Time from ActivityWatch on the Activity page. */
     val activityWatch: Boolean get() = "activitywatch" in modules
 

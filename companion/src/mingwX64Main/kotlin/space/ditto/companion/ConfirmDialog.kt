@@ -57,17 +57,19 @@ object ConfirmDialog {
     private var ownerHwnd: HWND? = null
     private var text = ""
     private var action = ""
+    private var buttonKind: ButtonKind = ButtonKind.DANGER
     private var onYes: (() -> Unit)? = null
     private var hits: List<RectHit> = emptyList()
     private var hoveredId: String? = null
 
-    fun ask(owner: HWND?, title: String, text: String, action: String, onYes: () -> Unit): Unit = memScoped {
+    fun ask(owner: HWND?, title: String, text: String, action: String, kind: ButtonKind = ButtonKind.DANGER, onYes: () -> Unit): Unit = memScoped {
         hwnd?.let {
             SetForegroundWindow(it)
             return
         }
         this@ConfirmDialog.text = text
         this@ConfirmDialog.action = action
+        this@ConfirmDialog.buttonKind = kind
         this@ConfirmDialog.onYes = onYes
         ownerHwnd = owner
         hoveredId = null
@@ -137,9 +139,10 @@ object ConfirmDialog {
         then?.invoke()
     }
 
-    internal fun drawPreview(c: GfxCanvas, w: Int, h: Int, text: String, action: String) {
+    internal fun drawPreview(c: GfxCanvas, w: Int, h: Int, text: String, action: String, kind: ButtonKind = ButtonKind.DANGER) {
         this.text = text
         this.action = action
+        this.buttonKind = kind
         draw(c, w, h)
     }
 
@@ -150,7 +153,7 @@ object ConfirmDialog {
             text, c.s(PAD_DP), c.s(8), w - c.s(PAD_DP), h - c.s(20 + DIALOG_BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(c.dpi),
             DT_LEFT or DT_WORDBREAK or DT_NOPREFIX,
         )
-        drawDialogButtons(c, w, h, action, ButtonKind.DANGER, hoveredId, out, ::close, ::confirm)
+        drawDialogButtons(c, w, h, action, buttonKind, hoveredId, out, ::close, ::confirm)
         return out
     }
 

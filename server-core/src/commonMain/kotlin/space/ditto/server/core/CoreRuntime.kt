@@ -301,8 +301,8 @@ class CoreRuntime(
                         .split(Regex("[,;\\s]+"))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() },
-                    board = env("DS_BOARD", "dittospace"),
-                    boardName = env("DS_BOARD_NAME", "dittoSPACE"),
+                    board = env("DS_BOARD"),
+                    boardName = env("DS_BOARD_NAME"),
                 ),
             )
 
@@ -353,7 +353,6 @@ class CoreRuntime(
                 eventsAppStore = eventsAppStore,
                 dataAppStore = dataAppStore,
             )
-            val board = env("DS_BOARD")
             val dataRepoSetupRoutes = if (dataAppStore != null && ghClient != null) {
                 DataRepoSetupRoutes(
                     verifier = verifier,
@@ -364,11 +363,6 @@ class CoreRuntime(
                     dataRepo = ghRepo,
                     publicOrigin = publicUrl,
                     firstOwner = firstOwner,
-                    firstProject = if (board.isBlank()) null else ProjectDto(
-                        id = board,
-                        key = board.filter { it.isLetterOrDigit() }.take(4).uppercase().ifEmpty { "PRJ" },
-                        name = env("DS_BOARD_NAME", board),
-                    ),
                 )
             } else {
                 null

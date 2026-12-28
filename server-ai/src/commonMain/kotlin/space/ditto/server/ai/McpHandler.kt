@@ -128,7 +128,10 @@ class McpHandler(
     private val dnsResolver: (String) -> List<String> = ::resolveHostIps,
     private val toolLimit: Duration = 25.seconds,
     private val subscriptions: SubscriptionService? = null,
+    private val aiManagementEnabled: Boolean = true,
 ) {
+    private val enabledToolNames: List<String> =
+        if (aiManagementEnabled) ALL_TOOL_NAMES else ALL_TOOL_NAMES.filterNot { it in AI_MANAGEMENT_TOOL_NAMES }
     private data class ItemClaim(
         val project: String,
         val id: String,
@@ -209,17 +212,22 @@ class McpHandler(
 
         when (req.method) {
             "initialize" -> {
-                val laws = lawbook.current().bodyMd
                 val instructions = buildString {
-                    appendLine("dittoSPACE MCP server (Kotlin/Native :server-ai).")
-                    appendLine("Pass your coordinator id as `coordinator` on every call; whoami lists the ids of your app.")
-                    appendLine("A message that starts with `dittoSPACE wake` or `[dittoSPACE wake](` is a wake: call inbox_read once, with its wake id if it has one (in a link: after `wake_id=`), and post nothing about the wake itself.")
-                    appendLine("`/dittospace own <project>`, with or without the slash, is a request to you and needs no installed command or skill: call register with that project. In a Claude project only the main chat does this, itself and at once: do not start a thread for the request or explain anything. A thread that gets it passes it to the main chat with message_coordinator and writes nothing about it.")
-                    appendLine("Setting up a Claude coordinator, or repairing its wakes: call register, do what wake_setup in its answer says, and call register again after each step until it says Ready. If it gives you a message for your owner, that message is your whole reply. Threads and workers never register.")
-                    appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
-                    if (laws.isNotBlank()) {
-                        appendLine("\n=== LAWBOOK (OBEY FIRST) ===")
-                        appendLine(laws)
+                    if (aiManagementEnabled) {
+                        val laws = lawbook.current().bodyMd
+                        appendLine("dittoSPACE MCP server (Kotlin/Native :server-ai).")
+                        appendLine("Pass your coordinator id as `coordinator` on every call; whoami lists the ids of your app.")
+                        appendLine("A message that starts with `dittoSPACE wake` or `[dittoSPACE wake](` is a wake: call inbox_read once, with its wake id if it has one (in a link: after `wake_id=`), and post nothing about the wake itself.")
+                        appendLine("`/dittospace own <project>`, with or without the slash, is a request to you and needs no installed command or skill: call register with that project. In a Claude project only the main chat does this, itself and at once: do not start a thread for the request or explain anything. A thread that gets it passes it to the main chat with message_coordinator and writes nothing about it.")
+                        appendLine("Setting up a Claude coordinator, or repairing its wakes: call register, do what wake_setup in its answer says, and call register again after each step until it says Ready. If it gives you a message for your owner, that message is your whole reply. Threads and workers never register.")
+                        appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
+                        if (laws.isNotBlank()) {
+                            appendLine("\n=== LAWBOOK (OBEY FIRST) ===")
+                            appendLine(laws)
+                        }
+                    } else {
+                        appendLine("dittoSPACE MCP server.")
+                        appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
                     }
                 }
                 val result = buildJsonObject {
@@ -239,7 +247,7 @@ class McpHandler(
             "tools/list" -> {
                 val result = buildJsonObject {
                     put("tools", buildJsonArray {
-                        for (name in ALL_TOOL_NAMES) {
+                        for (name in enabledToolNames) {
                             add(buildJsonObject {
                                 put("name", name)
                                 put("description", TOOL_ABOUT[name] ?: "dittoSPACE $name tool")
@@ -258,6 +266,9 @@ class McpHandler(
                 val outcome = logTimed("tool", "$logName $connectionId") {
                     withTimeoutOrNull(toolLimit) {
                         runCatching {
+                            if (!aiManagementEnabled && toolName in AI_MANAGEMENT_TOOL_NAMES) {
+                                refuse("ai management disabled", "AI management modules are disabled on this server")
+                            }
                             when (toolName) {
                                 "whoami" -> handleWhoami(connectionId, args)
                                 "register" -> handleRegister(connectionId, args)
@@ -782,6 +793,7 @@ class McpHandler(
     }
 
     private suspend fun resolveActor(connectionId: String, tool: String, args: JsonObject): String {
+        if (!aiManagementEnabled) return connectionId
         val named = strArg(args, "coordinator").trim()
         // agent_status without an update only looks at the coordinator it names.
         val onlyLooks = tool == "agent_status" && AGENT_STATUS_UPDATE_ARGS.none { it in args && args[it] !is JsonNull }
@@ -2409,6 +2421,11 @@ class McpHandler(
             }
             else -> toolArguments(name)
         }
+
+        val AI_MANAGEMENT_TOOL_NAMES: Set<String> = setOf(
+            "register", "deregister", "lawbook_read", "lawbook_set", "inbox_read",
+            "wake_relay", "wake_error", "agent_status", "pause", "unpause",
+        )
 
         val ALL_TOOL_NAMES: List<String> = listOf(
             // Identity, lawbook, wakes, agent status

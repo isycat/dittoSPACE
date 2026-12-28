@@ -36,10 +36,11 @@ class LocalAiPluginTest {
     private val vault = "build/tmp/local-ai-test-${currentEpochMillis()}-${Random.nextInt(1_000_000)}"
     private val origin = "http://127.0.0.1:18470"
 
-    private fun serve(ai: Boolean, block: suspend (HttpClient) -> Unit) = testApplication {
+    private fun serve(ai: Boolean, mcp: Boolean = ai, block: suspend (HttpClient) -> Unit) = testApplication {
         val runtime = createLocalVaultRuntime(vaultDir = vault, port = 18470, version = "test")
+        val plugin = if (ai || mcp) createLocalAiPlugin(runtime, vault, origin, aiManagementEnabled = ai, mcpEnabled = mcp) else null
         application {
-            configureCoreServer(runtime.config, listOfNotNull(if (ai) createLocalAiPlugin(runtime, vault, origin) else null), runtime)
+            configureCoreServer(runtime.config, listOfNotNull(plugin), runtime)
         }
         block(createClient { followRedirects = false })
     }
@@ -85,6 +86,55 @@ class LocalAiPluginTest {
             assertContains(client.page("/api/coordinators").bodyAsText(), "garden-codex")
             assertContains(client.page("/api/lawbook").bodyAsText(), "Water the plants.")
             assertEquals(HttpStatusCode.OK, client.mcp(token, "whoami", "{}").status)
+        }
+    }
+
+    @Test
+    fun mcpAndAiManagementWorkIndependently() {
+        // MCP ON, AI management modules OFF (default for local servers):
+        // /mcp and OAuth work for core tools; AI management routes and coordinator tools are off.
+        serve(ai = false, mcp = true) { client ->
+            val health = client.page("/api/health").bodyAsText()
+            assertContains(health, "\"mcp\"")
+            assertFalse(health.contains("\"ai\""))
+            assertEquals(HttpStatusCode.NotFound, client.page("/api/ai/status").status)
+            assertEquals(HttpStatusCode.NotFound, client.page("/api/coordinators").status)
+            assertEquals(HttpStatusCode.NotFound, client.page("/api/lawbook").status)
+            assertEquals(HttpStatusCode.NotFound, client.page("/api/runtimes").status)
+            assertEquals(HttpStatusCode.OK, client.page("/.well-known/oauth-protected-resource").status)
+
+            val token = client.signInRobot()
+            val listResp = client.post("/mcp") {
+                header(HttpHeaders.Host, "127.0.0.1:18470")
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""")
+            }
+            assertEquals(HttpStatusCode.OK, listResp.status)
+            val listBody = listResp.bodyAsText()
+            assertContains(listBody, "\"task_list\"")
+            assertFalse(listBody.contains("\"register\""))
+            assertFalse(listBody.contains("\"lawbook_read\""))
+
+            val projectsResp = client.mcp(token, "project_list", "{}")
+            assertEquals(HttpStatusCode.OK, projectsResp.status)
+            assertFalse(projectsResp.bodyAsText().contains("coordinator is required"))
+
+            val regResp = client.mcp(token, "register", """{"project":"garden"}""")
+            assertContains(regResp.bodyAsText(), "AI management modules are disabled")
+        }
+
+        // MCP OFF, AI management modules ON:
+        // /api/coordinators, /api/lawbook, /api/ai/status work; /mcp and OAuth are 404.
+        serve(ai = true, mcp = false) { client ->
+            val health = client.page("/api/health").bodyAsText()
+            assertContains(health, "\"ai\"")
+            assertFalse(health.contains("\"mcp\""))
+            assertEquals(HttpStatusCode.OK, client.page("/api/ai/status").status)
+            assertEquals(HttpStatusCode.OK, client.page("/api/coordinators").status)
+            assertEquals(HttpStatusCode.OK, client.page("/api/lawbook").status)
+            assertEquals(HttpStatusCode.NotFound, client.page("/.well-known/oauth-protected-resource").status)
+            assertEquals(HttpStatusCode.NotFound, client.mcp("x", "whoami", "{}").status)
         }
     }
 

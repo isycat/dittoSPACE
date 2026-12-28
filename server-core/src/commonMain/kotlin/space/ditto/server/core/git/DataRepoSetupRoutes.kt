@@ -64,7 +64,6 @@ suspend fun loadMembers(gh: GitHubClient, store: GitHubEventsAppStore?, firstOwn
 }
 
 private const val MEMBERS_YAML = "config/members.yaml"
-private const val PROJECTS_YAML = "config/projects.yaml"
 
 /**
  * `GET /github/setup`: the page where the owner of a new server connects the data repo. It makes the GitHub App from a
@@ -80,7 +79,7 @@ class DataRepoSetupRoutes(
     private val dataRepo: String,
     private val publicOrigin: String,
     private val firstOwner: Member?,
-    private val firstProject: ProjectDto?,
+    @Suppress("UNUSED_PARAMETER") firstProject: ProjectDto? = null,
     private val githubApiBase: String = "https://api.github.com",
     nowMillis: () -> Long = ::currentEpochMillis,
 ) {
@@ -202,13 +201,10 @@ class DataRepoSetupRoutes(
         call.respondRedirect(GitHubAppManifest.installUrl(app.slug) ?: "/github/setup")
     }
 
-    /** True when it wrote `config/members.yaml`. */
+    /** True when it wrote `config/members.yaml`. Setup creates no projects; the owner names the first project on first run. */
     private suspend fun addMissingFiles(): Boolean {
         if (gh.getFile(MEMBERS_YAML) != null) return false
         val owner = firstOwner ?: return false
-        if (firstProject != null && gh.getFile(PROJECTS_YAML) == null) {
-            gh.putFile(PROJECTS_YAML, GitHubBacklogStore.upsertProjectInYaml("", firstProject), "Add the first project")
-        }
         val quoted = { raw: String -> GitHubBacklogStore.yamlQuoteIfNeeded(raw) }
         val yaml = buildString {
             appendLine("# Everybody who may sign in. Add a person with their Google account, or their numeric GitHub id as github_id.")

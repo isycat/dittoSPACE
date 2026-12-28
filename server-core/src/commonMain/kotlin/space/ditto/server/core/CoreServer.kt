@@ -141,6 +141,7 @@ val StripBasePathPlugin = createApplicationPlugin(name = "StripBasePath") {
  */
 interface ServerPlugin {
     val name: String
+    val reportedNames: List<String> get() = listOf(name)
     fun install(routing: Routing)
 }
 
@@ -236,7 +237,7 @@ fun Application.configureCoreServer(
         install(HideFromSearchPlugin)
     }
     installRequestLimit(config.requestLimit)
-    val pluginNames = plugins.map { it.name }
+    val pluginNames = plugins.flatMap { it.reportedNames }
     routing {
         // Matches Go backend GET /health ("ok\n") for Cloud Run health probes.
         get("/health") {

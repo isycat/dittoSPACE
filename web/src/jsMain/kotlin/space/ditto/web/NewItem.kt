@@ -57,6 +57,7 @@ fun NewItemDialog(s: SessionState.Member) {
     var tags by remember { mutableStateOf<List<String>>(emptyList()) }
     var tagInput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var askDiscard by remember { mutableStateOf(false) }
 
     fun mergeTags(existing: List<String>, raw: String): List<String> {
         val next = existing.toMutableList()
@@ -125,7 +126,7 @@ fun NewItemDialog(s: SessionState.Member) {
     Div({
         classes("cmdk")
         attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "New item")
-        onClick { e -> if (e.target == e.currentTarget && !busy) Ui.newItem = false }
+        onClick { e -> if (e.target == e.currentTarget && !busy) askDiscard = true }
     }) {
         Div({
             classes("cmdk-box", "newitem")
@@ -327,4 +328,9 @@ fun NewItemDialog(s: SessionState.Member) {
             }
         }
     }
+    DiscardConfirmDialog(
+        open = askDiscard,
+        onContinue = { askDiscard = false },
+        onDiscard = { askDiscard = false; Ui.newItem = false },
+    )
 }

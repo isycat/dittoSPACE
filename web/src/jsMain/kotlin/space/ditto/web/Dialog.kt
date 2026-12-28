@@ -65,6 +65,8 @@ fun DialogLayer() {
     var vals by remember(s) { mutableStateOf(s.fields.associate { it.key to it.value }) }
     var busy by remember(s) { mutableStateOf(false) }
     var err by remember(s) { mutableStateOf<String?>(null) }
+    var askDiscard by remember(s) { mutableStateOf(false) }
+    val isForm = s.fields.isNotEmpty()
     val ready = !busy && s.fields.all { !it.required || vals[it.key].orEmpty().isNotBlank() }
     fun go() {
         if (!ready) return
@@ -75,7 +77,11 @@ fun DialogLayer() {
             finally { busy = false }
         }
     }
-    E("div", "itemscrim", onClick = { if (!busy) Dlg.cur = null })
+    E("div", "itemscrim", onClick = {
+        if (!busy) {
+            if (isForm) askDiscard = true else Dlg.cur = null
+        }
+    })
     E("div", "itemmodal dsdlg", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
         E("div", "imbar") {
             E("h3") { T(s.title) }
@@ -158,6 +164,31 @@ fun DialogLayer() {
                 attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
                 s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
             }
+        }
+    }
+    DiscardConfirmDialog(
+        open = askDiscard,
+        onContinue = { askDiscard = false },
+        onDiscard = { askDiscard = false; Dlg.cur = null },
+    )
+}
+
+/** Confirmation shown when clicking or tapping the background of an edit or create dialog (DS-74). */
+@Composable
+fun DiscardConfirmDialog(open: Boolean, onContinue: () -> Unit, onDiscard: () -> Unit) {
+    if (!open) return
+    E("div", "itemscrim discard-scrim", onClick = { onContinue() })
+    E("div", "itemmodal dsdlg discard-dlg", attrs = mapOf("role" to "alertdialog", "aria-modal" to "true", "aria-label" to "Discard changes?")) {
+        E("div", "imbar") {
+            E("h3") { T("Discard changes?") }
+            E("button", "ib end", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { onContinue() }) { Icon("close") }
+        }
+        E("div", "imbody col") {
+            E("p", "mut") { T("Keep editing, or discard what you entered?") }
+        }
+        E("div", "dlgfoot") {
+            E("button", "btn out", onClick = { onContinue() }) { T("Continue") }
+            E("button", "btn danger", onClick = { onDiscard() }) { T("Discard") }
         }
     }
 }

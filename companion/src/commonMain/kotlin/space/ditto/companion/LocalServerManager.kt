@@ -23,13 +23,23 @@ import space.ditto.server.core.local.LocalActivityReadRoutes
 import space.ditto.server.core.local.LocalActivityStore
 import space.ditto.server.core.local.createLocalVaultRuntime
 
-/** What [profile] turns on. Both are off by default, and nothing of a module that is off is mounted. */
+/** What [profile] turns on. Nothing of a module that is off is mounted. */
 internal fun localServerPlugins(
     profile: ServerProfile,
     runtime: CoreRuntime,
     activityStore: LocalActivityStore,
 ): List<ServerPlugin> = buildList {
-    if (profile.aiEnabled) add(createLocalAiPlugin(runtime, profile.vaultDir, profile.browserUrl()))
+    if (profile.aiEnabled || profile.mcpEnabled) {
+        add(
+            createLocalAiPlugin(
+                runtime = runtime,
+                vaultDir = profile.vaultDir,
+                origin = profile.browserUrl(),
+                aiManagementEnabled = profile.aiEnabled,
+                mcpEnabled = profile.mcpEnabled,
+            ),
+        )
+    }
     if (profile.activityWatchEnabled) {
         val routes = LocalActivityReadRoutes(activityStore)
         add(

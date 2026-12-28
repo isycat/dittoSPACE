@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
 import kotlinx.browser.window
+import org.jetbrains.compose.web.attributes.disabled
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
@@ -136,6 +137,10 @@ fun Workspace(s: SessionState.Member) {
 
 private data class Dest(val route: Route, val icon: String, val label: String, val key: String? = null)
 
+private fun Route.needsProject(): Boolean =
+    this == Route.Backlog || this == Route.Board || this == Route.Roadmap ||
+        this is Route.Item || (this is Route.Wiki && this.space == null)
+
 private val HOME_DEST = Dest(Route.Later("overview"), "home", "Home")
 private val CORE_RAIL = listOf(
     Dest(Route.Backlog, "list", "Backlog", "G B"),
@@ -172,6 +177,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         Route.Later("flow") -> Route.Later("activity")
         else -> route
     }
+    val noProjects = (Projects.loaded && !Projects.hasAny) || (!Projects.loaded && Config.project.isEmpty())
     val sidebarOpen = if (Ui.compact()) Ui.drawer else Ui.railOpen
     Div({
         classes("app"); id("shell")
@@ -182,7 +188,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
         Nav({ classes("rail"); attr("aria-label", "Main") }) {
             ScrollHints("rail-scroll", nav = false) {
                 DestLink(HOME_DEST, HOME_DEST.route == navRoute, extra = "rail-home")
-                rail.forEach { DestLink(it, it.route == navRoute) }
+                rail.forEach { DestLink(it, it.route == navRoute, disabled = noProjects && it.route.needsProject()) }
                 Span({ classes("gap") })
                 DestLink(SETTINGS, SETTINGS.route == navRoute)
             }
@@ -204,9 +210,15 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             if (Permissions.can("ITEMS_CREATE", Config.project)) {
                 Button({
                     classes("btn", "top-create")
-                    attr("title", "New item  C")
+                    if (noProjects) {
+                        disabled()
+                        attr("aria-disabled", "true")
+                        attr("title", "Create a project first")
+                    } else {
+                        attr("title", "New item  C")
+                    }
                     attr("aria-label", "New item")
-                    onClick { newItem() }
+                    onClick { if (!noProjects) newItem() }
                 }) {
                     Icon("add")
                     Span({ classes("word") }) { Text("Create") }
@@ -215,11 +227,23 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             UserMenu(s)
         }
         Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
-            val needsProject = route == Route.Backlog || route == Route.Board || route == Route.Roadmap ||
-                route is Route.Item || (route is Route.Wiki && route.space == null)
-            if (needsProject && Config.project.isEmpty()) Div({ classes("card", "empty") }) {
-                Span({ classes("mut") }) { Text(if (Projects.loaded) "There are no projects yet." else "No project open yet.") }
-                if (Projects.loaded && Permissions.can("PROJECTS_WRITE")) Button({ classes("btn"); onClick { newProjectDialog() } }) { Icon("add"); Text("New project") }
+            if (route.needsProject() && Config.project.isEmpty()) Div({ classes("card", "empty", "first-run") }) {
+                if (!Projects.loaded) {
+                    Span({ classes("mut") }) { Text("Loading…") }
+                } else {
+                    Span({ classes("kind", "spec", "big-kind") }) { Icon("folder", "l") }
+                    P({ classes("mut", "first-run-copy") }) {
+                        Text(
+                            if (Permissions.can("PROJECTS_WRITE")) "There are no projects yet. Create your first project to open this view."
+                            else "There are no projects yet. Ask a workspace owner to create the first project.",
+                        )
+                    }
+                    if (Permissions.can("PROJECTS_WRITE")) Button({
+                        classes("btn", "pri")
+                        attr("type", "button")
+                        onClick { newProjectDialog("Create your first project") }
+                    }) { Icon("add"); Text("Create your first project") }
+                }
             }
             else when (route) {
                 Route.Backlog, Route.Board -> BoardScreen(board, route, s)
@@ -253,7 +277,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 }
                 Span({ classes("dl") }) { Text("More") }
             }
-            bottom.forEach { DestLink(it, it.route == navRoute && !Ui.drawer) }
+            bottom.forEach { DestLink(it, it.route == navRoute && !Ui.drawer, disabled = noProjects && it.route.needsProject()) }
         }
     }
 }
@@ -261,7 +285,22 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
 private fun newItem() { Ui.newItem = true }
 
 @Composable
-private fun DestLink(d: Dest, active: Boolean, extra: String = "") {
+private fun DestLink(d: Dest, active: Boolean, extra: String = "", disabled: Boolean = false) {
+    if (disabled) {
+        Button({
+            classes("dest"); if (extra.isNotEmpty()) classes(extra)
+            attr("type", "button")
+            disabled()
+            attr("aria-disabled", "true")
+            attr("title", "${d.label} — create a project first")
+        }) {
+            Span({ classes("ind") }) {
+                Icon(d.icon, "l")
+            }
+            Span({ classes("dl") }) { Text(d.label) }
+        }
+        return
+    }
     A(d.route.path, {
         classes("dest"); if (extra.isNotEmpty()) classes(extra); if (active) attr("aria-current", "page"); attr("title", if (d.key != null) "${d.label}  ${d.key}" else d.label)
         // On a phone, tapping Chat while a channel is open shows the channel list (the stream only fits one pane).
@@ -516,7 +555,11 @@ private fun NoSuchPage() {
     Div({ classes("card", "empty", "later") }) {
         Span({ classes("kind", "spec", "big-kind") }) { Icon("search", "l") }
         P({ classes("mut") }) { Text("This server has no such page.") }
-        A(Route.Backlog.path, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
+        if (Config.project.isEmpty()) {
+            A(Route.Later("overview").path, { classes("btn", "tonal") }) { Icon("home"); Text("Go home") }
+        } else {
+            A(Route.Backlog.path, { classes("btn", "tonal") }) { Icon("list"); Text("Open the backlog") }
+        }
     }
 }
 

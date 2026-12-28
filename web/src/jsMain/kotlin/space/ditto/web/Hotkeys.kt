@@ -76,17 +76,17 @@ object Hotkeys {
         if (now - gPending < 1500) {
             gPending = -1e9
             when (e.key.lowercase()) {
-                "b" -> if (Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Backlog); e.preventDefault() }
-                "k" -> if (Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Board); e.preventDefault() }
-                "r" -> if (Permissions.can("BACKLOG_READ", Config.project) && Projects.roadmapEnabled(Config.project)) { Ui.go(Route.Roadmap); e.preventDefault() }
-                "w" -> if (Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = Config.project)) { Ui.go(Route.Wiki()); e.preventDefault() }
+                "b" -> if (Config.project.isNotEmpty() && Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Backlog); e.preventDefault() }
+                "k" -> if (Config.project.isNotEmpty() && Permissions.can("BACKLOG_READ", Config.project)) { Ui.go(Route.Board); e.preventDefault() }
+                "r" -> if (Config.project.isNotEmpty() && Permissions.can("BACKLOG_READ", Config.project) && Projects.roadmapEnabled(Config.project)) { Ui.go(Route.Roadmap); e.preventDefault() }
+                "w" -> if (Config.project.isNotEmpty() && Permissions.canAny("WIKI_READ_PUBLIC", "WIKI_READ_PRIVATE", project = Config.project)) { Ui.go(Route.Wiki()); e.preventDefault() }
                 "n" -> if (Permissions.canAny("CHANNELS_READ_PUBLIC", "ANNOUNCEMENTS_SEND")) { Ui.navigate("/chat/announcements"); e.preventDefault() }
             }
             return
         }
         when (e.key) {
             "/" -> { e.preventDefault(); Ui.palette = true }
-            "c" -> if (Permissions.can("ITEMS_CREATE", Config.project)) { e.preventDefault(); Ui.newItem = true }
+            "c" -> if (Config.project.isNotEmpty() && Permissions.can("ITEMS_CREATE", Config.project)) { e.preventDefault(); Ui.newItem = true }
             "?" -> { e.preventDefault(); Ui.keys = !Ui.keys }
             "[" -> { e.preventDefault(); Ui.toggleSidebar() }
             "g" -> gPending = now

@@ -8,13 +8,21 @@ import space.ditto.server.core.writeFileBytes
 /** Downloads a newer build and puts it in place of the running exe. */
 @OptIn(ExperimentalForeignApi::class)
 object SelfUpdate {
+    /** Checks GitHub Releases and swaps the running exe if a newer signed build is available. */
+    suspend fun checkAndInstall(
+        baseUrl: String = GITHUB_RELEASES_DOWNLOAD_URL,
+        exe: String = WindowsPlatform.currentExecutablePath(),
+        build: Long = COMPANION_BUILD,
+        publicKey: String = RELEASE_PUBLIC_KEY,
+    ): UpdateOutcome = checkAndInstallUpdate(baseUrl, build, publicKey) { swap(exe, it) }
+
     /** Returns a line for the log. */
     suspend fun installNewer(
         baseUrl: String = GITHUB_RELEASES_DOWNLOAD_URL,
         exe: String = WindowsPlatform.currentExecutablePath(),
         build: Long = COMPANION_BUILD,
         publicKey: String = RELEASE_PUBLIC_KEY,
-    ): String = installNewerBuild(baseUrl, build, publicKey) { swap(exe, it) }
+    ): String = checkAndInstall(baseUrl, exe, build, publicKey).logLine
 
     /** Windows allows renaming a running exe but not writing to it. The old one stays as `.prev`. */
     private fun swap(exe: String, bytes: ByteArray) {

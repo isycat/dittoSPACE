@@ -190,7 +190,7 @@ fun OverviewRobotsCell(projectId: String) {
 @Composable
 fun OverviewScreen() {
     var reload by remember { mutableStateOf(0) }
-    val load = useApi("/api/overview", reload to Ui.itemsCreated) { parseOverview(it) }
+    val load = useApi("/api/overview", Triple(reload, Ui.itemsCreated, Projects.list.size)) { parseOverview(it) }
     val hasAiPlugin = LocalWebPlugins.current.plugins.any { it.name == "ai" } && !Permissions.lacks("ROBOTS_READ")
     val coords = if (hasAiPlugin) {
         useApi("/api/coordinators", reload) { (it.coordinators as Array<dynamic>).map(::parseCoord) }
@@ -388,7 +388,41 @@ private val STATE_COLOR = mapOf(
 )
 
 @Composable
+private fun FirstRunWelcome(onCreated: () -> Unit) {
+    val canCreate = Permissions.can("PROJECTS_WRITE")
+    E("section", "card empty first-run") {
+        E("span", "kind spec big-kind") { Icon("folder", "l") }
+        E("h2") { T("Welcome to dittoSPACE") }
+        E("p", "mut first-run-copy") {
+            T(
+                if (canCreate) "Create your first project to start tracking items on the backlog, board, roadmap, and wiki."
+                else "There are no projects yet. Ask a workspace owner to create the first project.",
+            )
+        }
+        if (canCreate) {
+            Button({
+                classes("btn", "pri")
+                attr("type", "button")
+                onClick { newProjectDialog("Create your first project") { onCreated() } }
+            }) {
+                Icon("add")
+                Text("Create your first project")
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean, onReload: () -> Unit) {
+    if (!Projects.loaded && Config.project.isEmpty() && o.byProject.isEmpty()) {
+        E("div", "card empty") { E("span", "mut") { T("Loading…") } }
+        return
+    }
+    if (Projects.loaded && !Projects.hasAny && o.byProject.isEmpty()) {
+        FirstRunWelcome(onCreated = onReload)
+        if (hasAiPlugin) WakeSetupDialog { onReload() }
+        return
+    }
     fun pidOf(x: String) = Projects.list.firstOrNull { it.id.equals(x, true) || it.name.equals(x, true) }?.id ?: x.lowercase()
     val coordsByProj = coords.groupBy { pidOf(it.project) }
 
