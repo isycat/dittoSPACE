@@ -264,26 +264,7 @@ class CoreRuntime(
             }
             if (fs != null) {
                 accessControl.addOnConfigChangedListener { cfg ->
-                    val (roles, actors) = AccessControl.firestoreAccessSummary(cfg)
-                    val rolesObj = kotlinx.serialization.json.buildJsonObject {
-                        for ((k, flags) in roles) {
-                            put(k, kotlinx.serialization.json.buildJsonObject {
-                                for ((fk, fv) in flags) put(fk, kotlinx.serialization.json.JsonPrimitive(fv))
-                            })
-                        }
-                    }
-                    val actorsObj = kotlinx.serialization.json.buildJsonObject {
-                        for ((k, flags) in actors) {
-                            put(k, kotlinx.serialization.json.buildJsonObject {
-                                for ((fk, fv) in flags) put(fk, kotlinx.serialization.json.JsonPrimitive(fv))
-                            })
-                        }
-                    }
-                    val fields = kotlinx.serialization.json.buildJsonObject {
-                        put("roles", FirestoreClient.encodeValue(rolesObj))
-                        put("actors", FirestoreClient.encodeValue(actorsObj))
-                    }
-                    fs.patchDocument("sys/access", fields)
+                    fs.patchDocument("sys/access", AccessControl.firestoreAccessFields(cfg))
                 }
             }
             val wikiStore = if (ghClient != null) GitHubWikiStore(ghClient) else InMemoryWikiStore()

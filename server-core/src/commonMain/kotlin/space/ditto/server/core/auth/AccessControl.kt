@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -1053,6 +1054,14 @@ class AccessControl(
                 actorFlags[actorId] = flagsOf(union)
             }
             return roleFlags to actorFlags
+        }
+
+        /** [firestoreAccessSummary] as the plain fields of `sys/access`; the Firestore client encodes them. */
+        fun firestoreAccessFields(cfg: AccessConfig): JsonObject {
+            val (roles, actors) = firestoreAccessSummary(cfg)
+            fun plain(flags: Map<String, Map<String, Boolean>>) =
+                JsonObject(flags.mapValues { (_, own) -> JsonObject(own.mapValues { (_, on) -> JsonPrimitive(on) }) })
+            return JsonObject(mapOf("roles" to plain(roles), "actors" to plain(actors)))
         }
 
         /**

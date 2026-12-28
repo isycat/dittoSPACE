@@ -551,6 +551,35 @@ class AccessControlTest {
         }
     }
 
+    /** `deploy/firestore.rules` looks roles up as plain maps, so a value that is encoded twice locks everybody out. */
+    @Test
+    fun accessDocumentIsStoredTheWayTheRulesReadIt() = runTest {
+        var sent = ""
+        val fs = FirestoreClient(
+            http = HttpClient(MockEngine { request ->
+                sent = request.body.toByteArray().decodeToString()
+                respond("""{"name":"sys/access","fields":{}}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }),
+            tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
+            projectId = "proj",
+        )
+        val cfg = AccessConfig(
+            roles = mapOf("default" to setOf(Permission.PROJECTS_READ), "owner" to setOf(Permission.ADMIN)),
+            actors = mapOf("bob" to listOf("owner")),
+        )
+        fs.patchDocument("sys/access", AccessControl.firestoreAccessFields(cfg))
+
+        val fields = CoreJson.parseToJsonElement(sent).jsonObject["fields"]!!.jsonObject
+        fun flag(map: String, name: String, flag: String) = listOf(map, name).fold(fields) { at, key ->
+            at[key]!!.jsonObject["mapValue"]!!.jsonObject["fields"]!!.jsonObject
+        }[flag]!!.jsonObject["booleanValue"]!!.jsonPrimitive.booleanOrNull
+        assertEquals(true, flag("roles", "owner", "admin"))
+        assertEquals(true, flag("roles", "owner", "trusted"))
+        assertEquals(true, flag("roles", "default", "projects_read"))
+        assertEquals(false, flag("roles", "default", "trusted"))
+        assertEquals(true, flag("actors", "bob", "admin"))
+    }
+
     @Test
     fun createChannelForPrivateProjectEnforcesProjectViewPermission() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner")
