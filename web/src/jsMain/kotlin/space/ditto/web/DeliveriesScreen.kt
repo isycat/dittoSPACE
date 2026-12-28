@@ -1,6 +1,7 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,14 +126,41 @@ fun DeliveriesScreen() {
     val rows = DELIVERIES.filter { filter == "all" || it.cat == filter }
     if (DELIVERIES.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No wakes yet.") } }; return }
     if (rows.isEmpty()) { E("section", "card empty") { E("p", "mut") { T("No $filter wakes.") } }; return }
-    val d = rows.firstOrNull { it.id == sel } ?: rows.first()
-    E("div", "detail dl", "--side:320px") {
+    val d = rows.firstOrNull { it.id == sel }
+    DisposableEffect(sel) {
+        if (sel == null) {
+            onDispose { }
+        } else {
+            val onDown: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                val el = ev.target as? org.w3c.dom.Element
+                if (el != null &&
+                    el.closest(".detail.dl aside, .detail.dl .dg > .r, .pop, .itemmodal, .itemscrim, .pickscrim") == null
+                ) {
+                    sel = null
+                }
+            }
+            val onKey: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if ((ev as? org.w3c.dom.events.KeyboardEvent)?.key == "Escape" &&
+                    Ui.popMenu == null && Dlg.cur == null && !Ui.palette
+                ) {
+                    sel = null
+                }
+            }
+            kotlinx.browser.document.addEventListener("pointerdown", onDown, true)
+            kotlinx.browser.window.addEventListener("keydown", onKey)
+            onDispose {
+                kotlinx.browser.document.removeEventListener("pointerdown", onDown, true)
+                kotlinx.browser.window.removeEventListener("keydown", onKey)
+            }
+        }
+    }
+    E("div", "detail dl" + if (d == null) " no-aside" else "", "--side:320px") {
         E("section", "card tight") {
             E("div", "dg dlg", "grid-template-columns:112px minmax(150px,1.2fr) minmax(160px,1.5fr) minmax(96px,.7fr) minmax(96px,.65fr) minmax(72px,.5fr) minmax(max-content,auto) !important") {
                 E("div", "h") { listOf("State", "To", "What", "Route", "Id", "Time", "").forEach { E("span") { T(it) } } }
                 rows.forEach { r ->
                     val (tone, icon, label) = statePill(r.state)
-                    E("div", "r" + if (r.id == d.id) " sel" else "", "cursor:pointer", onClick = { sel = r.id }) {
+                    E("div", "r" + if (r.id == d?.id) " sel" else "", "cursor:pointer", onClick = { sel = r.id }) {
                         E("span", "pill $tone") { Icon(icon); T(label) }
                         E("div") { Recipient(r) }
                         E("div") { E("div", style = "font-weight:500") { T(r.what) }; E("div", "sub") { T(r.sub) } }
@@ -146,7 +174,7 @@ fun DeliveriesScreen() {
                 }
             }
         }
-        DeliveryAside(d)
+        d?.let { DeliveryAside(it) }
     }
     WakeSetupDialog { DeliveryRetry.reload++ }
 }

@@ -100,8 +100,16 @@ fun ChatScreen(s: SessionState.Member) {
     src.note?.let { E("div", "pagehead chathead") { E("span", "pill ter", title = "The chat API is not live yet") { Icon("bolt"); T(it) } } }
     val coordIds = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map { c -> c.id as String } } else null
     val cands = mentionCands(LocalPeople.current, ch, chans, (coordIds as? Load.Ready)?.value.orEmpty())
-    androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands, LocalChannels provides chans.filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else "")) {
-        Rooms(src, chans, if (view == null) ch.id else "")
+    var roomsWidth by remember {
+        mutableStateOf(
+            kotlinx.browser.localStorage.getItem("ds-chat-rooms-w")?.toDoubleOrNull()?.coerceIn(180.0, 480.0) ?: 256.0,
+        )
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalMentionCands provides cands, LocalChannels provides chans.filter { it.kind == "channel" }.mapTo(HashSet()) { it.id }) { E("div", "chat" + (if (ChatUi.side != null) " side-open" else "") + (if (ChatUi.rooms) " rooms-open" else ""), "--rooms-w:${roomsWidth.toInt()}px") {
+        Rooms(src, chans, if (view == null) ch.id else "", roomsWidth) { w, save ->
+            roomsWidth = w
+            if (save) kotlinx.browser.localStorage.setItem("ds-chat-rooms-w", w.toInt().toString())
+        }
         if (view == "announcements") AnnounceView(s)
         else if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
@@ -132,7 +140,7 @@ fun ChatScreen(s: SessionState.Member) {
 }
 
 @Composable
-private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
+private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String, roomsWidth: Double, onResizeRooms: (Double, Boolean) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = ChatUi.channel
     val ppl = LocalPeople.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -178,7 +186,69 @@ private fun Rooms(src: ChatSource, chans: List<ChatChannel>, current: String) {
         if (owner && c.id != "general") add(MenuItem("delete", "Delete channel…", danger = true) { deleteChannel(c) })
     }
     fun dmMenu(c: ChatChannel) = listOf(MenuItem("close", "Hide conversation") { hideDm(c.id) })
-    ScrollHints("rooms") {
+    val resizeHandle: @Composable () -> Unit = {
+        org.jetbrains.compose.web.dom.Div({
+            classes("rooms-resize")
+            attr("aria-hidden", "true")
+            ref { el ->
+                var dragging = false
+                var pointerId = -1
+                var startX = 0.0
+                var startW = roomsWidth
+                var latestW = roomsWidth
+                val maxW = { kotlin.math.min(480.0, (window.innerWidth * 0.45).coerceAtLeast(220.0)) }
+                val onDown: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                    val pe = ev.asDynamic()
+                    if ((pe.button as? Int ?: 0) == 0) {
+                        dragging = true
+                        pointerId = pe.pointerId as Int
+                        startX = (pe.clientX as Number).toDouble()
+                        startW = (el.parentElement?.getBoundingClientRect()?.width ?: roomsWidth)
+                        latestW = startW
+                        runCatching { el.asDynamic().setPointerCapture(pointerId) }
+                        kotlinx.browser.document.body?.style?.setProperty("user-select", "none")
+                        ev.preventDefault()
+                    }
+                }
+                val onMove: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                    if (dragging) {
+                        val pe = ev.asDynamic()
+                        if ((pe.pointerId as Int) == pointerId) {
+                            val dx = (pe.clientX as Number).toDouble() - startX
+                            latestW = (startW + dx).coerceIn(180.0, maxW())
+                            onResizeRooms(latestW, false)
+                        }
+                    }
+                }
+                val finish: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                    if (dragging) {
+                        val pe = ev.asDynamic()
+                        if ((pe.pointerId as Int) == pointerId) {
+                            dragging = false
+                            runCatching { el.asDynamic().releasePointerCapture(pointerId) }
+                            kotlinx.browser.document.body?.style?.removeProperty("user-select")
+                            onResizeRooms(latestW, true)
+                        }
+                    }
+                }
+                val onDbl: (org.w3c.dom.events.Event) -> Unit = { onResizeRooms(256.0, true) }
+                el.addEventListener("pointerdown", onDown)
+                el.addEventListener("pointermove", onMove)
+                el.addEventListener("pointerup", finish)
+                el.addEventListener("pointercancel", finish)
+                el.addEventListener("dblclick", onDbl)
+                onDispose {
+                    el.removeEventListener("pointerdown", onDown)
+                    el.removeEventListener("pointermove", onMove)
+                    el.removeEventListener("pointerup", finish)
+                    el.removeEventListener("pointercancel", finish)
+                    el.removeEventListener("dblclick", onDbl)
+                    kotlinx.browser.document.body?.style?.removeProperty("user-select")
+                }
+            }
+        })
+    }
+    ScrollHints("rooms", overlay = resizeHandle) {
         listOf(Triple("threads", "forum", "Threads"), Triple("mentions", "alternate_email", "Mentions"), Triple("announcements", "campaign", "Announcements")).forEach { (v, icon, label) ->
             E("a", href = "/chat/$v", attrs = if (ChatUi.view == v) mapOf("aria-current" to "page") else emptyMap(), onClick = { ChatUi.rooms = false }) { Icon(icon); E("span") { T(label) } }
         }
@@ -609,7 +679,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                 var pickingOwner by remember(ch.id) { mutableStateOf(false) }
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
                 val projOwn = if (ch.project.isNotEmpty()) {
-                    val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && it.role == ch.project }.map { it.id }
+                    val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
                     if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()
                 } else emptyList()
                 E("div", "lab") { T("Owners (@owners)") }
@@ -673,7 +743,7 @@ private fun Details(src: ChatSource, ch: ChatChannel) {
                         Avatar(id)
                         E("div", "grow") {
                             E("div", if (p?.agent == true) "who bot" else "", "font-weight:600") { T(p?.name ?: id) }
-                            E("div", "sub") { T(if (p?.agent == true) (if (p.role == ch.project) "Coordinator" else "Participant") else (p?.role ?: "").replaceFirstChar { it.uppercase() }) }
+                            E("div", "sub") { T(if (p?.agent == true) (if (p.project.equals(ch.project, ignoreCase = true) || p.role == ch.project) "Coordinator" else "Participant") else (p?.role ?: "").replaceFirstChar { it.uppercase() }) }
                         }
                     }
                 }

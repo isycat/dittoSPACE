@@ -15,6 +15,7 @@ import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.PickField
+import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
 
 /**
@@ -82,26 +83,29 @@ fun DialogLayer() {
             val confirms = s.danger && s.fields.size == 1
             if (confirms) s.fields[0].hint?.let { E("p") { T(it) } }
             s.fields.forEachIndexed { i, f ->
+                val fullWidth = confirms || f.wide || (f.options != null && f.multi && f.options.size > 6)
                 // A label would pass a click on its text on to the first chip.
-                E(if (f.chips || f.options != null) "div" else "label", if (confirms || f.wide) "col" else "dlgrow", if (confirms || f.wide) "gap:4px" else null) {
+                E(if (f.chips || f.options != null) "div" else "label", if (fullWidth) "col" else "dlgrow", if (fullWidth) "gap:4px;min-width:0" else "min-width:0") {
                     if (!confirms) E("span", "lab") { T(f.label) }
                     val v = vals[f.key].orEmpty()
                     when {
-                        f.options != null && f.multi -> E("div", "row wrap", "gap:6px") {
-                            val picked = v.split(',').filter { it.isNotBlank() }.toSet()
-                            if (f.options.isEmpty()) E("span", "small mut") { T("Nobody to pick yet.") }
-                            f.options.forEach { (k, label) ->
-                                E("button", "chip", attrs = mapOf("type" to "button", "aria-pressed" to (k in picked).toString()), onClick = {
-                                    val next = if (k in picked) picked - k else picked + k
-                                    vals = vals + (f.key to next.joinToString(","))
-                                }) { if (k in picked) Icon("check", "s"); T(label) }
+                        f.options != null && f.multi -> ScrollHints("dlgchips", nav = false) {
+                            E("div", "row wrap", "gap:6px;min-width:0") {
+                                val picked = v.split(',').filter { it.isNotBlank() }.toSet()
+                                if (f.options.isEmpty()) E("span", "small mut") { T("Nobody to pick yet.") }
+                                f.options.forEach { (k, label) ->
+                                    E("button", "chip", title = label, attrs = mapOf("type" to "button", "aria-pressed" to (k in picked).toString()), onClick = {
+                                        val next = if (k in picked) picked - k else picked + k
+                                        vals = vals + (f.key to next.joinToString(","))
+                                    }) { if (k in picked) Icon("check", "s"); E("span", "ell") { T(label) } }
+                                }
                             }
                         }
-                        f.options != null && f.chips -> E("div", "row wrap", "gap:6px", attrs = mapOf("role" to "group", "aria-label" to f.label)) {
+                        f.options != null && f.chips -> E("div", "row wrap", "gap:6px;min-width:0", attrs = mapOf("role" to "group", "aria-label" to f.label)) {
                             f.options.forEach { (k, label) ->
-                                E("button", "chip", attrs = mapOf("type" to "button", "aria-pressed" to (k == v).toString()), onClick = {
+                                E("button", "chip", title = label, attrs = mapOf("type" to "button", "aria-pressed" to (k == v).toString()), onClick = {
                                     vals = vals + (f.key to k); err = null
-                                }) { if (k == v) Icon("check", "s"); T(label) }
+                                }) { if (k == v) Icon("check", "s"); E("span", "ell") { T(label) } }
                             }
                         }
                         f.options != null -> PickField(v, f.options, f.label, autofocus = i == 0) { vals = vals + (f.key to it); err = null }

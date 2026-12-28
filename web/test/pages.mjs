@@ -36,7 +36,7 @@ const PAGES = {
   coordinators: { path: "/coordinators", shows: "ide-coord", preview: true },
   lawbook: { path: "/lawbook", shows: "Green check before main." },
   deliveries: { path: "/deliveries", shows: "w_8f33" },
-  settings: { path: "/settings", shows: "Example IDE", preview: true },
+  settings: { path: "/settings", shows: "Example IDE", phoneTap: "Projects", preview: true },
   report: { path: `/report/${reportToken}`, shows: "Example CAD" },
   newItem: { path: `${p}/items`, shows: "One picker for every reference", key: "c", then: "Cancel" },
   shortcuts: { path: `${p}/items`, shows: "One picker for every reference", key: "?", then: "shortcuts" },
@@ -81,6 +81,10 @@ const check = (origin, configName, page, screen) => inTab(chrome, SCREENS[screen
   if (configName === "signed in") {
     for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
     await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
+  }
+  if (screen === "phone" && page.phoneTap) {
+    await shows(page.phoneTap);
+    await run(`(() => { const b = [...document.querySelectorAll(".snav-row")].find((e) => e.innerText.includes(${JSON.stringify(page.phoneTap)})); if (b) b.click(); })()`);
   }
   await shows(page.shows);
   if (page.key && !problems.length) {

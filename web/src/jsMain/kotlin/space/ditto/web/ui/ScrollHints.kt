@@ -21,7 +21,7 @@ private const val FADE_PX = 40.0
  * short lists that are read or scanned. The row marked `aria-current` is kept clear of the fades when it changes.
  */
 @Composable
-fun ScrollHints(cls: String, content: @Composable () -> Unit) {
+fun ScrollHints(cls: String, nav: Boolean = true, overlay: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     var list by remember { mutableStateOf<HTMLElement?>(null) }
     var up by remember { mutableStateOf(false) }
     var down by remember { mutableStateOf(false) }
@@ -34,7 +34,7 @@ fun ScrollHints(cls: String, content: @Composable () -> Unit) {
         el.asDynamic().scrollBy(by)
     }
 
-    Nav({ classes("hints", *cls.split(' ').toTypedArray()); if (up) classes("up"); if (down) classes("down"); attr("data-nopop", "") }) {
+    val body: @Composable () -> Unit = {
         Div({
             classes("hintlist")
             ref { el ->
@@ -67,5 +67,12 @@ fun ScrollHints(cls: String, content: @Composable () -> Unit) {
         listOf(Triple("up", "expand_less", -1), Triple("down", "expand_more", 1)).forEach { (side, icon, way) ->
             E("button", "hint $side", attrs = mapOf("tabindex" to "-1", "aria-hidden" to "true", "type" to "button"), onClick = { scroll(way) }) { Icon(icon) }
         }
+        overlay?.invoke()
+    }
+
+    if (nav) {
+        Nav({ classes("hints", *cls.split(' ').filter { it.isNotEmpty() }.toTypedArray()); if (up) classes("up"); if (down) classes("down"); attr("data-nopop", "") }) { body() }
+    } else {
+        Div({ classes("hints", *cls.split(' ').filter { it.isNotEmpty() }.toTypedArray()); if (up) classes("up"); if (down) classes("down"); attr("data-nopop", "") }) { body() }
     }
 }

@@ -1,6 +1,7 @@
 package space.ditto.web
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,7 +121,35 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
     val rowsAll = if (coords is Load.Ready) coords.value.map { it.toRow() } else if (Config.demo && !Config.demoApi) AGENTS else emptyList()
     var selId by remember { mutableStateOf(js("new URLSearchParams(window.location.search)").get("c") as String?) }
     val pick = { id: String -> selId = id; kotlinx.browser.document.querySelector(".detail.co aside")?.asDynamic()?.scrollIntoView(js("({behavior:\"smooth\",block:\"nearest\"})")); Unit }
-    val a = rowsAll.firstOrNull { it.id == selId } ?: rowsAll.firstOrNull()
+    val a = rowsAll.firstOrNull { it.id == selId }
+
+    DisposableEffect(selId) {
+        if (selId == null) {
+            onDispose { }
+        } else {
+            val onDown: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                val el = ev.target as? org.w3c.dom.Element
+                if (el != null &&
+                    el.closest(".detail.co aside, .detail.co .dg > .r, .pop, .itemmodal, .itemscrim, .pickscrim") == null
+                ) {
+                    selId = null
+                }
+            }
+            val onKey: (org.w3c.dom.events.Event) -> Unit = { ev ->
+                if ((ev as? org.w3c.dom.events.KeyboardEvent)?.key == "Escape" &&
+                    Ui.popMenu == null && Dlg.cur == null && !Ui.palette
+                ) {
+                    selId = null
+                }
+            }
+            kotlinx.browser.document.addEventListener("pointerdown", onDown, true)
+            window.addEventListener("keydown", onKey)
+            onDispose {
+                kotlinx.browser.document.removeEventListener("pointerdown", onDown, true)
+                window.removeEventListener("keydown", onKey)
+            }
+        }
+    }
     // Direct link from a coordinator's setup message: /coordinators?c=<id>&wake=<trig_...> opens its paste box
     // ONLY when `c` is a valid, known coordinator from `/api/coordinators` (prevents client-side path traversal
     // and attacker-prefilled trigger URLs).
@@ -207,19 +236,19 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
             E("button", "btn sm", onClick = { resume(p) }) { T("Resume") }
         }
     }
-    if (rowsAll.isEmpty() || a == null) {
+    if (rowsAll.isEmpty()) {
         E("section", "card empty") { E("p", "mut") { T("No coordinators yet. Use New coordinator above to register one.") } }
         return
     }
     WakeSummary(rowsAll.filter { it.live && !it.paused }, pick)
-    E("div", "detail co", "--side:360px") {
+    E("div", "detail co" + if (a == null) " no-aside" else "", "--side:360px") {
         E("div", "col", "gap:16px") {
             rowsAll.groupBy { it.project }.forEach { (project, rows) ->
             E("section", "card tight") {
                 E("div", "ch codgh") { ProjectMark(Projects.list.firstOrNull { it.id == project }?.name ?: project, "sm", project); E("h3") { T(Projects.list.firstOrNull { it.id == project }?.name ?: project) }; E("span", "small mut num") { T("${rows.size} coordinator${if (rows.size == 1) "" else "s"}") } }
                 E("div", "dg codg", "grid-template-columns:minmax(180px,1.6fr) minmax(130px,1.2fr) minmax(110px,.85fr) minmax(130px,1fr) minmax(max-content,auto)") {
                     E("div", "h") { listOf("Coordinator", "Status", "Runtime", "Wakes", "").forEach { E("span") { T(it) } } }
-                    rows.forEach { r -> AgentLine(r, r.id == a.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
+                    rows.forEach { r -> AgentLine(r, r.id == a?.id, owner, { selId = r.id }, { if (r.paused) resume(r) else pause(r) }, { resend(r) }, { dismiss(r) }, { removeCoord(r) }, { pick(r.id) }) }
                 }
             }
             }
@@ -229,7 +258,7 @@ fun CoordinatorsScreen(initialTab: String = "coordinators") {
                     if (mine.any { it.wakesH < 0 }) null else mine.sumOf { it.wakesH }, rt.lastSeen, rt.state)
             }, pick) else if (Config.demo && !Config.demoApi) Runtimes(SAMPLE_RTS, pick)
         }
-        AgentAside(a, owner, { if (a.paused) resume(a) else pause(a) }, { removeCoord(a) }, { reload++ })
+        a?.let { AgentAside(it, owner, { if (it.paused) resume(it) else pause(it) }, { removeCoord(it) }, { reload++ }) }
         WakeSetupDialog { reload++ }
     }
 }

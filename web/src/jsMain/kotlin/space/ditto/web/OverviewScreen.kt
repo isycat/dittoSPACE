@@ -732,9 +732,9 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                     attr("role", "menuitemcheckbox"); attr("aria-checked", isVis.toString()); attr("title", "Drag to change the order")
                                     onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
                                 }) {
-                                    E("span", "mchk") { if (isVis) Icon("check", "s") }
                                     E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s") }
                                     E("span", "grow ell") { T(col.label) }
+                                    if (isVis) E("span", "mchk") { Icon("check", "s") }
                                 }
                             }
                         }

@@ -226,13 +226,13 @@ fun AnnounceView(s: SessionState.Member) {
                                 val sub = when {
                                     coord?.status == "paused" -> "Paused"
                                     coord != null -> coord.project
-                                    p.agent -> p.role
+                                    p.agent -> p.project.ifBlank { p.role }
                                     else -> p.role.replaceFirstChar { it.uppercase() }
                                 }
                                 E("div", "mi" + if (on) " on" else "", attrs = mapOf("role" to "menuitemcheckbox", "aria-checked" to on.toString()), onClick = { selUsers = if (on) selUsers - p.id else selUsers + p.id }) {
-                                    E("span", "mchk") { if (on) Icon("check") }
                                     Avatar(p.id, "s")
                                     E("span", "grow" + if (p.agent) " who bot" else "", "font-weight:500") { T(p.name) }
+                                    if (on) E("span", "mchk") { Icon("check") }
                                     E("span", "end small mut hide-c") { T(sub) }
                                 }
                             }

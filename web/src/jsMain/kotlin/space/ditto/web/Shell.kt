@@ -79,7 +79,11 @@ fun Workspace(s: SessionState.Member) {
             val cs = CoordDir.load()
             val ids = cs.map { it.id }.toSet()
             // Only coordinators the server knows are listed; stale directory entries (old ids) are dropped.
-            people = people.filterValues { !it.agent || it.id in ids } + cs.associate { c -> c.id to (people[c.id]?.copy(agent = true) ?: Person(c.id, c.id, true, c.project)) }
+            people = people.filterValues { !it.agent || it.id in ids } + cs.associate { c ->
+                val existing = people[c.id]
+                val role = existing?.role?.takeIf { it.isNotBlank() && !it.equals(c.project, ignoreCase = true) } ?: "robot"
+                c.id to Person(c.id, existing?.name ?: c.id, true, role, project = c.project)
+            }
             // Former ids point at the renamed coordinator.
             people = people + cs.flatMap { c -> c.aliases.mapNotNull { old -> people[c.id]?.let { old to it } } }
         } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }

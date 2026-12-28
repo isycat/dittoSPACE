@@ -101,7 +101,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .pop .mi.on, .pop .mi.on:hover { background: var(--sec-c); color: var(--on-sec-c); }
 .pop .mi.on :is(.i, .mut) { color: inherit; }
 .pop .mi.danger, .pop .mi.danger .i { color: var(--err); }
-.pop .mchk { width: 18px; height: 18px; display: inline-grid; place-items: center; flex: none; color: inherit; }
+.pop .mchk { width: 18px; height: 18px; display: inline-grid; place-items: center; flex: none; color: inherit; margin-left: auto; }
+.pop .mi .mchk + .end { margin-left: 0; }
 .pop .mdiv { height: 1px; background: var(--popline); margin: 3px 10px; }
 .pop .mi.mclear { color: var(--mut); }
 .pop .mh { padding: 8px 12px 4px; font-size: 11px; line-height: 14px; font-weight: 600; color: var(--mut); }
@@ -110,13 +111,24 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 /* ---------- Dialogs: 80% with blur over a veil ---------- */
 .itemscrim, .cmdk { background: var(--md-sys-color-veil); backdrop-filter: none; }
 .itemmodal, .cmdk-box { background: var(--md-sys-color-dialog); backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); border-radius: 18px; box-shadow: inset 0 0 0 1px var(--popline), var(--md-sys-elevation-3); }
-.itemmodal.dsdlg { width: min(480px, calc(100vw - 32px)); max-height: 80dvh; }
+.itemmodal.dsdlg { width: min(480px, calc(100vw - 32px)); max-height: 80dvh; overflow-x: hidden; }
 .itemmodal.dsdlg.wakesetup { width: min(600px, calc(100vw - 32px)); }
 .itemmodal.dsdlg.keys { top: 8vh; max-height: 88dvh; }
 .itemmodal.dsdlg .imbar { min-height: 56px; padding: 0 14px 0 24px; flex: none; }
 .itemmodal.dsdlg .imbar h3 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; }
-.itemmodal.dsdlg .imbody { padding: 2px 24px 4px; gap: 8px; font-size: 14px; line-height: 20px; }
+.itemmodal.dsdlg .imbody { padding: 2px 24px 4px; gap: 8px; font-size: 14px; line-height: 20px; overflow-x: hidden; min-width: 0; }
 .itemmodal.dsdlg .imbody > p { margin: 0; }
+.itemmodal.dsdlg .chip { max-width: 100%; overflow: hidden; }
+.itemmodal.dsdlg .chip > .ell { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hints.dlgchips { max-height: 220px; min-width: 0; }
+.hints.dlgchips > .hintlist { padding: 2px 0; overflow-x: hidden; }
+.pa-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pa-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px; border-radius: 4px; background: var(--raised); min-width: 0; }
+.pa-row:first-child { border-top-left-radius: 12px; border-top-right-radius: 12px; }
+.pa-row:last-child { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+.pa-row:only-child { border-radius: 12px; }
+.pa-row .pa-who { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-row .inp.pick { width: auto; min-width: 112px; flex: none; }
 :where(html:not([data-touch])) .itemmodal.dsdlg :is(.imbody, .inp, .chip) { font-size: 13px; line-height: 18px; }
 /* A label at the left; the field, and its help under it, at the right. */
 .dlgrow { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 4px 0; align-items: start; }

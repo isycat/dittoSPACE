@@ -141,7 +141,7 @@ fun newProjectDialog(title: String = "New project", onCreated: () -> Unit = {}) 
     Ui.toast("Created project ${(res.project?.name as? String) ?: v["name"]}")
 }
 
-/** Opens a menu to set a project's status (presets or custom text value) via PATCH /api/projects/{id}. */
+/** Opens a menu to set a project's status via PATCH /api/projects/{id}. */
 fun openProjectStatusMenu(
     event: org.w3c.dom.events.Event,
     project: ProjectInfo,
@@ -172,27 +172,6 @@ fun openProjectStatusMenu(
             label = label,
             checked = project.status.equals(code, ignoreCase = true),
         ) { saveStatus(code) }
-    } + space.ditto.web.ui.MenuItem("edit", "Custom status…") {
-        Dlg.form(
-            title = "Custom status · ${project.name}",
-            fields = listOf(
-                Dlg.Field(
-                    key = "status",
-                    label = "Status",
-                    value = project.status,
-                    placeholder = "e.g. Idea, Parked, Retired, Shelved",
-                    hint = "Stored directly in config/projects.yaml so custom values work natively.",
-                ),
-            ),
-            ok = "Save status",
-        ) { vals ->
-            val st = vals["status"].orEmpty().trim()
-            if (st.isEmpty()) error("Status is required")
-            api("PATCH", "/api/projects/${project.id}", kotlin.js.json("status" to st))
-            Projects.reload()
-            onSaved()
-            Ui.toast("${project.name} status set to ${projectStatusLabel(st)}")
-        }
     }
     space.ditto.web.ui.openMenu(event, items)
 }

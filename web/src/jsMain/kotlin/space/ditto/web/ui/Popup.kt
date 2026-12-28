@@ -232,8 +232,17 @@ fun MenuLayer() {
                 val before = document.activeElement as? HTMLElement
                 placeMenu(el, p)
                 el.focus()
-                (el.querySelector(".mi.on") as? HTMLElement)?.focus()
                 onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+            }
+            onMouseMove { e ->
+                val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                val active = document.activeElement as? HTMLElement
+                if (active != null && active !== menu && menu.contains(active)) menu.focus()
+            }
+            onMouseLeave { e ->
+                val menu = e.currentTarget as? HTMLElement ?: return@onMouseLeave
+                val active = document.activeElement as? HTMLElement
+                if (active != null && active !== menu && menu.contains(active)) menu.focus()
             }
             addEventListener("contextmenu") { it.preventDefault() }
         }) {
@@ -245,11 +254,11 @@ fun MenuLayer() {
                         if (choice) mapOf("aria-checked" to item.checked.toString()) else emptyMap(),
                     onClick = { Ui.popMenu = null; item.action() },
                 ) {
-                    if (choice) E("span", "mchk") { if (item.checked) Icon("check") }
                     val lead = item.lead
                     if (lead != null) lead() else if (item.icon.isNotEmpty()) Icon(item.icon)
                     val labelContent = item.labelContent
                     if (labelContent != null) labelContent() else E("span", "grow") { T(item.label) }
+                    if (item.checked) E("span", "mchk") { Icon("check") }
                     item.hint?.let { E("span", "end") { T(it) } }
                 }
             }

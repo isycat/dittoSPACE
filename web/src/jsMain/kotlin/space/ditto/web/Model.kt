@@ -31,12 +31,13 @@ data class BoardRow(
     val aliases: List<String> = emptyList(),
     val deadline: String = "",
     val reporter: String = "",
+    val completedAt: String = "",
 )
 
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int)
 
 /** `sys/people`: members and agents in one directory (spec §2.8). */
-data class Person(val id: String, val name: String, val agent: Boolean, val role: String)
+data class Person(val id: String, val name: String, val agent: Boolean, val role: String, val project: String = "")
 
 data class Link(val type: String, val url: String, val label: String?, val id: String = "", val status: String = "")
 
@@ -116,6 +117,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             aliases = strList(r.aliases),
             deadline = str(r.deadline, str(r.due)),
             reporter = str(r.reporter, str(r.created_by)),
+            completedAt = str(r.completed_at, str(r.completedAt)),
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {

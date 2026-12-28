@@ -39,6 +39,7 @@ import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.RowKind
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
+import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
@@ -140,7 +141,6 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
     Div({ classes("pagehead", "boardhead"); style { property("gap", "10px") } }) {
         ProjectViews(route)
         FilterInput()
-        Span({ classes("grow", "hide-c") })
         data.note?.let { Span({ classes("pill", "ter"); attr("title", "The backend does not serve this project's board yet") }) { Icon("bolt"); Text(it) } }
         ProjectFollowers(Config.project)
         SortMenu()
@@ -167,7 +167,13 @@ fun BoardScreen(board: BoardState, route: Route, s: SessionState.Member) {
                 ListView(shown, filter, me, done = true)
             }
             listView -> if (waiting.isEmpty() || waiting.size < shown.size) ListView(shown - waiting.toSet(), filter, me)
-            else -> LanesView(shown, DoneItems.total.takeIf { DoneItems.project == Config.project }, me)
+            else -> {
+                val recentDone = doneRows
+                    .filter { filter.isEmpty || filter.matches(it, me) }
+                    .sortedByDescending { parseTimestampMillis(it.completedAt.ifBlank { it.updated }).let { t -> if (t.isNaN()) 0.0 else t } }
+                    .take(5)
+                LanesView(shown, recentDone, DoneItems.total.takeIf { DoneItems.project == Config.project }, me)
+            }
         }
     }
 }
@@ -278,8 +284,8 @@ private fun KeyMenu(key: String, label: String, values: List<String>, people: Bo
                         classes("mi"); if (f.has(term)) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", f.has(term).toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
-                        Span({ classes("mchk") }) { if (f.has(term)) Icon("check") }
                         Span({ classes("grow") }) { Text(if (people) names[v]?.name ?: v else v) }
+                        if (f.has(term)) Span({ classes("mchk") }) { Icon("check") }
                         Span({ classes("small", "mut", "num") }) { Text(n.toString()) }
                     }
                 }
@@ -536,7 +542,7 @@ private fun DropGap(row: BoardRow, priority: Int, height: Double) {
 private const val LANE_REACH = 8.0
 
 @Composable
-private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
+private fun LanesView(rows: List<BoardRow>, recentDone: List<BoardRow>, doneCount: Int?, me: String?) {
     val people = LocalPeople.current
     val data = LocalData.current
     val ordered = order(rows.filter { it.invalid == null }, LANE_ORDER)
@@ -676,62 +682,64 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                         StatePill(st)
                         Span({ classes("small", "mut", "num", "cnt") }) { Text(others.size.toString()) }
                     }
-                    lane.forEach { r ->
-                        if (gapAt != null && others.getOrNull(gapAt)?.id == r.id) gap()
-                        key(r.id) {
-                            // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card.
-                            val hasFooter = r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
-                            Div({
-                                classes("tc")
-                                attr("data-row", r.id)
-                                attr("role", "link")
-                                attr("tabindex", "0")
-                                attr("data-href", Route.Item(r.id).path)
-                                attr("data-drag", r.id)
-                                if (!hasFooter) classes("no-foot")
-                                if (ordered.indexOf(r) == Ui.focus) classes("kf")
-                                onClick { e ->
-                                    if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id)
-                                }
-                                onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
-                            }) {
-                                Div({ classes("row") }) {
-                                    if (r.kind != "task") KindBadge(r.kind)
-                                    Span({ classes("key") }) { Text(r.id) }
-                                    Span({ classes("end") }) { Prio(r.priority, label = false) }
-                                }
-                                Div({ classes("ttl") }) { Text(r.title) }
-                                r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
-                                if (hasFooter) {
-                                    Footer {
-                                        if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
-                                            Div({ classes("tags") }) {
-                                                if (r.deadline.isNotBlank()) {
-                                                    val (dLabel, dTone) = deadlineDisplay(r.deadline)
-                                                    Span({
-                                                        classes("pill", "due-chip")
-                                                        if (dTone.isNotEmpty()) classes(dTone)
-                                                        attr("title", "Deadline: ${r.deadline}")
-                                                    }) { Icon("schedule", "s"); Text(dLabel) }
+                    ScrollHints("lanecards", nav = false) {
+                        lane.forEach { r ->
+                            if (gapAt != null && others.getOrNull(gapAt)?.id == r.id) gap()
+                            key(r.id) {
+                                // A div, not a link: a link swallows the middle button, so autoscroll would not start on a card.
+                                val hasFooter = r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty() || r.pr != null || r.comments > 0 || r.assignees.isNotEmpty()
+                                Div({
+                                    classes("tc")
+                                    attr("data-row", r.id)
+                                    attr("role", "link")
+                                    attr("tabindex", "0")
+                                    attr("data-href", Route.Item(r.id).path)
+                                    attr("data-drag", r.id)
+                                    if (!hasFooter) classes("no-foot")
+                                    if (ordered.indexOf(r) == Ui.focus) classes("kf")
+                                    onClick { e ->
+                                        if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id)
+                                    }
+                                    onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                                }) {
+                                    Div({ classes("row") }) {
+                                        if (r.kind != "task") KindBadge(r.kind)
+                                        Span({ classes("key") }) { Text(r.id) }
+                                        Span({ classes("end") }) { Prio(r.priority, label = false) }
+                                    }
+                                    Div({ classes("ttl") }) { Text(r.title) }
+                                    r.claim?.let { val cn = people[it]?.name ?: it; Span({ classes("claim"); attr("title", claimText(cn, r.claimUntil)) }) { Icon("lock"); Text(cn) } }
+                                    if (hasFooter) {
+                                        Footer {
+                                            if (r.deadline.isNotBlank() || r.enumTags.isNotEmpty() || r.tags.isNotEmpty()) {
+                                                Div({ classes("tags") }) {
+                                                    if (r.deadline.isNotBlank()) {
+                                                        val (dLabel, dTone) = deadlineDisplay(r.deadline)
+                                                        Span({
+                                                            classes("pill", "due-chip")
+                                                            if (dTone.isNotEmpty()) classes(dTone)
+                                                            attr("title", "Deadline: ${r.deadline}")
+                                                        }) { Icon("schedule", "s"); Text(dLabel) }
+                                                    }
+                                                    Tags(r.enumTags, r.tags)
                                                 }
-                                                Tags(r.enumTags, r.tags)
                                             }
-                                        }
-                                                                                    r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text(it.toString()) } }
+                                            r.pr?.let { Span({ classes("row"); style { property("gap", "3px") } }) { Icon("merge", "s"); Text(it.toString()) } }
                                             if (r.comments > 0) Span({ classes("row"); style { property("gap", "3px") } }) { Icon("forum", "s"); Text(r.comments.toString()) }
                                             Span({ classes("end") }) { AssignButton(r.id, r.assignees) }
+                                        }
+                                    } else {
+                                        Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
                                     }
-                                } else {
-                                    Span({ classes("tc-asg-float") }) { AssignButton(r.id, r.assignees) }
                                 }
                             }
                         }
+                        if (gapAt == others.size) gap()
                     }
-                    if (gapAt == others.size) gap()
                 }
             }
             Section({
-                classes("lane")
+                classes("lane", "done-lane")
                 if (overLane == "done") classes("over")
                 style { property("min-height", "0") }
                 attr("aria-label", "Done")
@@ -741,7 +749,50 @@ private fun LanesView(rows: List<BoardRow>, doneCount: Int?, me: String?) {
                     StatePill("done")
                     Span({ classes("small", "mut", "num", "cnt") }) { Text(doneCount?.toString() ?: "…") }
                 }
-                if (overLane == "done") carried?.let { DropGap(it, it.priority, height) }
+                Div({ classes("done-lane-body") }) {
+                    if (overLane == "done") carried?.let { DropGap(it, it.priority, height) }
+                    if (recentDone.isNotEmpty()) {
+                        Div({ classes("done-lane-cards", "fade") }) {
+                            recentDone.forEach { r ->
+                                key("done-${r.id}") {
+                                    Div({
+                                        classes("tc", "done-tc")
+                                        attr("data-row", r.id)
+                                        attr("role", "link")
+                                        attr("tabindex", "0")
+                                        attr("data-href", Route.Item(r.id).path)
+                                        onClick { e ->
+                                            if (e.ctrlKey || e.metaKey || e.shiftKey) Sanitize.safeWindowOpen(Route.Item(r.id).path, allowRelative = true) else Ui.openItem(r.id)
+                                        }
+                                        onKeyDown { e -> if (e.key == "Enter") Ui.openItem(r.id) }
+                                    }) {
+                                        Div({ classes("row") }) {
+                                            if (r.kind != "task") KindBadge(r.kind)
+                                            Span({ classes("key") }) { Text(r.id) }
+                                            val whenDone = ago(r.completedAt.ifBlank { r.updated })
+                                            if (whenDone.isNotEmpty()) Span({ classes("end", "small", "mut") }) { Text(whenDone) }
+                                        }
+                                        Div({ classes("ttl") }) { Text(r.title) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (recentDone.isNotEmpty() || (doneCount ?: 0) > 0) {
+                        Div({ classes("done-lane-foot") }) {
+                            Button({
+                                classes("btn", "tonal", "done-view-list")
+                                attr("type", "button")
+                                onClick {
+                                    BacklogPrefs.done = true
+                                    Ui.navigate(Route.Backlog.path)
+                                }
+                            }) {
+                                Text("View list")
+                            }
+                        }
+                    }
+                }
             }
         }
         Button({
@@ -913,8 +964,8 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
                         classes("mi"); if (selected) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", selected.toString())
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
-                        Span({ classes("mchk") }) { if (selected) Icon("check") }
                         Prio(p); Span({ classes("grow", "small", "mut") }) { Text(PRIO_NAME[p]) }
+                        if (selected) Span({ classes("mchk") }) { Icon("check") }
                         Span({ classes("small", "mut", "num") }) { Text(ok.count { it.priority == p }.toString()) }
                     }
                 }
