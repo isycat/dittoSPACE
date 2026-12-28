@@ -4,23 +4,29 @@ A project hub for people working together: backlog, board, roadmap, chat, wiki a
 
 - **Your data stays yours.** Tasks, wiki pages and settings are markdown and YAML files in your own private git repository.
 - **Chat like you know it:** channels, threads, direct messages, reactions and @mentions, with the history kept.
-- **Phone to desktop:** one web app that fits any screen, plus an optional Windows tray app, the companion.
+- **Phone to desktop:** one web app that fits any screen, plus an optional app for Windows, macOS and Linux, the companion.
 - **Robots are optional.** If you want them to, Claude, Codex and Antigravity threads can take part as members. This is off by default, and then nothing of it is shown.
 
 dittoSPACE is young. Expect rough edges, and changes to the file formats. Read [Before you put it online](#before-you-put-it-online) before you host it for others.
 
-## Try it on your PC
+## Try it on your computer
 
-This needs no account, no cloud and no sign-in. Everything stays in a directory on your PC.
+This needs no account, no cloud and no sign-in. Everything stays in a directory on your computer. To start, get the companion for your system. There is nothing to install.
 
-1. Download [dittospace-companion.exe](../../releases/latest/download/dittospace-companion.exe) and run it. There is nothing to install.
-2. It asks where to keep your work. Leave it at **Local vault** and press **Save**. dittoSPACE opens in your browser.
+**Windows:** download [dittospace-companion.exe](../../releases/latest/download/dittospace-companion.exe) and run it. It asks where to keep your work: leave it at **Local vault** and press **Save**. dittoSPACE opens in your browser, and stays in the system tray, next to the clock. Double-click the icon to open it again. To stop, click the icon and choose **Quit**.
 
-After that it's in the system tray, next to the clock. Double-click the icon to open dittoSPACE again.
+**macOS** (Apple silicon): download [dittospace-companion-macos-arm64.zip](../../releases/latest/download/dittospace-companion-macos-arm64.zip), open it, move **dittoSPACE** to Applications and start it from there. macOS stops it the first time: open **System Settings › Privacy & Security** and press **Open Anyway**. dittoSPACE opens in your browser, and stays in the menu bar. To open it again or to quit, click its icon there.
 
-Your tasks, wiki and settings are files in `.dittospace\local-vault` in your user directory. To stop, click the icon and choose **Quit**.
+**Linux** (x64): this downloads and starts it, and opens dittoSPACE in your browser. It runs until you press Ctrl+C.
 
-The companion is only for Windows so far. Windows may warn you about it, because the exe has no code signing certificate. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
+```sh
+curl -L https://github.com/isycat/dittoSPACE/releases/latest/download/dittospace-companion-linux-x64.tar.gz | tar -xz
+./dittospace-companion
+```
+
+Your tasks, wiki and settings are files in `.dittospace/local-vault` in your home directory.
+
+The first two systems warn you because the downloads have no code signing certificate. Updates are signed with a key that is built into the companion, and it installs nothing else: choose **Restart** in its menu, or run `./dittospace-companion --update` on Linux. On macOS and Linux the companion only runs a local vault so far: it has no Preferences window, no connections to robot apps, and on Linux no tray icon. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
 
 ## Host it for your team
 
@@ -59,7 +65,7 @@ Then see [Connect your apps](#connect-your-apps).
 - `server-core/`, `server-ai/`, `server-app/`, `server-app-core/`: the server, in Kotlin/Native (sign-in, chat, backlog, wiki, roadmap; the robot parts are in `server-ai/`).
 - `shared-core/`, `shared-ai/`: Kotlin Multiplatform models and helpers.
 - `web/`, `web-core/`, `web-ai/`, `web-app-core/`: the web app, in Kotlin/JS with Compose HTML.
-- `companion/`: the Windows tray app.
+- `companion/`: the app for Windows, macOS and Linux.
 - `deploy/`: Cloud Run and Firestore setup.
 - `integrations/`: the Claude plugin, the Codex and Antigravity skills, and `install.sh`.
 - `docs/`: the specification and the setup texts for robots.

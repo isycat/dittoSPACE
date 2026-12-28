@@ -5,6 +5,7 @@ plugins {
 
 kotlin {
     linuxX64()
+    macosArm64()
     mingwX64()
 
     sourceSets {
@@ -18,8 +19,18 @@ kotlin {
             api(libs.ktor.server.status.pages)
             api(libs.ktor.client.core)
         }
-        linuxX64Main.dependencies {
-            implementation(libs.ktor.client.curl)
+        // Shared as source, because the two systems have different types behind the same POSIX names.
+        linuxX64Main {
+            kotlin.srcDir("src/posixMain/kotlin")
+            dependencies {
+                implementation(libs.ktor.client.curl)
+            }
+        }
+        macosArm64Main {
+            kotlin.srcDir("src/posixMain/kotlin")
+            dependencies {
+                implementation(libs.ktor.client.darwin)
+            }
         }
         mingwX64Main.dependencies {
             implementation(libs.ktor.client.winhttp)

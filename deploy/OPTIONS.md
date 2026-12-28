@@ -62,8 +62,12 @@ gh workflow run tag.yml -f version=1.2.0          # the latest commit of main; -
 ```
 It writes the tag `release-1.2.0`, and `.github/workflows/deploy.yml` then runs both commands above on that tag. Pushing
 the tag yourself does the same. When the new version is live, the server image is published as
-`ghcr.io/<owner>/<repository>:1.2.0`. The companion is left out, because its signing key belongs on your own computer. To
-undo a deploy, run `deploy.mjs back` yourself.
+`ghcr.io/<owner>/<repository>:1.2.0`. The companion for Windows, macOS and Linux is built, signed and attached to the
+tag's GitHub Release. To undo a deploy, run `deploy.mjs back` yourself.
+
+The companion is signed with `COMPANION_RELEASE_KEY`, a secret of the Actions environment `companion-release`. Allow only
+tags like `release-*` to use that environment, because whoever has the key can ship an update to every companion. Without
+the secret, the server is still deployed and only the companion fails.
 
 GitHub signs in to Google with Workload Identity Federation, so no key is stored. Set it up once:
 1. Make a service account for deploys, with these roles and no others: Cloud Run Developer on the `dittospace` service,

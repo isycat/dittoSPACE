@@ -1,0 +1,113 @@
+name: Companion
+
+# Builds and tests the companion for Windows, macOS and Linux, starts what it packed, and keeps the files for a day.
+# deploy.yml runs it for release tags, signs the files and publishes them. Started by hand it builds unsigned files that
+# never update themselves, and publishes nothing.
+on:
+  workflow_call:
+    inputs:
+      public_key:
+        description: Public half of the key that signs updates
+        required: true
+        type: string
+      web_dist:
+        description: Take the website from the artifact web-dist instead of building it
+        default: false
+        type: boolean
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: windows
+            runner: windows-latest
+            tasks: :companion:mingwX64Test :companion:linkReleaseExecutableMingwX64
+            file: companion/build/bin/mingwX64/releaseExecutable/dittospace-companion.exe
+          - system: macos
+            runner: macos-15
+            tasks: :companion:macosArm64Test :companion:packMacos
+            file: companion/build/release/dittospace-companion-macos-arm64.zip
+          - system: linux
+            runner: ubuntu-latest
+            tasks: :companion:linuxX64Test :companion:packLinux
+            file: companion/build/release/dittospace-companion-linux-x64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.web_dist
+        with:
+          name: web-dist
+          path: web-dist
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/8.*
+            ~/.gradle/caches/jars-*
+            ~/.gradle/caches/transforms-*
+            ~/.gradle/wrapper
+            ~/.konan
+          key: companion-deps-${{ matrix.system }}-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+          restore-keys: |
+            companion-deps-${{ matrix.system }}-
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: companion-buildcache-${{ matrix.system }}-${{ github.sha }}
+          restore-keys: |
+            companion-buildcache-${{ matrix.system }}-
+      - name: Test and build
+        env:
+          PUBLIC_KEY: ${{ inputs.public_key }}
+          WEB_DIST: ${{ inputs.web_dist && format('{0}/web-dist', github.workspace) || '' }}
+          TASKS: ${{ matrix.tasks }}
+        run: |
+          version="${GITHUB_REF_NAME#release-}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version=0.0.0
+          web=:web:jsBrowserDistribution
+          [ -z "$WEB_DIST" ] || web="-PwebDistDir=$WEB_DIST"
+          ./gradlew --no-daemon --console=plain --init-script deploy/maven-mirror.init.gradle.kts \
+            "$web" $TASKS "-PreleasePublicKey=$PUBLIC_KEY" "-PreleaseVersion=$version"
+      - name: Start the packed program
+        if: matrix.system != 'windows'
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME" "$RUNNER_TEMP/app"
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto -x -k "$FILE" "$RUNNER_TEMP/app"
+            codesign --verify --deep --strict "$RUNNER_TEMP/app/dittoSPACE.app"
+            program="$RUNNER_TEMP/app/dittoSPACE.app/Contents/MacOS/dittospace-companion"
+          else
+            tar -xzf "$FILE" -C "$RUNNER_TEMP/app"
+            program="$RUNNER_TEMP/app/dittospace-companion"
+          fi
+          "$program" &
+          curl -sS --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:18470/ | grep -q app.js
+          kill -0 $!
+          if [ "$RUNNER_OS" = macOS ]; then kill -9 $!; else "$program" --quit; wait $!; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: companion-${{ matrix.system }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+          retention-days: 1

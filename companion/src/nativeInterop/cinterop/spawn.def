@@ -1,0 +1,24 @@
+package = platform.spawn
+---
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/** Runs a program without a shell. Waits and returns its exit code, or lets it go on by itself and returns 0. -1: failed. */
+static int ds_spawn(char *const argv[], int wait_for_it) {
+    pid_t child = fork();
+    if (child < 0) return -1;
+    if (child == 0) {
+        if (!wait_for_it) {
+            setsid();
+            pid_t grandchild = fork();
+            if (grandchild != 0) _exit(grandchild < 0 ? 127 : 0);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}

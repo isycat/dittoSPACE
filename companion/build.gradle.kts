@@ -293,6 +293,28 @@ kotlin {
         }
     }
 
+    linuxX64 {
+        compilations.getByName("main").cinterops.create("spawn") {
+            defFile(project.file("src/nativeInterop/cinterop/spawn.def"))
+        }
+        binaries {
+            executable {
+                entryPoint = "space.ditto.companion.main"
+                baseName = "dittospace-companion"
+                // Without it the program asks for libcrypt.so.1, which it doesn't use and many systems don't have.
+                linkerOpts("--as-needed")
+            }
+        }
+    }
+    macosArm64 {
+        binaries {
+            executable {
+                entryPoint = "space.ditto.companion.main"
+                baseName = "dittospace-companion"
+            }
+        }
+    }
+
     sourceSets {
         val commonMain by getting {
             kotlin.srcDir(generatedWebDir)
@@ -314,6 +336,11 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
+        // Shared as source, because the two systems have different types behind the same POSIX names.
+        listOf("linuxX64", "macosArm64").forEach { target ->
+            getByName("${target}Main").kotlin.srcDir("src/posixMain/kotlin")
+            getByName("${target}Test").kotlin.srcDir("src/posixTest/kotlin")
+        }
         val mingwX64Main by getting {
             dependencies {
                 implementation(libs.ktor.client.winhttp)
@@ -328,5 +355,81 @@ tasks.configureEach {
     }
     if (name.startsWith("link") && name.contains("ExecutableMingwX64")) {
         dependsOn(compileWindowsIconRes)
+    }
+}
+
+val releaseDir = layout.buildDirectory.dir("release")
+
+/** The Linux download. A tar.gz, because a plain download would lose the right to be executed. */
+val packLinux by tasks.registering(Tar::class) {
+    group = "distribution"
+    dependsOn("linkReleaseExecutableLinuxX64")
+    from(layout.buildDirectory.file("bin/linuxX64/releaseExecutable/dittospace-companion.kexe")) {
+        rename { "dittospace-companion" }
+        filePermissions { unix("755") }
+    }
+    compression = Compression.GZIP
+    archiveFileName = "dittospace-companion-linux-x64.tar.gz"
+    destinationDirectory = releaseDir
+}
+
+/**
+ * The macOS download: dittoSPACE.app in a zip. Only on a Mac. `-PreleaseVersion=1.2.0` is the version that Finder shows.
+ * The signature has no certificate behind it, but Apple silicon starts nothing without one.
+ */
+val packMacos by tasks.registering {
+    group = "distribution"
+    dependsOn("linkReleaseExecutableMacosArm64", generateBuildInfo)
+    val program = layout.buildDirectory.file("bin/macosArm64/releaseExecutable/dittospace-companion.kexe")
+    val icon = layout.projectDirectory.file("src/mingwX64Main/resources/dittoSPACE.png")
+    val version = providers.gradleProperty("releaseVersion").orElse("0.0.0")
+    val work = layout.buildDirectory.dir("macosApp")
+    val zip = releaseDir.map { it.file("dittospace-companion-macos-arm64.zip") }
+    inputs.files(program, icon)
+    inputs.property("version", version)
+    outputs.file(zip)
+    doLast {
+        fun run(vararg command: String) {
+            val code = ProcessBuilder(*command).inheritIO().start().waitFor()
+            if (code != 0) throw GradleException("${command.first()} failed with exit code $code")
+        }
+        val dir = work.get().asFile
+        dir.deleteRecursively()
+        val app = dir.resolve("dittoSPACE.app")
+        val executable = app.resolve("Contents/MacOS/dittospace-companion")
+        program.get().asFile.copyTo(executable)
+        executable.setExecutable(true)
+
+        val iconset = dir.resolve("icon.iconset").also { it.mkdirs() }
+        for ((name, size) in listOf("16x16" to 16, "16x16@2x" to 32, "32x32" to 32, "32x32@2x" to 64, "128x128" to 128, "128x128@2x" to 256, "256x256" to 256)) {
+            run("sips", "-z", "$size", "$size", icon.asFile.path, "--out", iconset.resolve("icon_$name.png").path)
+        }
+        val resources = app.resolve("Contents/Resources").also { it.mkdirs() }
+        run("iconutil", "-c", "icns", iconset.path, "-o", resources.resolve("icon.icns").path)
+
+        // LSUIElement: an icon in the menu bar, and none in the Dock.
+        app.resolve("Contents/Info.plist").writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+              <key>CFBundleIdentifier</key><string>space.ditto.companion</string>
+              <key>CFBundleName</key><string>dittoSPACE</string>
+              <key>CFBundleExecutable</key><string>dittospace-companion</string>
+              <key>CFBundleIconFile</key><string>icon</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleShortVersionString</key><string>${version.get()}</string>
+              <key>CFBundleVersion</key><string>${version.get()}</string>
+              <key>LSMinimumSystemVersion</key><string>12.0</string>
+              <key>LSUIElement</key><true/>
+              <key>NSHighResolutionCapable</key><true/>
+            </dict></plist>
+            """.trimIndent() + "\n",
+        )
+        run("codesign", "--force", "--sign", "-", app.path)
+        val target = zip.get().asFile
+        target.parentFile.mkdirs()
+        target.delete()
+        run("ditto", "-c", "-k", "--keepParent", app.path, target.path)
     }
 }

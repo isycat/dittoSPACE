@@ -5,6 +5,7 @@ plugins {
 
 kotlin {
     linuxX64()
+    macosArm64()
     mingwX64()
 
     sourceSets {

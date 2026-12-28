@@ -28,7 +28,7 @@ class UpdaterTest {
     private val served = DummyRelease.files.toMutableMap()
     private val requested = mutableListOf<String>()
 
-    private fun updater(build: Long, key: String = DummyRelease.KEY) = Updater(build, key) { path, _ ->
+    private fun updater(build: Long, key: String = DummyRelease.KEY) = Updater(build, key, "windows-amd64") { path, _ ->
         requested += path
         served.getValue(path)
     }
@@ -37,7 +37,7 @@ class UpdaterTest {
     fun installsOnlyANewerBuild() = runTest {
         val update = updater(199).findUpdate()!!
         assertEquals(200L, update.build)
-        assertContentEquals(DummyRelease.exe, update.exe)
+        assertContentEquals(DummyRelease.exe, update.file)
         requested.clear()
         assertNull(updater(200).findUpdate())
         assertNull(updater(201).findUpdate())
@@ -84,5 +84,10 @@ class UpdaterTest {
         assertNull(updater(199, key = "").findUpdate())
         assertNull(updater(0).findUpdate())
         assertEquals(emptyList(), requested)
+    }
+
+    @Test
+    fun aSystemThatTheReleaseLeavesOutGetsNothing() = runTest {
+        assertNull(Updater(199, DummyRelease.KEY, "linux-amd64") { path, _ -> served.getValue(path) }.findUpdate())
     }
 }

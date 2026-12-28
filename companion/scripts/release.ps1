@@ -27,7 +27,7 @@ $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
 $build = [long](git log -1 --format=%ct)
 $out = 'companion\build\release'
 New-Item -ItemType Directory -Force $out | Out-Null
-Invoke-ReleaseSign (Read-ReleaseKey) sign $exe "$(git rev-parse --short HEAD)" $build windows-amd64 $public "$out\latest.json"
+Invoke-ReleaseSign (Read-ReleaseKey) sign "$(git rev-parse --short HEAD)" $build $public "$out\latest.json" windows-amd64 $exe
 # The manifest goes last, so that it never names a file that is not there yet.
 Invoke-Checked { gcloud storage cp $exe "gs://$Bucket$build/dittospace-companion.exe" }
 Invoke-Checked { gcloud storage cp "$out\latest.json" "gs://${Bucket}latest.json" }

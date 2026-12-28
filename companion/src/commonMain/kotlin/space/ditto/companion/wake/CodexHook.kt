@@ -25,7 +25,7 @@ import space.ditto.server.core.writeFileBytes
  * network call. The wake stays on the queue too, until the robot has read it: see [CodexSender.withdraw].
  */
 class CodexHook(private val dir: String) {
-    private fun path(session: String, wakeId: String) = "$dir\\$session\\$wakeId"
+    private fun path(session: String, wakeId: String) = "$dir/$session/$wakeId"
 
     private fun Delivery.isSafe() = listOf(session, wakeId, coordinator).all(SAFE::matches)
 
@@ -51,7 +51,7 @@ class CodexHook(private val dir: String) {
             return null
         }
         if (event != "PostToolUse") return null
-        val wakes = listFilesRecursive("$dir\\$session").filter(SAFE::matches).mapNotNull { wakeId ->
+        val wakes = listFilesRecursive("$dir/$session").filter(SAFE::matches).mapNotNull { wakeId ->
             val coordinator = readFileBytes(path(session, wakeId))?.decodeToString() ?: return@mapNotNull null
             // Parallel tool calls run this at the same time: only the one that deletes the file tells the robot.
             if (deleteFile(path(session, wakeId))) wakeId to coordinator else null

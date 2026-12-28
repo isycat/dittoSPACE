@@ -251,7 +251,7 @@ async function signCompanion(run, pack, work) {
   // The key goes from Credential Manager to the signing program over stdin (release-key-store.ps1).
   await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
     "$ErrorActionPreference = 'Stop'; . $env:DS_KEY_STORE; " +
-    "Invoke-ReleaseSign (Read-ReleaseKey) sign $env:DS_EXE $env:DS_VERSION $env:DS_BUILD windows-amd64 $env:DS_PUBLIC $env:DS_MANIFEST"],
+    "Invoke-ReleaseSign (Read-ReleaseKey) sign $env:DS_VERSION $env:DS_BUILD $env:DS_PUBLIC $env:DS_MANIFEST windows-amd64 $env:DS_EXE"],
   { env: {
     DS_KEY_STORE: join(root, "companion/scripts/release-key-store.ps1"), DS_EXE: join(work, "companion/dittospace-companion.exe"),
     DS_VERSION: short(pack.commit), DS_BUILD: String(build), DS_PUBLIC: publicKey, DS_MANIFEST: join(work, "companion/latest.json"),

@@ -1,14 +1,13 @@
+// Compiled into both the Linux and the macOS target (see build.gradle.kts).
 package space.ditto.server.core
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.curl.Curl
-import io.ktor.client.plugins.HttpTimeout
 import kotlinx.cinterop.get
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
@@ -50,16 +49,6 @@ import platform.posix.stat
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
 
-actual fun createHttpClient(): HttpClient = HttpClient(Curl) {
-    expectSuccess = false
-    installOutgoingTiming()
-    install(HttpTimeout) {
-        connectTimeoutMillis = 10_000
-        requestTimeoutMillis = 20_000
-        socketTimeoutMillis = 15_000
-    }
-}
-
 private const val MAX_READ_FILE_BYTES = 64L * 1024L * 1024L
 
 @OptIn(ExperimentalForeignApi::class)
@@ -100,7 +89,7 @@ actual fun ensureDir(path: String): Boolean {
         if (i > 0) sb.append('/')
         sb.append(parts[i])
         val cur = sb.toString()
-        val rc = mkdir(cur, 0x1EDu) // 0755
+        val rc = mkdir(cur, 0x1ED.convert()) // 0755
         if (rc != 0 && errno != EEXIST && i == parts.lastIndex) {
             return false
         }

@@ -150,7 +150,7 @@ class WakeDeliveryTest {
 
     @Test
     fun theHookTellsARunningTurnOnceAndOnlyItsOwnThread() = runTest {
-        val dir = "build\\test-codex-wakes"
+        val dir = "build/test-codex-wakes"
         val hook = CodexHook(dir)
         val answers = mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""", "thread/queue/add" to "{}")
         val sender = CodexSender(FakePlatform { codex(answers) }, { "codex.exe" }, "1", {}, hook)
@@ -178,7 +178,7 @@ class WakeDeliveryTest {
 
     @Test
     fun aWakeCodexRefusedIsNotToldByTheHook() = runTest {
-        val hook = CodexHook("build\\test-codex-wakes-refused")
+        val hook = CodexHook("build/test-codex-wakes-refused")
         val platform = FakePlatform { codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""")) }
         assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, hook).send(wake()) }
         assertNull(hook.answer("""{"hook_event_name":"PostToolUse","session_id":"thread-1"}"""))

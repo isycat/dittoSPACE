@@ -1,5 +1,8 @@
 package space.ditto.companion
 
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.OsFamily
+import kotlin.native.Platform
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import space.ditto.server.core.CoreJson
@@ -132,9 +135,12 @@ data class CompanionConfig(
 }
 
 /**
- * Resolves all companion storage paths strictly inside `~/.dittospace/` (`%USERPROFILE%\.dittospace`).
+ * Resolves all companion storage paths strictly inside `~/.dittospace/` (`%USERPROFILE%\.dittospace` on Windows).
  */
+@OptIn(ExperimentalNativeApi::class)
 object CompanionPaths {
+    private val SEP = if (Platform.osFamily == OsFamily.WINDOWS) '\\' else '/'
+
     fun homeDir(): String {
         val raw = getEnv("USERPROFILE")?.takeIf { it.isNotBlank() }
             ?: getEnv("HOME")?.takeIf { it.isNotBlank() }
@@ -142,15 +148,15 @@ object CompanionPaths {
         return raw.trimEnd('/', '\\')
     }
 
-    fun rootDir(): String = "${homeDir()}\\.dittospace"
-    fun configJsonPath(): String = "${rootDir()}\\companion.json"
-    fun legacyYamlPath(): String = "${rootDir()}\\companion.yaml"
-    fun logsDir(): String = "${rootDir()}\\logs"
-    fun logFilePath(): String = "${logsDir()}\\companion.log"
-    fun defaultVaultDir(): String = "${rootDir()}\\local-vault"
-    fun activityDir(): String = "${rootDir()}\\activity"
-    fun codexWakesDir(): String = "${rootDir()}\\codex-wakes"
-    fun codexHooksPath(): String = (getEnv("CODEX_HOME")?.takeIf { it.isNotBlank() } ?: "${homeDir()}\\.codex") + "\\hooks.json"
+    fun rootDir(): String = "${homeDir()}$SEP.dittospace"
+    fun configJsonPath(): String = "${rootDir()}${SEP}companion.json"
+    fun legacyYamlPath(): String = "${rootDir()}${SEP}companion.yaml"
+    fun logsDir(): String = "${rootDir()}${SEP}logs"
+    fun logFilePath(): String = "${logsDir()}${SEP}companion.log"
+    fun defaultVaultDir(): String = "${rootDir()}${SEP}local-vault"
+    fun activityDir(): String = "${rootDir()}${SEP}activity"
+    fun codexWakesDir(): String = "${rootDir()}${SEP}codex-wakes"
+    fun codexHooksPath(): String = (getEnv("CODEX_HOME")?.takeIf { it.isNotBlank() } ?: "${homeDir()}$SEP.codex") + "${SEP}hooks.json"
 }
 
 object CompanionConfigStore {
@@ -178,8 +184,6 @@ object CompanionConfigStore {
         config: CompanionConfig,
         jsonPath: String = CompanionPaths.configJsonPath(),
     ): Boolean {
-        val parent = jsonPath.replace('/', '\\').substringBeforeLast('\\', "")
-        if (parent.isNotEmpty()) ensureDir(parent)
         val pretty = CoreJson.encodeToString(CompanionConfig.serializer(), config)
         return writeFileBytes(jsonPath, (pretty + "\n").encodeToByteArray())
     }
@@ -359,6 +363,6 @@ object CompanionLogger {
     }
 
     fun clearIfNeeded() {
-        deleteFile("${CompanionPaths.logsDir()}\\.probe")
+        deleteFile("${CompanionPaths.logsDir()}/.probe")
     }
 }

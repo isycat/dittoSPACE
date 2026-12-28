@@ -4,8 +4,8 @@ name: Build and deploy
 #
 # To deploy a commit of main, run the workflow "Tag a release" or push a tag release-<version> (release-1.2.0) yourself.
 # The tag is tested and built, then the server and website go live, the server image is published as
-# ghcr.io/<owner>/<repository>:<version>, and the Windows companion is built, signed, and attached
-# to the GitHub Release for that tag.
+# ghcr.io/<owner>/<repository>:<version>, and the companion for Windows, macOS and Linux is built (companion.yml),
+# signed, and attached to the GitHub Release for that tag.
 #
 # Only release-* tags can sign in to Google or read COMPANION_RELEASE_KEY (environment: companion-release), so pull
 # requests and forks can't.
@@ -187,98 +187,86 @@ jobs:
             gh api --method DELETE "${base}/versions/${id}" || true
           done
 
-  companion:
-    needs: build
+  # The builds get only the public half, so nothing that Gradle runs can read the key.
+  companion-key:
     if: startsWith(github.ref, 'refs/tags/release-')
-    runs-on: windows-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: companion-release
     permissions:
-      contents: write # publishes the GitHub Release and attaches dittospace-companion.exe + latest.json
+      contents: read
+    outputs:
+      public: ${{ steps.key.outputs.public }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: web-dist
-          path: ${{ runner.temp }}/web-dist
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/8.*
-            ~/.gradle/caches/jars-*
-            ~/.gradle/caches/transforms-*
-            ~/.gradle/wrapper
-            ~/.konan
-          key: gradle-deps-win-${{ hashFiles('gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
-          restore-keys: |
-            gradle-deps-win-
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: gradle-buildcache-win-${{ github.sha }}
-          restore-keys: |
-            gradle-buildcache-win-
-      - name: Build and sign Windows companion
-        id: build_companion
-        shell: pwsh
+      - name: Read the public half of the signing key
+        id: key
         env:
           COMPANION_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_KEY }}
-          WEB_DIST: ${{ runner.temp }}/web-dist
         run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not $env:COMPANION_RELEASE_KEY) { throw 'COMPANION_RELEASE_KEY is not set in environment companion-release' }
-          $public = ($env:COMPANION_RELEASE_KEY | & java tools/release-sign/ReleaseSign.java public).Trim()
-          if ($LASTEXITCODE -ne 0 -or $public.Length -ne 128) { throw 'failed to derive public key from COMPANION_RELEASE_KEY' }
+          [ -n "$COMPANION_RELEASE_KEY" ] || { echo "::error::COMPANION_RELEASE_KEY is not set in environment companion-release"; exit 1; }
+          public=$(java tools/release-sign/ReleaseSign.java public <<< "$COMPANION_RELEASE_KEY")
+          echo "public=$public" >> "$GITHUB_OUTPUT"
 
-          .\gradlew.bat --no-daemon :companion:mingwX64Test :companion:linkReleaseExecutableMingwX64 "-PreleasePublicKey=$public" "-PwebDistDir=$env:WEB_DIST"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  companion:
+    needs: [build, companion-key]
+    if: startsWith(github.ref, 'refs/tags/release-')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/companion.yml
+    with:
+      public_key: ${{ needs.companion-key.outputs.public }}
+      web_dist: true
 
-          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
-          $build = (git log -1 --format=%ct).Trim()
-          $short = (git rev-parse --short HEAD).Trim()
-          $version = $env:GITHUB_REF_NAME -replace '^release-', ''
-          $out = 'companion\build\release'
-          New-Item -ItemType Directory -Force $out | Out-Null
-          $env:COMPANION_RELEASE_KEY | & java tools/release-sign/ReleaseSign.java sign $exe $short $build windows-amd64 $public "$out\latest.json"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "build=$build" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "sha256=$sha256" >> $env:GITHUB_OUTPUT
-      - name: Publish GitHub Release
-        shell: pwsh
+  release:
+    needs: [companion-key, companion]
+    if: startsWith(github.ref, 'refs/tags/release-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: companion-release
+    permissions:
+      contents: write # publishes the GitHub Release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: companion-*
+          merge-multiple: true
+          path: release
+      - name: Sign the three files
+        env:
+          COMPANION_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_KEY }}
+          PUBLIC_KEY: ${{ needs.companion-key.outputs.public }}
+        run: |
+          java tools/release-sign/ReleaseSign.java sign "$(git rev-parse --short=7 HEAD)" "$(git log -1 --format=%ct)" "$PUBLIC_KEY" release/latest.json \
+            windows-amd64 release/dittospace-companion.exe \
+            macos-arm64 release/dittospace-companion-macos-arm64.zip \
+            linux-amd64 release/dittospace-companion-linux-x64.tar.gz <<< "$COMPANION_RELEASE_KEY"
+      - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.build_companion.outputs.version }}
-          SHA256: ${{ steps.build_companion.outputs.sha256 }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = $env:GITHUB_REF_NAME
-          $exe = 'companion\build\bin\mingwX64\releaseExecutable\dittospace-companion.exe'
-          $manifest = 'companion\build\release\latest.json'
-          $subject = (git log -1 --format=%s).Trim()
-          $notes = @(
-            $subject,
-            '',
-            'Download dittospace-companion.exe and run it. It asks where to keep your work, then opens dittoSPACE in your browser. Windows only so far.',
-            '',
-            "Windows may warn you, because the exe has no code signing certificate. SHA-256: $($env:SHA256)"
-          ) -join "`n"
-          $exists = $false
-          gh release view $tag 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
-          if ($exists) {
-            gh release upload $tag $exe $manifest --clobber
-          } else {
-            gh release create $tag $exe $manifest --title "dittoSPACE $($env:VERSION)" --notes $notes
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          {
+            git log -1 --format=%s
+            echo
+            echo "| System | Download |"
+            echo "|---|---|"
+            echo "| Windows | dittospace-companion.exe |"
+            echo "| macOS, Apple silicon | dittospace-companion-macos-arm64.zip |"
+            echo "| Linux, x64 | dittospace-companion-linux-x64.tar.gz |"
+            echo
+            echo "[How to start it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#try-it-on-your-computer). Windows and macOS may warn you, because the files have no code signing certificate. SHA-256:"
+            echo '```'
+            (cd release && sha256sum dittospace-companion*)
+            echo '```'
+          } > notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "dittoSPACE ${GITHUB_REF_NAME#release-}" --notes-file notes.md
+          fi

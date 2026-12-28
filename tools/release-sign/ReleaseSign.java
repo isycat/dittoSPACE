@@ -15,15 +15,18 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECPoint;
 import java.security.spec.ECPublicKeySpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Signs a companion release. Runs from source on JDK 17 or newer, with nothing to build:
  *
  *   java ReleaseSign.java new-key                      prints a new key. Capture it, never show it.
  *   java ReleaseSign.java public                       reads the key on stdin, prints its public half
- *   java ReleaseSign.java sign EXE VERSION BUILD PLATFORM PUBLIC MANIFEST
+ *   java ReleaseSign.java sign VERSION BUILD PUBLIC MANIFEST PLATFORM FILE [PLATFORM FILE ...]
  *                                                      reads the key on stdin, writes the signed manifest
  *
  * The key is only ever read from stdin, so that it is in no file and on no command line.
@@ -36,10 +39,10 @@ class ReleaseSign {
             System.out.println(newKey());
         } else if (command.equals("public") && args.length == 1) {
             System.out.println(Key.fromStdin().publicHex());
-        } else if (command.equals("sign") && args.length == 7) {
-            sign(Path.of(args[1]), args[2], Long.parseLong(args[3]), args[4], args[5], Path.of(args[6]));
+        } else if (command.equals("sign") && args.length >= 7 && args.length % 2 == 1) {
+            sign(args[1], Long.parseLong(args[2]), args[3], Path.of(args[4]), Arrays.copyOfRange(args, 5, args.length));
         } else {
-            fail("usage: new-key | public | sign EXE VERSION BUILD PLATFORM PUBLIC MANIFEST");
+            fail("usage: new-key | public | sign VERSION BUILD PUBLIC MANIFEST PLATFORM FILE [PLATFORM FILE ...]");
         }
     }
 
@@ -52,23 +55,30 @@ class ReleaseSign {
             + "." + hex32(point.getAffineX()) + hex32(point.getAffineY());
     }
 
-    private static void sign(Path exe, String version, long build, String platform, String publicHex, Path manifest)
+    private static void sign(String version, long build, String publicHex, Path manifest, String[] platformsAndFiles)
         throws Exception {
-        if (!version.matches("[A-Za-z0-9._-]+") || !platform.matches("[a-z0-9-]+") || build <= 0) {
-            fail("bad version, platform or build number");
-        }
+        if (!version.matches("[A-Za-z0-9._-]+") || build <= 0) fail("bad version or build number");
         Key key = Key.fromStdin();
         if (!key.publicHex().equalsIgnoreCase(publicHex)) {
             fail("this key is not the one the companion was built with");
         }
-        byte[] bytes = Files.readAllBytes(exe);
-        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        // The companion builds the same text: CompanionRelease.signedText.
-        String signedText = "companion-release\n" + version + "\n" + build + "\n" + platform + "\n" + sha256 + "\n" + bytes.length;
-        String signature = Base64.getEncoder().encodeToString(key.sign(signedText.getBytes(StandardCharsets.UTF_8)));
+        Map<String, String> files = new LinkedHashMap<>();
+        for (int i = 0; i < platformsAndFiles.length; i += 2) {
+            String platform = platformsAndFiles[i];
+            Path file = Path.of(platformsAndFiles[i + 1]);
+            if (!platform.matches("[a-z0-9-]+") || files.containsKey(platform)) fail("bad platform " + platform);
+            byte[] bytes = Files.readAllBytes(file);
+            String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            // The companion builds the same text: CompanionRelease.signedText.
+            String signedText = "companion-release\n" + version + "\n" + build + "\n" + platform + "\n" + sha256 + "\n" + bytes.length;
+            String signature = Base64.getEncoder().encodeToString(key.sign(signedText.getBytes(StandardCharsets.UTF_8)));
+            files.put(platform, """
+                "%s":{"name":"%d/%s","sha256":"%s","size":%d,"signature":"%s"}""".formatted(
+                platform, build, file.getFileName(), sha256, bytes.length, signature));
+        }
         Files.writeString(manifest, """
-            {"version":"%s","build":%d,"files":{"%s":{"name":"%d/%s","sha256":"%s","size":%d,"signature":"%s"}}}
-            """.formatted(version, build, platform, build, exe.getFileName(), sha256, bytes.length, signature));
+            {"version":"%s","build":%d,"files":{%s}}
+            """.formatted(version, build, String.join(",", files.values())));
     }
 
     private record Key(PrivateKey privateKey, String publicHex) {
