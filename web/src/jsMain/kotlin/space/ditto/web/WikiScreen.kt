@@ -12,9 +12,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Img
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.TextArea
+import org.w3c.dom.HTMLElement
 import kotlin.js.json
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
@@ -446,30 +448,18 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
                         val label = b.title + if (b.space != p.space) " · " + (WikiUi.spaces.firstOrNull { it.id == b.space }?.name ?: b.space) else ""
                         add(wikiUrl(b.space, b.path) to {
                             Icon("link", "s")
-                            E("span", "ell") { T(label) }
+                            E("span", "grow ell") { T(label) }
                         })
                     }
                     p.itemBacklinks.forEach { it ->
                         add("/p/${it.project}/items/${it.id}" to {
                             StateIcon(it.state)
-                            E("span", "mono wback-id") { T(it.id) }
-                            if (it.title.isNotEmpty()) E("span", "ell") { T(it.title) }
+                            E("span", "grow ell") { T(it.title.ifEmpty { it.id }) }
+                            if (it.title.isNotEmpty()) E("span", "mono wback-id") { T(it.id) }
                         })
                     }
                 }
-                val columns = if (allLinks.size <= 1) listOf(allLinks) else {
-                    val mid = (allLinks.size + 1) / 2
-                    listOf(allLinks.subList(0, mid), allLinks.subList(mid, allLinks.size))
-                }
-                E("div", "wback-cols" + if (columns.size == 1) " single" else "") {
-                    columns.forEach { col ->
-                        E("div", "set-list") {
-                            col.forEach { (href, content) ->
-                                E("a", "set-piece wback-row", href = href) { content() }
-                            }
-                        }
-                    }
-                }
+                LinkedFromList(allLinks)
             }
         }
         if (WikiUi.history) WikiHistory(p)
@@ -479,6 +469,47 @@ private fun WikiPageView(sp: WSpace?, p: WPage, canWrite: Boolean, canMove: Bool
                 window.asDynamic().event?.preventDefault()
                 kotlinx.browser.document.getElementById(h.id)?.asDynamic()?.scrollIntoView(json("behavior" to "smooth", "block" to "start"))
             }) { T(h.text) } }
+        }
+    }
+}
+
+@Composable
+private fun LinkedFromList(allLinks: List<Pair<String, @Composable () -> Unit>>) {
+    if (allLinks.isEmpty()) return
+    var maxCols by remember { mutableStateOf(1) }
+    val cols = maxCols.coerceIn(1, allLinks.size)
+    val base = allLinks.size / cols
+    val rem = allLinks.size % cols
+    var pos = 0
+    val chunks = (0 until cols).map { i ->
+        val len = base + if (i < rem) 1 else 0
+        allLinks.subList(pos, pos + len).also { pos += len }
+    }.filter { it.isNotEmpty() }
+    Div({
+        classes("wback-cols")
+        style { property("grid-template-columns", "repeat($cols, minmax(0, 1fr))") }
+        ref { el: HTMLElement ->
+            val update = {
+                val w = el.clientWidth.toDouble()
+                if (w > 0.0) maxCols = maxOf(1, ((w + 16.0) / 216.0).toInt())
+            }
+            update()
+            val ctor: dynamic = window.asDynamic().ResizeObserver
+            val obs: dynamic = if (ctor != null) {
+                val make: dynamic = js("(function(C, cb) { return new C(cb); })")
+                val o: dynamic = make(ctor, update)
+                o.observe(el)
+                o
+            } else null
+            onDispose { obs?.disconnect() }
+        }
+    }) {
+        chunks.forEach { col ->
+            E("div", "set-list") {
+                col.forEach { (href, content) ->
+                    E("a", "set-piece wback-row", href = href) { content() }
+                }
+            }
         }
     }
 }
