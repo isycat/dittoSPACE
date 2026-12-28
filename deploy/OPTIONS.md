@@ -85,6 +85,25 @@ GitHub signs in to Google with Workload Identity Federation, so no key is stored
 4. In the repository's Actions secrets, save `DEPLOY_YAML` (the whole file), `GCP_WORKLOAD_IDENTITY_PROVIDER`
    (`projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) and `GCP_SERVICE_ACCOUNT` (its e-mail address).
 
+## A preview of main
+
+Every push to `main` can publish the website to a second address, so you can try it before a release. Only the website is
+new there. It uses your live server, so what you change in the preview changes your real tasks and chat, and a page that
+needs a newer server works only after the release. A second server on the same data is not safe: each server keeps tasks,
+wiki pages and message numbers in memory and would overwrite what the other one wrote.
+
+This needs "Deploy from GitHub with a tag" and "Your own domain".
+1. In Firebase Hosting, add a second site. It needs no link to a web app. Add your domain for it, such as
+   `preview.dittospace.example.com`, and also add that domain under **Authentication › Settings › Authorized domains**.
+2. Make a second service account with only the custom role from step 1 above, and Cloud Run Viewer on the `dittospace` service.
+3. Make a second workload identity **pool**, not a second provider in the first pool, because the first pool lets this
+   repository act as the account that deploys. Use the same mapping, and this condition:
+   ```
+   assertion.repository_id == '<number>' && assertion.event_name == 'push' && assertion.ref == 'refs/heads/main' && assertion.workflow_ref.contains('/.github/workflows/deploy.yml@')
+   ```
+   Give that pool's `principalSet` for your repository the role Workload Identity User on the second account.
+4. Save the Actions secrets `PREVIEW_SITE` (the site's name), `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` and `PREVIEW_SERVICE_ACCOUNT`.
+
 ## Companion self-update
 
 Clicking Restart in the companion asks the server for a newer build, checks its signature and hash, installs it and

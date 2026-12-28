@@ -3,6 +3,7 @@
 //   gcloud auth print-access-token | node deploy/hosting.mjs [path to deploy.yaml] [bundle directory]
 // Project, region, site and database come from deploy.yaml (deploy/deploy.example.yaml; default
 // ~/.dittospace/deploy.yaml). The Firebase web config is read from the project's web app.
+// DS_HOSTING_SITE publishes to that site instead, as a preview: same server and data, never shown to search engines.
 // The access token is read from stdin and never stored.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -15,8 +16,9 @@ const { path: settingsFile, values: settings, need } = loadSettings(process.argv
 // Search engines and other crawlers are kept away unless deploy.yaml says search_engines: true (server: DS_SEARCH_ENGINES).
 const searchEngines = (settings.search_engines || "false").toLowerCase();
 if (!["true", "false"].includes(searchEngines)) throw new Error(`search_engines must be true or false in ${settingsFile}`);
-const hidden = searchEngines === "false";
-const PROJECT = need("gcp_project"), SITE = need("hosting_site");
+const preview = process.env.DS_HOSTING_SITE;
+const hidden = searchEngines === "false" || !!preview;
+const PROJECT = need("gcp_project"), SITE = preview || need("hosting_site");
 const RUN = { serviceId: "dittospace", region: need("region") };
 const token = readFileSync(0, "utf8").trim();
 const dir = process.argv[3] ? join(process.argv[3], "/") : fileURLToPath(new URL("../build/dist/js/productionExecutable/", import.meta.url));
@@ -31,9 +33,10 @@ async function call(method, url, body, type = "application/json") {
   return text ? JSON.parse(text) : {};
 }
 
-// The web app linked to the Hosting site holds the public Firebase config.
-const site = await call("GET", `projects/${PROJECT}/sites/${SITE}`);
-if (!site.appId) throw new Error(`Hosting site ${SITE} has no linked web app`);
+// The web app linked to the Hosting site holds the public Firebase config. Only one site can be linked to it, so a
+// preview reads it from the live one.
+const site = await call("GET", `projects/${PROJECT}/sites/${need("hosting_site")}`);
+if (!site.appId) throw new Error(`Hosting site ${need("hosting_site")} has no linked web app`);
 const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/${PROJECT}/webApps/${site.appId}/config`);
 
 // Same shape as the config.js the server serves (server-core).
@@ -139,4 +142,4 @@ for (const h of up.uploadRequiredHashes ?? []) {
 }
 await call("PATCH", `${version.name}?updateMask=status`, { status: "FINALIZED" });
 await call("POST", `sites/${SITE}/releases?versionName=${version.name}`);
-console.log(`released ${files.size} files to ${settings.web_url}`);
+console.log(`released ${files.size} files to ${preview ? "the preview site" : settings.web_url}`);
