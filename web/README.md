@@ -44,6 +44,7 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `--signed-in` it signs in through the emulators above. A new page or API path goes in there too.
 
 `node web/test/dialogs.mjs` works the dialogs, menus and settings fields with keys.
+`node web/test/menus.mjs` presses beside open menus with a mouse and a finger.
 
 `node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
 and checks what is saved, also with an older server.

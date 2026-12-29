@@ -493,7 +493,7 @@ fun ItemRoadmapField(item: Item, inModal: Boolean = false) {
     val cur = item.roadmap?.trim().orEmpty()
     val known = entries.firstOrNull { it.slug == cur }?.title
     if (canWrite) {
-        Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); onClick { pickRoadmap(item, project, entries, data, inModal) } }) {
+        Button({ classes("inp", "pick"); attr("title", "Link to a roadmap entry"); attr("aria-haspopup", "dialog"); attr("data-opens-dialog", ""); onClick { pickRoadmap(item, project, entries, data, inModal) } }) {
             Icon("flag", "s")
             Span({ classes("grow", "ell"); if (cur.isEmpty()) classes("mut") }) { Text(if (cur.isEmpty()) "None" else known ?: "$cur (not an entry)") }
             Icon("expand_more", "s")

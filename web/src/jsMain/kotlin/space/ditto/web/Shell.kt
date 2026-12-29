@@ -37,6 +37,7 @@ import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.LogoButton
 import space.ditto.web.ui.ScrollHints
+import space.ditto.web.ui.MenuScrim
 import space.ditto.web.ui.focusMenuRowOnHover
 import space.ditto.web.ui.handleMenuKeyDown
 
@@ -447,8 +448,8 @@ private fun TopLeft(route: Route) {
             if (anchorRect != null) {
                 val view = when (route) { Route.Board -> "board"; Route.Roadmap -> "roadmap"; is Route.Wiki -> "wiki"; else -> "items" }
                 val projList = Projects.list.filter { !it.hidden || it.id == Config.project }.ifEmpty { listOf(ProjectInfo(Config.project, Config.projectName)) }
-                Div({ classes("pickscrim"); onClick { projMenuRect = null } })
                 key(projMenuSeq) {
+                    MenuScrim("pickscrim") { projMenuRect = null }
                     Div({
                         classes("pop", "popmenu", "projmenu")
                         attr("role", "menu")
@@ -546,7 +547,7 @@ private fun UserMenu(s: SessionState.Member) {
             space.ditto.web.ui.MeAvatar(me(s), name)
         }
         if (Ui.menu) {
-            Div({ classes("scrim-clear"); onClick { Ui.menu = false } })
+            MenuScrim { Ui.menu = false }
             Div({
                 classes("pop", "sheet")
                 attr("role", "menu")

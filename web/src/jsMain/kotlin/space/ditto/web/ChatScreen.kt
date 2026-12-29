@@ -522,11 +522,11 @@ private fun MsgTools(src: ChatSource, ch: ChatChannel, m: ChatMessage, me: Strin
     fun copy() { window.navigator.clipboard.writeText(m.text); Ui.toast("Copied") }
     fun link() = window.location.origin + withBasePath("/chat/" + ch.id + "/" + m.seq)
     E("div", "msgtools", attrs = mapOf("role" to "toolbar", "aria-label" to "Message actions")) {
-        if (Permissions.can("REACTIONS_WRITE")) Button({ classes("ib", "s"); attr("title", "Add reaction"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
+        if (Permissions.can("REACTIONS_WRITE")) Button({ classes("ib", "s"); attr("title", "Add reaction"); attr("aria-haspopup", "menu"); onClick { ev -> ChatUi.activeMsg = null; openRxPicker(ev.nativeEvent) { code -> src.react(ch.id, m.seq, code, me) } } }) { Icon("add_reaction") }
         if (canPost && !inThread) E("button", "ib s", title = "Reply in thread", onClick = { ChatUi.activeMsg = null; ChatUi.thread = m.seq; ChatUi.side = "thread" }) { Icon("forum") }
         if (canPost) E("button", "ib s", title = "Quote", onClick = { ChatUi.activeMsg = null; quote() }) { Icon("format_quote") }
         E("button", "ib s", title = "Copy text", onClick = { ChatUi.activeMsg = null; copy() }) { Icon("content_copy") }
-        Button({ classes("ib", "s"); attr("title", "More"); onClick { ev ->
+        Button({ classes("ib", "s"); attr("title", "More"); attr("aria-haspopup", "menu"); onClick { ev ->
             ChatUi.activeMsg = null
             val own = m.author == me && canPost
             openMenu(ev.nativeEvent, listOfNotNull(
@@ -608,7 +608,7 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
             text, { text = it }, ph, ph, minHeight = "40px", rowCount = 1, allowImages = false,
             message = true, picker = picker, onFiles = { attach(it) }, handle = box, onSubmit = { send() },
         )
-        Button({ classes("ib"); attr("title", "Emoji"); attr("aria-label", "Emoji"); onClick { ev ->
+        Button({ classes("ib"); attr("title", "Emoji"); attr("aria-label", "Emoji"); attr("aria-haspopup", "dialog"); onClick { ev ->
             openRxPicker(ev.nativeEvent, full = true) { code ->
                 box.insert(REACTIONS.firstOrNull { it.first == code }?.second ?: code)
             }

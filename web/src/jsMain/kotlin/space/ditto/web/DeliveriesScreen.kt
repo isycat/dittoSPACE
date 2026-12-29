@@ -134,7 +134,7 @@ fun DeliveriesScreen() {
             val onDown: (org.w3c.dom.events.Event) -> Unit = { ev ->
                 val el = ev.target as? org.w3c.dom.Element
                 if (el != null &&
-                    el.closest(".detail.dl aside, .detail.dl .dg > .r, .pop, .itemmodal, .itemscrim, .pickscrim") == null
+                    el.closest(".detail.dl aside, .detail.dl .dg > .r, .pop, .itemmodal, .itemscrim, .menuscrim") == null
                 ) {
                     sel = null
                 }

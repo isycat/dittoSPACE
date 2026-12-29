@@ -5,6 +5,7 @@ import space.ditto.web.wakeBroken
 import space.ditto.web.wakeCause
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
@@ -60,7 +61,7 @@ fun PersonPopLayer() {
     val left = a.left.coerceIn(8.0, (vw - POP_W - 8).coerceAtLeast(8.0))
     val below = a.bottom + 8 + 220 <= vh
     val pos = if (below) "top:${a.bottom + 6}px" else "bottom:${vh - a.top + 6}px"
-    E("div", "pickscrim", onClick = { PersonPop.at = null })
+    key(a) { MenuScrim("pickscrim") { PersonPop.at = null } }
     E("div", "pop personpop", "left:${left}px;$pos;width:${POP_W}px;transform-origin:${if (below) "top" else "bottom"} left", attrs = mapOf("role" to "dialog", "aria-label" to name)) {
         E("div", "row", "gap:12px") {
             Avatar(a.id, "l")

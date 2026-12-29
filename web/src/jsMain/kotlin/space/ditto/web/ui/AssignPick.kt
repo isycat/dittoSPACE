@@ -3,6 +3,7 @@ package space.ditto.web.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,7 +83,7 @@ fun AssignLayer() {
             }
         }
     }
-    E("div", "pickscrim", onClick = { AssignPick.req = null })
+    key(p) { MenuScrim("pickscrim") { AssignPick.req = null } }
     E("div", "pop assignpick", "left:${left}px;top:${top}px;width:${W}px;max-height:${H}px;transform-origin:${if (below) "top" else "bottom"}",
         attrs = mapOf("role" to "dialog", "aria-label" to "Assignees")) {
         E("div", "aphead") {

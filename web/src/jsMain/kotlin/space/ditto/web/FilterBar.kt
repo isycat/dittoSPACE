@@ -21,6 +21,7 @@ import space.ditto.web.ui.FreeTag
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.LocalPeople
+import space.ditto.web.ui.MenuScrim
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.focusMenuRowOnHover
@@ -64,7 +65,7 @@ internal fun PriorityFilterChip(ok: List<BoardRow>, filter: Filter) {
             Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
                 attr("role", "menu"); attr("tabindex", "-1")
@@ -147,7 +148,7 @@ internal fun KeyFilterChip(key: String, label: String, values: List<String>, enu
             Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu"); attr("tabindex", "-1")
@@ -245,7 +246,7 @@ internal fun AssigneeFilterChip(ok: List<BoardRow>, filter: Filter, me: String?,
             Icon("person"); if (active > 0) B({ classes("num") }) { Text("$active") }; Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu"); attr("tabindex", "-1")

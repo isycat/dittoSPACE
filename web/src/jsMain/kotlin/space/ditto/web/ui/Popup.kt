@@ -82,7 +82,7 @@ fun RxPicker() {
     val left = p.left.coerceIn(8.0, (vw - actualW - 8.0).coerceAtLeast(8.0))
     val below = p.bottom + 6 + h <= vh - 8
     val top = if (below) p.bottom + 6 else (p.top - 6 - h).coerceAtLeast(8.0)
-    E("div", "pickscrim", onClick = { Ui.rxPick = null })
+    key(p) { MenuScrim("pickscrim") { Ui.rxPick = null } }
     if (!expanded) {
         E("div", "pop rxpick rx", "left:${left}px;top:${top}px;max-width:${actualW}px;transform-origin:${if (below) "top" else "bottom"}", attrs = mapOf("role" to "menu", "aria-label" to "Add reaction")) {
             REACTIONS.forEach { (code, emoji) ->
@@ -504,8 +504,8 @@ private fun attachDialogBehavior(
 fun MenuLayer() {
     val p = Ui.popMenu ?: return
     val choice = p.items.any { it.checked }
-    E("div", "pickscrim", onClick = { Ui.popMenu = null })
     key(p) {
+        MenuScrim("pickscrim") { Ui.popMenu = null }
         Div({
             classes("pop", "popmenu"); attr("role", "menu"); attr("tabindex", "-1")
             onKeyDown { e ->

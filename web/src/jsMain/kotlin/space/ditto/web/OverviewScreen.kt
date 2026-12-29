@@ -830,10 +830,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     }
                 }) { Icon("tune") }
                 if (colsOpen) {
-                    Div({
-                        classes("scrim-clear")
-                        onClick { colsOpen = false }
-                    })
+                    space.ditto.web.ui.MenuScrim { colsOpen = false }
                     Div({
                         classes("pop", "sheet", "ov-cols-pop")
                         attr("role", "menu"); attr("tabindex", "-1")

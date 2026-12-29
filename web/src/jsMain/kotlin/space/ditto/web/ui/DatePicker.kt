@@ -51,8 +51,11 @@ fun openPeriodPicker(e: Event, from: String, to: String, shortcuts: List<DateSho
 @Composable
 fun DatePickerLayer() {
     val r = Ui.datePick ?: return
-    Div({ classes("datescrim"); onClick { it.stopPropagation(); Ui.datePick = null } })
-    key(r) { PickerPanel(r) }
+    key(r) {
+        // On a phone the layer dims the page.
+        MenuScrim("datescrim", sheet = window.innerWidth < 600) { Ui.datePick = null }
+        PickerPanel(r)
+    }
 }
 
 @Composable

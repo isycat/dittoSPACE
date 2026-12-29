@@ -156,7 +156,7 @@ fun ProjectFollowers(project: String) {
             }
         }
         if (open) {
-            E("div", "scrim-clear", onClick = { open = false })
+            space.ditto.web.ui.MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints", "align-end", "robotsmenu")
                 style { property("top", "36px") }

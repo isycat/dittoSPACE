@@ -363,7 +363,7 @@ private fun BoardColumnsMenu() {
             }
         }) { Icon("tune") }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            space.ditto.web.ui.MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "align-end")
                 attr("role", "menu"); attr("tabindex", "-1")
@@ -452,7 +452,7 @@ private fun KeyMenu(key: String, label: String, values: List<String>, enumKey: S
             Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            space.ditto.web.ui.MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu")
@@ -538,7 +538,7 @@ private fun AssigneeMenu(ok: List<BoardRow>, filter: Filter, me: String?, isOwne
             Icon("person"); if (active > 0) B({ classes("num") }) { Text("$active") }; Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            space.ditto.web.ui.MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
                 attr("role", "menu")
@@ -1764,7 +1764,7 @@ private fun PriorityMenu(ok: List<BoardRow>, filter: Filter) {
             Icon("expand_more")
         }
         if (open) {
-            Div({ classes("scrim-clear"); onClick { open = false } })
+            space.ditto.web.ui.MenuScrim { open = false }
             Div({
                 classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
                 attr("role", "menu"); attr("aria-label", "Priority")

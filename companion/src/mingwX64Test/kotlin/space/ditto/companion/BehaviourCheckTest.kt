@@ -26,6 +26,8 @@ import platform.windows.VK_UP
 import platform.windows.WM_CHAR
 import platform.windows.WM_CLOSE
 import platform.windows.WM_KEYDOWN
+import platform.windows.WM_LBUTTONUP
+import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_SYSKEYDOWN
 
 /** The windows open on a desktop that is never shown, so that they take no focus from whoever sits at this computer. */
@@ -295,5 +297,74 @@ class BehaviourCheckTest {
         } finally {
             DirectoryPickerDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
         }
+    }
+
+    /** With no servers the list is short, so that a switch below it stays uncovered. With two it covers both switches. */
+    @Test
+    fun openServerListKeepsPressesAndHoverFromEverythingBesideIt() {
+        val servers = listOf(
+            ServerProfile(id = "team", name = "Team space", url = "https://space.example.com"),
+            ServerProfile(id = "vault", name = "Local Vault", kind = ServerKind.LOCAL, vaultDir = "C:\\vault"),
+        )
+        val checked = mutableSetOf<String>()
+        for (cfg in listOf(CompanionConfig(), CompanionConfig(activeServerId = "team", servers = servers))) {
+            var actions = 0
+            val cb = object : PreferencesCallbacks {
+                override fun currentConfig() = cfg
+                override fun updateConfig(transform: (CompanionConfig) -> CompanionConfig) { actions++ }
+                override fun isLocalRunning() = false
+                override fun localError(): String? = null
+                override fun isPaired() = false
+                override fun openActiveServer() { actions++ }
+                override fun openServer(server: ServerProfile) { actions++ }
+                override fun openLogsDir() { actions++ }
+                override fun unpair() { actions++ }
+            }
+            PreferencesWindow.show(cb)
+            try {
+                val h = assertNotNull(PreferencesWindow.hwndForTest(), "Preferences should open")
+                fun send(msg: Int, hit: RectHit) {
+                    val x = (hit.left + hit.right) / 2
+                    val y = (hit.top + hit.bottom) / 2
+                    SendMessageW(h, msg.toUInt(), 0u, ((y shl 16) or x).toLong())
+                }
+                val closed = PreferencesWindow.hitsForTest()
+                val picker = closed.single { it.id == "general:active_dd" }
+
+                send(WM_LBUTTONUP, picker)
+                assertTrue(PreferencesWindow.isServerListOpenForTest(), "A press on the picker opens its list")
+                val list = PreferencesWindow.hitsForTest().single { it.id == "general:dd" }
+                send(WM_LBUTTONUP, picker)
+                assertFalse(PreferencesWindow.isServerListOpenForTest(), "A second press on the picker closes it")
+
+                val beside = closed.filter { it.id != picker.id && !list.contains((it.left + it.right) / 2, (it.top + it.bottom) / 2) }
+                for (hit in beside) {
+                    PreferencesWindow.hitsForTest()
+                    send(WM_MOUSEMOVE, hit)
+                    assertEquals(hit.id, PreferencesWindow.hoveredIdForTest(), "${hit.id} lights up while the list is closed")
+
+                    send(WM_LBUTTONUP, picker)
+                    PreferencesWindow.hitsForTest()
+                    send(WM_MOUSEMOVE, hit)
+                    assertNull(PreferencesWindow.hoveredIdForTest(), "${hit.id} must not light up beside the open list")
+                    send(WM_LBUTTONUP, hit)
+                    assertFalse(PreferencesWindow.isServerListOpenForTest(), "A press on ${hit.id} closes the list")
+                    assertEquals(0, actions, "A press on ${hit.id} must do nothing else")
+                    assertEquals(PrefsPage.GENERAL, PreferencesWindow.pageForTest(), "A press on ${hit.id} must not change the page")
+                    checked += hit.id
+                }
+
+                // The list's own rows still work.
+                PreferencesWindow.hitsForTest()
+                send(WM_LBUTTONUP, picker)
+                send(WM_LBUTTONUP, PreferencesWindow.hitsForTest().first { it.id.startsWith("general:dd_opt:") })
+                assertFalse(PreferencesWindow.isServerListOpenForTest(), "A choice closes the list")
+                assertEquals(1, actions, "A choice is saved once")
+            } finally {
+                PreferencesWindow.close()
+            }
+        }
+        val expected = setOf("general:tray_servers", "general:manage_servers", "general:open_logs", "rail:servers")
+        assertEquals(emptySet(), expected - checked, "These were never beside the open list")
     }
 }

@@ -205,11 +205,11 @@ fun AnnounceView(s: SessionState.Member) {
                     }
                 }
                 E("div", "anchor") {
-                    E("button", "btn tonal", attrs = mapOf("aria-expanded" to pickerOpen.toString()), onClick = { pickerOpen = !pickerOpen }) {
+                    E("button", "btn tonal", attrs = mapOf("aria-haspopup" to "dialog", "aria-expanded" to pickerOpen.toString()), onClick = { pickerOpen = !pickerOpen }) {
                         Icon("add"); T("Add")
                     }
                     if (pickerOpen) {
-                        E("div", "scrim-clear", onClick = { pickerOpen = false })
+                        space.ditto.web.ui.MenuScrim { pickerOpen = false }
                         E("div", "pop sheet", "left:0;top:40px;width:340px;max-width:calc(100vw - 24px);max-height:420px;overflow:auto") {
                             E("div", "row wrap", "gap:6px;padding:6px 6px 10px;border-bottom:1px solid var(--line)") {
                                 allGroupChoices.forEach { g ->

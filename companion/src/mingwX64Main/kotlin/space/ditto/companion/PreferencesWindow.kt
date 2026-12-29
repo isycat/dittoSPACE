@@ -152,6 +152,17 @@ object PreferencesWindow {
         hwnd = null
     }
 
+    internal fun hwndForTest(): HWND? = hwnd
+    internal fun pageForTest(): PrefsPage = currentPage
+    internal fun hoveredIdForTest(): String? = hoveredId
+    internal fun isServerListOpenForTest(): Boolean = activeDropdownOpen
+
+    /** What can be pointed at now, drawn afresh. */
+    internal fun hitsForTest(): List<RectHit> {
+        hwnd?.let { paint(it) }
+        return hits
+    }
+
     private fun ensureWindow(appIcon: HICON?) {
         memScoped {
             if (hwnd != null) return
@@ -603,7 +614,8 @@ object PreferencesWindow {
         drawButton(c, dirR + c.s(8), y, "general:open_logs", "Open logs dir", outHits, icon = MaterialIcons.FOLDER_OPEN) { cb.openLogsDir() }
 
         if (!activeDropdownOpen) return
-        // The open picker lies on top of everything.
+        // The open picker lies on top of everything: nothing beside it lights up, and a press there only closes it.
+        outHits.removeAll { it.id != pickId }
         val itemH = c.s(32)
         val pad = c.s(4)
         val opts = listOf("" to none) + cfg.servers.map { it.id to serverLabel(it) }

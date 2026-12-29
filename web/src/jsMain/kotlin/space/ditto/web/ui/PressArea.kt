@@ -32,15 +32,21 @@ object PressArea {
         val e = ev as MouseEvent
         if (!e.isTrusted || e.defaultPrevented || e.asDynamic().pointerType != "touch" || e.timeStamp.toDouble() - downAt > TAP_MS) return
         val hit = e.target as? Element ?: return
-        if (hit.closest("$CONTROLS, a, input, textarea, select, label, summary, [contenteditable=true]") != null) return
-        val control = document.querySelectorAll(CONTROLS).asList().map { it as HTMLElement }
-            .mapNotNull { c -> distance(c, e.clientX.toDouble(), e.clientY.toDouble())?.let { c to it } }
-            .sortedBy { it.second }.firstOrNull { reachable(it.first) }?.first ?: return
+        val control = controlFor(hit, e.clientX.toDouble(), e.clientY.toDouble()) as? HTMLElement ?: return
+        if (control === hit) return
         e.preventDefault(); e.stopPropagation()
         val box = control.getBoundingClientRect()
         control.dispatchEvent(MouseEvent("click", MouseEventInit(
             clientX = (box.left + box.width / 2).toInt(), clientY = (box.top + box.height / 2).toInt(), bubbles = true, cancelable = true,
         )))
+    }
+
+    /** What a tap that hit [hit] is for: [hit] itself, or the nearest control when it hit none. */
+    internal fun controlFor(hit: Element, x: Double, y: Double): Element {
+        if (hit.closest("$CONTROLS, a, input, textarea, select, label, summary, [contenteditable=true]") != null) return hit
+        return document.querySelectorAll(CONTROLS).asList().map { it as HTMLElement }
+            .mapNotNull { c -> distance(c, x, y)?.let { c to it } }
+            .sortedBy { it.second }.firstOrNull { reachable(it.first) }?.first ?: hit
     }
 
     /** How far the point is from the control's edge, or null when it is outside its area. */
