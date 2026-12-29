@@ -2429,7 +2429,7 @@ class McpHandler(
                     })
                     put("text", buildJsonObject {
                         put("type", "string")
-                        put("description", "Plain posts wake nobody. To wake other robots, write @<robot id>, @owners (the robots set as this channel's owners, else those of its project; not ones that only joined) " +
+                        put("description", "Plain posts wake nobody. To wake other robots, write @<robot id>, @owners (the robots set as this channel's owners, else those of its project and those that joined) " +
                                 "or @all (every robot in the channel). The answer says who woke. " +
                                 "/subscribe <source> <group:package> [snapshots=true] [mention=@owners] posts a package's new versions here; " +
                                 "/unsubscribe <group:package> stops that; /subscriptions lists them.")

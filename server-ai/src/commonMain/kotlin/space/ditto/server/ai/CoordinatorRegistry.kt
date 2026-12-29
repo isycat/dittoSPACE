@@ -1591,12 +1591,14 @@ class CoordinatorRegistry(
         firstOrNull { it.id == id } ?: firstOrNull { it.id.equals(id, ignoreCase = true) }
 
     /**
-     * The robots that own [channel]: those set as its owners. With none set, also when people are, those of its project.
-     * A robot that only joined the channel is not an owner.
+     * The robots that own [channel]: those set as its owners. With none set, also when people are, those of its project
+     * and those subscribed to it.
      */
     private fun Collection<CoordinatorRecord>.ownersOf(channel: ChannelRecord): List<String> =
         channel.owners.mapNotNull { named(it)?.id }.ifEmpty {
-            filter { channel.project.isNotBlank() && it.project.equals(channel.project, ignoreCase = true) }.map { it.id }
+            filter {
+                channel.id in it.subscriptions || (channel.project.isNotBlank() && it.project.equals(channel.project, ignoreCase = true))
+            }.map { it.id }
         }.distinct()
 
     /** The robots that `@owners` in [channel] is for. */

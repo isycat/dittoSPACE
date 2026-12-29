@@ -47,7 +47,7 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
     ),
     "channel_set_robots" to listOf(
         must("channel", "Channel id."),
-        must("robots", "All robots that own it. Empty: the robots of the channel's project.", LIST),
+        must("robots", "All robots that own it. Empty: the robots of the channel's project and those that joined.", LIST),
     ),
     "project_set_icon" to listOf(
         PROJECT,

@@ -918,7 +918,7 @@ class ChatService(
     }
 
     /**
-     * Makes [robots] the robots that own a public channel. With none, the robots of its project own it.
+     * Makes [robots] the robots that own a public channel. With none, the robots of its project and those subscribed to it do.
      * The people who own it stay: they need [Permission.CHANNELS_OWNERS_WRITE].
      */
     suspend fun setRobotOwners(
