@@ -197,6 +197,43 @@ class RobotWakeTest {
     }
 
     @Test
+    fun aRobotThatOnlyJoinedAChannelIsNotAnOwnerOfIt() = robotTest { robots ->
+        call(b, "chat_join", "channel" to "alpha")
+        assertTrue(say(c, "@owners please look").endsWith("; woke $a"))
+        assertTrue(robots.pendingFor(b).isEmpty())
+        assertTrue("WOKE NOBODY" in say(a, "@owners anyone?"))
+        // A person who owns the channel does not change that.
+        chat.patchChannel("alpha", "erin", owners = listOf("erin"), actorRole = "owner")
+        assertTrue(say(c, "@owners again").endsWith("; woke $a"))
+        // Only a robot set as the channel's owner is one, also from another project.
+        chat.patchChannel("alpha", "erin", owners = listOf("erin", c), actorRole = "owner")
+        assertTrue(say(a, "@owners third").endsWith("; woke $c"))
+        assertTrue(robots.pendingFor(b).isEmpty())
+        // Those who joined still hear what is for everyone.
+        assertTrue(b in say(a, "@all news"))
+    }
+
+    @Test
+    fun aReleaseForTheOwnersDoesNotWakeARobotThatOnlyJoined() = robotTest { robots ->
+        call(b, "chat_join", "channel" to "alpha")
+        subscriptions.addSource(SubscriptionActor("erin", "owner"), "repo.example", "")
+        subscriptions.subscribe(SubscriptionActor("erin", "owner"), "alpha", SubscriptionCommand.Subscribe("repo.example", "org.example:toolkit", mention = "@owners"))
+        subscriptions.receive("repo.example", "org.example:toolkit", "1.0.0", "")
+        assertEquals(listOf(a), robots.listDeliveries().map { it.coordinator })
+    }
+
+    @Test
+    fun ownersOfAProjectWithoutRobotsWaitsForItsFirstRobotAlsoWhenOthersJoined() = robotTest { robots ->
+        backlog.createProject("delta", "DE")
+        chat.createChannel("delta", project = "delta", actorRole = "owner")
+        call(b, "chat_join", "channel" to "delta")
+        chat.postMessage("delta", "erin", "@owners set it up", actorRole = "owner")
+        assertTrue(robots.pendingFor(b).isEmpty())
+        robots.register(CoordinatorRecord(id = "delta-codex", project = "delta", runtime = "codex-local"))
+        assertEquals("@owners set it up", robots.pendingFor("delta-codex").single().text)
+    }
+
+    @Test
     fun aGroupMentionThatReachesNobodySaysWhy() = robotTest { robots ->
         val answer = say(a, "@owners anyone?")
         assertTrue("WOKE NOBODY: you may use @owners" in answer, answer)

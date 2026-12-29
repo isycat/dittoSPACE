@@ -177,7 +177,7 @@ class McpFullToolsTest {
             "wiki_spaces", "wiki_list", "wiki_get", "wiki_set", "wiki_move", "wiki_delete", "wiki_history", "wiki_search",
             "link_add", "link_remove", "agent_status",
             "image_get", "image_upload", "image_upload_url",
-            "chat_join", "chat_leave",
+            "chat_join", "chat_leave", "robot_remove", "channel_set_robots",
             "claim_acquire", "claim_release", "claim_renew",
             "project_set_icon", "wake_error", "pause", "unpause",
         )) {

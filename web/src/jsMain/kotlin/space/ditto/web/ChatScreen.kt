@@ -738,15 +738,15 @@ private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
                 val explicitOwners = ch.owners.map(CoordDir::canon).distinct()
                 val isChannelOwner = me in explicitOwners
                 val canManageOwners = isChannelOwner && canPostIn(ch) || Permissions.can("CHANNELS_OWNERS_WRITE")
-                val projOwn = if (ch.project.isNotEmpty()) {
-                    val dedicated = people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
-                    if (dedicated.isNotEmpty()) dedicated else ch.agents.map(CoordDir::canon).distinct()
+                // As on the server: the project's robots, unless robots are set as owners. Ones that only joined are not owners.
+                val projOwn = if (ch.project.isNotEmpty() && explicitOwners.none { people[it]?.agent == true }) {
+                    people.values.filter { it.id == CoordDir.canon(it.id) && it.agent && (it.project.equals(ch.project, ignoreCase = true) || it.role == ch.project) }.map { it.id }
                 } else emptyList()
                 E("div", "lab") { T("Owners (@owners)") }
                 E("div", "row wrap follows") {
                     projOwn.filter { it !in explicitOwners }.forEach { id ->
                         val p = people[id]
-                        E("span", "chip fixed", title = "Project owner (via dittospace own / host)") {
+                        E("span", "chip fixed", title = "Robot of this project") {
                             Avatar(id, "xs"); E("span") { T(p?.name ?: id) }
                         }
                     }

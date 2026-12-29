@@ -1441,15 +1441,7 @@ class CoordinatorRegistry(
         val coordIds = coordSnapshot.map { it.id }.toSet()
         for (m in mentions) {
             when (m) {
-                ChatMentions.GROUP_OWNERS -> {
-                    // The robots set as owners. With none set, also when people are, those of the channel's project or subscribed to it.
-                    candidates += channel.owners.mapNotNull { coordSnapshot.named(it)?.id }.ifEmpty {
-                        coordSnapshot.filter {
-                            channel.id in it.subscriptions ||
-                                (channel.project.isNotEmpty() && it.project.equals(channel.project, ignoreCase = true))
-                        }.map { it.id }
-                    }
-                }
+                ChatMentions.GROUP_OWNERS -> candidates += coordSnapshot.ownersOf(channel)
                 // Everyone in the channel. One without a project, like #general, has no robots of its own.
                 ChatMentions.GROUP_ALL -> candidates += if (channel.project.isBlank()) coordIds else coordSnapshot.filter {
                     channel.owners.any { o -> o.equals(it.id, ignoreCase = true) } || channel.id in it.subscriptions || it.follows(channel.project)
@@ -1477,11 +1469,7 @@ class CoordinatorRegistry(
             targets += coordId
         }
         if (targets.isEmpty() && ChatMentions.GROUP_OWNERS in mentions && channel.project.isNotBlank() && channel.public) {
-            val hasProjectRobot = channel.owners.any { it in coordIds } ||
-                coordSnapshot.any {
-                    channel.id in it.subscriptions || it.project.equals(channel.project, ignoreCase = true)
-                }
-            if (!hasProjectRobot) {
+            if (coordSnapshot.ownersOf(channel).isEmpty()) {
                 enqueueProjectOwnersDelivery(
                     project = channel.project,
                     channel = channel.id,
@@ -1601,6 +1589,21 @@ class CoordinatorRegistry(
     /** The robot called [id]. Mentions are in lower case, so case is ignored, but the exact id comes first. */
     private fun Collection<CoordinatorRecord>.named(id: String): CoordinatorRecord? =
         firstOrNull { it.id == id } ?: firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+    /**
+     * The robots that own [channel]: those set as its owners. With none set, also when people are, those of its project.
+     * A robot that only joined the channel is not an owner.
+     */
+    private fun Collection<CoordinatorRecord>.ownersOf(channel: ChannelRecord): List<String> =
+        channel.owners.mapNotNull { named(it)?.id }.ifEmpty {
+            filter { channel.project.isNotBlank() && it.project.equals(channel.project, ignoreCase = true) }.map { it.id }
+        }.distinct()
+
+    /** The robots that `@owners` in [channel] is for. */
+    suspend fun ownersOf(channel: ChannelRecord): List<String> = list().ownersOf(channel)
+
+    /** The robot called [id], whatever the case of its letters. */
+    suspend fun find(id: String): CoordinatorRecord? = list().named(id.trim())
 
     /** A robot signed in as its app may post without naming its coordinator. */
     private suspend fun isRobotOrApp(id: String): Boolean =

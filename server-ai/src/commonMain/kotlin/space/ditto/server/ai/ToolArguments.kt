@@ -40,6 +40,15 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
         may("owner_asked", "Required (true) when unpausing yourself: true only if your owner asked you, in their own words, to unpause.", "boolean"),
         may("target", "Another coordinator id to unpause. Omit to unpause yourself. Requires ROBOTS_MANAGE permission."),
     ),
+    "robot_remove" to listOf(
+        must("robot", "The robot to take off."),
+        must("channel", "Channel id."),
+        may("deregister", "Required (true) when the robot is registered for this project itself: it is deregistered, and nothing wakes it any more.", "boolean"),
+    ),
+    "channel_set_robots" to listOf(
+        must("channel", "Channel id."),
+        must("robots", "All robots that own it. Empty: the robots of the channel's project.", LIST),
+    ),
     "project_set_icon" to listOf(
         PROJECT,
         may("icon", "An emoji or an https image URL."),

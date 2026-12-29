@@ -61,7 +61,7 @@ enum class Permission {
     ROBOTS_READ,
     ROBOTS_TALK,
 
-    /** Pause, resume, resend to, and remove robots (and control paired PCs). Normal robots can only pause/unpause themselves. */
+    /** Pause, resume, resend to, and remove robots, choose which robots own a channel (and control paired PCs). Normal robots can only pause/unpause themselves. */
     ROBOTS_MANAGE,
 
     /** Configure robots' wake tasks and tokens. */

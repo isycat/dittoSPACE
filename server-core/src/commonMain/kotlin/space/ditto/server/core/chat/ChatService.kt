@@ -890,6 +890,7 @@ class ChatService(
         return updated
     }
 
+    /** Takes [agentId] off the channel. It is no longer one of its owners either. */
     suspend fun removeChannelAgent(
         channelId: String,
         agentId: String,
@@ -904,7 +905,9 @@ class ChatService(
             val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
             requireChannelAccess(ch, actorId, actorRole)
             val nextCoords = ch.coordinators.filterNot { it.equals(cleanAgent, ignoreCase = true) }
-            val next = ch.copy(coordinators = nextCoords)
+            // The owners of a direct message are the people in it.
+            val nextOwners = if (ch.isDm) ch.owners else ch.owners.filterNot { it.equals(cleanAgent, ignoreCase = true) }
+            val next = ch.copy(coordinators = nextCoords, owners = nextOwners)
             if (next != ch) store.saveChannel(next)
             next
         }
@@ -912,6 +915,31 @@ class ChatService(
             notifySafely("channel agent listener") { listener(updated.id, updated.project, cleanAgent, false) }
         }
         return updated
+    }
+
+    /**
+     * Makes [robots] the robots that own a public channel. With none, the robots of its project own it.
+     * The people who own it stay: they need [Permission.CHANNELS_OWNERS_WRITE].
+     */
+    suspend fun setRobotOwners(
+        channelId: String,
+        robots: List<String>,
+        actorId: String,
+        actorRole: String,
+    ): ChannelRecord {
+        accessControl.require(actorId, actorRole, Permission.ROBOTS_MANAGE)
+        for (robot in robots) if (!isRobot(robot)) throw ChatException("invalid", "$robot is not a robot")
+        if (store.getChannel(channelId) == null) findOrEnsureChannel(channelId)
+        return channelWrites.withLock(channelId) {
+            val ch = store.getChannel(channelId) ?: throw ChatException("not_found", "channel $channelId not found")
+            requireChannelAccess(ch, actorId, actorRole)
+            // In the others, the owners are who may read them.
+            if (ch.isDm || !ch.public) throw ChatException("forbidden", "only a public channel's robots can be set")
+            val people = ch.owners.filterNot { isRobot(it) }
+            val next = ch.copy(owners = (people + robots).distinctBy { it.lowercase() })
+            if (next != ch) store.saveChannel(next)
+            next
+        }
     }
 
     companion object {

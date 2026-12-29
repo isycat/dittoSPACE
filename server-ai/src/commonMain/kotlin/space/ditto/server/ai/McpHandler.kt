@@ -43,6 +43,7 @@ import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogView
 import space.ditto.server.core.backlog.ItemLink
 import space.ditto.server.core.backlog.RoadmapService
+import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatExtensions
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.createHttpClient
@@ -487,6 +488,10 @@ class McpHandler(
                 },
             )
         }
+
+        "robot_remove" -> handleRobotRemove(coordinatorId, args)
+
+        "channel_set_robots" -> handleChannelSetRobots(coordinatorId, args)
 
         "task_list" -> {
             val svc = itemsFor(coordinatorId) ?: return "backlog unavailable"
@@ -1474,6 +1479,49 @@ class McpHandler(
         return CoreJson.encodeToString(buildCoordinatorStatusJson(requestedCoord, rec, coordinatorId))
     }
 
+    /** Takes a robot off a project, as on the website: one that joined leaves it, the project's own is deregistered. */
+    private suspend fun handleRobotRemove(coordinatorId: String, args: JsonObject): String {
+        accessControl.require(coordinatorId, "robot", Permission.ROBOTS_MANAGE)
+        val svc = chat ?: return "chat unavailable"
+        val channel = channelToManage(svc, coordinatorId, args)
+        val robot = coordinators.find(strArg(args, "robot")) ?: refuse("robot not found", "there is no robot called ${strArg(args, "robot")}")
+        val isOwnProject = channel.project.isNotBlank() && robot.project.equals(channel.project, ignoreCase = true)
+        if (isOwnProject && args["deregister"]?.jsonPrimitive?.booleanOrNull != true) {
+            refuse(
+                "deregister is required",
+                "${robot.id} is registered for ${channel.project} itself, so taking it off means deregistering it: nothing wakes it any more. " +
+                    "If that is what you want, set deregister to true.",
+            )
+        }
+        svc.removeChannelAgent(channel.id, robot.id, coordinatorId, "robot")
+        coordinators.setChannelSubscription(channel.id, robot.id, follow = false)
+        if (isOwnProject) coordinators.deregister(robot.id)
+        return "${robot.id} is off #${channel.id}${if (isOwnProject) " and deregistered" else ""}. ${ownersNote(svc, channel.id)}"
+    }
+
+    private suspend fun handleChannelSetRobots(coordinatorId: String, args: JsonObject): String {
+        accessControl.require(coordinatorId, "robot", Permission.ROBOTS_MANAGE)
+        val svc = chat ?: return "chat unavailable"
+        val channel = channelToManage(svc, coordinatorId, args)
+        val given = args["robots"] as? JsonArray ?: refuse("robots is required", "robots is required: a list of robot ids, empty for the project's own")
+        val robots = given.map { it.jsonPrimitive.content }.map { coordinators.find(it)?.id ?: refuse("robot not found", "there is no robot called $it") }
+        svc.setRobotOwners(channel.id, robots, coordinatorId, "robot")
+        return ownersNote(svc, channel.id)
+    }
+
+    private suspend fun channelToManage(svc: ChatService, coordinatorId: String, args: JsonObject): ChannelRecord {
+        val id = strArg(args, "channel").ifBlank { strArg(args, "project") }.trim().removePrefix("#")
+        if (id.isEmpty()) refuse("channel is required")
+        val channel = svc.getChannel(id)
+        if (channel == null || !svc.canAccessChannel(channel, coordinatorId, "robot")) refuse("channel not found")
+        return channel
+    }
+
+    private suspend fun ownersNote(svc: ChatService, channelId: String): String {
+        val owners = svc.getChannel(channelId)?.let { coordinators.ownersOf(it) }.orEmpty()
+        return "@owners in #$channelId is for ${owners.joinToString().ifEmpty { "no robot" }}."
+    }
+
     /** The same pause as on the website, for the coordinator that calls (or another when permitted). */
     private suspend fun handlePause(coordinatorId: String, args: JsonObject): String {
         val target = strArg(args, "target").trim().ifBlank { coordinatorId }
@@ -2293,6 +2341,10 @@ class McpHandler(
                 "In a Claude project it has a second step: the card that turns the project icon red. The answer says how.",
             "unpause" to "End your pause (or another coordinator's via target when you have ROBOTS_MANAGE), however it began. ${ClaudeWakeSetup.ONLY_THE_OWNER_UNPAUSES} " +
                 "In a Claude project it has a second step: the card that changes the project icon back. The answer says how.",
+            "robot_remove" to "Take another robot off a project's channel, whether it joined or was set as an owner. Requires ROBOTS_MANAGE permission. " +
+                "To leave a channel yourself, use chat_leave.",
+            "channel_set_robots" to "Choose the robots that own a public channel: the ones @owners wakes there. People who own it stay. " +
+                "Requires ROBOTS_MANAGE permission.",
             "lawbook_set" to "Replace the workspace lawbook markdown. Requires LAWBOOK_WRITE permission.",
         )
 
@@ -2377,7 +2429,7 @@ class McpHandler(
                     })
                     put("text", buildJsonObject {
                         put("type", "string")
-                        put("description", "Plain posts wake nobody. To wake other robots, write @<robot id>, @owners (the robots of this channel's project) " +
+                        put("description", "Plain posts wake nobody. To wake other robots, write @<robot id>, @owners (the robots set as this channel's owners, else those of its project; not ones that only joined) " +
                                 "or @all (every robot in the channel). The answer says who woke. " +
                                 "/subscribe <source> <group:package> [snapshots=true] [mention=@owners] posts a package's new versions here; " +
                                 "/unsubscribe <group:package> stops that; /subscriptions lists them.")
@@ -2474,7 +2526,7 @@ class McpHandler(
             "project_list", "project_set_icon", "people_list", "tag_schema",
             // Chat & announcements
             "chat_channels", "chat_read", "chat_post", "chat_search",
-            "chat_join", "chat_leave", "reaction_add", "reaction_remove", "announcement_ack",
+            "chat_join", "chat_leave", "robot_remove", "channel_set_robots", "reaction_add", "reaction_remove", "announcement_ack",
             // Backlog tasks, links, claims
             "task_list", "task_count_unapproved", "task_get", "task_create", "task_assign",
             "task_comment", "task_set_state", "task_set_fields", "task_set_body",

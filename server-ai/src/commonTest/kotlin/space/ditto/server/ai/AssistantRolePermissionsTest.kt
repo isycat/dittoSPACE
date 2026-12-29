@@ -13,7 +13,9 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -28,6 +30,9 @@ import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.InMemoryBacklogStore
+import space.ditto.server.core.chat.ChatExtensions
+import space.ditto.server.core.chat.ChatService
+import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.configureCoreServer
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -190,5 +195,83 @@ class AssistantRolePermissionsTest {
                 setBody("""{"text":"updated via http"}""")
             }.status,
         )
+    }
+
+    @Test
+    fun onlyARobotWithThePermissionTakesRobotsOffAProjectAndChoosesItsOwners() = testApplication {
+        val ac = AccessControl(
+            initialConfig = AccessConfig.DEFAULT.copy(actors = mapOf("ds-helper" to listOf("dittospace assistant"))),
+        )
+        val store = InMemoryChatStore()
+        val chat = ChatService(store, accessControl = ac)
+        val backlog = BacklogService(InMemoryBacklogStore(), accessControl = ac)
+        val plugin = AiServerPlugin(
+            verifier = SessionVerifier { null },
+            mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
+            backlog = backlog,
+            chat = chat,
+            chatExtensions = ChatExtensions(chat, store, accessControl = ac),
+            accessControl = ac,
+        )
+        val robots = plugin.coordinators
+        application { configureCoreServer(CoreServerConfig(version = "robot-owners-test"), listOf(plugin)) }
+        startApplication()
+        backlog.createProject("shop", "SH")
+        chat.patchChannel("shop", "erin", owners = listOf("erin", "guest-codex"), actorRole = "owner")
+        for ((id, project) in listOf("ds-helper" to "tools", "shop-codex" to "shop", "shop-claude" to "shop", "design-claude" to "design")) {
+            robots.register(CoordinatorRecord(id = id, project = project, runtime = id.substringAfter('-')))
+        }
+        robots.register(CoordinatorRecord(id = "guest-codex", project = "guest", runtime = "codex", subscriptions = listOf("shop")))
+
+        fun remove(robot: String, deregister: Boolean = false) = buildJsonObject {
+            put("robot", robot)
+            put("channel", "shop")
+            if (deregister) put("deregister", true)
+        }
+        fun owners(vararg ids: String) = buildJsonObject {
+            put("channel", "shop")
+            put("robots", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+        }
+        suspend fun ownersNow() = chat.getChannel("shop")!!.owners
+
+        // A robot without the permission changes nothing, not even for its own project.
+        for ((tool, args) in listOf("robot_remove" to remove("guest-codex"), "robot_remove" to remove("shop-claude", true), "channel_set_robots" to owners("shop-codex"))) {
+            val denied = mcpCall("tok:shop-codex", tool, args)
+            assertTrue(denied.startsWith("error:") && "ROBOTS_MANAGE" in denied, denied)
+        }
+        assertEquals(listOf("erin", "guest-codex"), ownersNow())
+        assertEquals(listOf("shop"), robots.get("guest-codex")!!.subscriptions)
+
+        // One that joined, and was an owner too, is neither any more. It stays registered for its own project.
+        val removed = mcpCall("tok:ds-helper", "robot_remove", remove("Guest-Codex"))
+        assertTrue("@owners in #shop is for shop-codex, shop-claude." in removed, removed)
+        assertEquals(listOf("erin"), ownersNow())
+        assertTrue(robots.get("guest-codex")!!.subscriptions.isEmpty())
+
+        // The people who own the channel stay.
+        val set = mcpCall("tok:ds-helper", "channel_set_robots", owners("design-claude", "shop-codex"))
+        assertEquals("@owners in #shop is for design-claude, shop-codex.", set)
+        assertEquals(listOf("erin", "design-claude", "shop-codex"), ownersNow())
+        assertTrue(mcpCall("tok:ds-helper", "channel_set_robots", owners("nobody")).startsWith("error:"))
+        assertTrue(mcpCall("tok:ds-helper", "channel_set_robots", owners("erin")).startsWith("error:"))
+        assertEquals(listOf("erin", "design-claude", "shop-codex"), ownersNow())
+
+        // The project's own robot goes only when deregistering it is what was asked for.
+        val asked = mcpCall("tok:ds-helper", "robot_remove", remove("shop-codex"))
+        assertTrue(asked.startsWith("error:") && "deregister" in asked, asked)
+        assertTrue(robots.get("shop-codex") != null)
+        mcpCall("tok:ds-helper", "robot_remove", remove("shop-codex", true))
+        assertEquals(null, robots.get("shop-codex"))
+        assertEquals(listOf("erin", "design-claude"), ownersNow())
+        assertEquals("@owners in #shop is for shop-claude.", mcpCall("tok:ds-helper", "channel_set_robots", owners()))
+
+        // Who owns a private channel decides who may read it, so it is out of reach.
+        chat.createChannel("secret", owners = listOf("erin"), public = false, actorId = "erin", actorRole = "owner")
+        val hidden = mcpCall("tok:ds-helper", "channel_set_robots", buildJsonObject {
+            put("channel", "secret")
+            put("robots", buildJsonArray { add(JsonPrimitive("ds-helper")) })
+        })
+        assertTrue(hidden.startsWith("error:"), hidden)
+        assertEquals(listOf("erin"), chat.getChannel("secret")!!.owners)
     }
 }
