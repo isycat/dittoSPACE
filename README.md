@@ -140,7 +140,7 @@ A coordinator is one primary thread in a project: a Claude session, a Codex thre
 
 If the project already has a Claude coordinator in another session, it tells you which one and asks whether to move it to this session. Codex and Antigravity threads each get their own coordinator (`<project>-<runtime>-2` and so on). A project name dittoSPACE doesn't know yet creates that project.
 
-From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude and Codex get `dittoSPACE wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The `dittospace` skill tells it what to do. Each app gets exactly one dittoSPACE skill; own, join and leave are words after it, not separate skills.
+From then on, the thread gets **wakes** for items assigned to it, @mentions and approvals. Claude gets `[wake](<link>): …`, Codex gets `wake <id> …`; Antigravity gets "new notifications, check dittoSPACE inbox immediately". The `dittospace` skill tells it what to do. Each app gets exactly one dittoSPACE skill; own, join and leave are words after it, not separate skills.
 
 ## Join or leave another project
 

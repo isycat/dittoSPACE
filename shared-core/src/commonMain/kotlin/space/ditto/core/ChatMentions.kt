@@ -4,6 +4,7 @@ package space.ditto.core
  * Shared mention parser used identically by backend and Compose HTML frontend.
  * Skips Markdown inline code (`...`) and fenced code blocks (```...```) so
  * quoting examples like `@owners` or `@all` never triggers live notifications.
+ * The same goes for a line of a wake, which says who was tagged: whoever copies it into a chat tags nobody.
  */
 object ChatMentions {
     const val GROUP_OWNERS = "owners"
@@ -18,6 +19,9 @@ object ChatMentions {
         "all-agents" to GROUP_ALL_COORDINATORS,
         "all-runtimes" to GROUP_ALL_RUNTIMES,
     )
+
+    /** `[wake](https://…?wake_id=w_1)`, and the longer form that Claude gets. */
+    private val WAKE_LINK = Regex("""\[(?:dittoSPACE )?wake]\([^)\s]*[?&]wake_id=[^)\s]*\)""")
 
     private fun isIdChar(c: Char): Boolean =
         c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' || c == '.'
@@ -67,6 +71,12 @@ object ChatMentions {
                     continue
                 }
                 i++
+                continue
+            }
+            if (text[i] == '[' && WAKE_LINK.matchesAt(text, i)) {
+                val nl = text.indexOf('\n', startIndex = i)
+                if (nl < 0) break
+                i = nl
                 continue
             }
             if (text[i] != '@') {

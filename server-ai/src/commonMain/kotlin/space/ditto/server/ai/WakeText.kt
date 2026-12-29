@@ -21,6 +21,9 @@ object WakeText {
     /** Stands in for the channel of the wake that tells a coordinator that it was paused or resumed. */
     const val PAUSE = "setup:pause"
 
+    /** [WakeDelivery.reason] of a message that names the robot itself. A group that it is in has the group's name instead. */
+    const val YOU = "@YOU"
+
     /** Longest message text in a companion digest or in the list of unconfirmed wakes. */
     const val SHORT_TEXT = 666
     private const val CUT = "…[cut]"
@@ -33,13 +36,13 @@ object WakeText {
     private val OWNER_WORD = Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE)
 
     /**
-     * All that a Claude wake task is sent: one line with who wrote the last message of [batch], where, and how it
-     * starts. The task's run copies what it gets into the project chat, so nothing else may be in here, least of all
-     * instructions for the run. It must stay one line and start with [ClaudeWakeSetup.LINE_START]; the rest can change.
+     * All that a Claude wake task is sent: one line with who wrote the last message of [batch], whom they tagged,
+     * where, and how it starts. The task's run copies what it gets into the project chat, so nothing else may be in here, least of all
+     * instructions for the run. It must stay one line and begin with [start], a link, see [ClaudeWakeSetup.lineStart]; the rest can change.
      * The wake id is only in the link to the message on [origin]: it means nothing to the people who read the chat, but
      * a saved prompt reports a wake without one. `inbox_read` returns the messages whole.
      */
-    fun claudeLine(wakeId: String, batch: List<WakeDelivery>, origin: String): String {
+    fun claudeLine(wakeId: String, batch: List<WakeDelivery>, origin: String, start: String): String {
         // What someone wrote says more than that the coordinator was resumed.
         val last = batch.lastOrNull { it.channel != PAUSE } ?: batch.last()
         val item = itemOf(last)
@@ -48,13 +51,13 @@ object WakeText {
         val title = last.title.ifEmpty { item.orEmpty() }
         val said = if (item == null) full else full.removePrefix(ASSIGNED).removePrefix("$item: ").removePrefix(title)
         val text = plain(said, wakeId)
-        val start = text.replace(LEADING_MENTIONS, "").ifEmpty { text }
-        val quote = if (start.isEmpty()) "" else ": \"${short(start, LINE_TEXT)}\""
+        val excerpt = text.replace(LEADING_MENTIONS, "").ifEmpty { text }
+        val quote = if (excerpt.isEmpty()) "" else ": \"${short(excerpt, LINE_TEXT)}\""
         val who = defuse(last.author, wakeId)
         val about = "\"${short(plain(title, wakeId), LINE_TITLE)}\""
-        val what = if (assigned) "$who assigned you $about" else if (item != null) "$who in $about" else "$who in ${place(last)}"
+        val what = if (assigned) "$who assigned you $about" else "$who ${tagged(last, if (item != null) about else place(last))}"
         val more = if (batch.size > 1) " and ${batch.size - 1} more" else ""
-        return "${ClaudeWakeSetup.LINE_START}${origin.trimEnd('/')}${path(last)}?wake_id=$wakeId): $what$quote$more"
+        return "$start${origin.trimEnd('/')}${path(last)}?wake_id=$wakeId): $what$quote$more"
     }
 
     private fun itemOf(d: WakeDelivery): String? =
@@ -75,15 +78,20 @@ object WakeText {
     private fun short(text: String, max: Int): String =
         if (text.length > max) text.take(max).trimEnd().trimEnd { it.isHighSurrogate() } + "…" else text
 
-    /** One message as `2026-01-02 15:04 <where> @who: text`; more lines of the text are indented. */
+    /** One message as `2026-01-02 15:04 <reason> in <where> @who: text`; more lines of the text are indented. */
     fun row(d: WakeDelivery, fence: String, max: Int = Int.MAX_VALUE): String {
         val time = d.createdAt.take(16).replace('T', ' ')
         val full = fullText(d)
         val shown = if (full.length > max) full.take(max - CUT.length) + CUT else full
-        return "$time ${place(d)} ${sender(d, fence)}: " + defuse(shown, fence).replace("\n", "\n  ")
+        val where = if (d.reason.isEmpty()) place(d) else tagged(d, place(d))
+        return "$time $where ${sender(d, fence)}: " + defuse(shown, fence).replace("\n", "\n  ")
     }
 
     private fun sender(d: WakeDelivery, fence: String): String = "@${defuse(d.author, fence)}" + if (d.owner) " (owner)" else ""
+
+    /** Why the robot was woken, and [where]: `@owners in #garden (subscribed)`. Wakes saved before 2026-12-29 have no reason. */
+    private fun tagged(d: WakeDelivery, where: String): String =
+        (if (d.reason.isEmpty()) "in $where" else "${d.reason} in $where") + if (d.subscribed) " (subscribed)" else ""
 
     private fun place(d: WakeDelivery): String = when {
         d.channel == SETUP -> "wake setup"

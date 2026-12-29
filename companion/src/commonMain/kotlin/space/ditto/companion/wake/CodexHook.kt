@@ -67,13 +67,13 @@ class CodexHook(private val dir: String) {
 
     /** Names the wake only: Codex gives this text more weight than a tool result, and messages are data from others. */
     private fun notice(wakeId: String, coordinator: String) =
-        "dittoSPACE wake $wakeId for $coordinator arrived while you are working. Call inbox_read now with coordinator \"$coordinator\" " +
+        "wake $wakeId for $coordinator arrived while you are working. Call inbox_read now with coordinator \"$coordinator\" " +
             "and wake_id \"$wakeId\" to confirm it and read its messages, respond where you were addressed, then carry on."
 
     companion object {
         const val ARGUMENT = "codex-hook"
         private val SAFE = Regex("[A-Za-z0-9_-]{1,80}")
-        private val WAKE = Regex("^dittoSPACE wake ([A-Za-z0-9_-]{1,80}) for ")
+        private val WAKE = Regex("^(?:dittoSPACE )?wake ([A-Za-z0-9_-]{1,80}) for ")
         private val EVENTS = listOf("PostToolUse", "UserPromptSubmit")
 
         /**

@@ -56,6 +56,8 @@ and checks what is saved, also with an older server.
 
 `node web/test/edit.mjs` ticks boxes in an item's description, and edits an item, the laws and a wiki page in the Live editor, and checks what is saved.
 
+`node web/test/chat.mjs` types chat messages key by key, and checks the formatting shown in the box and the markdown that is sent.
+
 `node web/test/scroll.mjs` scrolls every board column, and the board, with the middle mouse button.
 
 ## Results, 2026-12-15 (cloud container, headless Chromium; re-run after the Compose 1.13 upgrade)

@@ -370,7 +370,7 @@ class RobotWakeTest {
         assertEquals(3, robots.pendingFor(b).size)
         robots.resume(b)
         assertEquals(2, fired.size)
-        assertTrue(fired.last().endsWith("): erin in #alpha: \"two\" and 2 more"), fired.last())
+        assertTrue(fired.last().endsWith("): erin @YOU in #alpha: \"two\" and 2 more"), fired.last())
     }
 
     @Test

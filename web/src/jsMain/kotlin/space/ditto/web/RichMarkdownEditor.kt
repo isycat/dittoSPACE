@@ -52,6 +52,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
         private val BETWEEN_TAGS = Regex("\\s*\\n\\s*")
         private val TASK_LINE = Regex(" ${Markdown.TASK_LINE}=\"\\d+\"")
         private val BLOCK_TAGS = setOf("P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "BLOCKQUOTE", "PRE", "HR", "TABLE")
+        private val OPEN_FENCE = Regex("^ {0,3}(`{3,})[^`\\n]*$")
         /** A line that goes on with the list, quote or table above it. */
         private val PART_OF_BLOCK = Regex("^\\s*(?:[-*+>|]|\\d{1,9}[.)] )")
     }
@@ -90,11 +91,20 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
     private data class BlockPiece(val text: String, val softDiv: Boolean = false, val blank: Boolean = false)
 
     fun richDomToMarkdown(root: HTMLElement): String {
-        val pieces = collectBlocks(root)
-        if (pieces.isEmpty()) return ""
+        return joinBlocks(collectBlocks(root)).replace("\u00A0", " ").trimEnd('\n', ' ', '\t')
+    }
+
+    private fun joinBlocks(pieces: List<BlockPiece>): String {
         val sb = StringBuilder()
         var prev: BlockPiece? = null
+        var fence = "" // open since a line of typed or pasted backticks; everything in it stays as it is
         for (p in pieces) {
+            if (fence.isNotEmpty() && p.softDiv) {
+                sb.append("\n").append(p.text)
+                if (p.text.trim().let { it.startsWith(fence) && it.all { c -> c == '`' } }) fence = ""
+                prev = p
+                continue
+            }
             if (p.blank) {
                 if (sb.isNotEmpty() && !sb.endsWith("\n\n")) {
                     if (sb.endsWith("\n")) sb.append("\n") else sb.append("\n\n")
@@ -104,16 +114,17 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
             }
             if (sb.isNotEmpty()) {
                 val sep = when {
-                    prev?.blank == true -> ""
+                    prev?.blank == true -> if (sb.endsWith("\n\n")) "" else "\n\n"
                     p.softDiv && prev?.softDiv == true && (!asDocument || (PART_OF_BLOCK in p.text && PART_OF_BLOCK in prev.text)) -> "\n"
                     else -> "\n\n"
                 }
                 sb.append(sep)
             }
             sb.append(p.text)
+            if (p.softDiv && !asDocument) fence = OPEN_FENCE.find(p.text)?.groupValues?.get(1).orEmpty()
             prev = p
         }
-        return sb.toString().replace("\u00A0", " ").trimEnd('\n', ' ', '\t')
+        return sb.toString()
     }
 
     private fun collectBlocks(container: Node): List<BlockPiece> {
@@ -147,7 +158,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
                             if (content.isNotEmpty()) out += BlockPiece("${"#".repeat(lvl)} $content")
                         }
                         "PRE" -> {
-                            val codeText = (el.textContent ?: "").replace('\u00A0', ' ').trimEnd('\n')
+                            val codeText = MarkdownTyping.codeText(el).replace('\u00A0', ' ').replace(MarkdownTyping.EDGE, "").trimEnd('\n')
                             val lang = el.querySelector("code")?.className.orEmpty().split(' ').firstOrNull { it.startsWith("language-") }.orEmpty().removePrefix("language-")
                             var fence = "```"
                             while (fence in codeText) fence += "`"
@@ -162,7 +173,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
                             if (items.isNotEmpty()) out += BlockPiece(items)
                         }
                         "BLOCKQUOTE" -> {
-                            val inner = collectBlocks(el).filter { !it.blank }.joinToString("\n\n") { it.text }.trim()
+                            val inner = joinBlocks(collectBlocks(el)).trim()
                             if (inner.isNotEmpty()) {
                                 val quoted = inner.split('\n').joinToString("\n") { line ->
                                     if (line.isBlank()) ">" else "> $line"
@@ -247,7 +258,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
 
     /** Text as the editor shows it: a line end inside it is only a space, or nothing right after a `<br>`. */
     private fun inlineText(raw: String, afterBreak: Boolean): String {
-        val text = raw.replace('\u00A0', ' ')
+        val text = raw.replace('\u00A0', ' ').replace(MarkdownTyping.EDGE, "")
         val rest = if (afterBreak) text.removePrefix("\n") else text
         return if (asDocument) rest else rest.replace('\n', ' ')
     }
@@ -269,7 +280,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
 
     private fun serializeInlineNode(node: Node): String {
         if (node.nodeType == Node.TEXT_NODE) {
-            return (node.nodeValue ?: "").replace('\u00A0', ' ')
+            return (node.nodeValue ?: "").replace('\u00A0', ' ').replace(MarkdownTyping.EDGE, "")
         }
         if (node.nodeType != Node.ELEMENT_NODE) return ""
         val el = node as Element
@@ -285,7 +296,7 @@ class RichMarkdownCodec private constructor(private val asDocument: Boolean) {
             "EM", "I" -> wrapInline(serializeInlineChildren(el), "*")
             "DEL", "S", "STRIKE" -> wrapInline(serializeInlineChildren(el), "~~")
             "CODE" -> {
-                val inner = (el.textContent ?: "").replace('\u00A0', ' ')
+                val inner = (el.textContent ?: "").replace('\u00A0', ' ').replace(MarkdownTyping.EDGE, "")
                 if (inner.isEmpty()) "" else if (inner.contains('`')) "`` $inner ``" else "`$inner`"
             }
             "A" -> {
@@ -344,14 +355,35 @@ private fun showInRich(el: HTMLElement, html: String) {
     for (i in 0 until boxes.length) (boxes.item(i) as HTMLInputElement).disabled = false
 }
 
-/** The list that completes what stands before the caret in the Live editor, in the text [node] up to [end]. */
-private class LivePick(val node: Node, val end: Int, val pick: TextPick, val style: String)
+/** Where the caret stands in the Live editor: in the text [node] at [end], with [before] in front of it. */
+private class LiveCaret(val node: Node, val end: Int, val before: String, val whole: Boolean, val style: String?)
+
+/** Changes the text of a [RichMarkdownEditor] from outside it, at once. */
+class RichEditorHandle {
+    internal var replace: (String) -> Unit = {}
+    internal var insertText: (String) -> Unit = {}
+
+    /** Puts [text] in place of everything, with the caret after it. */
+    fun set(text: String) = replace(text)
+
+    /** Inserts [text] where the caret is, or last was. */
+    fun insert(text: String) = insertText(text)
+}
 
 private class RichSyncState(
     var lastMd: String = "",
     var currentValue: String = "",
     var onValue: (String) -> Unit = {},
-)
+) {
+    /** Texts on their way to the owner. With fast typing an older one comes back after a newer one was typed. */
+    val underway = mutableSetOf<String>()
+}
+
+/** The input events of typing, as opposed to undo, paste or deleting. */
+private val TYPED = setOf("insertText", "insertCompositionText")
+
+private fun pictures(files: dynamic): List<dynamic> =
+    if (files == null) emptyList() else (js("Array").from(files) as Array<dynamic>).filter { Sanitize.isAllowedUploadMime(it?.type as? String) }
 
 private val SOURCE_HEADING_RE = Regex("^#{1,6}[ \\t]+")
 private val SOURCE_BULLET_RE = Regex("^[-*] ")
@@ -368,6 +400,9 @@ private val SOURCE_QUOTE_RE = Regex("^> ?")
  * - Preserves image paste and drag-and-drop in BOTH modes.
  * - `@` offers people and `[[` the given [pages], in both modes.
  * - [asDocument]: the text is a wiki page, where single line breaks flow together.
+ * - Markdown turns into formatting while it is typed in Live mode ([MarkdownTyping]).
+ * - [message]: a chat message. Enter submits and Shift+Enter makes a new line, and there is no toolbar.
+ *   [picker] offers its own completions, and [onFiles] gets pasted and dropped pictures.
  */
 @Composable
 fun RichMarkdownEditor(
@@ -387,10 +422,15 @@ fun RichMarkdownEditor(
     onSubmit: (() -> Unit)? = null,
     onSave: (() -> Unit)? = null,
     onEscape: (() -> Unit)? = null,
+    message: Boolean = false,
+    picker: TextPicker? = null,
+    onFiles: ((List<dynamic>) -> Unit)? = null,
+    handle: RichEditorHandle? = null,
 ) {
     val codec = RichMarkdownCodec.of(asDocument)
-    val picker = rememberTextPicker(pages)
-    var pick by remember { mutableStateOf<LivePick?>(null) }
+    val findOptions = picker ?: rememberTextPicker(pages)
+    var caretAt by remember { mutableStateOf<LiveCaret?>(null) }
+    fun currentPick(): TextPick? = caretAt?.let { findOptions(it.before, it.whole) }
     var pickIdx by remember { mutableStateOf(0) }
     var mode by remember { mutableStateOf(if (codec.canEditLive(value)) RichEditorMode.Rich else RichEditorMode.Markdown) }
     var lockedHeight by remember { mutableStateOf<String?>(null) }
@@ -407,6 +447,10 @@ fun RichMarkdownEditor(
     var dragging by remember { mutableStateOf(false) }
     var linkOpen by remember { mutableStateOf(false) }
     var linkUrl by remember { mutableStateOf("") }
+    var typing by remember { mutableStateOf<MarkdownTyping?>(null) }
+    var leftAt by remember { mutableStateOf<Range?>(null) } // the caret when the focus went elsewhere
+    var focusSource by remember { mutableStateOf(false) }
+    var focusLive by remember { mutableStateOf(false) }
     var savedRange by remember { mutableStateOf<Range?>(null) }
     var sourceSelStart by remember { mutableStateOf<Int?>(null) }
     var sourceSelEnd by remember { mutableStateOf<Int?>(null) }
@@ -417,15 +461,27 @@ fun RichMarkdownEditor(
         onUploadingChange?.invoke(v)
     }
 
-    fun emitFromRich(clean: Boolean = true) {
+    fun show(el: HTMLElement, md: String) {
+        showInRich(el, codec.markdownToRichHtml(md))
+        if (message) MarkdownTyping(el).splitLines()
+        syncState.lastMd = md
+        syncState.underway.clear()
+    }
+
+    fun emitFromRich(clean: Boolean = true, deleted: Boolean = false) {
         val el = richEl ?: return
         if (clean) Sanitize.sanitizeElementInPlace(el)
         val md = codec.richDomToMarkdown(el)
-        if (md.isEmpty() && el.querySelector("img") == null) {
+        // An empty list, quote or heading stays until something is typed in it, or until it is deleted.
+        if (md.isEmpty() && el.querySelector(if (deleted) "img, ul, ol" else "img, ul, ol, blockquote, pre, h1, h2, h3") == null) {
             if (el.firstChild != null) Sanitize.renderSanitizedHtml(el, "")
         }
+        val before = syncState.lastMd
         syncState.lastMd = md
-        if (md != syncState.currentValue) syncState.onValue(md)
+        if (md != before) {
+            syncState.underway += md
+            syncState.onValue(md)
+        }
     }
 
     fun findPick() {
@@ -434,26 +490,31 @@ fun RichMarkdownEditor(
         val node = sel?.anchorNode as? Node
         val body = bodyHost
         if (node == null || body == null || sel.isCollapsed != true || node.nodeType != Node.TEXT_NODE || richEl?.contains(node) != true || node.parentElement?.closest("code") != null) {
-            pick = null
+            caretAt = null
             return
         }
+        fun plain(text: String) = text.replace('\u00A0', ' ').replace(MarkdownTyping.EDGE, "")
         val end = sel.anchorOffset as Int
-        val found = picker(node.nodeValue.orEmpty().take(end).replace('\u00A0', ' '))
-        pick = found?.let {
+        val before = plain(node.nodeValue.orEmpty().take(end))
+        val style = if (message) null else {
             val caret = (sel.getRangeAt(0) as Range).getBoundingClientRect()
             val box = body.getBoundingClientRect()
             val left = max(0.0, min(caret.left - box.left, box.width - 320))
-            LivePick(node, end, it, "top:${caret.bottom - box.top + 6}px;bottom:auto;left:${left}px;right:auto;width:320px;max-width:100%;transform-origin:top")
+            "top:${caret.bottom - box.top + 6}px;bottom:auto;left:${left}px;right:auto;width:320px;max-width:100%;transform-origin:top"
         }
+        caretAt = LiveCaret(node, end, before, before == plain(richEl?.textContent.orEmpty()), style)
     }
 
     fun acceptPick(o: PickOption) {
-        val p = pick ?: return
-        pick = null
+        val at = caretAt ?: return
+        val found = currentPick() ?: return
+        caretAt = null
         richEl?.focus()
+        val text = at.node.nodeValue.orEmpty()
         val range = document.createRange()
-        range.setStart(p.node, p.pick.start)
-        range.setEnd(p.node, p.end)
+        range.setStart(at.node, (at.end - (at.before.length - found.start)).coerceIn(0, at.end))
+        val spaceFollows = o.insert.endsWith(" ") && text.getOrNull(at.end).let { it == ' ' || it == '\u00A0' }
+        range.setEnd(at.node, if (spaceFollows) at.end + 1 else at.end)
         val sel = window.asDynamic().getSelection()
         sel.removeAllRanges()
         sel.addRange(range)
@@ -461,8 +522,41 @@ fun RichMarkdownEditor(
         emitFromRich()
     }
 
+    handle?.replace = { text ->
+        val el = richEl
+        if (el != null && codec.canEditLive(text)) {
+            show(el, text)
+            caretAt = null
+            typing?.caretToEnd()
+        } else {
+            focusSource = true
+            if (el != null) mode = RichEditorMode.Markdown
+            else sourceEl?.let { ta -> window.setTimeout({ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) }, 50) }
+        }
+        syncState.onValue(text)
+    }
+    handle?.insertText = { text ->
+        val el = richEl
+        if (el != null) {
+            val at = leftAt?.takeIf { el.contains(it.startContainer) }
+            val inside = document.activeElement === el
+            el.focus()
+            val sel = window.asDynamic().getSelection()
+            if (!inside && at != null) { sel.removeAllRanges(); sel.addRange(at) } else if (!inside) typing?.caretToEnd()
+            document.execCommand("insertText", false, text)
+        } else sourceEl?.let { ta ->
+            val cur = syncState.currentValue
+            val s = (ta.selectionStart ?: cur.length).coerceIn(0, cur.length)
+            val e = (ta.selectionEnd ?: s).coerceIn(s, cur.length)
+            syncState.onValue(cur.take(s) + text + cur.drop(e))
+            window.setTimeout({ ta.focus(); ta.setSelectionRange(s + text.length, s + text.length) }, 50)
+        }
+    }
+
     DisposableEffect(Unit) {
-        val timer = if (autofocus) window.setTimeout({ (richEl ?: sourceEl)?.focus() }, 0) else null
+        val timer = if (autofocus) window.setTimeout({
+            if (message && richEl != null) typing?.caretToEnd() else (richEl ?: sourceEl)?.focus()
+        }, 0) else null
         onDispose { timer?.let { window.clearTimeout(it) } }
     }
 
@@ -470,12 +564,19 @@ fun RichMarkdownEditor(
     DisposableEffect(value, mode, richEl) {
         if (mode == RichEditorMode.Rich) {
             val el = richEl
-            if (el != null && value != syncState.lastMd && !codec.canEditLive(value)) {
+            if (el != null && focusLive) { focusLive = false; el.focus() }
+            if (value == syncState.lastMd) syncState.underway.clear()
+            if (value in syncState.underway) {
+                // The newer text is what counts.
+            } else if (el != null && value != syncState.lastMd && !codec.canEditLive(value)) {
                 mode = RichEditorMode.Markdown
             } else if (el != null && value != syncState.lastMd) {
-                showInRich(el, codec.markdownToRichHtml(value))
-                syncState.lastMd = value
+                show(el, value)
             }
+        } else if (message && value.isEmpty()) {
+            // Sent: the next message starts in Live again.
+            focusLive = document.activeElement === sourceEl
+            mode = RichEditorMode.Rich
         } else {
             syncState.lastMd = "\u0000__markdown__"
         }
@@ -764,15 +865,7 @@ fun RichMarkdownEditor(
         codeEl.textContent = selectedText.ifEmpty { "code" }
         range.deleteContents()
         range.insertNode(codeEl)
-        val after = document.createRange()
-        if (selectedText.isEmpty()) {
-            after.selectNodeContents(codeEl)
-        } else {
-            after.setStartAfter(codeEl)
-            after.collapse(true)
-        }
-        sel.removeAllRanges()
-        sel.addRange(after)
+        if (selectedText.isEmpty()) sel.selectAllChildren(codeEl) else typing?.stepOutOf(codeEl)
         emitFromRich()
     }
 
@@ -951,6 +1044,10 @@ fun RichMarkdownEditor(
 
     fun handlePasteEvent(e: SyntheticEvent<*>, richMode: Boolean) {
         val cd = e.nativeEvent.asDynamic().clipboardData
+        if (onFiles != null) {
+            val files = pictures(cd?.files)
+            if (files.isNotEmpty()) { e.preventDefault(); onFiles(files); return }
+        }
         val items = cd?.items
         if (allowImages && items != null) {
             for (i in 0 until (items.length as Int)) {
@@ -999,6 +1096,7 @@ fun RichMarkdownEditor(
     Div({
         classes("rme")
         if (embedded) classes("embedded")
+        if (message) classes("message")
         if (dragging) classes("dragging")
         if (focused) classes("focused")
         if (focused && kbBottom > 0) classes("kb-open")
@@ -1012,7 +1110,7 @@ fun RichMarkdownEditor(
             onDispose { rootEl = null }
         }
         onDragOver { e ->
-            if (allowImages) {
+            if (allowImages || onFiles != null) {
                 e.preventDefault()
                 dragging = true
             }
@@ -1021,7 +1119,10 @@ fun RichMarkdownEditor(
         onDrop { e ->
             dragging = false
             val dt = e.nativeEvent.asDynamic().dataTransfer
-            if (allowImages && dt?.files != null && (dt.files.length as Int) > 0) {
+            if (onFiles != null && dt?.files != null && (dt.files.length as Int) > 0) {
+                e.preventDefault()
+                pictures(dt.files).takeIf { it.isNotEmpty() }?.let(onFiles)
+            } else if (allowImages && dt?.files != null && (dt.files.length as Int) > 0) {
                 e.preventDefault()
                 uploadImageFiles(dt.files)
             } else if (mode == RichEditorMode.Rich) {
@@ -1035,7 +1136,7 @@ fun RichMarkdownEditor(
             }
         }
     }) {
-        Div({ classes("rme-bar") }) {
+        if (!message) Div({ classes("rme-bar") }) {
             Div({ classes("rme-tools"); attr("role", "toolbar"); attr("aria-label", "Formatting") }) {
                 RmeToolBtn("Bold (Ctrl+B)", "Bold", {
                     if (mode == RichEditorMode.Rich) execCmd("bold") else sourceToggleInlineWrap("**", "bold")
@@ -1173,44 +1274,73 @@ fun RichMarkdownEditor(
                 }
                 ref { el ->
                     richEl = el
-                    showInRich(el, codec.markdownToRichHtml(value))
-                    syncState.lastMd = value
-                    val listener: (org.w3c.dom.events.Event) -> Unit = { e ->
+                    val rules = MarkdownTyping(el)
+                    typing = rules
+                    show(el, value)
+                    val listener: (org.w3c.dom.events.Event) -> Unit = listener@{ e ->
+                        if (rules.working) return@listener
+                        val how = (e.asDynamic().inputType as? String).orEmpty()
+                        // A chat command is plain text to its end.
+                        val command = message && el.textContent.orEmpty().startsWith("/")
+                        if (how in TYPED && e.asDynamic().isComposing != true && !command) rules.typed()
                         // A tick changes only the box's state; the text is written from its attribute.
                         val box = e.target as? HTMLInputElement
                         if (box != null) { if (box.checked) box.setAttribute("checked", "") else box.removeAttribute("checked") }
-                        emitFromRich(clean = box == null) // cleaning swaps the box for a new one, which would lose the focus
+                        emitFromRich(clean = box == null, deleted = how.startsWith("delete")) // cleaning swaps the box for a new one, which would lose the focus
                         findPick()
                     }
                     el.addEventListener("input", listener)
                     onDispose {
                         el.removeEventListener("input", listener)
                         richEl = null
+                        typing = null
+                        leftAt = null
                     }
                 }
                 onFocus { focused = true }
-                onBlur { pick = null }
+                onBlur {
+                    caretAt = null
+                    val sel = window.asDynamic().getSelection()
+                    leftAt = if (sel != null && (sel.rangeCount as Int) > 0 && richEl?.contains(sel.anchorNode as? Node) == true) (sel.getRangeAt(0) as Range).cloneRange() else null
+                }
                 onClick { findPick() }
                 onKeyUp { e -> if (e.key in setOf("ArrowLeft", "ArrowRight", "Home", "End")) findPick() }
                 onPaste { e -> handlePasteEvent(e, richMode = true) }
                 onKeyDown { e ->
                     val ke = e.nativeEvent as? KeyboardEvent ?: return@onKeyDown
-                    pick?.pick?.options?.let { options ->
+                    if (ke.isComposing) return@onKeyDown
+                    val found = currentPick()
+                    if (found != null && !(ke.key == "Enter" && (ke.shiftKey && message || found.enterSends))) {
+                        val options = found.options
                         when (ke.key) {
                             "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % options.size; return@onKeyDown }
                             "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + options.size) % options.size; return@onKeyDown }
-                            "Enter", "Tab" -> { e.preventDefault(); acceptPick(options[pickIdx]); return@onKeyDown }
-                            "Escape" -> { e.preventDefault(); e.stopPropagation(); pick = null; return@onKeyDown }
+                            "Enter", "Tab" -> { e.preventDefault(); acceptPick(options[pickIdx.coerceIn(0, options.size - 1)]); return@onKeyDown }
+                            "Escape" -> { e.preventDefault(); e.stopPropagation(); caretAt = null; return@onKeyDown }
                         }
                     }
                     if (ke.key == "Escape") {
                         if (linkOpen) {
                             e.preventDefault(); e.stopPropagation(); linkOpen = false
                         } else if (onEscape != null) {
-                            e.preventDefault(); onEscape()
+                            e.preventDefault(); if (message) e.stopPropagation(); onEscape()
                         }
                         return@onKeyDown
                     }
+                    if (ke.key == "Enter" && message && !ke.shiftKey) {
+                        // What was typed is known already; writing it again could change a message that nobody edited.
+                        e.preventDefault(); onSubmit?.invoke()
+                        return@onKeyDown
+                    }
+                    val alone = !ke.ctrlKey && !ke.metaKey && !ke.altKey
+                    val ruled = alone && when (ke.key) {
+                        "Enter" -> typing?.newLine(always = message)
+                        "Backspace" -> typing?.backspace()
+                        "ArrowRight" -> if (ke.shiftKey) false else typing?.leaveCode(down = false)
+                        "ArrowDown" -> if (ke.shiftKey) false else typing?.leaveCode(down = true)
+                        else -> false
+                    } == true
+                    if (ruled) { e.preventDefault(); emitFromRich(); findPick(); return@onKeyDown }
                     if ((ke.ctrlKey || ke.metaKey) && !ke.altKey) {
                         when (ke.key.lowercase()) {
                             "enter" -> if (onSubmit != null) { e.preventDefault(); emitFromRich(); onSubmit() }
@@ -1224,7 +1354,7 @@ fun RichMarkdownEditor(
                     }
                 }
             })
-            pick?.let { p -> TextPickList(p.pick.options, pickIdx, p.style) { acceptPick(it) } }
+            currentPick()?.let { p -> TextPickList(p, pickIdx.coerceIn(0, p.options.size - 1), caretAt?.style) { acceptPick(it) } }
         } else {
             MentionTextArea(
                 value = value,
@@ -1235,17 +1365,25 @@ fun RichMarkdownEditor(
                 rowCount = rowCount,
                 minHeight = minHeight,
                 height = lockedHeight,
-                onPasteImage = if (allowImages) { e -> handlePasteEvent(e, richMode = false) } else null,
+                onPasteImage = if (allowImages || onFiles != null) { e -> handlePasteEvent(e, richMode = false) } else null,
                 onSubmit = onSubmit,
                 onEscape = if (linkOpen || onEscape != null) {
                     { if (linkOpen) cancelLinkBar() else onEscape?.invoke() }
                 } else {
                     null
                 },
-                onTextareaRef = { sourceEl = it },
+                onTextareaRef = { ta ->
+                    sourceEl = ta
+                    if (ta != null && focusSource) {
+                        focusSource = false
+                        window.setTimeout({ ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) }, 0)
+                    }
+                },
                 pages = pages,
                 pickStyle = if (pages.isEmpty()) null else "top:44px;bottom:auto;right:auto;width:320px;max-width:100%;transform-origin:top",
                 onSave = onSave,
+                ownPicker = picker,
+                enterSubmits = message,
             )
         }
         }

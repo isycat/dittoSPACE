@@ -170,6 +170,10 @@ class WakeDeliveryTest {
         assertNull(event("UserPromptSubmit", more = ""","prompt":"dittoSPACE wake w_9 for demo-codex. Coordinator""""))
         assertNull(event("PostToolUse"))
 
+        sender.send(wake()) // the start since 2026-12-29
+        assertNull(event("UserPromptSubmit", more = ""","prompt":"wake w_9 for demo-codex. Coordinator""""))
+        assertNull(event("PostToolUse"))
+
         sender.send(wake())
         sender.withdraw(wake())
         assertNull(event("PostToolUse"))

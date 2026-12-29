@@ -278,8 +278,6 @@ pre { margin: 0; background: var(--fld); padding: 10px 12px; border-radius: 10px
 .day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .send { margin: 8px 18px 14px; background: var(--fld); border-radius: 26px; padding: 6px 8px; display: flex; align-items: flex-end; gap: 6px; position: relative; }
 .send > .ib { width: 40px; height: 40px; }
-.send .input { flex: 1; min-height: 40px; box-sizing: border-box; padding: 10px 0; font-size: 14px; line-height: 20px; outline: 0; }
-.send .input:empty::before { content: attr(data-ph); color: var(--mut); }
 .send .btn { min-height: 36px; width: 44px; margin: 2px 0; padding: 0; border-radius: 18px; } .send .btn .i, .send .btn > .ico .i { margin: 0; }
 
 /* ---------- Data grid (TabularList: 32px+ rows, 2px gap, no lines, 12px ends and picked rows) ---------- */
@@ -616,11 +614,11 @@ button.mark.logo:hover .bl { transform: translateX(-2.4px); } button.mark.logo:h
     padding: 6px 0 6px 10px;
   }
   .itemmodal:has(.rme.focused, .rme:focus-within) .imbody,
-  .page:has(.rme.focused, .rme:focus-within) {
+  .page:has(.rme:not(.message).focused, .rme:not(.message):focus-within) {
     padding-bottom: 72px;
   }
-  .rme.focused .rme-linkbar,
-  .rme:focus-within .rme-linkbar {
+  .rme:not(.message).focused .rme-linkbar,
+  .rme:not(.message):focus-within .rme-linkbar {
     position: fixed;
     left: 0;
     right: 0;

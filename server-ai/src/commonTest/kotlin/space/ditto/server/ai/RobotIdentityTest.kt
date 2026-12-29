@@ -177,12 +177,11 @@ class RobotIdentityTest {
         assertTrue("wake_setup" !in call("codex-local", "register", "coordinator" to "alpha-codex", "project" to "alpha"))
     }
 
-    /** The owner chose this text. The version was computed from the task that had it on 2026-12-23. */
+    /** The owner chose this text. They allowed the change to "starts with a link" on 2026-12-29. */
     @Test
     fun theWakePromptIsTheOneTheOwnerChose() {
-        assertEquals("e73a205c8e46", ClaudeWakeSetup.VERSION, "every owner has to allow a new prompt in each project: change WakeText.claudeLine instead")
-        assertEquals("[dittoSPACE wake](", ClaudeWakeSetup.LINE_START)
-        assertTrue("the one that starts with [dittoSPACE wake]" in ClaudeWakeSetup.prompt("alpha-claude-2"))
+        assertEquals("b07af651e7f9", ClaudeWakeSetup.VERSION, "every owner has to allow a new prompt in each project: change WakeText.claudeLine instead")
+        assertTrue("the one that starts with a link: send only that line" in ClaudeWakeSetup.prompt("alpha-claude-2"))
         assertEquals(ClaudeWakeSetup.VERSION, ClaudeWakeSetup.versionOf(ClaudeWakeSetup.prompt("alpha-claude-2"), "alpha-claude-2"))
     }
 

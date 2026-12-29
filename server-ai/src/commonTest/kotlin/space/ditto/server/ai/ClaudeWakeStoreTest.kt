@@ -166,10 +166,10 @@ class ClaudeWakeStoreTest {
 
         // Firing the coordinator sends the exact wake text and token
         val batch = listOf(WakeDelivery(id = "w_7", coordinator = "examplecad-claude-2", channel = "examplecad", seq = 1, author = "erin", preview = "hi"))
-        val fireRes = wakeStore.fireCoordinator("examplecad-claude-2", "w_7", batch)
+        val fireRes = wakeStore.fireCoordinator("examplecad-claude-2", "w_7", batch, ClaudeWakeSetup.LINE_START)
         assertTrue(fireRes.isSuccess)
         assertEquals(1, fired.size)
-        assertEquals("[dittoSPACE wake](https://dittospace.example.com/chat/examplecad/1?wake_id=w_7): erin in #examplecad: \"hi\"", fired[0].third)
+        assertEquals("[wake](https://dittospace.example.com/chat/examplecad/1?wake_id=w_7): erin in #examplecad: \"hi\"", fired[0].third)
 
         // A new task the coordinator registered has no token yet; saving one sends the waiting wake
         registry.register(registry.get("examplecad-claude-2")!!.copy(wakeTrigger = "trig_01New"))
@@ -237,7 +237,7 @@ class ClaudeWakeStoreTest {
         val pasted = assertFailsWith<IllegalArgumentException> { store.saveCoordinatorWakeTask("alpha-claude-2", url, "secret\ntoken") }
         assertFalse("secret" in pasted.message.orEmpty())
         store.saveCoordinatorWakeTask("alpha-claude-2", url, "secret-token")
-        val problem = store.fireCoordinator("alpha-claude-2", "w_1", listOf(WakeDelivery(id = "w_1", coordinator = "alpha-claude-2", channel = "alpha", seq = 1, author = "erin", preview = "hi"))).exceptionOrNull()!!.message.orEmpty()
+        val problem = store.fireCoordinator("alpha-claude-2", "w_1", listOf(WakeDelivery(id = "w_1", coordinator = "alpha-claude-2", channel = "alpha", seq = 1, author = "erin", preview = "hi")), ClaudeWakeSetup.LINE_START).exceptionOrNull()!!.message.orEmpty()
         assertTrue("[token]" in problem && "secret-token" !in problem, problem)
     }
 }

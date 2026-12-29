@@ -11,7 +11,6 @@ import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.dom.Input
-import org.jetbrains.compose.web.dom.TextArea
 import org.jetbrains.compose.web.dom.Button
 import space.ditto.core.SubscriptionCommands
 import space.ditto.web.ui.MenuItem
@@ -500,16 +499,11 @@ private fun EditBox(src: ChatSource, ch: ChatChannel, m: ChatMessage) {
             finally { busy = false }
         }
     }
-    E("div", "editbox col", "gap:6px") {
-        TextArea(text) {
-            classes("inp"); attr("rows", "2"); attr("aria-label", "Edit message")
-            onInput { text = it.value; err = null }
-            onKeyDown { e ->
-                if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); save() }
-                if (e.key == "Escape") { e.preventDefault(); e.stopPropagation(); ChatUi.editing = null }
-            }
-            ref { it.focus(); it.setSelectionRange(it.value.length, it.value.length); onDispose { } }
-        }
+    E("div", "editbox anchor col", "gap:6px") {
+        RichMarkdownEditor(
+            text, { text = it; err = null }, "", "Edit message", minHeight = "56px", rowCount = 2, allowImages = false, autofocus = true,
+            message = true, picker = chatPicker(LocalMentionCands.current), onSubmit = { save() }, onEscape = { ChatUi.editing = null },
+        )
         err?.let { E("div", "small", "color:var(--err)", attrs = mapOf("role" to "alert")) { T(it) } }
         E("div", "row small", "gap:8px") {
             E("span", "mut") { T("Enter to save · Esc to cancel") }
@@ -572,39 +566,17 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
         inp.onchange = { attach((js("Array").from(inp.files) as Array<dynamic>).toList()) }
         inp.click()
     }
-    var caret by remember { mutableStateOf(0) }
-    var pickIdx by remember { mutableStateOf(0) }
-    var pickOff by remember { mutableStateOf(false) }
-    val cands = LocalMentionCands.current
-    // @ or # token right before the caret (start of text or after whitespace/punctuation).
-    val tok = Regex("(^|[\\s(\\[{,;:])([@#])([A-Za-z0-9._-]*)\$").find(text.take(caret))
-    val sigil = tok?.groupValues?.get(2)
-    val q = tok?.groupValues?.get(3)?.lowercase() ?: ""
-    val matches = if (tok == null || pickOff) emptyList() else cands.filter { it.sigil == sigil && (it.id.lowercase().startsWith(q) || it.label.lowercase().split(' ').any { w -> w.startsWith(q) } || (q.length >= 2 && it.id.lowercase().contains(q))) }.take(8)
-    fun accept(c: MentionCand) {
-        val m = tok ?: return
-        val start = m.range.first + m.groupValues[1].length
-        val before = text.substring(0, start); val after = text.substring(caret)
-        val ins = "${c.sigil}${c.id} "
-        text = before + ins + after.trimStart()
-        val pos = before.length + ins.length
-        caret = pos; pickIdx = 0
-        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
-    }
+    val box = remember { RichEditorHandle() }
     val inChannel = channel in LocalChannels.current
     var running by remember { mutableStateOf(false) }
-    val commands = if (inChannel) subscriptionSuggestions(channel, text)?.takeIf { !pickOff && caret >= text.length } else null
-    fun take(s: SubscriptionCommands.Suggestion) {
-        text = text.dropLast(commands?.word?.length ?: 0) + s.insert
-        val pos = text.length
-        caret = pos; pickIdx = 0
-        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
-    }
+    val commands = subscriptionSuggestions(channel, typing = inChannel && text.startsWith('/'))
+    val picker = chatPicker(LocalMentionCands.current, commands)
     val ins = ChatUi.insert
-    if (ins != null && ins.first == target) {
-        text = if (text.isBlank()) ins.second else text.trimEnd() + "\n" + ins.second
-        ChatUi.insert = null
-        window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLElement)?.focus() }, 0)
+    androidx.compose.runtime.LaunchedEffect(ins) {
+        if (ins != null && ins.first == target) {
+            ChatUi.insert = null
+            box.set(if (text.isBlank()) ins.second else text.trimEnd() + "\n" + ins.second)
+        }
     }
     fun send() {
         if (pics.any { it.second == null }) { Ui.toast("Wait for the picture to finish uploading"); return }
@@ -615,12 +587,12 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
             running = true
             picScope.launch {
                 // What was typed stays in the box when the command fails.
-                try { runSubscriptionCommand(channel, text); text = ""; onCommand() }
+                try { runSubscriptionCommand(channel, text); box.set(""); onCommand() }
                 catch (e: Throwable) { Ui.toast(e.message ?: "The server refused") } finally { running = false }
             }
             return
         }
-        if (body.isNotBlank()) { onSend(body, false); text = ""; pics = emptyList(); picPreviews = emptyMap() }
+        if (body.isNotBlank()) { onSend(body, false); box.set(""); pics = emptyList(); picPreviews = emptyMap() }
     }
     E("div", "send anchor ${extra.ifEmpty { "main" }}") {
         E("button", "ib", title = "Attach a picture (or paste one)", onClick = { pickFiles() }) { Icon("attach_file") }
@@ -632,66 +604,13 @@ private fun SendBox(channel: String, ph: String, extra: String = "", target: Str
                 }
             }
         }
-        TextArea(text) {
-            classes("input"); attr("rows", "1"); attr("aria-label", ph); placeholder(ph)
-            onInput { text = it.value; caret = (it.target.selectionStart ?: it.value.length); pickOff = false; pickIdx = 0 }
-            onPaste { e ->
-                val files = (js("Array").from(e.nativeEvent.asDynamic().clipboardData?.files ?: js("[]")) as Array<dynamic>).filter { Sanitize.isAllowedUploadMime(it?.type as? String) }
-                if (files.isNotEmpty()) { e.preventDefault(); attach(files) }
-            }
-            onKeyUp { e -> if (e.key == "ArrowLeft" || e.key == "ArrowRight" || e.key == "Home" || e.key == "End") caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
-            onClick { e -> caret = (e.target as org.w3c.dom.HTMLTextAreaElement).selectionStart ?: caret }
-            onKeyDown { e ->
-                if (commands != null) {
-                    val n = commands.list.size
-                    val picked = commands.list[pickIdx.coerceIn(0, n - 1)]
-                    when {
-                        e.key == "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % n; return@onKeyDown }
-                        e.key == "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + n) % n; return@onKeyDown }
-                        e.key == "Escape" -> { e.preventDefault(); e.stopPropagation(); pickOff = true; return@onKeyDown }
-                        // Enter sends once the command is whole; until then it completes the word like Tab.
-                        e.key == "Tab" || e.key == "Enter" && !e.shiftKey && picked.insert != commands.word && !SubscriptionCommands.isComplete(text) -> {
-                            e.preventDefault(); take(picked); return@onKeyDown
-                        }
-                    }
-                }
-                if (matches.isNotEmpty()) when (e.key) {
-                    "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % matches.size; return@onKeyDown }
-                    "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + matches.size) % matches.size; return@onKeyDown }
-                    "Enter", "Tab" -> { e.preventDefault(); accept(matches[pickIdx.coerceIn(0, matches.size - 1)]); return@onKeyDown }
-                    "Escape" -> { e.preventDefault(); e.stopPropagation(); pickOff = true; return@onKeyDown }
-                }
-                if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); send() }
-            }
-        }
-        if (commands != null) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to commands.heading)) {
-            E("div", "pickh") { T(commands.heading) }
-            val on = pickIdx.coerceIn(0, commands.list.size - 1)
-            commands.list.forEachIndexed { i, s ->
-                E("div", "mi" + if (i == on) " on" else "", attrs = mapOf("role" to "option", "aria-selected" to (i == on).toString()), onClick = { take(s) }) {
-                    E("span", "cmdname") { T(s.name) }
-                    E("span", "small mut cmdnote") { T(s.note) }
-                }
-            }
-        }
-        if (matches.isNotEmpty()) E("div", "mentionpick", attrs = mapOf("data-nopop" to "", "role" to "listbox", "aria-label" to if (sigil == "#") "Channels" else Features.people().replaceFirstChar { it.uppercase() })) {
-            matches.forEachIndexed { i, c ->
-                E("div", "mi" + if (i == pickIdx.coerceIn(0, matches.size - 1)) " on" else "", attrs = mapOf("role" to "option"), onClick = { accept(c) }) {
-                    if (c.sigil == "#") Icon("tag") else Avatar(c.id, "s")
-                    E("span", if (c.bot) "who bot" else "who") { T(c.label) }
-                    if (c.label != c.id) E("span", "small mut mono") { T("${c.sigil}${c.id}") }
-                    if (c.bot) E("span", "small mut end") { T("Coordinator") }
-                }
-            }
-        }
+        RichMarkdownEditor(
+            text, { text = it }, ph, ph, minHeight = "40px", rowCount = 1, allowImages = false,
+            message = true, picker = picker, onFiles = { attach(it) }, handle = box, onSubmit = { send() },
+        )
         Button({ classes("ib"); attr("title", "Emoji"); attr("aria-label", "Emoji"); onClick { ev ->
             openRxPicker(ev.nativeEvent, full = true) { code ->
-                val emoji = REACTIONS.firstOrNull { it.first == code }?.second ?: code
-                val at = caret.coerceIn(0, text.length)
-                text = text.take(at) + emoji + text.drop(at)
-                caret = at + emoji.length
-                val pos = caret
-                window.setTimeout({ (kotlinx.browser.document.querySelector(".send.${if (target == "thread") "tsend" else "main"} textarea") as? org.w3c.dom.HTMLTextAreaElement)?.let { it.focus(); it.setSelectionRange(pos, pos) } }, 0)
+                box.insert(REACTIONS.firstOrNull { it.first == code }?.second ?: code)
             }
         } }) { Icon("mood") }
         E("button", "btn", title = "Send", onClick = { send() }) { Icon("send") }
@@ -812,6 +731,29 @@ private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
     }
 }
 
+
+private val CHAT_TOKEN = Regex("(^|[\\s(\\[{,;:])([@#])([A-Za-z0-9._-]*)$")
+
+/** Completes `@` people and `#` channels from [cands], and [commands] when the message is one. */
+private fun chatPicker(cands: List<MentionCand>, commands: ((String) -> SubscriptionCommands.Suggestions?)? = null): TextPicker = { before, whole ->
+    val command = if (whole) commands?.invoke(before) else null
+    if (command != null) TextPick(
+        before.length - command.word.length,
+        command.list.map { PickOption(it.name, it.name, it.insert, note = it.note) },
+        command.heading,
+        // Enter sends once the command is whole; until then it completes the word like Tab.
+        enterSends = SubscriptionCommands.isComplete(before) || command.list.any { it.insert == command.word },
+    ) else CHAT_TOKEN.find(before)?.let { m ->
+        val (lead, sigil, typed) = m.destructured
+        val q = typed.lowercase()
+        val found = cands.filter { it.sigil == sigil && (it.id.lowercase().startsWith(q) || it.label.lowercase().split(' ').any { w -> w.startsWith(q) } || (q.length >= 2 && it.id.lowercase().contains(q))) }.take(8)
+        if (found.isEmpty()) null else TextPick(
+            m.range.first + lead.length,
+            found.map { c -> if (sigil == "#") PickOption("#${c.id}", if (c.label == c.id) "#${c.id}" else c.label, "#${c.id} ", icon = "tag") else PickOption(c.id, c.label, "@${c.id} ", bot = c.bot) },
+            if (sigil == "#") "Channels" else null,
+        )
+    }
+}
 
 /** One @mention or #channel suggestion. The id is what goes into the text: the backend wakes on plain @id. */
 data class MentionCand(val sigil: String, val id: String, val label: String, val bot: Boolean = false)

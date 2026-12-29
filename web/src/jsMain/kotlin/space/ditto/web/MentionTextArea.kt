@@ -34,15 +34,19 @@ fun MentionTextArea(
     pages: List<PageRef> = emptyList(),
     pickStyle: String? = null,
     onSave: (() -> Unit)? = null,
+    /** Offers these instead of people and [pages]. */
+    ownPicker: TextPicker? = null,
+    /** Enter alone submits, and Shift+Enter makes a new line. */
+    enterSubmits: Boolean = false,
 ) {
-    val picker = rememberTextPicker(pages)
+    val picker = ownPicker ?: rememberTextPicker(pages)
     var caret by remember { mutableStateOf(value.length) }
     var pickIdx by remember { mutableStateOf(0) }
     var pickOff by remember { mutableStateOf(false) }
     var elRef by remember { mutableStateOf<HTMLTextAreaElement?>(null) }
 
     val safeCaret = caret.coerceIn(0, value.length)
-    val pick = if (pickOff) null else picker(value.take(safeCaret))
+    val pick = if (pickOff) null else picker(value.take(safeCaret), safeCaret == value.length)
     val matches = pick?.options.orEmpty()
 
     fun accept(o: PickOption) {
@@ -95,7 +99,8 @@ fun MentionTextArea(
             }
             if (onPasteImage != null) onPaste { onPasteImage(it) }
             onKeyDown { e ->
-                if (matches.isNotEmpty()) {
+                if ((e.nativeEvent as? org.w3c.dom.events.KeyboardEvent)?.isComposing == true) return@onKeyDown
+                if (matches.isNotEmpty() && !(e.key == "Enter" && (e.shiftKey && enterSubmits || pick?.enterSends == true))) {
                     when (e.key) {
                         "ArrowDown" -> { e.preventDefault(); pickIdx = (pickIdx + 1) % matches.size; return@onKeyDown }
                         "ArrowUp" -> { e.preventDefault(); pickIdx = (pickIdx - 1 + matches.size) % matches.size; return@onKeyDown }
@@ -106,9 +111,9 @@ fun MentionTextArea(
                 if (MarkdownShortcuts.handle(e, value, onValue)) return@onKeyDown
                 if (onSave != null && e.key == "s" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onSave(); return@onKeyDown }
                 if (e.key == "Escape" && onEscape != null) { e.preventDefault(); onEscape(); return@onKeyDown }
-                if (e.key == "Enter" && (e.ctrlKey || e.metaKey) && onSubmit != null) { e.preventDefault(); onSubmit() }
+                if (e.key == "Enter" && (e.ctrlKey || e.metaKey || enterSubmits && !e.shiftKey) && onSubmit != null) { e.preventDefault(); onSubmit() }
             }
         }
-        if (matches.isNotEmpty()) TextPickList(matches, pickIdx.coerceIn(0, matches.size - 1), pickStyle) { accept(it) }
+        if (pick != null) TextPickList(pick, pickIdx.coerceIn(0, matches.size - 1), pickStyle) { accept(it) }
     }
 }

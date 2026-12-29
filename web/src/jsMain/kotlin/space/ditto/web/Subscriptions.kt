@@ -318,16 +318,18 @@ suspend fun runSubscriptionCommand(channel: String, text: String): Boolean {
 
 /** Suggestions for the command typed so far in [channel], or null. */
 @Composable
-fun subscriptionSuggestions(channel: String, text: String): SubscriptionCommands.Suggestions? {
-    val canManageSubs = Permissions.can("SUBSCRIPTIONS_MANAGE")
-    val typing = canManageSubs && text.startsWith('/')
-    LaunchedEffect(typing, channel) { if (typing) { Subscriptions.loadSources(); Subscriptions.load(channel) } }
-    if (!typing) return null
-    return SubscriptionCommands.suggest(
-        text,
-        sources = Subscriptions.sources.orEmpty().map { SubscriptionCommands.Source(it.name, it.description, it.packages) },
-        followed = Subscriptions.of(channel).orEmpty().map { SubscriptionCommands.Followed(it.source, it.packageId) },
-        people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
-            .map { SubscriptionCommands.Person(it.id, if (it.agent) "🤖 ${it.name}" else it.name) },
-    )?.takeIf { it.list.isNotEmpty() }
+fun subscriptionSuggestions(channel: String, typing: Boolean): ((String) -> SubscriptionCommands.Suggestions?)? {
+    val wanted = typing && Permissions.can("SUBSCRIPTIONS_MANAGE")
+    LaunchedEffect(wanted, channel) { if (wanted) { Subscriptions.loadSources(); Subscriptions.load(channel) } }
+    if (!wanted) return null
+    val people = LocalPeople.current
+    return { text ->
+        if (!text.startsWith('/')) null else SubscriptionCommands.suggest(
+            text,
+            sources = Subscriptions.sources.orEmpty().map { SubscriptionCommands.Source(it.name, it.description, it.packages) },
+            followed = Subscriptions.of(channel).orEmpty().map { SubscriptionCommands.Followed(it.source, it.packageId) },
+            people = people.filter { (k, p) -> k == p.id }.values.sortedWith(compareBy({ it.agent }, { it.name.lowercase() }))
+                .map { SubscriptionCommands.Person(it.id, if (it.agent) "🤖 ${it.name}" else it.name) },
+        )?.takeIf { it.list.isNotEmpty() }
+    }
 }

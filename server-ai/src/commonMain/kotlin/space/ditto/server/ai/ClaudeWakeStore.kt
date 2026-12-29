@@ -174,7 +174,7 @@ class ClaudeWakeStore(
      * fallback to the runtime's relay task: that run cannot reach a project coordinator. Returns the id of the session
      * that Claude started for it, or "" when its answer names none.
      */
-    suspend fun fireCoordinator(coordinatorId: String, wakeId: String, batch: List<WakeDelivery>): Result<String> {
+    suspend fun fireCoordinator(coordinatorId: String, wakeId: String, batch: List<WakeDelivery>, lineStart: String): Result<String> {
         ensureLoaded()
         val cid = coordinatorId.trim()
         val (url, token) = mutex.withLock {
@@ -183,7 +183,7 @@ class ClaudeWakeStore(
         if (!isValidFireUrl(url) || token.isBlank()) {
             return Result.failure(IllegalStateException("no wake task: the coordinator has not set one up"))
         }
-        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch, publicOrigin))
+        return fireRoutine(url, token, WakeText.claudeLine(wakeId, batch, publicOrigin, lineStart))
     }
 
     private suspend fun fireRoutine(fireUrl: String, token: String, text: String): Result<String> {

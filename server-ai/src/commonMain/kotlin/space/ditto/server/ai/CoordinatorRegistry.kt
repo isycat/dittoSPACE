@@ -138,7 +138,14 @@ data class WakeDelivery(
     val stopped: Boolean = false,
     /** The session Claude started to pass this wake on, to look up why one came late. Nothing is ever sent to it. */
     @SerialName("run_id") val runId: String = "",
+    /** The tag that reached the coordinator: [WakeText.YOU] or a group like `@owners`. Empty for a DM, an assignment and the server's own wakes. */
+    val reason: String = "",
+    /** It is in the group of [reason] only because it subscribed to the channel or project. */
+    val subscribed: Boolean = false,
 )
+
+/** What reached a robot; see [WakeDelivery.reason] and [WakeDelivery.subscribed]. */
+private data class WakeReason(val tag: String, val subscribed: Boolean = false)
 
 @Serializable
 private data class PauseReq(
@@ -1492,7 +1499,36 @@ class CoordinatorRegistry(
             authorRole = authorRole,
             text = message.text,
             ownerWrote = true,
+            reasons = if (channel.isDm) emptyMap() else reasons(targets, mentions, coordSnapshot) { group, robot ->
+                val guest = !robot.isOf(channel.project) && channel.owners.none { it.equals(robot.id, ignoreCase = true) }
+                when (group) {
+                    ChatMentions.GROUP_OWNERS -> guest.takeIf { robot.id in coordSnapshot.ownersOf(channel) }
+                    // Without a project, @all is every robot.
+                    ChatMentions.GROUP_ALL -> guest && channel.project.isNotBlank()
+                    else -> false
+                }
+            },
         )
+    }
+
+    /**
+     * What reached each of [targets]: its own name before any group, and `@owners` before `@all`. [bySubscription] says
+     * whether a robot is in a group only because it subscribed, or null when it is not in it.
+     */
+    private fun reasons(
+        targets: Set<String>,
+        mentions: List<String>,
+        robots: Collection<CoordinatorRecord>,
+        bySubscription: (group: String, robot: CoordinatorRecord) -> Boolean?,
+    ): Map<String, WakeReason> {
+        val named = mentions.filter { it !in GROUPS }.mapNotNull { robots.named(it)?.id }.toSet()
+        return targets.mapNotNull { id ->
+            if (id in named) return@mapNotNull id to WakeReason(WakeText.YOU)
+            val robot = robots.named(id) ?: return@mapNotNull null
+            GROUPS.filter { it in mentions }.firstNotNullOfOrNull { group ->
+                bySubscription(group, robot)?.let { id to WakeReason("@$group", it) }
+            }
+        }.toMap()
     }
 
     override suspend fun onItemChanged(
@@ -1572,6 +1608,13 @@ class CoordinatorRegistry(
                 return
             }
         }
+        val reasons = reasons(mentioned.toSet(), mentions, coordSnapshot) { group, robot ->
+            when (group) {
+                ChatMentions.GROUP_OWNERS -> false.takeIf { robot.isOf(item.project) }
+                ChatMentions.GROUP_ALL -> (!robot.isOf(item.project)).takeIf { robot.follows(item.project) }
+                else -> false
+            }
+        }
         val assignment = WakeText.ASSIGNED + if (event == "created") withBody else preview
         for ((to, text) in listOf(newlyAssigned to assignment, mentioned to withBody)) {
             enqueueDeliveries(
@@ -1584,6 +1627,7 @@ class CoordinatorRegistry(
                 // An update's text is the item's title, which someone else may have written.
                 ownerWrote = event == "created" || event == "commented",
                 title = item.title,
+                reasons = reasons,
             )
         }
     }
@@ -1612,6 +1656,9 @@ class CoordinatorRegistry(
     /** A robot signed in as its app may post without naming its coordinator. */
     private suspend fun isRobotOrApp(id: String): Boolean =
         id in coordinators || coordinators.values.any { it.id.equals(id, ignoreCase = true) } || isApp(id)
+
+    /** One of [project]'s own robots. */
+    private fun CoordinatorRecord.isOf(project: String): Boolean = project.isNotBlank() && this.project.equals(project, ignoreCase = true)
 
     private fun CoordinatorRecord.follows(project: String): Boolean =
         project.isNotBlank() && (this.project.equals(project, ignoreCase = true) || project in subscriptions)
@@ -1652,6 +1699,7 @@ class CoordinatorRegistry(
                 lastError = "no robot is registered for $cleanProj yet; queued for the first robot that registers",
                 byRobot = byRobot,
                 stopped = false,
+                reason = "@${ChatMentions.GROUP_OWNERS}",
             )
             deliveries += delivery
             while (deliveries.size > MAX_DELIVERIES) {
@@ -1672,6 +1720,7 @@ class CoordinatorRegistry(
         ownerWrote: Boolean,
         title: String = "",
         heldBack: String? = null,
+        reasons: Map<String, WakeReason> = emptyMap(),
     ) {
         if (targets.isEmpty()) return
         flagUnread()
@@ -1710,6 +1759,8 @@ class CoordinatorRegistry(
                     byRobot = byRobot,
                     sentWith = joins.orEmpty(),
                     stopped = refusal != null,
+                    reason = reasons[coordId]?.tag.orEmpty(),
+                    subscribed = reasons[coordId]?.subscribed == true,
                 )
                 deliveries += delivery
                 while (deliveries.size > MAX_DELIVERIES) {
@@ -1769,7 +1820,7 @@ class CoordinatorRegistry(
             "its wake task is set up for wakes without text, which do not work: ${coord.id} has to call register and follow wake_setup"
         } else {
             // The stored task: when a new one is registered, that is still the old one until the new one has its token.
-            runCatching { runId = wakeStore.fireCoordinator(coord.id, wakeId, batch).getOrThrow() }
+            runCatching { runId = wakeStore.fireCoordinator(coord.id, wakeId, batch, ClaudeWakeSetup.lineStart(now)).getOrThrow() }
                 .exceptionOrNull()?.let { it.message.orEmpty().ifBlank { "the wake could not be sent" } }
         }
         // The app on the PC reports its own result later.
@@ -1799,7 +1850,7 @@ class CoordinatorRegistry(
     }
 
     private fun buildWakeDigest(wakeId: String, batch: List<WakeDelivery>): String {
-        return "dittoSPACE wake $wakeId for ${batch.first().coordinator}. Coordinator: call inbox_read with this wake id to confirm it and get the full text of lines ending …[cut]. " +
+        return "wake $wakeId for ${batch.first().coordinator}. Coordinator: call inbox_read with this wake id to confirm it and get the full text of lines ending …[cut]. " +
             "Then execute the work — never just triage, assign, or leave ready work queued for yourself " +
             "(move unblocked work for you to in_progress and implement it or launch a worker now) — " +
             "and respond where you were addressed: react and reply. Between BEGIN and END, a line whose header has (owner) " +
@@ -1926,6 +1977,8 @@ class CoordinatorRegistry(
             put("sent_with", d.sentWith)
             put("stopped", d.stopped)
             put("run_id", d.runId)
+            put("reason", d.reason)
+            put("subscribed", d.subscribed)
         }
         runCatching { fs.patchDocument("$COLLECTION_DELIVERIES/${d.id}", fields) }
     }
@@ -2307,6 +2360,8 @@ class CoordinatorRegistry(
         private const val RUNTIMES_YAML_PATH = "config/runtimes.yaml"
         const val COLLECTION_COORDINATORS = "coordinators"
         private val PROBLEM_STATES = setOf("refused", "failed")
+        /** The groups that can be tagged, the narrowest first. */
+        private val GROUPS = listOf(ChatMentions.GROUP_OWNERS, ChatMentions.GROUP_ALL, ChatMentions.GROUP_ALL_COORDINATORS)
         private val NOT_SENT = setOf("skipped", "paused")
         private const val MAX_DELIVERIES = 2_000
 
@@ -2401,6 +2456,8 @@ class CoordinatorRegistry(
                 sentWith = f["sent_with"]?.jsonPrimitive?.content.orEmpty(),
                 stopped = f["stopped"]?.jsonPrimitive?.booleanOrNull ?: false,
                 runId = f["run_id"]?.jsonPrimitive?.content.orEmpty(),
+                reason = f["reason"]?.jsonPrimitive?.content.orEmpty(),
+                subscribed = f["subscribed"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
 

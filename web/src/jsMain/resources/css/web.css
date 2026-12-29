@@ -185,8 +185,11 @@ textarea.area { display: block; width: 100%; box-sizing: border-box; resize: ver
 textarea.area::placeholder { color: var(--mut); }
 .composer:focus-within { box-shadow: inset 0 0 0 2px var(--pri); }
 /* ---------- Chat ---------- */
-.send textarea.input { border: 0; background: none; color: var(--ink); font: inherit; font-size: 14px; resize: none; line-height: 20px; max-height: 160px; field-sizing: content; }
-.send textarea.input::placeholder { color: var(--mut); }
+.rme.message { min-width: 0; background: none; } .rme.message > .rme-body { position: static; }
+.rme.message .rme-rich { white-space: pre-wrap; line-height: 20px; } .rme.message .rme-rich > * { margin: 0; } .rme.message .rme-rich > :is(blockquote, pre):not(:last-child) { margin-bottom: 4px; } .rme.message .rme-rich pre { background: var(--sc-h); }
+.rme.message :is(textarea, .rme-rich) { max-height: 160px; } .rme.message textarea { field-sizing: content; }
+.send .rme { flex: 1; width: auto; } .send .rme:is(:focus-within, .dragging) { box-shadow: none; background: none; } .send .rme :is(textarea, .rme-rich) { padding: 10px 0; }
+.editbox .rme.message { background: var(--fld); }
 .msg .rxrow { margin-top: 6px; }
 .pagehead.chathead { margin-bottom: 12px; }
 @media (max-width: 599px) { .pagehead.chathead { display: none; } }
@@ -738,7 +741,6 @@ a.at { text-decoration: none; }
 
 /* Editing a chat message in place. */
 .stream .msg .editbox, .tstream .msg .editbox { margin-top: 4px; }
-.msg .editbox textarea { width: 100%; resize: vertical; min-height: 56px; }
 
 /* Pictures in chat: attached ones sit above the composer, posted ones show in the message (click = full size). */
 .send .picstrip { position: absolute; left: 12px; bottom: calc(100% + 6px); display: flex; gap: 8px; padding: 8px; background: var(--sc-h, var(--sc)); border-radius: 16px; box-shadow: var(--md-sys-elevation-2); z-index: 5; animation: pop .3s var(--spring); }

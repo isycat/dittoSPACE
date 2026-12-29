@@ -21,7 +21,7 @@ const PAGES = {
   item: { path: `${p}/items/CAD-146`, shows: "What stays visible", controls: { reacting: css(".cmt .addrx"), "a reaction to press": css(".cmt .rx button:not(.fixed)"), commenting: button("Comment"), editing: css('[aria-label="Edit description"]') } },
   wiki: { path: `${p}/wiki/design/panels`, shows: "What stays visible", controls: { editing: button("Edit") } },
   "new item": { path: "/", shows: "STEP export drops part names", click: css(".top-create"), controls: { "an epic": css('.newitem [aria-label="Epic"]'), "a state": css('.newitem [aria-label^="State"]'), "a priority": css('.newitem [aria-label="Priority"]') } },
-  chat: { path: "/chat/design", shows: "Round for buttons, square for values?", visitorShows: "", controls: { "the message box": css(".send textarea"), reacting: css('.msgtools [title="Add reaction"]'), replying: css('.msgtools [title="Reply in thread"]'), "a reaction to press": css(".msg .rx button:not(.fixed)"), "a new channel or message": css('.rooms [title="New message"]') } },
+  chat: { path: "/chat/design", shows: "Round for buttons, square for values?", visitorShows: "", controls: { "the message box": css(".send [contenteditable]"), reacting: css('.msgtools [title="Add reaction"]'), replying: css('.msgtools [title="Reply in thread"]'), "a reaction to press": css(".msg .rx button:not(.fixed)"), "a new channel or message": css('.rooms [title="New message"]') } },
   settings: { path: "/settings", shows: "Corin", controls: { "changing a role": css('[aria-label="Role for Corin"]') } },
 };
 

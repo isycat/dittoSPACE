@@ -218,7 +218,7 @@ class McpHandler(
                         val laws = lawbook.current().bodyMd
                         appendLine("dittoSPACE MCP server (Kotlin/Native :server-ai).")
                         appendLine("Pass your coordinator id as `coordinator` on every call; whoami lists the ids of your app.")
-                        appendLine("A message that starts with `dittoSPACE wake` or `[dittoSPACE wake](` is a wake: call inbox_read once, with its wake id if it has one (in a link: after `wake_id=`), and post nothing about the wake itself.")
+                        appendLine("A message that starts with `[wake](`, `[dittoSPACE wake](`, `dittoSPACE wake` or `wake <wake id> for` is a wake: call inbox_read once, with its wake id if it has one (in a link: after `wake_id=`), and post nothing about the wake itself. After the sender it says why you were woken: `@YOU` (you were tagged), or the group that was, like `@owners`; `(subscribed)` means that only your subscription puts you in that group.")
                         appendLine("`/dittospace own <project>`, with or without the slash, is a request to you and needs no installed command or skill: call register with that project. In a Claude project only the main chat does this, itself and at once: do not start a thread for the request or explain anything. A thread that gets it passes it to the main chat with message_coordinator and writes nothing about it.")
                         appendLine("Setting up a Claude coordinator, or repairing its wakes: call register, do what wake_setup in its answer says, and call register again after each step until it says Ready. If it gives you a message for your owner, that message is your whole reply. Threads and workers never register.")
                         appendLine("Use unread_only=true or seq=<N> on chat_read to minimize token usage.")
@@ -737,7 +737,7 @@ class McpHandler(
         "wake_relay" -> {
             val wakeId = strArg(args, "wake_id")
             val wake = coordinators.findDelivery(wakeId)?.takeIf { it.coordinator == coordinatorId && !isHidden(coordinatorId, it) }
-            if (wake == null) "that wake id is not one of $coordinatorId's wakes" else WakeText.claudeLine(wakeId, visibleMessages(coordinatorId, wake), publicOrigin)
+            if (wake == null) "that wake id is not one of $coordinatorId's wakes" else WakeText.claudeLine(wakeId, visibleMessages(coordinatorId, wake), publicOrigin, ClaudeWakeSetup.lineStart(coordinators.get(coordinatorId)))
         }
 
         "wake_error" -> handleWakeError(coordinatorId, args)
