@@ -95,9 +95,10 @@ fun NewItemDialog(s: SessionState.Member) {
     // Without it, who does the item and when is not the sender's to say, and the server refuses it.
     val canPlan = Permissions.can("ITEMS_WRITE", targetProject)
     val waits = !Permissions.can("ITEMS_CREATE_APPROVED", targetProject)
-    val canSubmit = !busy && canCreateHere && if (isProject) linkedProject.isNotBlank() else title.isNotBlank()
+    // Asked again when Enter is pressed, which can come before what was typed last is drawn.
+    fun canSubmit() = !busy && Permissions.can("ITEMS_CREATE", targetProject) && if (kind == "project") linkedProject.isNotBlank() else title.isNotBlank()
     fun create() {
-        if (!canSubmit) return
+        if (!canSubmit()) return
         val finalTags = mergeTags(tags, tagInput)
         tags = finalTags
         tagInput = ""
@@ -113,7 +114,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     project = targetProject,
                     roadmap = selectedEpic,
                     deadline = deadline.trim(),
-                    linkedProject = if (isProject) linkedProject else "",
+                    linkedProject = if (kind == "project") linkedProject else "",
                     tags = finalTags,
                     state = state,
                 )
@@ -347,7 +348,7 @@ fun NewItemDialog(s: SessionState.Member) {
                         !isProject && title.isBlank() -> "Enter a title first"
                         else -> null
                     }
-                    E("button", "btn", title = disabledReason, attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
+                    E("button", "btn", title = disabledReason, attrs = if (!canSubmit()) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }
             }
         }

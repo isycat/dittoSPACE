@@ -29,6 +29,18 @@ const TESTS = {
     await key("Enter");
     await until(() => sent.some((s) => s.method === "POST" && s.path === "items" && s.body.title === "Example title"));
   }],
+  "Enter counts what was typed right before it": [LIST, SHOWN, async ({ run, until, key }) => {
+    await key("c");
+    await until(`document.activeElement?.getAttribute("aria-label") === "Title"`);
+    // In one go, so that nothing is drawn in between.
+    await run(`(() => {
+      document.execCommand("insertText", false, "Example title");
+      const dialog = document.querySelector(".newitem");
+      dialog.focus();
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    })()`);
+    await until(() => sent.some((s) => s.method === "POST" && s.path === "items" && s.body.title === "Example title"));
+  }],
   "Escape asks before a new item's description is lost": [LIST, SHOWN, async ({ run, until, key, type }) => {
     await key("c");
     await until(`!!document.querySelector(".newitem [contenteditable], .newitem textarea")`);

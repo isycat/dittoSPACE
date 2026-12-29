@@ -76,9 +76,10 @@ private fun DialogBody(s: Dlg.Spec) {
     var err by remember(s) { mutableStateOf<String?>(null) }
     var askDiscard by remember(s) { mutableStateOf(false) }
     val isForm = s.fields.isNotEmpty()
-    val ready = !busy && s.fields.all { !it.required || vals[it.key].orEmpty().isNotBlank() }
+    // Asked again when Enter is pressed, which can come before what was typed last is drawn.
+    fun ready() = !busy && s.fields.all { !it.required || vals[it.key].orEmpty().isNotBlank() }
     fun go() {
-        if (!ready) return
+        if (!ready()) return
         busy = true; err = null
         scope.launch {
             try { s.run(vals.mapValues { it.value.trim() }); if (Dlg.cur === s) Dlg.cur = null }
@@ -191,13 +192,13 @@ private fun DialogBody(s: Dlg.Spec) {
         }
         E("div", "dlgfoot") {
             E("button", "btn out", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
-            E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
+            E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready()) " dis" else "",
                 title = when {
                     busy -> "Working…"
-                    !ready -> "Fill in the required fields first"
+                    !ready() -> "Fill in the required fields first"
                     else -> null
                 },
-                attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
+                attrs = if (!ready()) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
                 s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
             }
         }
