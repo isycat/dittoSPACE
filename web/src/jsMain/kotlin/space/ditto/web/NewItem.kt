@@ -24,6 +24,7 @@ import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
+import space.ditto.web.ui.dialogBehavior
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.tagHue
 
@@ -123,6 +124,16 @@ fun NewItemDialog(s: SessionState.Member) {
             } catch (e: Throwable) { Ui.toast(e.message ?: "Could not create the item") } finally { busy = false }
         }
     }
+    fun leave() {
+        if (busy || askDiscard) return
+        if (title.isNotBlank() || body.isNotBlank() || tags.isNotEmpty() || tagInput.isNotBlank()) askDiscard = true
+        else Ui.newItem = false
+    }
+    val behavior = dialogBehavior(
+        dragHandleSelector = ".cmdk-in",
+        onEnter = { if (!askDiscard) create() },
+        onEscape = { leave() },
+    )
     Div({
         classes("cmdk")
         attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "New item")
@@ -131,6 +142,7 @@ fun NewItemDialog(s: SessionState.Member) {
         Div({
             classes("cmdk-box", "newitem")
             onClick { it.stopPropagation() }
+            ref(behavior)
         }) {
             E("div", "cmdk-in") {
                 Icon("add")
@@ -138,10 +150,15 @@ fun NewItemDialog(s: SessionState.Member) {
                     placeholder(if (isProject) (pickedLinked?.name ?: "Title") else "Title")
                     attr("aria-label", "Title"); attr("autocomplete", "off")
                     value(title); onInput { title = it.value }
-                    onKeyDown { e -> if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); create() } }
+                    onKeyDown { e ->
+                        when {
+                            e.key == "Enter" && !(e.nativeEvent as org.w3c.dom.events.KeyboardEvent).isComposing -> { e.preventDefault(); create() }
+                            e.key == "Escape" && title.isNotEmpty() -> { e.preventDefault(); e.stopPropagation(); title = "" }
+                        }
+                    }
                     ref { it.focus(); onDispose { } }
                 }
-                E("button", "ib", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.newItem = false }) { Icon("close") }
+                E("button", "ib", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.newItem = false }) { Icon("close") }
             }
             E("div", "newitem-body col") {
                 RichMarkdownEditor(
@@ -153,7 +170,7 @@ fun NewItemDialog(s: SessionState.Member) {
                     rowCount = 4,
                     allowImages = true,
                     onSubmit = { create() },
-                    onEscape = { Ui.newItem = false },
+                    onEscape = { leave() },
                 )
                 E("div", "row wrap", "gap:6px") {
                     listOfNotNull("task", "bug", "feature", "spec", "project".takeIf { canPlan }).forEach { k ->
@@ -323,7 +340,14 @@ fun NewItemDialog(s: SessionState.Member) {
                 }
                 E("div", "row end", "gap:8px") {
                     E("button", "btn txt", onClick = { Ui.newItem = false }) { T("Cancel") }
-                    E("button", "btn", attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
+                    val disabledReason = when {
+                        busy -> "Creating…"
+                        !canCreateHere -> "You don't have permission to create items in this project"
+                        isProject && linkedProject.isBlank() -> "Choose a target project first"
+                        !isProject && title.isBlank() -> "Enter a title first"
+                        else -> null
+                    }
+                    E("button", "btn", title = disabledReason, attrs = if (!canSubmit) mapOf("disabled" to "") else emptyMap(), onClick = { create() }) { T(if (busy) "Creating…" else "Create") }
                 }
             }
         }

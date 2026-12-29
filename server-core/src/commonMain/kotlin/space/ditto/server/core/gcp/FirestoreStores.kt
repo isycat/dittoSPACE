@@ -71,14 +71,17 @@ class FirestoreProfileStore(
 /**
  * Firestore-backed [MemberStore] reading/writing server-only `members/{id}` documents.
  * Keeps user registrations and personal data out of the git data repo.
+ * Deleted handles leave a zero-PII tombstone (`{id, deleted: true}`) so removed handles
+ * can never be re-issued to someone else (DS-108).
  */
 class FirestoreMemberStore(
-    private val fs: FirestoreClient,
+    private val fs: DocumentStore,
 ) : MemberStore {
     override suspend fun listMembers(): List<Member> {
         val docs = fs.listDocuments("members")
         return docs.mapNotNull { doc ->
             val f = doc.fields
+            if (f["deleted"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
             val id = f["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { doc.id } ?: doc.id
             if (id.isBlank()) return@mapNotNull null
             val emails = (f["emails"] as? JsonArray)
@@ -98,8 +101,10 @@ class FirestoreMemberStore(
     }
 
     override suspend fun saveMember(member: Member) {
+        val clean = member.id.trim().lowercase()
+        check(!isHandleRetired(clean)) { "Handle @$clean was previously used and cannot be reused." }
         val fields = buildJsonObject {
-            put("id", member.id)
+            put("id", clean)
             put("name", member.name)
             put("role", member.role)
             put("google", member.google)
@@ -110,11 +115,35 @@ class FirestoreMemberStore(
             })
             put("firebase_uid", member.firebaseUid)
         }
-        fs.patchDocument("members/${member.id}", fields)
+        fs.patchDocument("members/$clean", fields)
     }
 
-    override suspend fun deleteMember(id: String): Boolean =
-        fs.deleteDocument("members/$id")
+    override suspend fun deleteMember(id: String): Boolean {
+        val raw = id.trim()
+        val clean = raw.lowercase()
+        if (clean.isEmpty()) return false
+        val cleanDoc = fs.getDocument("members/$clean")
+        val legacyDoc = if (cleanDoc == null && raw != clean) fs.getDocument("members/$raw") else null
+        val existing = cleanDoc ?: legacyDoc ?: return false
+        if (existing.fields["deleted"]?.jsonPrimitive?.booleanOrNull == true) return false
+        // Replace the entire document (no updateMask) with a zero-PII tombstone so all personal data
+        // is erased while permanently reserving the handle against reuse.
+        val tombstone = buildJsonObject {
+            put("id", clean)
+            put("deleted", true)
+        }
+        fs.patchDocument("members/$clean", tombstone)
+        // Last, so that the handle is never free in between.
+        if (legacyDoc != null) fs.deleteDocument("members/$raw")
+        return true
+    }
+
+    override suspend fun isHandleRetired(id: String): Boolean {
+        val clean = id.trim().lowercase()
+        if (clean.isEmpty()) return false
+        val doc = fs.getDocument("members/$clean") ?: return false
+        return doc.fields["deleted"]?.jsonPrimitive?.booleanOrNull == true
+    }
 }
 
 /**

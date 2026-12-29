@@ -402,6 +402,7 @@ class CoreRuntime(
                         }
                         removed != null
                     },
+                    isHandleRetired = { id -> memberStore.isHandleRetired(id) },
                     chat = chatService,
                     backlog = backlogService,
                 ),

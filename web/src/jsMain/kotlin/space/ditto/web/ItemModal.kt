@@ -5,9 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import org.jetbrains.compose.web.dom.Div
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.T
+import space.ditto.web.ui.dialogBehavior
 
 /**
  * Item quick view: clicking an item in the list or on the board opens it over the current view, for a
@@ -19,10 +21,17 @@ import space.ditto.web.ui.T
 fun ItemModal(s: SessionState.Member) {
     val id = Ui.modalItem ?: return
     var askDiscard by remember(id) { mutableStateOf(false) }
-    E("div", "itemscrim", onClick = {
-        if (Ui.modalEditing || Ui.modalCommentDraft) askDiscard = true else Ui.closeItem()
-    })
-    E("div", "itemmodal", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to id)) {
+    fun close() { if (Ui.modalEditing || Ui.modalCommentDraft) askDiscard = true else Ui.closeItem() }
+    // The first field is the comment, and an item is opened to be read: its keys work at once and no phone keyboard comes up.
+    val behavior = dialogBehavior(focusField = false, onEscape = { if (!askDiscard) close() })
+    E("div", "itemscrim", onClick = { close() })
+    Div({
+        classes("itemmodal")
+        attr("role", "dialog")
+        attr("aria-modal", "true")
+        attr("aria-label", id)
+        ref(behavior)
+    }) {
         E("div", "imbar") {
             E("span", "key") { T(id) }
             E("a", "btn sm tonal end", href = Route.Item(id).path, title = "Open full page") { Icon("open_in_full"); T("Open full page") }

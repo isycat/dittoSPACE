@@ -2,6 +2,7 @@ package space.ditto.web
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.dom.Datalist
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Option
 import org.jetbrains.compose.web.dom.TextArea
@@ -17,6 +19,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.PickField
 import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
+import space.ditto.web.ui.dialogBehavior
 
 /**
  * One small M3 dialog for confirms and short forms (delete, new channel, edit runtime…), drawn in the top overlay
@@ -61,6 +64,12 @@ object Dlg {
 @Composable
 fun DialogLayer() {
     val s = Dlg.cur ?: return
+    // One dialog can open the next, which must not keep anything of the first.
+    key(s) { DialogBody(s) }
+}
+
+@Composable
+private fun DialogBody(s: Dlg.Spec) {
     val scope = rememberCoroutineScope()
     var vals by remember(s) { mutableStateOf(s.fields.associate { it.key to it.value }) }
     var busy by remember(s) { mutableStateOf(false) }
@@ -77,15 +86,29 @@ fun DialogLayer() {
             finally { busy = false }
         }
     }
+    val behavior = dialogBehavior(
+        onEnter = { if (!askDiscard) go() },
+        onEscape = {
+            if (!busy && !askDiscard) {
+                if (s.fields.any { vals[it.key].orEmpty() != it.value }) askDiscard = true else Dlg.cur = null
+            }
+        },
+    )
     E("div", "itemscrim", onClick = {
         if (!busy) {
             if (isForm) askDiscard = true else Dlg.cur = null
         }
     })
-    E("div", "itemmodal dsdlg", attrs = mapOf("role" to if (s.danger) "alertdialog" else "dialog", "aria-modal" to "true", "aria-label" to s.title)) {
+    Div({
+        classes("itemmodal", "dsdlg")
+        attr("role", if (s.danger) "alertdialog" else "dialog")
+        attr("aria-modal", "true")
+        attr("aria-label", s.title)
+        ref(behavior)
+    }) {
         E("div", "imbar") {
             E("h3") { T(s.title) }
-            E("button", "ib end", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
+            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
         }
         E("div", "imbody col") {
             s.body?.let { E("p", "mut") { T(it) } }
@@ -139,7 +162,15 @@ fun DialogLayer() {
                             if (placeholder.isNotEmpty()) attr("placeholder", placeholder)
                             if (confirms) attr("aria-label", f.label)
                             onInput { vals = vals + (f.key to it.value); err = null }
-                            onKeyDown { e -> if (e.key == "Enter") { e.preventDefault(); go() } }
+                            onKeyDown { e ->
+                                when (e.key) {
+                                    "Enter" -> { e.preventDefault(); go() }
+                                    "Escape" -> if (v != f.value) {
+                                        e.preventDefault(); e.stopPropagation()
+                                        vals = vals + (f.key to f.value); err = null
+                                    }
+                                }
+                            }
                             if (f.suggest.isNotEmpty()) attr("list", "dlg-${f.key}")
                             if (i == 0) ref { it.focus(); onDispose { } }
                         }
@@ -161,6 +192,11 @@ fun DialogLayer() {
         E("div", "dlgfoot") {
             E("button", "btn out", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
             E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready) " dis" else "",
+                title = when {
+                    busy -> "Working…"
+                    !ready -> "Fill in the required fields first"
+                    else -> null
+                },
                 attrs = if (!ready) mapOf("disabled" to "") else emptyMap(), onClick = { go() }) {
                 s.okIcon?.let { Icon(it) }; T(if (busy) "Working…" else s.ok)
             }
@@ -177,11 +213,18 @@ fun DialogLayer() {
 @Composable
 fun DiscardConfirmDialog(open: Boolean, onContinue: () -> Unit, onDiscard: () -> Unit) {
     if (!open) return
+    val behavior = dialogBehavior(onEnter = onDiscard, onEscape = onContinue)
     E("div", "itemscrim discard-scrim", onClick = { onContinue() })
-    E("div", "itemmodal dsdlg discard-dlg", attrs = mapOf("role" to "alertdialog", "aria-modal" to "true", "aria-label" to "Discard changes?")) {
+    Div({
+        classes("itemmodal", "dsdlg", "discard-dlg")
+        attr("role", "alertdialog")
+        attr("aria-modal", "true")
+        attr("aria-label", "Discard changes?")
+        ref(behavior)
+    }) {
         E("div", "imbar") {
             E("h3") { T("Discard changes?") }
-            E("button", "ib end", title = "Close", attrs = mapOf("aria-label" to "Close"), onClick = { onContinue() }) { Icon("close") }
+            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { onContinue() }) { Icon("close") }
         }
         E("div", "imbody col") {
             E("p", "mut") { T("Keep editing, or discard what you entered?") }

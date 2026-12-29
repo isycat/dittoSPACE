@@ -585,8 +585,9 @@ a.at { text-decoration: none; }
 .assignpick .apsearch { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--on-s); font: inherit; }
 .assignpick .aplist { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 6px; }
 .assignpick .apopt { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; cursor: pointer; }
-.assignpick .apopt:hover { background: var(--sc-hh); }
+.assignpick .apopt:is(:hover, .kf) { background: var(--sc-hh); }
 .assignpick .apopt.on { background: var(--sec-c); color: var(--on-sec-c); }
+.assignpick .apopt.on.kf { box-shadow: inset 0 0 0 2px var(--pri); }
 .assignpick .apopt.on .apid { color: inherit; opacity: .78; }
 .assignpick .apopt.busy { opacity: .55; }
 .assignpick .apcheck { width: 18px; display: inline-grid; place-items: center; color: var(--pri); flex: none; }

@@ -17,17 +17,31 @@ interface MemberStore {
     suspend fun listMembers(): List<Member>
     suspend fun saveMember(member: Member)
     suspend fun deleteMember(id: String): Boolean = false
+    /** True when [id] belonged to a removed member and must never be re-issued to anyone else. */
+    suspend fun isHandleRetired(id: String): Boolean = false
 }
 
 class InMemoryMemberStore : MemberStore {
     private val stored = SharedMap<String, Member>()
+    private val retired = SharedMap<String, Boolean>()
+
     override suspend fun listMembers(): List<Member> = stored.values
+
     override suspend fun saveMember(member: Member) {
-        stored[member.id.lowercase()] = member
+        val clean = member.id.trim().lowercase()
+        check(retired[clean] != true) { "Handle @$clean was previously used and cannot be reused." }
+        stored[clean] = member
     }
 
-    override suspend fun deleteMember(id: String): Boolean =
-        stored.remove(id.trim().lowercase()) != null
+    override suspend fun deleteMember(id: String): Boolean {
+        val clean = id.trim().lowercase()
+        val removed = stored.remove(clean) != null
+        if (removed) retired[clean] = true
+        return removed
+    }
+
+    override suspend fun isHandleRetired(id: String): Boolean =
+        retired[id.trim().lowercase()] == true
 }
 
 /**

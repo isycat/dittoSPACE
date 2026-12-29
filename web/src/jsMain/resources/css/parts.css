@@ -100,7 +100,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .pop .mi { display: flex; align-items: center; gap: 10px; min-height: var(--menu-row); padding: 0 12px; border-radius: 12px; cursor: pointer; color: var(--ink); font-size: 13px; line-height: 18px; font-weight: 400; text-decoration: none !important; }
 .pop .mi .i { width: 18px; height: 18px; flex: none; }
 .pop .mi > .ico .i, .pop .mi > .i { color: var(--mut); }
-.pop .mi:is(:hover, :focus-visible, .kf) { background: var(--hov); outline: 0; }
+.pop .mi:is(:hover, :focus, :focus-visible, .kf) { background: var(--hov); outline: 0; }
 .pop .mi:active { background: var(--prs); }
 .pop .mi.on, .pop .mi.on:hover { background: var(--sec-c); color: var(--on-sec-c); }
 .pop .mi.on :is(.i, .mut) { color: inherit; }
@@ -117,6 +117,10 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 /* ---------- Dialogs: 80% with blur over a veil ---------- */
 .itemscrim, .cmdk { background: var(--md-sys-color-veil); backdrop-filter: none; }
 .itemmodal, .cmdk-box { background: var(--md-sys-color-dialog); backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); border-radius: 18px; box-shadow: inset 0 0 0 1px var(--popline), var(--md-sys-elevation-3); }
+.itemmodal:focus, .cmdk-box:focus, .datepop:focus { outline: 0; }
+.dlg-drag { cursor: grab; user-select: none; }
+.dlg-drag.dlg-dragging { cursor: grabbing; }
+.field-err { font-size: 12px; line-height: 16px; color: var(--err); margin-top: 4px; }
 .itemmodal.dsdlg { width: min(480px, calc(100vw - 32px)); max-height: 80dvh; overflow-x: hidden; }
 .itemscrim.discard-scrim { z-index: 120; }
 .itemmodal.dsdlg.discard-dlg { z-index: 121; width: min(400px, calc(100vw - 32px)); }
@@ -343,6 +347,7 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-prow { display: flex; align-items: center; min-height: 32px; gap: 12px; padding: 2px 0; }
 .set-plab { width: 200px; flex: none; font-size: 13px; line-height: 16px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-pval { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 0; }
+.set-pval.col { align-items: stretch; gap: 0; }
 .set-ptext { padding-left: 8px; font-size: 13px; line-height: 18px; color: var(--ink); overflow-wrap: anywhere; }
 .set-ptext.mut { color: var(--mut); }
 

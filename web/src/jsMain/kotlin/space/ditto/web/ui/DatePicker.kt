@@ -82,6 +82,11 @@ private fun PickerPanel(r: DateRequest) {
         else -> normalizeDateRange(start, end ?: pointed ?: start)
     }
 
+    val behavior = dialogBehavior(
+        dragHandleSelector = ".datehead",
+        onEnter = { if (start.isNotEmpty()) confirm() },
+        onEscape = { Ui.datePick = null },
+    )
     Div({
         classes("pop", "datepop"); attr("role", "dialog"); attr("aria-modal", "true")
         attr("aria-label", if (period) "Choose a period" else "Choose a date")
@@ -91,10 +96,8 @@ private fun PickerPanel(r: DateRequest) {
             e.stopPropagation()
         }
         ref { el ->
-            val before = document.activeElement as? HTMLElement
             place(el, r.anchor)
-            (el.querySelector(".datefield input") as? HTMLElement)?.focus()
-            onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+            behavior(el)
         }
     }) {
         Div({ classes("datefields") }) {
@@ -168,17 +171,24 @@ private fun PickerPanel(r: DateRequest) {
             }
         }
         Div({ classes("datefoot") }) {
-            if (r.mayBeEmpty) FootButton("Clear", off = r.start.isEmpty() && start.isEmpty()) { done("", "") }
+            if (r.mayBeEmpty) FootButton("Clear", off = r.start.isEmpty() && start.isEmpty(), disabledReason = "No date set") { done("", "") }
             Span({ classes("grow") })
             FootButton("Cancel") { Ui.datePick = null }
-            FootButton(if (period) "Apply" else "OK", off = start.isEmpty()) { confirm() }
+            FootButton(if (period) "Apply" else "OK", off = start.isEmpty(), disabledReason = "Pick a date first") { confirm() }
         }
     }
 }
 
 @Composable
-private fun FootButton(label: String, off: Boolean = false, onPress: () -> Unit) {
-    Button({ classes("btn", "txt"); attr("type", "button"); if (off) attr("disabled", ""); onClick { onPress() } }) { Text(label) }
+private fun FootButton(label: String, off: Boolean = false, disabledReason: String? = null, onPress: () -> Unit) {
+    Button({
+        classes("btn", "txt"); attr("type", "button")
+        if (off) {
+            attr("disabled", "")
+            disabledReason?.let { attr("title", it) }
+        }
+        onClick { onPress() }
+    }) { Text(label) }
 }
 
 /** A date as text. It keeps what is typed as it is and hands on every whole date. */
@@ -205,12 +215,12 @@ private fun TypedDay(label: String, iso: String, onEnter: () -> Unit, onDay: (St
 @Composable
 private fun Stepper(what: String, shown: String, step: (Int) -> Unit, choices: () -> List<MenuItem>) {
     Div({ classes("datestep") }) {
-        Button({ classes("ib"); attr("type", "button"); attr("aria-label", "Previous $what"); onClick { step(-1) } }) { Icon("chevron_left") }
+        Button({ classes("ib"); attr("type", "button"); attr("title", "Previous $what"); attr("aria-label", "Previous $what"); onClick { step(-1) } }) { Icon("chevron_left") }
         Button({
-            classes("btn", "txt"); attr("type", "button"); attr("aria-haspopup", "menu"); attr("aria-label", "Choose the $what, $shown now")
+            classes("btn", "txt"); attr("type", "button"); attr("aria-haspopup", "menu"); attr("title", "Choose $what"); attr("aria-label", "Choose the $what, $shown now")
             onClick { openMenu(it.nativeEvent, choices()) }
         }) { Text(shown); Icon("expand_more", "s") }
-        Button({ classes("ib"); attr("type", "button"); attr("aria-label", "Next $what"); onClick { step(1) } }) { Icon("chevron_right") }
+        Button({ classes("ib"); attr("type", "button"); attr("title", "Next $what"); attr("aria-label", "Next $what"); onClick { step(1) } }) { Icon("chevron_right") }
     }
 }
 

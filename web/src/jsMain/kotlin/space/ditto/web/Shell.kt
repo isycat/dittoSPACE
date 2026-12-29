@@ -37,6 +37,8 @@ import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.LogoButton
 import space.ditto.web.ui.ScrollHints
+import space.ditto.web.ui.focusMenuRowOnHover
+import space.ditto.web.ui.handleMenuKeyDown
 
 /** What the one board listener delivers. */
 sealed interface BoardState {
@@ -380,19 +382,6 @@ private fun placeProjectMenu(el: HTMLElement, anchor: DOMRect) {
     el.style.setProperty("transform-origin", if (below) "top left" else "bottom left")
 }
 
-private fun moveProjectMenuFocus(menu: HTMLElement, step: Int?) {
-    val rows = menu.querySelectorAll("[role^=menuitem]").asList().map { it as HTMLElement }
-    if (rows.isEmpty()) return
-    val at = rows.indexOf(document.activeElement)
-    val next = when {
-        step == null -> rows.lastIndex
-        step == 0 -> 0
-        at < 0 -> if (step > 0) 0 else rows.lastIndex
-        else -> (at + step + rows.size) % rows.size
-    }
-    rows[next].focus()
-}
-
 @Composable
 private fun TopLeft(route: Route) {
     var projMenuRect by remember { mutableStateOf<DOMRect?>(null) }
@@ -466,16 +455,7 @@ private fun TopLeft(route: Route) {
                         attr("tabindex", "-1")
                         onKeyDown { e ->
                             val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
-                            when (e.key) {
-                                "ArrowDown" -> { e.preventDefault(); moveProjectMenuFocus(menu, 1) }
-                                "ArrowUp" -> { e.preventDefault(); moveProjectMenuFocus(menu, -1) }
-                                "Home" -> { e.preventDefault(); moveProjectMenuFocus(menu, 0) }
-                                "End" -> { e.preventDefault(); moveProjectMenuFocus(menu, null) }
-                                "Tab" -> { e.preventDefault(); projMenuRect = null }
-                                "Escape" -> { e.preventDefault(); projMenuRect = null }
-                                "Enter", " " -> (document.activeElement as? HTMLElement)?.takeIf { it !== menu }?.let { e.preventDefault(); it.click() }
-                            }
-                            e.stopPropagation()
+                            handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { projMenuRect = null })
                         }
                         ref { el ->
                             val before = document.activeElement as? HTMLElement
@@ -485,13 +465,7 @@ private fun TopLeft(route: Route) {
                         }
                         onMouseMove { e ->
                             val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
-                            val active = document.activeElement as? HTMLElement
-                            if (active != null && active !== menu && menu.contains(active)) menu.focus()
-                        }
-                        onMouseLeave { e ->
-                            val menu = e.currentTarget as? HTMLElement ?: return@onMouseLeave
-                            val active = document.activeElement as? HTMLElement
-                            if (active != null && active !== menu && menu.contains(active)) menu.focus()
+                            focusMenuRowOnHover(e.nativeEvent as org.w3c.dom.events.MouseEvent, menu)
                         }
                         addEventListener("contextmenu") { it.preventDefault() }
                     }) {
@@ -573,7 +547,25 @@ private fun UserMenu(s: SessionState.Member) {
         }
         if (Ui.menu) {
             Div({ classes("scrim-clear"); onClick { Ui.menu = false } })
-            Div({ classes("pop", "sheet"); attr("role", "menu"); style { property("right", "0"); property("top", "48px"); property("width", "280px") } }) {
+            Div({
+                classes("pop", "sheet")
+                attr("role", "menu")
+                attr("tabindex", "-1")
+                style { property("right", "0"); property("top", "48px"); property("width", "280px") }
+                onKeyDown { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { Ui.menu = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as org.w3c.dom.events.MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
+            }) {
                 Div({ classes("row"); style { property("padding", "8px 12px 12px"); property("gap", "12px") } }) {
                     space.ditto.web.ui.MeAvatar(me(s), name, "l")
                     Div {
@@ -596,8 +588,8 @@ private fun providerLabel(s: SessionState.Member): String =
 
 @Composable
 private fun MenuItem(icon: String, label: String, key: String? = null, onClick: () -> Unit) {
-    Div({ classes("mi"); attr("role", "menuitem"); attr("tabindex", "0"); onClick { onClick() }; onKeyDown { if (it.key == "Enter") onClick() } }) {
-        Icon(icon); Span { Text(label) }
+    Div({ classes("mi"); attr("role", "menuitem"); attr("tabindex", "-1"); onClick { onClick() } }) {
+        Icon(icon); Span({ classes("grow") }) { Text(label) }
         if (key != null) Span({ classes("end") }) { Kbd(key) }
     }
 }

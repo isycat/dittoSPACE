@@ -51,10 +51,20 @@ import platform.windows.TME_LEAVE
 import platform.windows.TrackMouseEvent
 import platform.windows.TRACKMOUSEEVENT
 import platform.windows.UINT
+import platform.windows.VK_DOWN
+import platform.windows.VK_END
+import platform.windows.VK_ESCAPE
+import platform.windows.VK_HOME
+import platform.windows.VK_LEFT
+import platform.windows.VK_RETURN
+import platform.windows.VK_SPACE
+import platform.windows.VK_UP
+import platform.windows.WM_CHAR
 import platform.windows.WM_CLOSE
 import platform.windows.WM_DPICHANGED
 import platform.windows.WM_ERASEBKGND
 import platform.windows.WM_GETMINMAXINFO
+import platform.windows.WM_KEYDOWN
 import platform.windows.WM_LBUTTONUP
 import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
@@ -109,6 +119,7 @@ object PreferencesWindow {
     private var callbacks: PreferencesCallbacks? = null
     private var currentPage: PrefsPage = PrefsPage.GENERAL
     private var activeDropdownOpen: Boolean = false
+    private var dropdownHighlight: Int = -1
     private var hits: List<RectHit> = emptyList()
     private var hoveredId: String? = null
     private var trackingMouse = false
@@ -244,6 +255,11 @@ object PreferencesWindow {
                 val y = ((lParam.toInt() shr 16) and 0xFFFF).toShort().toInt()
                 val hit = hits.lastOrNull { it.contains(x, y) }
                 val nextId = hit?.id
+                if (activeDropdownOpen && nextId != null && nextId.startsWith("general:dd_opt:")) {
+                    val opts = dropdownOptions()
+                    val sid = nextId.removePrefix("general:dd_opt:")
+                    dropdownHighlight = opts.indexOfFirst { it.first == sid }
+                }
                 if (nextId != hoveredId) {
                     hoveredId = nextId
                     tipId = null
@@ -253,6 +269,79 @@ object PreferencesWindow {
                 if (tipId == null) tipX = x
                 SetCursor(LoadCursorW(null, if (hit?.onClick != null) IDC_HAND else IDC_ARROW))
                 return 0
+            }
+            WM_KEYDOWN -> {
+                if (activeDropdownOpen) {
+                    val opts = dropdownOptions()
+                    when (wParam.toInt()) {
+                        VK_ESCAPE, VK_LEFT -> {
+                            activeDropdownOpen = false
+                            dropdownHighlight = -1
+                            InvalidateRect(h, null, 0)
+                            return 0
+                        }
+                        VK_DOWN -> {
+                            if (opts.isNotEmpty()) {
+                                dropdownHighlight = if (dropdownHighlight < 0) 0 else (dropdownHighlight + 1) % opts.size
+                                InvalidateRect(h, null, 0)
+                            }
+                            return 0
+                        }
+                        VK_UP -> {
+                            if (opts.isNotEmpty()) {
+                                dropdownHighlight = if (dropdownHighlight < 0) opts.lastIndex else (dropdownHighlight - 1 + opts.size) % opts.size
+                                InvalidateRect(h, null, 0)
+                            }
+                            return 0
+                        }
+                        VK_HOME -> {
+                            if (opts.isNotEmpty()) {
+                                dropdownHighlight = 0
+                                InvalidateRect(h, null, 0)
+                            }
+                            return 0
+                        }
+                        VK_END -> {
+                            if (opts.isNotEmpty()) {
+                                dropdownHighlight = opts.lastIndex
+                                InvalidateRect(h, null, 0)
+                            }
+                            return 0
+                        }
+                        VK_RETURN, VK_SPACE -> {
+                            val chosen = opts.getOrNull(dropdownHighlight)
+                            if (chosen != null) {
+                                activeDropdownOpen = false
+                                dropdownHighlight = -1
+                                callbacks?.updateConfig { it.copy(activeServerId = chosen.first) }
+                                InvalidateRect(h, null, 0)
+                            }
+                            return 0
+                        }
+                    }
+                }
+            }
+            WM_CHAR -> {
+                if (activeDropdownOpen) {
+                    val code = wParam.toInt()
+                    if (code >= 33 && code != 127) {
+                        val target = code.toChar().lowercaseChar()
+                        val opts = dropdownOptions()
+                        if (opts.isNotEmpty()) {
+                            val start = if (dropdownHighlight < 0) 0 else (dropdownHighlight + 1) % opts.size
+                            for (offset in opts.indices) {
+                                val idx = (start + offset) % opts.size
+                                val first = opts[idx].second.trimStart().firstOrNull { it.isLetterOrDigit() }?.lowercaseChar()
+                                if (first == target) {
+                                    dropdownHighlight = idx
+                                    InvalidateRect(h, null, 0)
+                                    break
+                                }
+                            }
+                        }
+                        return 0
+                    }
+                }
             }
             WM_TIMER -> {
                 KillTimer(h, TIP_TIMER)
@@ -419,6 +508,11 @@ object PreferencesWindow {
     private fun serverLabel(server: ServerProfile): String =
         "${server.name.ifBlank { server.id }} (${if (server.kind == ServerKind.LOCAL) "Local" else "Remote"})"
 
+    private fun dropdownOptions(): List<Pair<String, String>> {
+        val cfg = callbacks?.currentConfig() ?: return emptyList()
+        return listOf("" to "None (no active server)") + cfg.servers.map { it.id to serverLabel(it) }
+    }
+
     private fun drawGeneralPage(c: GfxCanvas, l: Int, r: Int, bottom: Int, cb: PreferencesCallbacks, outHits: MutableList<RectHit>) {
         val dpi = c.dpi
         val cfg = cb.currentConfig()
@@ -433,7 +527,12 @@ object PreferencesWindow {
         c.drawField(ctl, y, pickR, pickB, GdiTheme.field, focused = activeDropdownOpen)
         c.drawText(active?.let(::serverLabel) ?: none, ctl + c.s(8), y, pickR - c.s(28), pickB, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
         c.drawChevronDown(pickR - c.sf(15f), (y + pickB) / 2f, c.sf(10f), GdiTheme.onSurfaceVariant)
-        outHits += RectHit(ctl, y, pickR, pickB, pickId) { activeDropdownOpen = !activeDropdownOpen }
+        outHits += RectHit(ctl, y, pickR, pickB, pickId) {
+            activeDropdownOpen = !activeDropdownOpen
+            dropdownHighlight = if (activeDropdownOpen) {
+                dropdownOptions().indexOfFirst { it.first == cfg.activeServerId }
+            } else -1
+        }
         y += c.s(ROW_DP)
 
         y = drawSwitchRow(
@@ -514,12 +613,14 @@ object PreferencesWindow {
         // A press beside the rows only closes the picker.
         outHits += RectHit(ctl, menuT, pickR, menuB, "general:dd")
         var oy = menuT + pad
-        for ((sid, label) in opts) {
-            if (oy + itemH > menuB) break
+        opts.forEachIndexed { idx, (sid, label) ->
+            if (oy + itemH > menuB) return@forEachIndexed
             val oid = "general:dd_opt:$sid"
             val sel = cfg.activeServerId == sid
-            if (sel || hoveredId == oid) {
-                c.drawRoundRect(ctl + pad, oy, pickR - pad, oy + itemH, c.sf(12f), if (sel) GdiTheme.selected else GdiTheme.hover)
+            // The pointer moves the highlight too, so only one row is lit.
+            val lit = dropdownHighlight == idx
+            if (sel || lit) {
+                c.drawRoundRect(ctl + pad, oy, pickR - pad, oy + itemH, c.sf(12f), if (sel && !lit) GdiTheme.selected else if (lit && !sel) GdiTheme.hover else GdiTheme.selected)
             }
             val labelL = ctl + pad + c.s(12)
             val labelR = if (sel) pickR - pad - c.s(36) else pickR - pad - c.s(12)
@@ -529,6 +630,7 @@ object PreferencesWindow {
             }
             outHits += RectHit(ctl + pad, oy, pickR - pad, oy + itemH, oid) {
                 activeDropdownOpen = false
+                dropdownHighlight = -1
                 cb.updateConfig { it.copy(activeServerId = sid) }
             }
             oy += itemH

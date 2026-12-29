@@ -1,11 +1,13 @@
 package space.ditto.web.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
@@ -45,6 +47,7 @@ fun AssignLayer() {
     val people = LocalPeople.current
     val data = LocalData.current
     var q by remember(p) { mutableStateOf("") }
+    var activeIdx by remember(p) { mutableStateOf(0) }
     var chosen by remember(p) { mutableStateOf(p.current.toSet()) }
     var busy by remember(p) { mutableStateOf<String?>(null) }
     val vw = window.innerWidth.toDouble(); val vh = window.innerHeight.toDouble()
@@ -55,6 +58,10 @@ fun AssignLayer() {
         .sortedWith(compareBy({ it.id !in chosen }, { it.agent }, { it.name.lowercase() }))
     val needle = q.trim().lowercase()
     val shown = all.filter { needle.isEmpty() || it.name.lowercase().contains(needle) || it.id.lowercase().contains(needle) }
+    if (activeIdx > shown.lastIndex) activeIdx = shown.lastIndex.coerceAtLeast(0)
+    LaunchedEffect(activeIdx) {
+        document.querySelector(".assignpick .apopt.kf")?.asDynamic()?.scrollIntoView(js("({block:'nearest'})"))
+    }
     fun toggle(id: String) {
         if (busy != null) return
         val on = id !in chosen
@@ -82,20 +89,29 @@ fun AssignLayer() {
             Icon("search", "s")
             Input(InputType.Search) {
                 classes("apsearch"); placeholder("Assign ${space.ditto.web.Features.people("or coordinators")}"); value(q)
-                onInput { q = it.value }
+                onInput { q = it.value; activeIdx = 0 }
                 ref { el -> (el as HTMLElement).focus(); onDispose { } }
                 onKeyDown { e ->
-                    if (e.key == "Enter") { shown.firstOrNull()?.let { toggle(it.id) }; e.preventDefault() }
+                    when (e.key) {
+                        "ArrowDown" -> { e.preventDefault(); if (shown.isNotEmpty()) activeIdx = (activeIdx + 1) % shown.size }
+                        "ArrowUp" -> { e.preventDefault(); if (shown.isNotEmpty()) activeIdx = (activeIdx - 1 + shown.size) % shown.size }
+                        "Enter" -> { e.preventDefault(); shown.getOrNull(activeIdx)?.let { toggle(it.id) } }
+                        "Escape" -> {
+                            e.preventDefault(); e.stopPropagation()
+                            if (q.isNotEmpty()) { q = ""; activeIdx = 0 }
+                            else AssignPick.req = null
+                        }
+                    }
                 }
             }
         }
         E("div", "aplist", attrs = mapOf("role" to "listbox", "aria-multiselectable" to "true")) {
             if (shown.isEmpty()) E("div", "apempty small mut") { T(if (all.isEmpty()) "Nobody in the directory yet" else "No one matches") }
-            shown.forEach { person ->
+            shown.forEachIndexed { idx, person ->
                 val on = person.id in chosen
-                E("div", "apopt" + (if (on) " on" else "") + (if (busy == person.id) " busy" else ""),
+                E("div", "apopt" + (if (on) " on" else "") + (if (idx == activeIdx) " kf" else "") + (if (busy == person.id) " busy" else ""),
                     attrs = mapOf("role" to "option", "aria-selected" to on.toString(), "data-nopop" to "", "data-id" to person.id),
-                    onClick = { toggle(person.id) }) {
+                    onClick = { activeIdx = idx; toggle(person.id) }) {
                     E("span", "apcheck") { if (on) Icon("check", "s") }
                     Avatar(person.id, "s")
                     E("span", "apname" + if (person.agent) " who bot" else "") { T(person.name) }

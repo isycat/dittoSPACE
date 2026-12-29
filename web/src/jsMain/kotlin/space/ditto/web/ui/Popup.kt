@@ -1,10 +1,13 @@
 package space.ditto.web.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffectResult
+import androidx.compose.runtime.DisposableEffectScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.browser.document
 import kotlinx.browser.window
@@ -18,7 +21,9 @@ import org.w3c.dom.Element
 import org.w3c.dom.HTMLElement
 import org.w3c.dom.asList
 import org.w3c.dom.events.Event
+import org.w3c.dom.events.KeyboardEvent
 import org.w3c.dom.events.MouseEvent
+import org.w3c.dom.pointerevents.PointerEvent
 import space.ditto.web.REACTIONS
 import space.ditto.web.Ui
 
@@ -198,9 +203,15 @@ private fun placeMenu(el: HTMLElement, p: PopMenu) {
     el.style.setProperty("transform-origin", (if (below) "top" else "bottom") + (if (fromRight) " right" else " left"))
 }
 
+/** Visible menu items inside [menu], excluding disabled entries. */
+private fun menuRows(menu: HTMLElement): List<HTMLElement> =
+    menu.querySelectorAll("[role^=menuitem]").asList()
+        .mapNotNull { it as? HTMLElement }
+        .filter { !it.hasAttribute("disabled") && it.getAttribute("aria-disabled") != "true" }
+
 /** Moves the keyboard focus inside a menu; [step] 0 jumps to the first entry and null to the last. */
-private fun moveIn(menu: HTMLElement, step: Int?) {
-    val rows = menu.querySelectorAll("[role^=menuitem]").asList().map { it as HTMLElement }
+fun moveInMenu(menu: HTMLElement, step: Int?) {
+    val rows = menuRows(menu)
     if (rows.isEmpty()) return
     val at = rows.indexOf(document.activeElement)
     val next = when {
@@ -209,7 +220,284 @@ private fun moveIn(menu: HTMLElement, step: Int?) {
         at < 0 -> if (step > 0) 0 else rows.lastIndex
         else -> (at + step + rows.size) % rows.size
     }
-    rows[next].focus()
+    rows[next].asDynamic().focus(js("({preventScroll:true})"))
+    rows[next].asDynamic().scrollIntoView(js("({block:'nearest'})"))
+}
+
+/** Label text of a menu row, preferring its explicit label span over leading icons or counters. */
+private fun menuRowLabel(row: HTMLElement): String {
+    val span = row.querySelector(".grow, .ell, .etag, .ftag") as? HTMLElement
+    val raw = (span?.textContent ?: row.textContent).orEmpty().trim()
+    return raw.dropWhile { !it.isLetterOrDigit() }.lowercase()
+}
+
+/**
+ * Shared keyboard navigation for every menu: Up, Down, Home, End, first-letter cycling,
+ * Left or Escape to close, Enter/Space to activate, Tab to dismiss.
+ */
+fun handleMenuKeyDown(e: KeyboardEvent, menu: HTMLElement, onClose: () -> Unit, allowLeftClose: Boolean = true) {
+    when {
+        e.key == "ArrowDown" -> { e.preventDefault(); moveInMenu(menu, 1) }
+        e.key == "ArrowUp" -> { e.preventDefault(); moveInMenu(menu, -1) }
+        e.key == "Home" -> { e.preventDefault(); moveInMenu(menu, 0) }
+        e.key == "End" -> { e.preventDefault(); moveInMenu(menu, null) }
+        e.key == "ArrowLeft" && allowLeftClose -> { e.preventDefault(); onClose() }
+        e.key == "Escape" -> { e.preventDefault(); onClose() }
+        e.key == "Tab" -> { e.preventDefault(); onClose() }
+        e.key == "Enter" || e.key == " " -> {
+            val active = document.activeElement as? HTMLElement
+            if (active != null && active !== menu && menu.contains(active) && active.matches("[role^=menuitem]")) {
+                e.preventDefault()
+                active.click()
+            }
+        }
+        e.key.length == 1 && !e.ctrlKey && !e.metaKey && !e.altKey -> {
+            val ch = e.key.lowercase()
+            val rows = menuRows(menu)
+            if (rows.isNotEmpty()) {
+                val at = rows.indexOf(document.activeElement)
+                val start = if (at < 0) 0 else (at + 1) % rows.size
+                for (offset in rows.indices) {
+                    val idx = (start + offset) % rows.size
+                    if (menuRowLabel(rows[idx]).startsWith(ch)) {
+                        e.preventDefault()
+                        rows[idx].asDynamic().focus(js("({preventScroll:true})"))
+                        rows[idx].asDynamic().scrollIntoView(js("({block:'nearest'})"))
+                        break
+                    }
+                }
+            }
+        }
+    }
+    e.stopPropagation()
+}
+
+/** Keeps the lit/focused row synchronized with the pointer so arrow keys continue from the hovered row. */
+fun focusMenuRowOnHover(e: MouseEvent, menu: HTMLElement) {
+    val row = (e.target as? Element)?.closest("[role^=menuitem]") as? HTMLElement ?: return
+    if (!menu.contains(row) || row.getAttribute("aria-disabled") == "true") return
+    if (document.activeElement !== row) {
+        row.asDynamic().focus(js("({preventScroll:true})"))
+    }
+}
+
+private const val FOCUSABLE_SEL =
+    "a[href], button:not([disabled]):not([aria-disabled='true']), " +
+        "input:not([disabled]):not([type='hidden']), textarea:not([disabled]), " +
+        "select:not([disabled]), [tabindex]:not([tabindex='-1']), [contenteditable='true']"
+
+private const val FIRST_FIELD_SEL =
+    "input:not([disabled]):not([type='hidden']):not([readonly]), " +
+        "textarea:not([disabled]):not([readonly]), select:not([disabled]), [contenteditable='true']"
+
+private fun visibleFocusables(root: HTMLElement, selector: String = FOCUSABLE_SEL): List<HTMLElement> =
+    root.querySelectorAll(selector).asList()
+        .mapNotNull { it as? HTMLElement }
+        .filter { el ->
+            el.tabIndex >= 0 && (el.offsetParent != null || el.getClientRects().length > 0)
+        }
+
+/**
+ * What a dialog hands to `ref`: focus, Tab, Enter, Escape and dragging by its heading, as [attachDialogBehavior] does them.
+ * The dialog's node outlives many compositions, so its keys always run the newest [onEnter] and [onEscape].
+ */
+@Composable
+fun dialogBehavior(
+    dragHandleSelector: String = ".imbar",
+    focusField: Boolean = true,
+    onEnter: (() -> Unit)? = null,
+    onEscape: () -> Unit,
+): DisposableEffectScope.(HTMLElement) -> DisposableEffectResult {
+    // A field that takes the focus by itself does so before the dialog's own `ref` runs.
+    val before = remember { document.activeElement as? HTMLElement }
+    val enter by rememberUpdatedState(onEnter)
+    val escape by rememberUpdatedState(onEscape)
+    return { el ->
+        val detach = attachDialogBehavior(el, before, dragHandleSelector, focusField, { enter?.invoke() }, { escape() })
+        onDispose { detach() }
+    }
+}
+
+/**
+ * Shared dialog behaviour:
+ * - Focuses the first editable field with [focusField], otherwise the dialog itself, and gives the focus back to [prevFocus] on close.
+ * - Traps Tab / Shift+Tab inside the dialog.
+ * - Runs [onEnter] on plain Enter (outside multiline editors, buttons, links, or open sub-popups).
+ * - Runs [onEscape] on Escape when no higher overlay is open.
+ * - Lets the user drag the dialog by its heading bar ([dragHandleSelector]), clamped to the viewport.
+ */
+private fun attachDialogBehavior(
+    el: HTMLElement,
+    prevFocus: HTMLElement?,
+    dragHandleSelector: String,
+    focusField: Boolean,
+    onEnter: () -> Unit,
+    onEscape: () -> Unit,
+): () -> Unit {
+    if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1")
+
+    val focusTimer = window.setTimeout({
+        val cur = document.activeElement as? HTMLElement
+        if (cur == null || !el.contains(cur)) {
+            // Without a field the dialog itself, so that Enter runs its main button and not the first one in it.
+            val first = (if (focusField) visibleFocusables(el, FIRST_FIELD_SEL).firstOrNull() else null) ?: el
+            first.asDynamic().focus(js("({preventScroll:true})"))
+        }
+    }, 0)
+
+    val onKeyDown: (Event) -> Unit = { ev ->
+        val e = ev as KeyboardEvent
+        when (e.key) {
+            "Tab" -> if (!e.defaultPrevented) {
+                val items = visibleFocusables(el)
+                if (items.isEmpty()) {
+                    e.preventDefault()
+                    el.focus()
+                } else {
+                    val active = document.activeElement as? HTMLElement
+                    val idx = items.indexOf(active)
+                    if (e.shiftKey) {
+                        if (idx <= 0) {
+                            e.preventDefault()
+                            items.last().focus()
+                        }
+                    } else {
+                        if (idx < 0 || idx >= items.lastIndex) {
+                            e.preventDefault()
+                            items.first().focus()
+                        }
+                    }
+                }
+                e.stopPropagation()
+            }
+            "Enter" -> {
+                if (
+                    !e.defaultPrevented && !e.isComposing && !e.repeat &&
+                    !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+                    Ui.popMenu == null && Ui.datePick == null && AssignPick.req == null
+                ) {
+                    val t = e.target as? HTMLElement
+                    val tag = t?.tagName.orEmpty()
+                    val role = t?.getAttribute("role").orEmpty()
+                    val skip = tag == "TEXTAREA" || tag == "BUTTON" || tag == "A" ||
+                        t?.isContentEditable == true ||
+                        role.startsWith("menuitem") || role == "option"
+                    if (!skip) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        onEnter()
+                    }
+                }
+            }
+            "Escape" -> {
+                if (
+                    !e.defaultPrevented &&
+                    Ui.popMenu == null && Ui.datePick == null && AssignPick.req == null && Ui.rxPick == null
+                ) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    onEscape()
+                }
+            }
+        }
+    }
+    el.addEventListener("keydown", onKeyDown)
+
+    // Heading drag: translate dialog cleanly on top of its CSS centering without clobbering `transform`.
+    val handle = el.querySelector(dragHandleSelector) as? HTMLElement
+    var dragDx = 0.0
+    var dragDy = 0.0
+    var dragging = false
+    var pointerId = -1
+    var startX = 0.0
+    var startY = 0.0
+    var baseDx = 0.0
+    var baseDy = 0.0
+    var baseLeft = 0.0
+    var baseTop = 0.0
+    var baseW = 0.0
+    var baseH = 0.0
+
+    val onPointerMove: (Event) -> Unit = { ev ->
+        val pe = ev as PointerEvent
+        if (dragging && pe.pointerId == pointerId) {
+            val vw = window.innerWidth.toDouble()
+            val vh = window.innerHeight.toDouble()
+            val rawDx = baseDx + (pe.clientX - startX)
+            val rawDy = baseDy + (pe.clientY - startY)
+            // Keep at least 80px horizontally and the top header bar inside the viewport.
+            val minDx = 80.0 - (baseLeft + baseW)
+            val maxDx = (vw - 80.0) - baseLeft
+            val minDy = 8.0 - baseTop
+            val maxDy = (vh - 56.0) - baseTop
+            dragDx = rawDx.coerceIn(minOf(minDx, maxDx), maxOf(minDx, maxDx))
+            dragDy = rawDy.coerceIn(minOf(minDy, maxDy), maxOf(minDy, maxDy))
+            el.style.setProperty("translate", "${dragDx}px ${dragDy}px")
+        }
+    }
+    var cleanupDragWindow: (() -> Unit)? = null
+    val stopDrag: (Event) -> Unit = { ev ->
+        val pe = ev as? PointerEvent
+        if (dragging && (pe == null || pe.pointerId == pointerId)) {
+            dragging = false
+            pointerId = -1
+            handle?.classList?.remove("dlg-dragging")
+            cleanupDragWindow?.invoke()
+            cleanupDragWindow = null
+        }
+    }
+    val onPointerDown: (Event) -> Unit = { ev ->
+        val pe = ev as PointerEvent
+        val target = pe.target as? Element
+        if (
+            handle != null &&
+            pe.button.toInt() == 0 &&
+            // A finger scrolls, and on a phone the dialog fills the screen.
+            pe.pointerType != "touch" &&
+            target != null &&
+            target.closest("button, a, input, textarea, select, [contenteditable='true']") == null
+        ) {
+            val r = el.getBoundingClientRect()
+            baseLeft = r.left - dragDx
+            baseTop = r.top - dragDy
+            baseW = r.width
+            baseH = r.height
+            startX = pe.clientX.toDouble()
+            startY = pe.clientY.toDouble()
+            baseDx = dragDx
+            baseDy = dragDy
+            dragging = true
+            pointerId = pe.pointerId
+            handle.classList.add("dlg-dragging")
+            window.addEventListener("pointermove", onPointerMove)
+            window.addEventListener("pointerup", stopDrag)
+            window.addEventListener("pointercancel", stopDrag)
+            cleanupDragWindow = {
+                window.removeEventListener("pointermove", onPointerMove)
+                window.removeEventListener("pointerup", stopDrag)
+                window.removeEventListener("pointercancel", stopDrag)
+            }
+            pe.preventDefault()
+        }
+    }
+    if (handle != null) {
+        handle.classList.add("dlg-drag")
+        handle.addEventListener("pointerdown", onPointerDown)
+    }
+
+    return {
+        window.clearTimeout(focusTimer)
+        el.removeEventListener("keydown", onKeyDown)
+        cleanupDragWindow?.invoke()
+        if (handle != null) {
+            handle.classList.remove("dlg-drag", "dlg-dragging")
+            handle.removeEventListener("pointerdown", onPointerDown)
+        }
+        val active = document.activeElement
+        if (active == null || active === document.body || el.contains(active)) {
+            prevFocus?.focus()
+        }
+    }
 }
 
 @Composable
@@ -222,15 +510,7 @@ fun MenuLayer() {
             classes("pop", "popmenu"); attr("role", "menu"); attr("tabindex", "-1")
             onKeyDown { e ->
                 val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
-                when (e.key) {
-                    "ArrowDown" -> { e.preventDefault(); moveIn(menu, 1) }
-                    "ArrowUp" -> { e.preventDefault(); moveIn(menu, -1) }
-                    "Home" -> { e.preventDefault(); moveIn(menu, 0) }
-                    "End" -> { e.preventDefault(); moveIn(menu, null) }
-                    "Tab" -> { e.preventDefault(); Ui.popMenu = null }
-                    "Enter", " " -> (document.activeElement as? HTMLElement)?.takeIf { it !== menu }?.let { e.preventDefault(); it.click() }
-                }
-                if (e.key != "Escape") e.stopPropagation()
+                handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { Ui.popMenu = null })
             }
             ref { el ->
                 val before = document.activeElement as? HTMLElement
@@ -240,13 +520,7 @@ fun MenuLayer() {
             }
             onMouseMove { e ->
                 val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
-                val active = document.activeElement as? HTMLElement
-                if (active != null && active !== menu && menu.contains(active)) menu.focus()
-            }
-            onMouseLeave { e ->
-                val menu = e.currentTarget as? HTMLElement ?: return@onMouseLeave
-                val active = document.activeElement as? HTMLElement
-                if (active != null && active !== menu && menu.contains(active)) menu.focus()
+                focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
             }
             addEventListener("contextmenu") { it.preventDefault() }
         }) {

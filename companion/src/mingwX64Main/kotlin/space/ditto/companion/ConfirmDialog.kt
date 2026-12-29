@@ -34,6 +34,7 @@ import platform.windows.ShowWindow
 import platform.windows.SW_SHOW
 import platform.windows.UINT
 import platform.windows.VK_ESCAPE
+import platform.windows.VK_RETURN
 import platform.windows.WM_CLOSE
 import platform.windows.WM_ERASEBKGND
 import platform.windows.WM_KEYDOWN
@@ -163,7 +164,11 @@ object ConfirmDialog {
         when (msg.toInt()) {
             WM_ERASEBKGND -> return 1
             WM_CLOSE -> close()
-            WM_KEYDOWN -> if (wParam.toInt() == VK_ESCAPE) close()
+            WM_KEYDOWN -> when (wParam.toInt()) {
+                VK_ESCAPE -> close()
+                // Not the Enter that opened the dialog and is still held down.
+                VK_RETURN -> if ((lParam.toInt() ushr 30) and 1 == 0) confirm()
+            }
             WM_MOUSEMOVE -> {
                 val next = hits.lastOrNull { it.contains(x, y) }?.id
                 if (next != hoveredId) {
@@ -178,6 +183,8 @@ object ConfirmDialog {
         }
         return 0
     }
+    internal fun isOpenForTest(): Boolean = hwnd != null
+    internal fun hwndForTest(): HWND? = hwnd
 }
 
 /** Cancel and the dialog's own action, at the lower right. Returns where they start. */

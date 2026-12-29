@@ -126,6 +126,8 @@ class ProfileRoutes(
     private val addMemberHandler: (suspend (Member, authorId: String) -> Member)? = null,
     /** Removes a member from runtime storage (Firestore) and refreshes the live cache (DS-98). */
     private val deleteMemberHandler: (suspend (memberId: String, authorId: String) -> Boolean)? = null,
+    /** Checks whether a handle belonged to a removed member and is permanently retired (DS-108). */
+    private val isHandleRetired: (suspend (String) -> Boolean)? = null,
     /** Optional chat service used for GDPR data export and cursor erasure (DS-98). */
     private val chat: ChatService? = null,
     /** Optional backlog service used for GDPR data export (DS-98). */
@@ -138,12 +140,13 @@ class ProfileRoutes(
                 put("product", "dittoSPACE")
                 put("storage", buildJsonObject {
                     put("personal_data", "Runtime database only (profiles, sign-in emails/identities, chat read cursors). Never committed to the workspace git data repository for regular members.")
-                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials).")
+                    put("sign_in_provider", "Sign-in uses Firebase Authentication (Google/GitHub), which may be shared with other apps in the same Firebase project.")
+                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials). Removed handles are permanently retired so nobody else can reuse them.")
                     put("cookies", "One HttpOnly Secure session cookie (__session, 14-day lifetime) for authentication. No analytics, advertising, or third-party tracking cookies.")
                 })
                 put("rights", buildJsonObject {
                     put("access_and_portability", "GET /api/me/export downloads a JSON copy of your account, profile, and authored messages/items/comments.")
-                    put("erasure", "DELETE /api/me permanently deletes your runtime account record, profile, uploaded avatar, chat read cursors, and access role entry, and clears your session cookie.")
+                    put("erasure", "DELETE /api/me permanently deletes your dittoSPACE account record, profile, uploaded avatar, chat read cursors, access role entry, dittoSPACE sign-in claims, and session cookie, and retires your handle so nobody else can reuse it. Your underlying Firebase Authentication sign-in record (email, display name) is not deleted because the Firebase project may be shared with other apps.")
                 })
             }
             call.response.header(HttpHeaders.CacheControl, "public, max-age=300")
@@ -497,6 +500,13 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
+                if (isHandleRetired?.invoke(cleanId) == true) {
+                    call.respondJson(
+                        HttpStatusCode.Conflict,
+                        """{"error":{"code":"retired_handle","message":"Handle @$cleanId was previously used and cannot be reused."}}""",
+                    )
+                    return@requireMember
+                }
                 if (accessControl?.isKnownRobotId(cleanId) == true) {
                     call.respondJson(
                         HttpStatusCode.Conflict,
@@ -726,6 +736,9 @@ class ProfileRoutes(
         val handle = wanted?.trim()?.removePrefix("@")?.lowercase() ?: return member
         if (handle == member.id) return member
         val changer = handles ?: throw HandleException("Handles can't be changed on this server")
+        if (isHandleRetired?.invoke(handle) == true) {
+            throw HandleException("Handle @$handle was previously used and cannot be reused.")
+        }
         if (accessControl?.isKnownRobotId(handle) == true) {
             throw HandleException("Handle @$handle is already taken.")
         }

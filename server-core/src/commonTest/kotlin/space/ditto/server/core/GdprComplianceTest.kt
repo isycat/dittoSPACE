@@ -8,6 +8,8 @@ import io.ktor.client.request.cookie
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
+import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -39,8 +41,12 @@ import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.chat.ReadCursorRecord
+import space.ditto.server.core.gcp.DocumentStore
+import space.ditto.server.core.gcp.FirestoreDocument
+import space.ditto.server.core.gcp.FirestoreMemberStore
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.images.InMemoryImageStore
+import space.ditto.server.core.profile.HandleChanger
 import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.MemberProfile
 import space.ditto.server.core.profile.ProfileRoutes
@@ -98,13 +104,16 @@ class GdprComplianceTest {
         )
         application { routing { routes.install(this) } }
 
-        // Public privacy notice requires no login
+        // Public privacy notice requires no login and discloses Firebase sign-in retention + retired handles
         val privacyResp = client.get("/api/privacy")
         assertEquals(HttpStatusCode.OK, privacyResp.status)
         val privacyBody = privacyResp.bodyAsText()
         assertContains(privacyBody, "dittoSPACE")
         assertContains(privacyBody, "/api/me/export")
         assertContains(privacyBody, "DELETE /api/me")
+        assertContains(privacyBody, "Firebase Authentication")
+        assertContains(privacyBody, "shared with other apps")
+        assertContains(privacyBody, "retires your handle")
 
         // Export requires authentication
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/me/export").status)
@@ -405,5 +414,92 @@ class GdprComplianceTest {
         val sent = CoreJson.parseToJsonElement(changes.single()).jsonObject
         assertEquals("u1", sent["localId"]!!.jsonPrimitive.content)
         assertEquals("""{"other":1}""", sent["customAttributes"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun removedHandleIsPermanentlyRetiredWithZeroPiiTombstone() = testApplication {
+        val docs = linkedMapOf<String, FirestoreDocument>()
+        val fakeFs = object : DocumentStore {
+            override suspend fun getDocument(path: String): FirestoreDocument? = docs[path]
+            override suspend fun patchDocument(
+                path: String,
+                fields: JsonObject,
+                updateMask: List<String>?,
+                timestampFields: Set<String>,
+            ): FirestoreDocument {
+                val merged = if (updateMask.isNullOrEmpty()) {
+                    fields
+                } else {
+                    val prev = docs[path]?.fields ?: JsonObject(emptyMap())
+                    JsonObject(prev + fields.filterKeys { it in updateMask })
+                }
+                val doc = FirestoreDocument(name = path, fields = merged)
+                docs[path] = doc
+                return doc
+            }
+            override suspend fun deleteDocument(path: String): Boolean = docs.remove(path) != null
+            override suspend fun listDocuments(collectionPath: String, pageSize: Int): List<FirestoreDocument> =
+                docs.entries.filter { it.key.startsWith("$collectionPath/") }.map { it.value }
+        }
+
+        val owner = Member(id = "alex", name = "Alex", role = "owner", google = "alex@example.com")
+        val memberStore = FirestoreMemberStore(fakeFs)
+        val corin = Member(id = "corin", name = "Corin", role = Roles.CONTRIBUTOR, google = "corin@example.com", githubId = 42L)
+        val dana = Member(id = "dana", name = "Dana", role = Roles.CONTRIBUTOR, google = "dana@example.com")
+        memberStore.saveMember(corin)
+        memberStore.saveMember(dana)
+
+        val membersProvider: suspend () -> List<Member> = { mergeMembers(listOf(owner), memberStore.listMembers()) }
+        val routes = ProfileRoutes(
+            verifier = SessionVerifier { tok ->
+                membersProvider().firstOrNull { it.id == tok }?.let { MemberPrincipal(it) }
+            },
+            membersProvider = membersProvider,
+            store = InMemoryProfileStore(),
+            handles = HandleChanger { m, to -> m.copy(id = to) },
+            addMemberHandler = { m, _ -> memberStore.saveMember(m); m },
+            deleteMemberHandler = { id, _ -> memberStore.deleteMember(id) },
+            isHandleRetired = { id -> memberStore.isHandleRetired(id) },
+        )
+        application { routing { routes.install(this) } }
+
+        // Remove corin via owner DELETE /api/members/corin
+        val delResp = client.delete("/api/members/corin") {
+            cookie("__session", "alex")
+            contentType(ContentType.Application.Json)
+        }
+        assertEquals(HttpStatusCode.OK, delResp.status)
+        assertTrue(memberStore.listMembers().none { it.id == "corin" })
+        assertTrue(memberStore.isHandleRetired("corin"))
+        assertTrue(memberStore.isHandleRetired("CORIN"))
+
+        // Firestore tombstone keeps ONLY id + deleted=true (zero PII)
+        val tombstone = docs["members/corin"]!!
+        assertEquals(setOf("id", "deleted"), tombstone.fields.keys)
+        assertEquals("corin", tombstone.fields["id"]!!.jsonPrimitive.content)
+        assertTrue(tombstone.fields["deleted"]!!.jsonPrimitive.boolean)
+
+        // Re-adding someone else with @corin fails with 409 retired_handle
+        val readdResp = client.post("/api/members") {
+            cookie("__session", "alex")
+            contentType(ContentType.Application.Json)
+            setBody("""{"id":"corin","name":"New Corin","google":"new-corin@example.com"}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, readdResp.status)
+        assertContains(readdResp.bodyAsText(), "retired_handle")
+
+        // Another member cannot switch their handle to retired @corin either
+        val renameResp = client.patch("/api/me") {
+            cookie("__session", "dana")
+            contentType(ContentType.Application.Json)
+            setBody("""{"handle":"corin"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, renameResp.status)
+        assertContains(renameResp.bodyAsText(), "previously used")
+
+        // Direct store write also refuses a retired handle
+        assertFailsWith<IllegalStateException> {
+            memberStore.saveMember(Member(id = "corin", name = "Bypass", google = "bypass@example.com"))
+        }
     }
 }

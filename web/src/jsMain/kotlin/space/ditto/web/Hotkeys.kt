@@ -49,7 +49,7 @@ object Hotkeys {
                 ),
             )
             if (canBacklog) {
-                add("Backlog and board" to listOf(Entry(listOf("J"), "Next item"), Entry(listOf("K"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")))
+                add("Backlog and board" to listOf(Entry(listOf("J", "↓"), "Next item"), Entry(listOf("K", "↑"), "Previous item"), Entry(listOf("Enter"), "Open item"), Entry(listOf("O"), "Open item")))
                 add("Item" to listOf(Entry(listOf("Y"), "Copy item link"), Entry(listOf("Shift", "G"), "Open linked GitHub issue or PR"), Entry(listOf("Backspace"), "Back to the list")))
             }
         }
@@ -68,9 +68,19 @@ object Hotkeys {
         if (Session.state !is SessionState.Member) return
         // Ctrl+Space works everywhere, also inside text fields.
         if (e.ctrlKey && (e.code == "Space" || e.key == " ")) { e.preventDefault(); Ui.keys = false; Ui.palette = !Ui.palette; return }
-        if (e.key == "Escape") { if (Ui.closeOverlays()) e.preventDefault(); return }
+        if (e.key == "Escape") {
+            if (e.defaultPrevented) return
+            if (Ui.closeOverlays()) { e.preventDefault(); return }
+            if (typing(e)) { (e.target as? HTMLElement)?.blur(); e.preventDefault(); return }
+            if (Ui.focus >= 0) { Ui.focus = -1; e.preventDefault(); return }
+            return
+        }
         if (e.ctrlKey || e.metaKey || e.altKey || typing(e)) return
         if (Ui.palette || Ui.newItem) return
+        // The list behind a dialog or menu stays as it is, and Enter presses the button in front.
+        val covered = Dlg.cur != null || Ui.keys || Ui.menu || Profile.open || WakeSetup.path != null || Ui.popMenu != null ||
+            Ui.datePick != null || Ui.rxPick != null || space.ditto.web.ui.AssignPick.req != null
+        if (covered && e.key != "?") return
 
         val now = window.performance.now()
         if (now - gPending < 1500) {
@@ -90,9 +100,9 @@ object Hotkeys {
             "?" -> { e.preventDefault(); Ui.keys = !Ui.keys }
             "[" -> { e.preventDefault(); Ui.toggleSidebar() }
             "g" -> gPending = now
-            "j", "k" -> if (Ui.route !is Route.Item && Ui.modalItem == null && rows.isNotEmpty()) {
+            "j", "k", "ArrowDown", "ArrowUp" -> if (Ui.route !is Route.Item && Ui.modalItem == null && rows.isNotEmpty()) {
                 e.preventDefault()
-                val d = if (e.key == "j") 1 else -1
+                val d = if (e.key == "j" || e.key == "ArrowDown") 1 else -1
                 Ui.focus = if (Ui.focus < 0) 0 else (Ui.focus + d).coerceIn(0, rows.lastIndex)
                 document.querySelector("[data-row=\"${Sanitize.escapeCssAttr(rows[Ui.focus])}\"]")?.asDynamic()?.scrollIntoView(js("({block:'nearest'})"))
             }

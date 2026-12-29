@@ -38,9 +38,18 @@ import platform.windows.TME_LEAVE
 import platform.windows.TrackMouseEvent
 import platform.windows.TRACKMOUSEEVENT
 import platform.windows.UINT
+import platform.windows.VK_DOWN
+import platform.windows.VK_END
 import platform.windows.VK_ESCAPE
+import platform.windows.VK_HOME
+import platform.windows.VK_LEFT
+import platform.windows.VK_RETURN
+import platform.windows.VK_RIGHT
+import platform.windows.VK_SPACE
+import platform.windows.VK_UP
 import platform.windows.WA_INACTIVE
 import platform.windows.WM_ACTIVATE
+import platform.windows.WM_CHAR
 import platform.windows.WM_ERASEBKGND
 import platform.windows.WM_KEYDOWN
 import platform.windows.WM_LBUTTONUP
@@ -331,6 +340,66 @@ object TrayPopupWindow {
         return -1
     }
 
+    private fun isInteractive(e: TrayEntry): Boolean = e !is TrayEntry.Separator
+
+    private fun entryLabel(e: TrayEntry): String = when (e) {
+        is TrayEntry.Header -> e.title
+        is TrayEntry.Row -> e.label
+        is TrayEntry.Separator -> ""
+    }
+
+    private fun stepInteractive(list: List<TrayEntry>, current: Int, delta: Int): Int {
+        val valid = list.indices.filter { isInteractive(list[it]) }
+        if (valid.isEmpty()) return -1
+        val pos = valid.indexOf(current)
+        val nextPos = when {
+            pos < 0 -> if (delta >= 0) 0 else valid.lastIndex
+            else -> (pos + delta + valid.size) % valid.size
+        }
+        return valid[nextPos]
+    }
+
+    private fun jumpByChar(list: List<TrayEntry>, current: Int, ch: Char): Int {
+        val target = ch.lowercaseChar()
+        val valid = list.indices.filter { isInteractive(list[it]) }
+        if (valid.isEmpty()) return -1
+        val pos = valid.indexOf(current)
+        val start = if (pos < 0) 0 else (pos + 1) % valid.size
+        for (offset in valid.indices) {
+            val idx = valid[(start + offset) % valid.size]
+            val first = entryLabel(list[idx]).trimStart().firstOrNull { it.isLetterOrDigit() }?.lowercaseChar()
+            if (first == target) return idx
+        }
+        return -1
+    }
+
+    private fun isFlyoutOpen(): Boolean =
+        flyParentIndex >= 0 && flyEntries.isNotEmpty() && flyHwnd?.let { IsWindowVisible(it) != 0 } == true
+
+    private fun activateEntry(list: List<TrayEntry>, idx: Int, isMain: Boolean) {
+        if (idx !in list.indices) return
+        val action = when (val e = list[idx]) {
+            is TrayEntry.Header -> e.action
+            is TrayEntry.Row -> {
+                if (isMain && e.hasSubmenu && e.submenu.isNotEmpty() && flyParentIndex != idx) {
+                    showFlyoutForRow(idx)
+                    flyHoveredIndex = stepInteractive(flyEntries, -1, 1)
+                    flyHwnd?.let { InvalidateRect(it, null, 0) }
+                    return
+                }
+                e.action
+            }
+            is TrayEntry.Separator -> null
+        }
+        hide()
+        if (action != null) onAction?.invoke(action)
+    }
+
+    internal fun hoveredIndexForTest(): Int = hoveredIndex
+    internal fun flyHoveredIndexForTest(): Int = flyHoveredIndex
+    internal fun flyParentIndexForTest(): Int = flyParentIndex
+    internal fun mainHwndForTest(): HWND? = mainHwnd
+
     internal fun handleMainMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
         when (msg.toInt()) {
             WM_ERASEBKGND -> return 1
@@ -346,8 +415,89 @@ object TrayPopupWindow {
                 return 0
             }
             WM_KEYDOWN -> {
-                if (wParam.toInt() == VK_ESCAPE) {
-                    hide()
+                val vk = wParam.toInt()
+                val flyOpen = isFlyoutOpen()
+                when (vk) {
+                    VK_ESCAPE -> {
+                        if (flyOpen) {
+                            hideFlyout()
+                            InvalidateRect(h, null, 0)
+                        } else {
+                            hide()
+                        }
+                        return 0
+                    }
+                    VK_DOWN, VK_UP -> {
+                        val delta = if (vk == VK_DOWN) 1 else -1
+                        if (flyOpen) {
+                            flyHoveredIndex = stepInteractive(flyEntries, flyHoveredIndex, delta)
+                            flyHwnd?.let { InvalidateRect(it, null, 0) }
+                        } else {
+                            hoveredIndex = stepInteractive(entries, hoveredIndex, delta)
+                            InvalidateRect(h, null, 0)
+                        }
+                        return 0
+                    }
+                    VK_HOME, VK_END -> {
+                        val list = if (flyOpen) flyEntries else entries
+                        val valid = list.indices.filter { isInteractive(list[it]) }
+                        if (valid.isNotEmpty()) {
+                            val idx = if (vk == VK_HOME) valid.first() else valid.last()
+                            if (flyOpen) {
+                                flyHoveredIndex = idx
+                                flyHwnd?.let { InvalidateRect(it, null, 0) }
+                            } else {
+                                hoveredIndex = idx
+                                InvalidateRect(h, null, 0)
+                            }
+                        }
+                        return 0
+                    }
+                    VK_RIGHT -> {
+                        if (!flyOpen) {
+                            val row = entries.getOrNull(hoveredIndex) as? TrayEntry.Row
+                            if (row != null && row.hasSubmenu && row.submenu.isNotEmpty()) {
+                                showFlyoutForRow(hoveredIndex)
+                                flyHoveredIndex = stepInteractive(flyEntries, -1, 1)
+                                InvalidateRect(h, null, 0)
+                                flyHwnd?.let { InvalidateRect(it, null, 0) }
+                            }
+                        }
+                        return 0
+                    }
+                    VK_LEFT -> {
+                        if (flyOpen) {
+                            val backTo = flyParentIndex
+                            hideFlyout()
+                            if (backTo >= 0) hoveredIndex = backTo
+                            InvalidateRect(h, null, 0)
+                        }
+                        return 0
+                    }
+                    VK_RETURN, VK_SPACE -> {
+                        if (flyOpen) activateEntry(flyEntries, flyHoveredIndex, isMain = false)
+                        else activateEntry(entries, hoveredIndex, isMain = true)
+                        return 0
+                    }
+                }
+            }
+            WM_CHAR -> {
+                val code = wParam.toInt()
+                if (code >= 33 && code != 127) {
+                    val ch = code.toChar()
+                    if (isFlyoutOpen()) {
+                        val next = jumpByChar(flyEntries, flyHoveredIndex, ch)
+                        if (next >= 0) {
+                            flyHoveredIndex = next
+                            flyHwnd?.let { InvalidateRect(it, null, 0) }
+                        }
+                    } else {
+                        val next = jumpByChar(entries, hoveredIndex, ch)
+                        if (next >= 0) {
+                            hoveredIndex = next
+                            InvalidateRect(h, null, 0)
+                        }
+                    }
                     return 0
                 }
             }

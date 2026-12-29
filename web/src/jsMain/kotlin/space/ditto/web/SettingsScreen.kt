@@ -251,6 +251,7 @@ private fun SettingsPick(
                 attr("disabled", "")
                 attr("aria-disabled", "true")
                 attr("aria-label", ariaLabel)
+                attr("title", title)
             }) {
                 E("span", "grow ell") { T(displayText) }
                 E("span", "end") { Icon("expand_more", "s") }
@@ -576,7 +577,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                             onClick = {
                                                 Dlg.confirm(
                                                     title = "Remove ${row.displayName}?",
-                                                    body = "Removes @${row.actorId}'s account record, profile, uploaded picture, read state, and role overrides. Messages and items they wrote keep only their handle.",
+                                                    body = "Removes @${row.actorId}'s dittoSPACE account record, profile, uploaded picture, read state, and role overrides, and retires their handle so nobody else can reuse it. Their underlying Firebase sign-in record is kept in case it is shared with other apps.",
                                                     ok = "Remove member",
                                                     danger = true,
                                                 ) {
@@ -867,34 +868,43 @@ private fun ProjectNameRow(
     onSave: (String, () -> Unit) -> Unit,
 ) {
     var draft by remember(projectId, savedValue) { mutableStateOf(savedValue) }
+    var err by remember(projectId, savedValue) { mutableStateOf<String?>(null) }
     val cancelled = remember(projectId) { booleanArrayOf(false) }
 
-    fun commit() {
+    fun commit(): Boolean {
         val trimmed = draft.trim()
         if (trimmed.isEmpty()) {
-            draft = savedValue
-            Ui.toast("Project name cannot be empty.")
-            return
+            err = "Project name cannot be empty."
+            return false
         }
+        err = null
         if (trimmed == savedValue) {
             if (draft != savedValue) draft = savedValue
-            return
+            return true
         }
         onSave(trimmed) { draft = savedValue }
+        return true
     }
 
     E("div", "set-prow") {
         E("span", "set-plab") { T("Name") }
-        E("div", "set-pval") {
+        E("div", "set-pval col") {
             if (editable) {
                 Input(InputType.Text) {
                     classes("inp", "set-inp", "prop")
+                    if (err != null) {
+                        classes("bad")
+                        attr("aria-invalid", "true")
+                    }
                     value(draft)
                     attr("placeholder", "Project name")
                     attr("aria-label", "Name for $savedValue")
                     attr("autocomplete", "off")
-                    if (busy) attr("disabled", "")
-                    onInput { draft = it.value }
+                    if (busy) {
+                        attr("disabled", "")
+                        attr("title", "Saving…")
+                    }
+                    onInput { draft = it.value; err = null }
                     onBlur {
                         if (cancelled[0]) {
                             cancelled[0] = false
@@ -906,18 +916,26 @@ private fun ProjectNameRow(
                         when (e.key) {
                             "Enter" -> {
                                 e.preventDefault()
-                                (e.currentTarget as? HTMLElement)?.blur()
+                                if (commit()) {
+                                    cancelled[0] = true
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
                             }
                             "Escape" -> {
                                 e.preventDefault()
                                 e.stopPropagation()
-                                cancelled[0] = true
-                                draft = savedValue
-                                (e.currentTarget as? HTMLElement)?.blur()
+                                if (draft != savedValue || err != null) {
+                                    draft = savedValue
+                                    err = null
+                                } else {
+                                    cancelled[0] = true
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
                             }
                         }
                     }
                 }
+                err?.let { E("span", "field-err", attrs = mapOf("role" to "alert")) { T(it) } }
             } else {
                 E("span", "set-ptext") { T(savedValue) }
             }
@@ -956,7 +974,10 @@ private fun ProjectDescriptionRow(
                     attr("placeholder", "Short description of this project")
                     attr("aria-label", "Description for $projectName")
                     attr("autocomplete", "off")
-                    if (busy) attr("disabled", "")
+                    if (busy) {
+                        attr("disabled", "")
+                        attr("title", "Saving…")
+                    }
                     onInput { draft = it.value }
                     onBlur {
                         if (cancelled[0]) {
@@ -974,9 +995,12 @@ private fun ProjectDescriptionRow(
                             "Escape" -> {
                                 e.preventDefault()
                                 e.stopPropagation()
-                                cancelled[0] = true
-                                draft = savedValue
-                                (e.currentTarget as? HTMLElement)?.blur()
+                                if (draft != savedValue) {
+                                    draft = savedValue
+                                } else {
+                                    cancelled[0] = true
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
                             }
                         }
                     }
@@ -1054,8 +1078,8 @@ private fun ProjectTagsRow(
                                 "Escape" -> {
                                     e.preventDefault()
                                     e.stopPropagation()
-                                    draft = ""
-                                    (e.currentTarget as? HTMLElement)?.blur()
+                                    if (draft.isNotEmpty()) draft = ""
+                                    else (e.currentTarget as? HTMLElement)?.blur()
                                 }
                             }
                         }
@@ -1102,65 +1126,85 @@ private fun ProjectPropertyRow(
     onRemove: () -> Unit,
 ) {
     var draft by remember(projectId, keyName, savedValue) { mutableStateOf(savedValue) }
+    var err by remember(projectId, keyName, savedValue) { mutableStateOf<String?>(null) }
     val cancelled = remember(projectId, keyName) { booleanArrayOf(false) }
 
-    fun commit() {
+    fun commit(): Boolean {
         val trimmed = draft.trim()
+        if (trimmed.isEmpty()) {
+            err = "Value cannot be empty."
+            return false
+        }
+        err = null
         if (trimmed == savedValue) {
             if (draft != savedValue) draft = savedValue
-            return
-        }
-        if (trimmed.isEmpty()) {
-            draft = savedValue
-            return
+            return true
         }
         onSave(trimmed) { draft = savedValue }
+        return true
     }
 
     E("div", "set-prow") {
         E("span", "set-plab", title = keyName) { T(keyName) }
-        E("div", "set-pval") {
-            Input(InputType.Text) {
-                classes("inp", "set-inp", "prop")
-                value(draft)
-                attr("aria-label", keyName)
-                attr("autocomplete", "off")
-                if (busy) attr("disabled", "")
-                onInput { draft = it.value }
-                onBlur {
-                    if (cancelled[0]) {
-                        cancelled[0] = false
-                        return@onBlur
+        E("div", "set-pval col") {
+            E("div", "row", "gap:6px;align-items:center") {
+                Input(InputType.Text) {
+                    classes("inp", "set-inp", "prop")
+                    if (err != null) {
+                        classes("bad")
+                        attr("aria-invalid", "true")
                     }
-                    commit()
-                }
-                onKeyDown { e ->
-                    when (e.key) {
-                        "Enter" -> {
-                            e.preventDefault()
-                            (e.currentTarget as? HTMLElement)?.blur()
+                    value(draft)
+                    attr("aria-label", keyName)
+                    attr("autocomplete", "off")
+                    if (busy) {
+                        attr("disabled", "")
+                        attr("title", "Saving…")
+                    }
+                    onInput { draft = it.value; err = null }
+                    onBlur {
+                        if (cancelled[0]) {
+                            cancelled[0] = false
+                            return@onBlur
                         }
-                        "Escape" -> {
-                            e.preventDefault()
-                            e.stopPropagation()
-                            cancelled[0] = true
-                            draft = savedValue
-                            (e.currentTarget as? HTMLElement)?.blur()
+                        commit()
+                    }
+                    onKeyDown { e ->
+                        when (e.key) {
+                            "Enter" -> {
+                                e.preventDefault()
+                                if (commit()) {
+                                    cancelled[0] = true
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
+                            }
+                            "Escape" -> {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                if (draft != savedValue || err != null) {
+                                    draft = savedValue
+                                    err = null
+                                } else {
+                                    cancelled[0] = true
+                                    (e.currentTarget as? HTMLElement)?.blur()
+                                }
+                            }
                         }
                     }
                 }
+                E(
+                    "button",
+                    "set-ib rm",
+                    title = if (busy) "Saving…" else "Remove $keyName",
+                    attrs = buildMap {
+                        put("type", "button")
+                        put("aria-label", "Remove $keyName")
+                        if (busy) put("disabled", "")
+                    },
+                    onClick = { if (!busy) onRemove() },
+                ) { Icon("close") }
             }
-            E(
-                "button",
-                "set-ib rm",
-                title = "Remove $keyName",
-                attrs = buildMap {
-                    put("type", "button")
-                    put("aria-label", "Remove $keyName")
-                    if (busy) put("disabled", "")
-                },
-                onClick = { if (!busy) onRemove() },
-            ) { Icon("close") }
+            err?.let { E("span", "field-err", attrs = mapOf("role" to "alert")) { T(it) } }
         }
     }
 }

@@ -31,7 +31,10 @@ import org.jetbrains.compose.web.dom.Section
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.w3c.dom.Element
+import org.w3c.dom.HTMLElement
 import org.w3c.dom.asList
+import org.w3c.dom.events.KeyboardEvent
+import org.w3c.dom.events.MouseEvent
 import space.ditto.core.TaskOrder
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.Avatars
@@ -51,6 +54,8 @@ import space.ditto.web.ui.StatePill
 import space.ditto.web.ui.StateSubhead
 import space.ditto.web.ui.Tags
 import space.ditto.web.ui.carryRows
+import space.ditto.web.ui.focusMenuRowOnHover
+import space.ditto.web.ui.handleMenuKeyDown
 import space.ditto.web.ui.middleScroll
 import space.ditto.web.ui.openMenu
 import space.ditto.web.ui.sortByDragging
@@ -279,15 +284,15 @@ private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, lis
             }
         }
         UnapprovedChip(ok.filter { it.waits }, filter, listView)
-        PriorityMenu(ok, filter)
-        KeyMenu("type", "Type", ok.map { it.kind })
+        PriorityFilterChip(ok, filter)
+        KeyFilterChip("type", "Type", ok.map { it.kind })
         (CORE_ENUM_TAGS + space.ditto.web.core.LocalWebPlugins.current.itemEnumTags)
             .filterNot { it.key in setOf("waiting", "difficulty", "risk", "model") }
             .forEach { spec ->
-                KeyMenu(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
+                KeyFilterChip(spec.key, spec.label, ok.flatMap { it.enumTags[spec.key].orEmpty() }, enumKey = spec.key)
             }
-        KeyMenu("tag", "Tags", ok.flatMap { it.effectiveTags() })
-        AssigneeMenu(ok, filter, me, isOwner)
+        KeyFilterChip("tag", "Tags", ok.flatMap { it.effectiveTags() })
+        AssigneeFilterChip(ok, filter, me, isOwner)
         if (!listView) {
             Div({ classes("row", "boardtools") }) {
                 BoardColumnsMenu()
@@ -296,7 +301,7 @@ private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, lis
                         Button({
                             classes("ib")
                             attr("type", "button")
-                            attr("title", "Scroll board left")
+                            attr("title", if (boardScroll.canLeft) "Scroll board left" else "Already at the leftmost column")
                             attr("aria-label", "Scroll board left")
                             if (!boardScroll.canLeft) attr("disabled", "")
                             onClick { if (boardScroll.canLeft) boardScroll.scroll(-1) }
@@ -304,7 +309,7 @@ private fun FilterChips(board: Board?, rows: List<BoardRow>, filter: Filter, lis
                         Button({
                             classes("ib")
                             attr("type", "button")
-                            attr("title", "Scroll board right")
+                            attr("title", if (boardScroll.canRight) "Scroll board right" else "Already at the rightmost column")
                             attr("aria-label", "Scroll board right")
                             if (!boardScroll.canRight) attr("disabled", "")
                             onClick { if (boardScroll.canRight) boardScroll.scroll(1) }
@@ -359,7 +364,23 @@ private fun BoardColumnsMenu() {
         }) { Icon("tune") }
         if (open) {
             Div({ classes("scrim-clear"); onClick { open = false } })
-            Div({ classes("pop", "sheet", "keymenu", "align-end"); attr("role", "menu") }) {
+            Div({
+                classes("pop", "sheet", "keymenu", "align-end")
+                attr("role", "menu"); attr("tabindex", "-1")
+                onKeyDown { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { open = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
+            }) {
                 BacklogPrefs.ALL_BOARD_COLUMNS.forEach { st ->
                     val on = st in cols
                     val locked = on && cols.size <= 1
@@ -369,7 +390,11 @@ private fun BoardColumnsMenu() {
                         if (locked) classes("dis")
                         attr("role", "menuitemcheckbox")
                         attr("aria-checked", on.toString())
-                        if (locked) attr("aria-disabled", "true")
+                        attr("tabindex", "-1")
+                        if (locked) {
+                            attr("aria-disabled", "true")
+                            attr("title", "At least one column must stay visible")
+                        }
                         onClick { if (!locked) BacklogPrefs.toggleBoardColumn(st) }
                     }) {
                         StateIcon(st)
@@ -382,6 +407,7 @@ private fun BoardColumnsMenu() {
                     Div({
                         classes("mi", "mclear")
                         attr("role", "menuitem")
+                        attr("tabindex", "-1")
                         onClick { BacklogPrefs.resetBoardColumns() }
                     }) {
                         Icon("refresh")

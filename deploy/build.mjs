@@ -73,6 +73,7 @@ try {
   await steps.step("Open every page and drag things in a browser", 6 * 60, ({ run }) => Promise.all([
     run(process.execPath, [join(root, "web/test/pages.mjs")], { cwd: root }),
     run(process.execPath, [join(root, "web/test/drag.mjs")], { cwd: root }),
+    run(process.execPath, [join(root, "web/test/dialogs.mjs")], { cwd: root }),
   ]).then(() => {}));
 
   if (withCompanion) {

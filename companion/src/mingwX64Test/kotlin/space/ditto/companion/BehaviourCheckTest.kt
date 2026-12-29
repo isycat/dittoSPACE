@@ -1,0 +1,299 @@
+package space.ditto.companion
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.cinterop.ExperimentalForeignApi
+import platform.windows.CreateDesktopW
+import platform.windows.GENERIC_ALL
+import platform.windows.GetCurrentProcessId
+import platform.windows.GetFocus
+import platform.windows.SendMessageW
+import platform.windows.SetFocus
+import platform.windows.SetThreadDesktop
+import platform.windows.SetWindowTextW
+import platform.windows.VK_BACK
+import platform.windows.VK_DOWN
+import platform.windows.VK_ESCAPE
+import platform.windows.VK_LEFT
+import platform.windows.VK_RETURN
+import platform.windows.VK_RIGHT
+import platform.windows.VK_TAB
+import platform.windows.VK_UP
+import platform.windows.WM_CHAR
+import platform.windows.WM_CLOSE
+import platform.windows.WM_KEYDOWN
+import platform.windows.WM_SYSKEYDOWN
+
+/** The windows open on a desktop that is never shown, so that they take no focus from whoever sits at this computer. */
+@OptIn(ExperimentalForeignApi::class)
+private val ownDesktop by lazy {
+    val desktop = checkNotNull(CreateDesktopW("dittospace-companion-test-${GetCurrentProcessId()}", null, null, 0u, GENERIC_ALL.toUInt(), null))
+    check(SetThreadDesktop(desktop) != 0) { "The tests can't leave the visible desktop" }
+}
+
+/**
+ * Live Win32 behaviour-check verification for the Windows companion.
+ * Drives the real native windows and child controls through Win32 messages to prove
+ * fields, menus and dialogs work at runtime.
+ */
+@OptIn(ExperimentalForeignApi::class)
+class BehaviourCheckTest {
+    init { ownDesktop }
+
+    private fun keyDown(hwnd: platform.windows.HWND, vk: Int) {
+        SendMessageW(hwnd, WM_KEYDOWN.toUInt(), vk.toULong(), 0)
+    }
+
+    private fun sysKeyDown(hwnd: platform.windows.HWND, vk: Int) {
+        // Bit 29 (0x20000000) indicates Alt is held.
+        SendMessageW(hwnd, WM_SYSKEYDOWN.toUInt(), vk.toULong(), 0x20000000L)
+    }
+
+    private fun charKey(hwnd: platform.windows.HWND, ch: Char) {
+        SendMessageW(hwnd, WM_CHAR.toUInt(), ch.code.toULong(), 0)
+    }
+
+    @Test
+    fun line35_confirmDialogEnterRunsMainAndEscapeCancels() {
+        var confirmed = 0
+        ConfirmDialog.ask(null, "Confirm test", "Proceed?", "Yes", ButtonKind.MAIN) { confirmed++ }
+        val h1 = assertNotNull(ConfirmDialog.hwndForTest(), "ConfirmDialog should open")
+        keyDown(h1, VK_ESCAPE)
+        assertFalse(ConfirmDialog.isOpenForTest(), "Escape cancels ConfirmDialog")
+        assertEquals(0, confirmed, "Escape must not invoke main action")
+
+        ConfirmDialog.ask(null, "Confirm test", "Proceed?", "Yes", ButtonKind.MAIN) { confirmed++ }
+        val h2 = assertNotNull(ConfirmDialog.hwndForTest(), "ConfirmDialog should reopen")
+        SendMessageW(h2, WM_KEYDOWN.toUInt(), VK_RETURN.toULong(), 0x40000000L)
+        assertTrue(ConfirmDialog.isOpenForTest(), "An Enter that is still held down must not answer")
+        keyDown(h2, VK_RETURN)
+        assertFalse(ConfirmDialog.isOpenForTest(), "Enter closes ConfirmDialog after running main action")
+        assertEquals(1, confirmed, "Enter must invoke main action")
+    }
+
+    @Test
+    fun lines1_2_3_35_38_serverEditorFieldsValidationEscapeTabEnter() {
+        var saved: ServerProfile? = null
+        var cancelled = false
+        val init = ServerProfile(
+            id = "s1",
+            name = "My Vault",
+            kind = ServerKind.LOCAL,
+            vaultDir = "C:\\",
+            port = 18470,
+        )
+        ServerEditorDialog.open(
+            owner = null,
+            initial = init,
+            isNew = false,
+            onCancel = { cancelled = true },
+            onSave = { saved = it },
+        )
+        try {
+            val h = assertNotNull(ServerEditorDialog.hwndForTest(), "ServerEditorDialog should open")
+            val nameEdit = assertNotNull(ServerEditorDialog.editNameForTest())
+            val locEdit = assertNotNull(ServerEditorDialog.editLocationForTest())
+            val portEdit = assertNotNull(ServerEditorDialog.editPortForTest())
+
+            // Line 35: first field is focused on open.
+            assertEquals(nameEdit, GetFocus(), "First field (name) must be focused on open")
+
+            // Line 2 & 35: Tab cycles inside dialog and wraps back to first field.
+            keyDown(nameEdit, VK_TAB)
+            assertEquals(locEdit, GetFocus(), "Tab moves from name to location")
+            keyDown(locEdit, VK_TAB)
+            assertEquals(portEdit, GetFocus(), "Tab moves from location to port")
+            keyDown(portEdit, VK_TAB)
+            assertEquals(nameEdit, GetFocus(), "Tab wraps from port back to name inside dialog")
+
+            // Line 3: 1st Escape puts old value back and keeps dialog open; 2nd Escape cancels dialog.
+            SetWindowTextW(nameEdit, "Temporary Name")
+            keyDown(nameEdit, VK_ESCAPE)
+            assertTrue(ServerEditorDialog.isOpenForTest(), "First Escape on dirty field must keep dialog open")
+            assertEquals("My Vault", ServerEditorDialog.readEditForTest(nameEdit), "First Escape restores old value")
+            assertEquals(nameEdit, GetFocus(), "First Escape leaves focus in field")
+
+            // Line 1: refused port stays in field, flagged red with reason.
+            SetFocus(portEdit)
+            SetWindowTextW(portEdit, "99")
+            keyDown(portEdit, VK_RETURN)
+            assertTrue(ServerEditorDialog.isOpenForTest(), "Invalid port must keep dialog open")
+            assertEquals("99", ServerEditorDialog.readEditForTest(portEdit), "Refused port value stays in field")
+            assertEquals("port", ServerEditorDialog.errorFieldForTest(), "Port field must be marked in error")
+            assertNotNull(ServerEditorDialog.problemForTest(), "Refused value must display a reason")
+
+            // Escape reverts invalid port, then Enter saves valid form.
+            keyDown(portEdit, VK_ESCAPE)
+            assertEquals("18470", ServerEditorDialog.readEditForTest(portEdit), "Escape restores original port")
+            assertNull(ServerEditorDialog.errorFieldForTest(), "Escape clears error state")
+
+            SetWindowTextW(nameEdit, "Updated Vault")
+            SetFocus(nameEdit)
+            keyDown(nameEdit, VK_RETURN)
+            assertFalse(ServerEditorDialog.isOpenForTest(), "Valid Enter saves and closes dialog")
+            assertEquals("Updated Vault", saved?.name)
+            assertEquals(18470, saved?.port)
+            assertFalse(cancelled)
+
+            // After a switch to the other kind, Escape goes back to that kind's own place.
+            ServerEditorDialog.open(null, init, isNew = true, onCancel = {}) {}
+            val h3 = assertNotNull(ServerEditorDialog.hwndForTest())
+            ServerEditorDialog.switchForTest(ServerKind.REMOTE)
+            val url = assertNotNull(ServerEditorDialog.editLocationForTest())
+            SetWindowTextW(url, "https://typed")
+            keyDown(url, VK_ESCAPE)
+            assertEquals("https://", ServerEditorDialog.readEditForTest(url), "Escape must not put a directory in the URL field")
+            SendMessageW(h3, WM_CLOSE.toUInt(), 0u, 0)
+
+            // Reopen and verify clean Escape cancels dialog.
+            ServerEditorDialog.open(null, init, isNew = false, onCancel = { cancelled = true }) {}
+            val name2 = assertNotNull(ServerEditorDialog.editNameForTest())
+            keyDown(name2, VK_ESCAPE)
+            assertFalse(ServerEditorDialog.isOpenForTest(), "Second/clean Escape cancels dialog")
+            assertTrue(cancelled)
+        } finally {
+            ServerEditorDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
+        }
+    }
+
+    @Test
+    fun line34_trayMenuArrowsFirstLettersSubmenuLeftEscape() {
+        var dispatched: TrayAction? = null
+        val sub = listOf(
+            TrayEntry.Row("Quiet off", action = TrayAction.SetQuietOff),
+            TrayEntry.Row("1 hour", action = TrayAction.QuietForHours(1)),
+            TrayEntry.Row("2 hours", action = TrayAction.QuietForHours(2)),
+        )
+        val menu = listOf(
+            TrayEntry.Header("Local Vault", "127.0.0.1:18470", TrayDotTone.GREEN, clickable = true, action = TrayAction.OpenActiveServer),
+            TrayEntry.Separator,
+            TrayEntry.Row("Quiet mode", icon = TrayIcon.QUIET, hasSubmenu = true, submenu = sub),
+            TrayEntry.Row("Preferences…", action = TrayAction.OpenPreferences),
+            TrayEntry.Separator,
+            TrayEntry.Row("Quit", danger = true, action = TrayAction.Quit),
+        )
+        TrayPopupWindow.show(menu) { dispatched = it }
+        try {
+            val h = assertNotNull(TrayPopupWindow.mainHwndForTest(), "TrayPopupWindow should open")
+            // Down skips separator
+            keyDown(h, VK_DOWN)
+            assertEquals(0, TrayPopupWindow.hoveredIndexForTest(), "First Down highlights Header (0)")
+            keyDown(h, VK_DOWN)
+            assertEquals(2, TrayPopupWindow.hoveredIndexForTest(), "Second Down skips Separator (1) -> Quiet mode (2)")
+
+            // Right enters submenu and highlights first entry
+            keyDown(h, VK_RIGHT)
+            assertEquals(2, TrayPopupWindow.flyParentIndexForTest(), "Right opens submenu for Quiet mode")
+            assertEquals(0, TrayPopupWindow.flyHoveredIndexForTest(), "Submenu highlights first row")
+
+            // Down inside submenu
+            keyDown(h, VK_DOWN)
+            assertEquals(1, TrayPopupWindow.flyHoveredIndexForTest(), "Down moves inside submenu")
+
+            // First letter inside submenu ('2' -> "2 hours")
+            charKey(h, '2')
+            assertEquals(2, TrayPopupWindow.flyHoveredIndexForTest(), "First-letter jump works in submenu")
+
+            // Left closes submenu back to parent
+            keyDown(h, VK_LEFT)
+            assertEquals(-1, TrayPopupWindow.flyParentIndexForTest(), "Left closes submenu")
+            assertEquals(2, TrayPopupWindow.hoveredIndexForTest(), "Left keeps parent row highlighted")
+
+            // First letter in main menu ('p' -> "Preferences…")
+            charKey(h, 'p')
+            assertEquals(3, TrayPopupWindow.hoveredIndexForTest(), "First-letter 'p' jumps to Preferences")
+
+            // Up moves back to Quiet mode; Right opens submenu; Escape closes submenu first, 2nd Escape closes popup
+            keyDown(h, VK_UP)
+            assertEquals(2, TrayPopupWindow.hoveredIndexForTest())
+            keyDown(h, VK_RIGHT)
+            assertEquals(2, TrayPopupWindow.flyParentIndexForTest())
+            keyDown(h, VK_ESCAPE)
+            assertEquals(-1, TrayPopupWindow.flyParentIndexForTest(), "1st Escape closes submenu only")
+            assertTrue(TrayPopupWindow.isVisible(), "Popup stays open after closing submenu")
+            keyDown(h, VK_ESCAPE)
+            assertFalse(TrayPopupWindow.isVisible(), "2nd Escape closes tray popup")
+            assertNull(dispatched)
+
+            // Reopen, jump with 'q' to Quiet mode, 'q' again cycles to Quit, Enter dispatches Quit
+            TrayPopupWindow.show(menu) { dispatched = it }
+            charKey(h, 'q')
+            assertEquals(2, TrayPopupWindow.hoveredIndexForTest())
+            charKey(h, 'q')
+            assertEquals(5, TrayPopupWindow.hoveredIndexForTest())
+            keyDown(h, VK_RETURN)
+            assertEquals(TrayAction.Quit, dispatched, "Enter activates highlighted menu item")
+            assertFalse(TrayPopupWindow.isVisible())
+        } finally {
+            TrayPopupWindow.hide()
+        }
+    }
+
+    @Test
+    fun lines38_39_fileDialogBackBackspaceEnterAltLeftEscapeAndTooltips() {
+        val startRoot = "C:\\Windows"
+        val subTarget = "C:\\Windows\\System32"
+        var picked: String? = null
+        DirectoryPickerDialog.open(null, startRoot) { picked = it }
+        try {
+            val h = assertNotNull(DirectoryPickerDialog.hwndForTest(), "DirectoryPickerDialog should open")
+            DirectoryPickerDialog.refreshHitsForTest()
+
+            // Line 38: Every toolbar icon button has a tooltip (including disabled ones explaining why).
+            assertEquals("No previous folder", DirectoryPickerDialog.hitTipForTest("fp:back"))
+            assertEquals("No next folder", DirectoryPickerDialog.hitTipForTest("fp:fwd"))
+            assertEquals("Up (Backspace)", DirectoryPickerDialog.hitTipForTest("fp:up"))
+            assertEquals("New folder", DirectoryPickerDialog.hitTipForTest("fp:newdir"))
+            assertEquals("Show hidden files", DirectoryPickerDialog.hitTipForTest("fp:hidden"))
+            assertEquals("Refresh", DirectoryPickerDialog.hitTipForTest("fp:refresh"))
+
+            // Navigate into a subdirectory so Back is enabled, then focus an edit control before clicking Back
+            DirectoryPickerDialog.navigateForTest(subTarget)
+            assertEquals(subTarget, DirectoryPickerDialog.currentDirForTest())
+            DirectoryPickerDialog.refreshHitsForTest()
+            assertEquals("Back (Alt+Left)", DirectoryPickerDialog.hitTipForTest("fp:back"))
+
+            // Focus path edit, then press toolbar Back button (reproduces Line 39's focus trap!)
+            val pathEdit = assertNotNull(DirectoryPickerDialog.editPathForTest())
+            SetFocus(pathEdit)
+            assertTrue(DirectoryPickerDialog.clickHitForTest("fp:back"), "Back toolbar button should be clickable")
+            assertEquals(startRoot, DirectoryPickerDialog.currentDirForTest(), "Back returns to C:\\Windows")
+
+            // Line 39 step 2: Backspace goes up to C:\ immediately after clicking Back!
+            keyDown(h, VK_BACK)
+            assertEquals("C:\\", DirectoryPickerDialog.currentDirForTest(), "Backspace goes up to C:\\")
+
+            // Line 39 step 3: choose a directory (e.g. Windows) and press Enter to enter it
+            val windowsDir = DirectoryPickerDialog.visibleDirPathsForTest()
+                .firstOrNull { it.equals(startRoot, ignoreCase = true) }
+            assertNotNull(windowsDir, "C:\\Windows should be listed under C:\\")
+            DirectoryPickerDialog.selectForTest(windowsDir)
+            keyDown(h, VK_RETURN)
+            assertEquals(startRoot, DirectoryPickerDialog.currentDirForTest(), "Enter opens chosen directory")
+
+            // Line 39 step 4: Alt+Left goes back (even if an EDIT has focus!)
+            SetFocus(pathEdit)
+            sysKeyDown(pathEdit, VK_LEFT)
+            assertEquals("C:\\", DirectoryPickerDialog.currentDirForTest(), "Alt+Left goes back from path edit")
+
+            // Line 39 step 5: Escape clears dirty field -> leaves field -> clears selection -> closes dialog
+            SetFocus(pathEdit)
+            SetWindowTextW(pathEdit, "C:\\NotRealPath")
+            keyDown(pathEdit, VK_ESCAPE)
+            assertTrue(DirectoryPickerDialog.isOpenForTest(), "1st Escape reverts dirty path")
+            keyDown(pathEdit, VK_ESCAPE)
+            assertTrue(DirectoryPickerDialog.isOpenForTest(), "2nd Escape leaves path edit to dialog")
+            assertEquals(h, GetFocus(), "2nd Escape focuses dialog list")
+            DirectoryPickerDialog.selectForTest(windowsDir)
+            keyDown(h, VK_ESCAPE)
+            assertFalse(DirectoryPickerDialog.isOpenForTest(), "Escape cancels at once with the files focused, also with one chosen")
+            assertNull(picked)
+        } finally {
+            DirectoryPickerDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
+        }
+    }
+}

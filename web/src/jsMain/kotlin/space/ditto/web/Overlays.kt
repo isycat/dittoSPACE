@@ -19,6 +19,7 @@ import space.ditto.web.ui.T
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.Kbd
 import space.ditto.web.ui.StateIcon
+import space.ditto.web.ui.dialogBehavior
 import org.jetbrains.compose.web.dom.TagElement
 import org.w3c.dom.HTMLElement
 
@@ -108,8 +109,12 @@ fun Palette(board: BoardState) {
 
     fun run(c: Cmd) { Ui.palette = false; c.run() }
 
+    val behavior = dialogBehavior(dragHandleSelector = ".cmdk-in", onEscape = { Ui.palette = false })
     Div({ classes("cmdk"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", "Search and commands"); onClick { if (it.target == it.currentTarget) Ui.palette = false } }) {
-        Div({ classes("cmdk-box") }) {
+        Div({
+            classes("cmdk-box")
+            ref(behavior)
+        }) {
             Div({ classes("cmdk-in") }) {
                 Icon("search")
                 Input(InputType.Text) {
@@ -126,7 +131,7 @@ fun Palette(board: BoardState) {
                     }
                     ref { el -> el.focus(); onDispose { } }
                 }
-                Button({ classes("ib", "only-c"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
+                Button({ classes("ib", "only-c"); attr("title", "Close  Esc"); attr("aria-label", "Close"); onClick { Ui.palette = false } }) { Icon("close") }
             }
             Div({ classes("cmdk-list"); id("cmdk-list"); attr("role", "listbox") }) {
                 shown.forEachIndexed { i, c ->
@@ -186,11 +191,18 @@ private fun Marked(text: String, query: String) {
 @Composable
 fun KeysSheet() {
     if (!Ui.keys) return
+    val behavior = dialogBehavior(onEscape = { Ui.keys = false })
     E("div", "itemscrim", onClick = { Ui.keys = false })
-    E("div", "itemmodal dsdlg keys", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Keyboard shortcuts")) {
+    Div({
+        classes("itemmodal", "dsdlg", "keys")
+        attr("role", "dialog")
+        attr("aria-modal", "true")
+        attr("aria-label", "Keyboard shortcuts")
+        ref(behavior)
+    }) {
         E("div", "imbar") {
             E("h3") { T("Keyboard shortcuts") }
-            E("button", "ib end", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.keys = false }) { Icon("close") }
+            E("button", "ib end", title = "Close  Esc", attrs = mapOf("aria-label" to "Close"), onClick = { Ui.keys = false }) { Icon("close") }
         }
         E("div", "imbody col dlgkeys") {
             Hotkeys.cheat().forEach { (group, entries) ->

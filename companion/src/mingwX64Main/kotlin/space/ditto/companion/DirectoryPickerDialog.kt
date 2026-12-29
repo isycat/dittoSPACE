@@ -1,16 +1,20 @@
 package space.ditto.companion
 
 import kotlin.math.roundToInt
+import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.interpretCPointer
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.nativeNullPtr
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.wcstr
+import platform.windows.CallWindowProcW
 import platform.windows.CreateDirectoryW
 import platform.windows.CreateSolidBrush
 import platform.windows.CreateWindowExW
@@ -37,9 +41,11 @@ import platform.windows.FileTimeToSystemTime
 import platform.windows.FindClose
 import platform.windows.FindFirstFileW
 import platform.windows.FindNextFileW
+import platform.windows.GWLP_WNDPROC
 import platform.windows.GetCursorPos
 import platform.windows.GetFileAttributesW
 import platform.windows.GetFocus
+import platform.windows.GetKeyState
 import platform.windows.GetLogicalDrives
 import platform.windows.GetModuleHandleW
 import platform.windows.GetVolumeInformationW
@@ -52,6 +58,7 @@ import platform.windows.IDC_HAND
 import platform.windows.INVALID_FILE_ATTRIBUTES
 import platform.windows.INVALID_HANDLE_VALUE
 import platform.windows.InvalidateRect
+import platform.windows.KillTimer
 import platform.windows.LoadCursorW
 import platform.windows.LPARAM
 import platform.windows.LRESULT
@@ -65,6 +72,8 @@ import platform.windows.SetCursor
 import platform.windows.SetFocus
 import platform.windows.SetForegroundWindow
 import platform.windows.SetTextColor
+import platform.windows.SetTimer
+import platform.windows.SetWindowLongPtrW
 import platform.windows.SetWindowTextW
 import platform.windows.ShowWindow
 import platform.windows.SW_HIDE
@@ -75,11 +84,18 @@ import platform.windows.TRACKMOUSEEVENT
 import platform.windows.UINT
 import platform.windows.VK_BACK
 import platform.windows.VK_DOWN
+import platform.windows.VK_END
 import platform.windows.VK_ESCAPE
+import platform.windows.VK_HOME
+import platform.windows.VK_LEFT
 import platform.windows.VK_RETURN
+import platform.windows.VK_RIGHT
+import platform.windows.VK_SHIFT
+import platform.windows.VK_TAB
 import platform.windows.VK_UP
 import platform.windows.WCHARVar
 import platform.windows.WIN32_FIND_DATAW
+import platform.windows.WM_CHAR
 import platform.windows.WM_CLOSE
 import platform.windows.WM_COMMAND
 import platform.windows.WM_CTLCOLOREDIT
@@ -92,7 +108,10 @@ import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_MOUSEWHEEL
 import platform.windows.WM_PAINT
 import platform.windows.WM_SETFONT
+import platform.windows.WM_SYSKEYDOWN
+import platform.windows.WM_TIMER
 import platform.windows.WNDCLASSEXW
+import platform.windows.WNDPROC
 import platform.windows.WPARAM
 import platform.windows.WS_CAPTION
 import platform.windows.WS_CHILD
@@ -222,6 +241,8 @@ object DirectoryPickerDialog {
     private const val ID_PATH_EDIT = 101
     private const val ID_SEARCH_EDIT = 102
     private const val ID_NEWDIR_EDIT = 103
+    private const val TIP_TIMER: ULong = 1u
+    private const val TIP_DELAY_MS = 400u
 
     private var classRegistered = false
     private var dialogHwnd: HWND? = null
@@ -229,6 +250,7 @@ object DirectoryPickerDialog {
     private var editPath: HWND? = null
     private var editSearch: HWND? = null
     private var editNewDir: HWND? = null
+    private var origEditProc: WNDPROC? = null
     private var editBrush: HBRUSH? = null
     private var currentDpi = 96
 
@@ -250,6 +272,8 @@ object DirectoryPickerDialog {
     private var hits: List<RectHit> = emptyList()
     private var hoveredId: String? = null
     private var trackingMouse = false
+    private var tipId: String? = null
+    private var tipX = 0
     private var onPicked: ((String) -> Unit)? = null
     private var listBounds = intArrayOf(0, 0, 0, 0) // l, t, r, b in px
 
@@ -264,6 +288,7 @@ object DirectoryPickerDialog {
         onPicked = onPick
         hoveredId = null
         trackingMouse = false
+        tipId = null
         backStack.clear()
         forwardStack.clear()
         searchQuery = ""
@@ -352,6 +377,12 @@ object DirectoryPickerDialog {
         )
         if (h != null && font != null) {
             SendMessageW(h, WM_SETFONT.toUInt(), font.rawValue.toLong().toULong(), 1L)
+        }
+        if (h != null) {
+            val prev = SetWindowLongPtrW(h, GWLP_WNDPROC, staticCFunction(::dirPickerEditSubclassProc).rawValue.toLong())
+            if (origEditProc == null && prev != 0L) {
+                origEditProc = interpretCPointer<CFunction<(HWND?, UINT, WPARAM, LPARAM) -> LRESULT>>(nativeNullPtr + prev)
+            }
         }
         return h
     }
@@ -590,6 +621,140 @@ object DirectoryPickerDialog {
         close(target)
     }
 
+    private fun goBack() {
+        if (backStack.isNotEmpty()) {
+            val prev = backStack.removeAt(backStack.lastIndex)
+            forwardStack += currentDir
+            navigateTo(prev, pushBack = false)
+        }
+        dialogHwnd?.let { SetFocus(it) }
+    }
+
+    private fun goForward() {
+        if (forwardStack.isNotEmpty()) {
+            val next = forwardStack.removeAt(forwardStack.lastIndex)
+            backStack += currentDir
+            navigateTo(next, pushBack = false)
+        }
+        dialogHwnd?.let { SetFocus(it) }
+    }
+
+    private fun cycleFocus(current: HWND?, reverse: Boolean) {
+        val h = dialogHwnd ?: return
+        val order = buildList<HWND> {
+            editPath?.let(::add)
+            editSearch?.let(::add)
+            if (creatingDir) editNewDir?.let(::add)
+            add(h)
+        }
+        if (order.isEmpty()) return
+        val idx = order.indexOf(current)
+        val next = when {
+            idx < 0 -> if (reverse) order.last() else order.first()
+            reverse -> order[(idx - 1 + order.size) % order.size]
+            else -> order[(idx + 1) % order.size]
+        }
+        SetFocus(next)
+        InvalidateRect(h, null, 0)
+    }
+
+    internal fun handleEditMessage(edit: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+        val h = dialogHwnd
+        when (msg.toInt()) {
+            WM_SYSKEYDOWN -> {
+                val vk = wParam.toInt()
+                if (vk == VK_LEFT) { goBack(); return 0 }
+                if (vk == VK_RIGHT) { goForward(); return 0 }
+            }
+            WM_KEYDOWN -> {
+                when (wParam.toInt()) {
+                    VK_RETURN -> {
+                        when (edit) {
+                            editPath -> {
+                                val target = readEdit(editPath)
+                                navigateTo(target)
+                                if (errorText == null) h?.let { SetFocus(it) }
+                            }
+                            editNewDir -> createNewDirectory()
+                            editSearch -> {
+                                val firstDir = visibleEntries.firstOrNull { it.isDir }
+                                if (firstDir != null) selectedPath = firstDir.fullPath
+                                h?.let { SetFocus(it); InvalidateRect(it, null, 0) }
+                            }
+                        }
+                        return 0
+                    }
+                    VK_ESCAPE -> {
+                        when (edit) {
+                            editPath -> {
+                                val cur = readEdit(editPath)
+                                if (!cur.equals(currentDir, ignoreCase = true) || errorText != null) {
+                                    SetWindowTextW(edit, currentDir)
+                                    errorText = null
+                                    h?.let { InvalidateRect(it, null, 0) }
+                                } else {
+                                    h?.let { SetFocus(it); InvalidateRect(it, null, 0) }
+                                }
+                            }
+                            editSearch -> {
+                                if (searchQuery.isNotEmpty() || readEdit(editSearch).isNotEmpty()) {
+                                    SetWindowTextW(edit, "")
+                                    searchQuery = ""
+                                    applyFilterAndSort()
+                                    h?.let { InvalidateRect(it, null, 0) }
+                                } else {
+                                    h?.let { SetFocus(it); InvalidateRect(it, null, 0) }
+                                }
+                            }
+                            editNewDir -> {
+                                if (readEdit(editNewDir).isNotEmpty()) {
+                                    SetWindowTextW(edit, "")
+                                    errorText = null
+                                    h?.let { InvalidateRect(it, null, 0) }
+                                } else {
+                                    creatingDir = false
+                                    errorText = null
+                                    ShowWindow(edit, SW_HIDE)
+                                    h?.let { SetFocus(it); InvalidateRect(it, null, 0) }
+                                }
+                            }
+                        }
+                        return 0
+                    }
+                    VK_TAB -> {
+                        val shift = (GetKeyState(VK_SHIFT).toInt() and 0x8000) != 0
+                        cycleFocus(edit, reverse = shift)
+                        return 0
+                    }
+                }
+            }
+            WM_CHAR -> {
+                val ch = wParam.toInt()
+                if (ch == 13 || ch == 10 || ch == 9 || ch == 27) return 0
+            }
+        }
+        val orig = origEditProc
+        return if (orig != null) CallWindowProcW(orig, edit, msg, wParam, lParam) else DefWindowProcW(edit, msg, wParam, lParam)
+    }
+
+    internal fun isOpenForTest(): Boolean = dialogHwnd != null
+    internal fun hwndForTest(): HWND? = dialogHwnd
+    internal fun currentDirForTest(): String = currentDir
+    internal fun selectedPathForTest(): String? = selectedPath
+    internal fun visibleDirPathsForTest(): List<String> = visibleEntries.filter { it.isDir }.map { it.fullPath }
+    internal fun clickHitForTest(id: String): Boolean {
+        val hit = hits.firstOrNull { it.id == id } ?: return false
+        hit.onClick?.invoke()
+        dialogHwnd?.let { InvalidateRect(it, null, 0) }
+        return hit.onClick != null
+    }
+    internal fun hitTipForTest(id: String): String? = hits.firstOrNull { it.id == id }?.tip
+    internal fun navigateForTest(dir: String) = navigateTo(dir)
+    internal fun selectForTest(path: String?) { selectedPath = path }
+    internal fun editPathForTest(): HWND? = editPath
+    internal fun editSearchForTest(): HWND? = editSearch
+    internal fun refreshHitsForTest() { dialogHwnd?.let { paint(it) } }
+
     internal fun handleMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
         val x = (lParam.toInt() and 0xFFFF).toShort().toInt()
         val y = ((lParam.toInt() shr 16) and 0xFFFF).toShort().toInt()
@@ -597,6 +762,14 @@ object DirectoryPickerDialog {
             WM_ERASEBKGND -> return 1
             WM_CLOSE -> {
                 close(null)
+                return 0
+            }
+            WM_TIMER -> {
+                if (wParam == TIP_TIMER) {
+                    KillTimer(h, TIP_TIMER)
+                    tipId = hoveredId
+                    InvalidateRect(h, null, 0)
+                }
                 return 0
             }
             WM_CTLCOLOREDIT -> {
@@ -615,20 +788,31 @@ object DirectoryPickerDialog {
                     scrollOffset = 0
                     applyFilterAndSort()
                     InvalidateRect(h, null, 0)
+                } else if (notify == EN_CHANGE && id == ID_PATH_EDIT && errorText != null) {
+                    errorText = null
+                    InvalidateRect(h, null, 0)
                 }
                 return 0
+            }
+            WM_SYSKEYDOWN -> {
+                when (wParam.toInt()) {
+                    VK_LEFT -> { goBack(); return 0 }
+                    VK_RIGHT -> { goForward(); return 0 }
+                }
             }
             WM_KEYDOWN -> {
                 val vk = wParam.toInt()
                 val focus = GetFocus()
                 when (vk) {
+                    VK_TAB -> {
+                        val shift = (GetKeyState(VK_SHIFT).toInt() and 0x8000) != 0
+                        cycleFocus(focus, reverse = shift)
+                        return 0
+                    }
                     VK_ESCAPE -> {
                         if (creatingDir) {
                             creatingDir = false
                             editNewDir?.let { ShowWindow(it, SW_HIDE) }
-                            InvalidateRect(h, null, 0)
-                        } else if (selectedPath != null) {
-                            selectedPath = null
                             InvalidateRect(h, null, 0)
                         } else {
                             close(null)
@@ -637,11 +821,19 @@ object DirectoryPickerDialog {
                     }
                     VK_RETURN -> {
                         when (focus) {
-                            editPath -> navigateTo(readEdit(editPath))
+                            editPath -> {
+                                navigateTo(readEdit(editPath))
+                                if (errorText == null) SetFocus(h)
+                            }
                             editNewDir -> createNewDirectory()
                             else -> {
                                 val sel = selectedPath
-                                if (sel != null) navigateTo(sel) else confirmSelection()
+                                if (sel != null) {
+                                    navigateTo(sel)
+                                    SetFocus(h)
+                                } else {
+                                    confirmSelection()
+                                }
                             }
                         }
                         return 0
@@ -649,18 +841,20 @@ object DirectoryPickerDialog {
                     VK_BACK -> {
                         if (focus != editPath && focus != editSearch && focus != editNewDir) {
                             DirectoryPickerModel.parentOf(currentDir)?.let { navigateTo(it) }
+                            SetFocus(h)
                             return 0
                         }
                     }
-                    VK_UP, VK_DOWN -> {
+                    VK_UP, VK_DOWN, VK_HOME, VK_END -> {
                         if (focus != editPath && focus != editSearch && focus != editNewDir) {
                             val dirs = visibleEntries.filter { it.isDir }
                             if (dirs.isNotEmpty()) {
                                 val idx = dirs.indexOfFirst { it.fullPath.equals(selectedPath, ignoreCase = true) }
-                                val nextIdx = when {
-                                    idx < 0 -> if (vk == VK_DOWN) 0 else dirs.lastIndex
-                                    vk == VK_DOWN -> minOf(dirs.lastIndex, idx + 1)
-                                    else -> maxOf(0, idx - 1)
+                                val nextIdx = when (vk) {
+                                    VK_HOME -> 0
+                                    VK_END -> dirs.lastIndex
+                                    VK_DOWN -> if (idx < 0) 0 else minOf(dirs.lastIndex, idx + 1)
+                                    else -> if (idx < 0) dirs.lastIndex else maxOf(0, idx - 1)
                                 }
                                 selectedPath = dirs[nextIdx].fullPath
                                 ensureRowVisible(nextIdx)
@@ -693,13 +887,18 @@ object DirectoryPickerDialog {
                 val hit = hits.lastOrNull { it.contains(x, y) }
                 if (hit?.id != hoveredId) {
                     hoveredId = hit?.id
+                    tipId = null
+                    if (hit?.tip != null) SetTimer(h, TIP_TIMER, TIP_DELAY_MS, null) else KillTimer(h, TIP_TIMER)
                     InvalidateRect(h, null, 0)
                 }
+                if (tipId == null) tipX = x
                 SetCursor(LoadCursorW(null, if (hit?.onClick != null) IDC_HAND else IDC_ARROW))
                 return 0
             }
             WM_MOUSELEAVE -> {
                 trackingMouse = false
+                KillTimer(h, TIP_TIMER)
+                tipId = null
                 if (hoveredId != null) {
                     hoveredId = null
                     InvalidateRect(h, null, 0)
@@ -707,6 +906,7 @@ object DirectoryPickerDialog {
                 return 0
             }
             WM_LBUTTONUP -> {
+                tipId = null
                 val hit = hits.lastOrNull { it.contains(x, y) }
                 if (hit?.onClick != null) {
                     hit.onClick.invoke()
@@ -781,7 +981,16 @@ object DirectoryPickerDialog {
         val toolBtnSz = c.s(TOOL_BTN_DP)
         val toolBtnY = (toolsH - toolBtnSz) / 2
         val toolIconOff = (toolBtnSz - c.sf(20f)) / 2f
-        fun toolIcon(x: Int, id: String, icon: String, enabled: Boolean, active: Boolean = false, onClick: () -> Unit) {
+        fun toolIcon(
+            x: Int,
+            id: String,
+            icon: String,
+            enabled: Boolean,
+            tip: String,
+            disabledTip: String? = null,
+            active: Boolean = false,
+            onClick: () -> Unit,
+        ) {
             val bg = when {
                 active -> GdiTheme.selected
                 enabled && hoveredId == id -> GdiTheme.surfaceHighest
@@ -790,28 +999,25 @@ object DirectoryPickerDialog {
             if (bg != null) c.drawRoundRect(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, c.sf(10f), bg)
             val tint = if (!enabled) GdiTheme.outline else if (active || hoveredId == id) GdiTheme.onSurface else GdiTheme.onSurfaceVariant
             c.drawIcon(icon, x + toolIconOff, toolBtnY + toolIconOff, c.sf(20f), tint)
-            if (enabled) out += RectHit(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, id, onClick = onClick)
+            out += RectHit(
+                x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, id,
+                tip = if (enabled) tip else (disabledTip ?: tip),
+                onClick = if (enabled) onClick else null,
+            )
         }
 
         val canBack = backStack.isNotEmpty()
         val canFwd = forwardStack.isNotEmpty()
         val canUp = DirectoryPickerModel.parentOf(currentDir) != null
-        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack) {
-            if (backStack.isNotEmpty()) {
-                val prev = backStack.removeAt(backStack.lastIndex)
-                forwardStack += currentDir
-                navigateTo(prev, pushBack = false)
-            }
+        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack, "Back (Alt+Left)", "No previous folder") {
+            goBack()
         }
-        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd) {
-            if (forwardStack.isNotEmpty()) {
-                val next = forwardStack.removeAt(forwardStack.lastIndex)
-                backStack += currentDir
-                navigateTo(next, pushBack = false)
-            }
+        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd, "Forward (Alt+Right)", "No next folder") {
+            goForward()
         }
-        toolIcon(c.s(12 + 2 * TOOL_BTN_STEP_DP), "fp:up", MaterialIcons.ARROW_UPWARD, canUp) {
+        toolIcon(c.s(12 + 2 * TOOL_BTN_STEP_DP), "fp:up", MaterialIcons.ARROW_UPWARD, canUp, "Up (Backspace)", "Already at drive root") {
             DirectoryPickerModel.parentOf(currentDir)?.let { navigateTo(it) }
+            dialogHwnd?.let { SetFocus(it) }
         }
 
         val navEnd = c.s(12 + TOOL_ICON_SPAN_DP)
@@ -824,7 +1030,7 @@ object DirectoryPickerDialog {
         val focus = GetFocus()
         val fieldIconY = toolTop + (c.s(FIELD_DP) - c.sf(16f)) / 2f
 
-        c.drawField(pathL, toolTop, pathR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editPath)
+        c.drawField(pathL, toolTop, pathR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editPath, error = errorText != null && !creatingDir)
         c.drawIcon(MaterialIcons.FOLDER, pathL + c.sf(10f), fieldIconY, c.sf(16f), GdiTheme.onSurfaceVariant)
 
         c.drawField(searchL, toolTop, searchR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editSearch)
@@ -834,7 +1040,7 @@ object DirectoryPickerDialog {
         }
 
         val rightX = searchR + c.s(8)
-        toolIcon(rightX, "fp:newdir", MaterialIcons.CREATE_NEW_FOLDER, true, active = creatingDir) {
+        toolIcon(rightX, "fp:newdir", MaterialIcons.CREATE_NEW_FOLDER, true, "New folder", active = creatingDir) {
             creatingDir = !creatingDir
             errorText = null
             editNewDir?.let {
@@ -842,15 +1048,26 @@ object DirectoryPickerDialog {
                 if (creatingDir) {
                     SetWindowTextW(it, "")
                     SetFocus(it)
+                } else {
+                    dialogHwnd?.let { d -> SetFocus(d) }
                 }
             }
         }
-        toolIcon(rightX + c.s(TOOL_BTN_STEP_DP), "fp:hidden", MaterialIcons.VISIBILITY, true, active = showHidden) {
+        toolIcon(
+            rightX + c.s(TOOL_BTN_STEP_DP),
+            "fp:hidden",
+            MaterialIcons.VISIBILITY,
+            true,
+            if (showHidden) "Hide hidden files" else "Show hidden files",
+            active = showHidden,
+        ) {
             showHidden = !showHidden
             applyFilterAndSort()
+            dialogHwnd?.let { SetFocus(it) }
         }
-        toolIcon(rightX + c.s(2 * TOOL_BTN_STEP_DP), "fp:refresh", MaterialIcons.REFRESH, true) {
+        toolIcon(rightX + c.s(2 * TOOL_BTN_STEP_DP), "fp:refresh", MaterialIcons.REFRESH, true, "Refresh") {
             reloadEntries()
+            dialogHwnd?.let { SetFocus(it) }
         }
 
         // ---- Left Places Sidebar ----
@@ -1018,6 +1235,10 @@ object DirectoryPickerDialog {
             statusTint, GdiTheme.fontSmall(dpi),
             DT_LEFT or DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX,
         )
+
+        out.firstOrNull { it.id == tipId }?.let { hit ->
+            hit.tip?.let { c.drawTooltip(it, maxOf(hit.left, tipX), hit.bottom + c.s(4), w - c.s(8), h - c.s(8)) }
+        }
     }
 }
 
@@ -1025,4 +1246,10 @@ object DirectoryPickerDialog {
 private fun dirPickerWndProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
     if (hwnd == null) return 0
     return DirectoryPickerDialog.handleMessage(hwnd, msg, wParam, lParam)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun dirPickerEditSubclassProc(hwnd: HWND?, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
+    if (hwnd == null) return 0
+    return DirectoryPickerDialog.handleEditMessage(hwnd, msg, wParam, lParam)
 }

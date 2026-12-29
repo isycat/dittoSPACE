@@ -23,6 +23,7 @@ import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.openMenu
+import space.ditto.web.ui.rowMenu
 import space.ditto.web.ui.Md
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.T
@@ -312,7 +313,7 @@ private fun WikiSpaceView(space: String, path: String) {
             when (tree) {
                 Load.Loading -> E("div", "small mut", "padding:8px 12px") { T("Loading pages…") }
                 is Load.Failed -> E("div", "small", "padding:8px 12px;color:var(--err)") { T(tree.message) }
-                is Load.Ready -> WikiTree(space, tree.value, path) { treeOpen = false }
+                is Load.Ready -> WikiTree(space, tree.value, path, canWrite, canMove, canDelete) { treeOpen = false }
             }
             if (canWrite) E("button", "btn wnew", onClick = { newPage(space, path, (tree as? Load.Ready)?.value.orEmpty()) }) { Icon("add"); T("New page") }
         }
@@ -332,9 +333,10 @@ private fun WikiSpaceView(space: String, path: String) {
 }
 
 @Composable
-private fun WikiTree(space: String, entries: List<WEntry>, current: String, onPick: () -> Unit) {
+private fun WikiTree(space: String, entries: List<WEntry>, current: String, canWrite: Boolean, canMove: Boolean, canDelete: Boolean, onPick: () -> Unit) {
     // Ancestors of the open page start expanded; the rest remember their own state.
     var open by remember(space) { mutableStateOf(emptySet<String>()) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(current) {
         val anc = mutableSetOf<String>()
         var p = current
@@ -348,18 +350,98 @@ private fun WikiTree(space: String, entries: List<WEntry>, current: String, onPi
         while (p.contains('/')) { p = p.substringBeforeLast('/'); if (p !in open) return false }
         return true
     }
-    E("nav", "wtree", attrs = mapOf("aria-label" to "Pages")) {
-        entries.filter(::visible).forEach { e ->
+    fun openRename(entry: WEntry) {
+        scope.launch {
+            try {
+                val p = parsePage(api("GET", "/api/wiki/$space/pages/${entry.path}"))
+                movePage(p)
+            } catch (err: Throwable) {
+                Ui.toast(err.message ?: "Could not open rename dialog")
+            }
+        }
+    }
+    fun openDelete(entry: WEntry) {
+        scope.launch {
+            try {
+                val p = parsePage(api("GET", "/api/wiki/$space/pages/${entry.path}"))
+                deletePage(p)
+            } catch (err: Throwable) {
+                Ui.toast(err.message ?: "Could not open delete dialog")
+            }
+        }
+    }
+    val visEntries = entries.filter(::visible)
+    org.jetbrains.compose.web.dom.Nav({
+        classes("wtree")
+        attr("aria-label", "Pages")
+        attr("role", "tree")
+        onKeyDown { e ->
+            val nav = e.currentTarget as? HTMLElement ?: return@onKeyDown
+            val links = nav.querySelectorAll("a[data-wpath]")
+            val list = (0 until links.length).mapNotNull { links.item(it) as? HTMLElement }
+            if (list.isEmpty()) return@onKeyDown
+            val curEl = (kotlinx.browser.document.activeElement as? HTMLElement)?.closest("[data-wpath]") as? HTMLElement
+            val idx = list.indexOf(curEl)
+            val entry = visEntries.getOrNull(idx)
+            when (e.key) {
+                "ArrowDown" -> {
+                    e.preventDefault(); e.stopPropagation()
+                    val next = if (idx < 0) 0 else (idx + 1).coerceAtMost(list.lastIndex)
+                    list[next].focus()
+                }
+                "ArrowUp" -> {
+                    e.preventDefault(); e.stopPropagation()
+                    val prev = if (idx < 0) list.lastIndex else (idx - 1).coerceAtLeast(0)
+                    list[prev].focus()
+                }
+                "ArrowRight" -> if (entry != null && entry.children > 0) {
+                    e.preventDefault(); e.stopPropagation()
+                    if (entry.path !in open) open = open + entry.path
+                    else list.getOrNull(idx + 1)?.focus()
+                }
+                "ArrowLeft" -> if (entry != null) {
+                    e.preventDefault(); e.stopPropagation()
+                    if (entry.children > 0 && entry.path in open) {
+                        open = open - entry.path
+                    } else if (entry.path.contains('/')) {
+                        val parentPath = entry.path.substringBeforeLast('/')
+                        val parentIdx = visEntries.indexOfFirst { it.path == parentPath }
+                        if (parentIdx >= 0) list[parentIdx].focus()
+                    }
+                }
+                "F2" -> if (entry != null && canMove && !entry.folder) {
+                    e.preventDefault(); e.stopPropagation()
+                    openRename(entry)
+                }
+            }
+        }
+    }) {
+        visEntries.forEach { e ->
             val depth = e.path.count { it == '/' }
-            E("div", "wnode" + (if (e.path == current) " on" else "") + if (e.folder) " folder" else "", "padding-left:${8 + depth * 16}px") {
+            val isOpen = e.path in open
+            Div({
+                classes("wnode")
+                if (e.path == current) classes("on")
+                if (e.folder) classes("folder")
+                attr("role", "treeitem")
+                if (e.children > 0) attr("aria-expanded", isOpen.toString())
+                style { property("padding-left", "${8 + depth * 16}px") }
+                rowMenu {
+                    buildList {
+                        add(MenuItem("open_in_new", "Open") { onPick(); Ui.navigate(wikiUrl(space, e.path)) })
+                        if (canWrite) add(MenuItem("add", "New child page") { newPage(space, e.path, entries) })
+                        if (canMove && !e.folder) add(MenuItem("drive_file_move", "Rename / Move", keys = listOf("F2")) { openRename(e) })
+                        if (canDelete && !e.folder) add(MenuItem("delete", "Delete", danger = true, dividerBefore = true) { openDelete(e) })
+                    }
+                }
+            }) {
                 if (e.children > 0) {
-                    val isOpen = e.path in open
                     E("button", "wtw" + if (isOpen) " open" else "", title = if (isOpen) "Collapse" else "Expand",
-                        attrs = mapOf("aria-expanded" to isOpen.toString()),
+                        attrs = mapOf("aria-expanded" to isOpen.toString(), "tabindex" to "-1"),
                         onClick = { open = if (isOpen) open - e.path else open + e.path }) { Icon("chevron_right", "s") }
                 } else E("span", "wtw none")
                 Icon(if (e.children > 0) "folder" else "description", "s")
-                E("a", "grow ell", href = wikiUrl(space, e.path), onClick = onPick) { T(e.title) }
+                E("a", "grow ell", href = wikiUrl(space, e.path), attrs = mapOf("data-wpath" to e.path), onClick = onPick) { T(e.title) }
             }
         }
     }

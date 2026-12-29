@@ -191,8 +191,14 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                             value(editTitle)
                             onInput { editTitle = it.value }
                             onKeyDown { e ->
-                                if (e.key == "Escape") { e.preventDefault(); editing = false }
-                                if (e.key == "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveEdit() }
+                                when {
+                                    e.key == "Escape" -> {
+                                        e.preventDefault(); e.stopPropagation()
+                                        if (editTitle != item.title) editTitle = item.title
+                                        else editing = false
+                                    }
+                                    e.key == "Enter" && !(e.nativeEvent as org.w3c.dom.events.KeyboardEvent).isComposing -> { e.preventDefault(); saveEdit() }
+                                }
                             }
                             if (!editFromBody) ref { it.focus(); onDispose { } }
                         }
@@ -314,7 +320,15 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                         if (editing) Button({ classes("btn", "sm", "txt"); onClick { editing = false } }) { Text("Cancel") }
                         Button({
                             classes("btn", "sm")
-                            if (saving || (editing && !isProject && editTitle.isBlank())) attr("disabled", "")
+                            val disReason = when {
+                                saving -> "Saving…"
+                                editing && !isProject && editTitle.isBlank() -> "Enter a title first"
+                                else -> null
+                            }
+                            if (disReason != null) {
+                                attr("disabled", "")
+                                attr("title", disReason)
+                            }
                             onClick { if (editing) saveEdit() else saveTicks() }
                         }) { Text(if (saving) "Saving…" else "Save changes") }
                     }),
@@ -443,7 +457,18 @@ private fun Composer(me: String?, inModal: Boolean = false, onSend: (String) -> 
         Div({ classes("tools") }) {
             Span({ classes("end", "row") }) {
                 Button({
-                    classes("btn", "sm"); if (text.isBlank() || uploading) attr("disabled", "")
+                    classes("btn", "sm")
+                    val disReason = when {
+                        uploading -> "Uploading picture…"
+                        text.isBlank() -> "Write a comment first"
+                        else -> null
+                    }
+                    if (disReason != null) {
+                        attr("disabled", "")
+                        attr("title", disReason)
+                    } else {
+                        attr("title", "Post comment  Ctrl+Enter")
+                    }
                     onClick { onSend(text.trim()); text = "" }
                 }) { Text("Comment") }
             }

@@ -221,6 +221,9 @@ object Ui {
         // Shallow navigation: same-origin links to app paths update the route without a page load.
         document.addEventListener("click", { e ->
             val me = e as org.w3c.dom.events.MouseEvent
+            if (Ui.focus >= 0 && (e.target as? org.w3c.dom.Element)?.closest("[data-row], button, a, input, textarea, [role='menu'], [role='dialog']") == null) {
+                Ui.focus = -1
+            }
             if (me.defaultPrevented || me.button.toInt() != 0 || me.ctrlKey || me.metaKey || me.shiftKey || me.altKey) return@addEventListener
             val a = (e.target as? org.w3c.dom.Element)?.closest("a[href]") as? org.w3c.dom.HTMLAnchorElement ?: return@addEventListener
             if (a.target.isNotEmpty() || a.hasAttribute("download") || a.origin != window.location.origin) return@addEventListener

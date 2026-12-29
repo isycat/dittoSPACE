@@ -11,6 +11,7 @@ import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Input
 import org.w3c.dom.HTMLInputElement
 import org.w3c.files.FileReader
@@ -19,6 +20,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.T
+import space.ditto.web.ui.dialogBehavior
 import kotlin.js.json
 
 /** The signed-in member as dittoSPACE knows them (GET /api/me, backend 4334afb), never as Google or Firebase name them. */
@@ -160,8 +162,38 @@ fun ProfileDialog(s: SessionState.Member) {
         inp.click()
     }
 
+    fun saveProfile() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                Profile.save(name.trim().takeIf { it != shown }, status.trim(), avatar, newHandle.takeIf { it != handle })
+                // The handle is the member's id, which every open screen holds on to.
+                if (newHandle != handle) window.location.reload()
+                else { Ui.toast("Profile saved"); Profile.open = false }
+            }
+            catch (e: Throwable) { Ui.toast("Not saved: ${e.message}") }
+            busy = false
+        }
+    }
+
+    val behavior = dialogBehavior(
+        onEnter = { if (!askDiscard) saveProfile() },
+        onEscape = {
+            if (!busy && !askDiscard) {
+                val changed = name.trim() != shown || status.trim() != p?.status.orEmpty() || newHandle != handle || avatar != choiceOf(p)
+                if (changed) askDiscard = true else Profile.open = false
+            }
+        },
+    )
     E("div", "itemscrim", onClick = { if (!busy) askDiscard = true })
-    E("div", "itemmodal dsdlg profile", attrs = mapOf("role" to "dialog", "aria-modal" to "true", "aria-label" to "Edit profile")) {
+    Div({
+        classes("itemmodal", "dsdlg", "profile")
+        attr("role", "dialog")
+        attr("aria-modal", "true")
+        attr("aria-label", "Edit profile")
+        ref(behavior)
+    }) {
         E("div", "imbar") {
             E("h3") { T("Edit profile") }
             E("button", "ib end", title = "Close  Esc", onClick = { Profile.open = false }) { Icon("close") }
@@ -238,7 +270,7 @@ fun ProfileDialog(s: SessionState.Member) {
                                         key = "handle",
                                         label = "Confirm your handle (@$handle)",
                                         placeholder = handle,
-                                        hint = "Type @$handle to confirm. Permanently deletes your account record, profile, uploaded picture, and read state. Messages and items you wrote keep only your handle.",
+                                        hint = "Type @$handle to confirm. Permanently deletes your dittoSPACE account record, profile, uploaded picture, and read state, and retires your handle so nobody else can reuse it. Your underlying Firebase sign-in record is kept in case it is shared with other apps.",
                                         mono = true,
                                     ),
                                 ),
@@ -262,21 +294,7 @@ fun ProfileDialog(s: SessionState.Member) {
         }
         E("div", "dlgfoot") {
             E("button", "btn out", onClick = { Profile.open = false }) { T("Cancel") }
-            E("button", "btn", onClick = {
-                if (!busy) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            Profile.save(name.trim().takeIf { it != shown }, status.trim(), avatar, newHandle.takeIf { it != handle })
-                            // The handle is the member's id, which every open screen holds on to.
-                            if (newHandle != handle) window.location.reload()
-                            else { Ui.toast("Profile saved"); Profile.open = false }
-                        }
-                        catch (e: Throwable) { Ui.toast("Not saved: ${e.message}") }
-                        busy = false
-                    }
-                }
-            }) { T(if (busy) "Saving…" else "Save") }
+            E("button", "btn", onClick = { saveProfile() }) { T(if (busy) "Saving…" else "Save") }
         }
     }
     DiscardConfirmDialog(

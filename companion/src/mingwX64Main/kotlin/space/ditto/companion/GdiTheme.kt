@@ -368,12 +368,13 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         return r
     }
 
-    /** The well behind a text field or a picker; [focused] draws the ring. */
-    fun drawField(l: Int, t: Int, r: Int, b: Int, fill: COLORREF, focused: Boolean = false) {
+    /** The well behind a text field or a picker; [focused] draws the ring, [error] draws a red ring. */
+    fun drawField(l: Int, t: Int, r: Int, b: Int, fill: COLORREF, focused: Boolean = false, error: Boolean = false) {
         drawRoundRect(l, t, r, b, sf(8f), fill)
-        if (focused) {
+        if (error || focused) {
+            val ring = if (error) GdiTheme.error else GdiTheme.primary
             ensureGfx()?.let {
-                ds_gfx_stroke_round_rect(it, l + sf(1f), t + sf(1f), r - l - sf(2f), b - t - sf(2f), sf(7f), GdiTheme.toArgb(GdiTheme.primary), sf(2f))
+                ds_gfx_stroke_round_rect(it, l + sf(1f), t + sf(1f), r - l - sf(2f), b - t - sf(2f), sf(7f), GdiTheme.toArgb(ring), sf(2f))
             }
         }
     }

@@ -5,12 +5,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
 import kotlinx.browser.window
 import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
+import org.w3c.dom.HTMLElement
+import org.w3c.dom.events.KeyboardEvent
+import org.w3c.dom.events.MouseEvent
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.EnumTag
 import space.ditto.web.ui.FreeTag
@@ -19,6 +23,8 @@ import space.ditto.web.ui.KindBadge
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.Prio
 import space.ditto.web.ui.ScrollHints
+import space.ditto.web.ui.focusMenuRowOnHover
+import space.ditto.web.ui.handleMenuKeyDown
 
 /**
  * Shared Material 3 filter chips (`Priority`, `Type`, `Tags`, `Person`) used across Board, List, and Roadmap
@@ -61,15 +67,28 @@ internal fun PriorityFilterChip(ok: List<BoardRow>, filter: Filter) {
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({
                 classes("pop", "sheet", "keymenu"); if (alignRight) classes("align-end")
-                attr("role", "menu")
+                attr("role", "menu"); attr("tabindex", "-1")
                 clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+                onKeyDown { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { open = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
             }) {
                 (0..4).forEach { p ->
                     val term = "priority:P$p"
                     val isOn = filter.has(term)
                     val n = ok.count { it.priority == p }
                     Div({
-                        classes("mi"); if (isOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", isOn.toString())
+                        classes("mi"); if (isOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", isOn.toString()); attr("tabindex", "-1")
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                     }) {
                         Prio(p)
@@ -81,7 +100,7 @@ internal fun PriorityFilterChip(ok: List<BoardRow>, filter: Filter) {
                 if (on.isNotEmpty()) {
                     Div({ classes("mdiv"); attr("role", "separator") })
                     Div({
-                        classes("mi", "mclear"); attr("role", "menuitem")
+                        classes("mi", "mclear"); attr("role", "menuitem"); attr("tabindex", "-1")
                         onClick {
                             var t = BacklogPrefs.filter
                             on.forEach { p -> t = Filter(t).toggle("priority:P$p") }
@@ -131,15 +150,28 @@ internal fun KeyFilterChip(key: String, label: String, values: List<String>, enu
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
-                attr("role", "menu")
+                attr("role", "menu"); attr("tabindex", "-1")
                 clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+                onKeyDown { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { open = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
             }) {
                 ScrollHints("keymenu-scroll", nav = false) {
                     counts.forEach { (v, n) ->
                         val term = "$key:${v.lowercase()}"
                         val on = f.has(term)
                         Div({
-                            classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
+                            classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString()); attr("tabindex", "-1")
                             onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                         }) {
                             when {
@@ -158,7 +190,7 @@ internal fun KeyFilterChip(key: String, label: String, values: List<String>, enu
                     if (active > 0) {
                         Div({ classes("mdiv"); attr("role", "separator") })
                         Div({
-                            classes("mi", "mclear"); attr("role", "menuitem")
+                            classes("mi", "mclear"); attr("role", "menuitem"); attr("tabindex", "-1")
                             onClick {
                                 var t = BacklogPrefs.filter
                                 counts.filter { f.has("$key:${it.key.lowercase()}") }.forEach { t = Filter(t).toggle("$key:${it.key.lowercase()}") }
@@ -216,16 +248,29 @@ internal fun AssigneeFilterChip(ok: List<BoardRow>, filter: Filter, me: String?,
             Div({ classes("scrim-clear"); onClick { open = false } })
             Div({
                 classes("pop", "sheet", "keymenu", "has-hints"); if (alignRight) classes("align-end")
-                attr("role", "menu")
+                attr("role", "menu"); attr("tabindex", "-1")
                 clampLeft?.let { dx -> style { property("left", "${dx}px") } }
+                onKeyDown { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { open = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
             }) {
                 ScrollHints("keymenu-scroll", nav = false) {
                     Div({
-                        classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString())
+                        classes("mi"); if (meOn) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", meOn.toString()); attr("tabindex", "-1")
                         onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle("attention:me")) }
                     }) {
                         Icon("person", "s")
-                        Span { Text("Me") }
+                        Span({ classes("ell") }) { Text("Me") }
                         Span({ classes("mi-cnt", "num") }) { Text(meCount.toString()) }
                         if (meOn) Span({ classes("mchk") }) { Icon("check") }
                     }
@@ -237,7 +282,7 @@ internal fun AssigneeFilterChip(ok: List<BoardRow>, filter: Filter, me: String?,
                             val isPerson = v in names || v.lowercase() in assignedIds
                             val displayName = names[v]?.name ?: v
                             Div({
-                                classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString())
+                                classes("mi"); if (on) classes("on"); attr("role", "menuitemcheckbox"); attr("aria-checked", on.toString()); attr("tabindex", "-1")
                                 onClick { BacklogPrefs.setFilter(Filter(BacklogPrefs.filter).toggle(term)) }
                             }) {
                                 if (isPerson) {
@@ -254,7 +299,7 @@ internal fun AssigneeFilterChip(ok: List<BoardRow>, filter: Filter, me: String?,
                     if (active > 0) {
                         Div({ classes("mdiv"); attr("role", "separator") })
                         Div({
-                            classes("mi", "mclear"); attr("role", "menuitem")
+                            classes("mi", "mclear"); attr("role", "menuitem"); attr("tabindex", "-1")
                             onClick {
                                 var t = BacklogPrefs.filter
                                 if (meOn) t = Filter(t).toggle("attention:me")

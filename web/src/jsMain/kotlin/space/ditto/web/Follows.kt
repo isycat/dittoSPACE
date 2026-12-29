@@ -7,15 +7,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.browser.document
 import kotlinx.coroutines.launch
-import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
+import org.jetbrains.compose.web.dom.Span
+import org.w3c.dom.HTMLElement
+import org.w3c.dom.events.KeyboardEvent
+import org.w3c.dom.events.MouseEvent
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.ScrollHints
 import space.ditto.web.ui.T
+import space.ditto.web.ui.focusMenuRowOnHover
+import space.ditto.web.ui.handleMenuKeyDown
 import space.ditto.web.ui.openMenu
 import kotlin.js.json
 
@@ -150,7 +157,26 @@ fun ProjectFollowers(project: String) {
         }
         if (open) {
             E("div", "scrim-clear", onClick = { open = false })
-            E("div", "pop sheet keymenu has-hints align-end robotsmenu", "top:36px", attrs = mapOf("role" to "menu", "aria-label" to "Project robots")) {
+            Div({
+                classes("pop", "sheet", "keymenu", "has-hints", "align-end", "robotsmenu")
+                style { property("top", "36px") }
+                attr("role", "menu"); attr("aria-label", "Project robots"); attr("tabindex", "-1")
+                onKeyDown { e ->
+                    // Its rows have buttons of their own, which Tab reaches.
+                    if (e.key == "Tab") { e.stopPropagation(); return@onKeyDown }
+                    val menu = e.currentTarget as? HTMLElement ?: return@onKeyDown
+                    handleMenuKeyDown(e.nativeEvent as KeyboardEvent, menu, onClose = { open = false })
+                }
+                onMouseMove { e ->
+                    val menu = e.currentTarget as? HTMLElement ?: return@onMouseMove
+                    focusMenuRowOnHover(e.nativeEvent as MouseEvent, menu)
+                }
+                ref { el ->
+                    val before = document.activeElement as? HTMLElement
+                    el.focus()
+                    onDispose { if (document.activeElement == null || document.activeElement === document.body) before?.focus() }
+                }
+            }) {
                 ScrollHints("keymenu-scroll", nav = false) {
                     E("div", "mh") { T("Project robots") }
                     if (owners.isEmpty() && fans.isEmpty()) {
@@ -159,7 +185,7 @@ fun ProjectFollowers(project: String) {
                         }
                     }
                     owners.forEach { c ->
-                        E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                        E("div", "mi", attrs = mapOf("role" to "menuitem", "tabindex" to "-1")) {
                             Avatar(c.id, "xs")
                             E("span", "grow ell who bot") { T(c.id) }
                             E("span", "small mut") { T("owner") }
@@ -170,7 +196,7 @@ fun ProjectFollowers(project: String) {
                         }
                     }
                     fans.forEach { c ->
-                        E("div", "mi", attrs = mapOf("role" to "menuitem")) {
+                        E("div", "mi", attrs = mapOf("role" to "menuitem", "tabindex" to "-1")) {
                             Avatar(c.id, "xs")
                             E("span", "grow ell who bot") { T(c.id) }
                             if (canManage) Button({
@@ -183,7 +209,7 @@ fun ProjectFollowers(project: String) {
                         E("div", "mdiv", attrs = mapOf("role" to "separator"))
                         E("div", "mh") { T("Add robot") }
                         add.forEach { c ->
-                            E("div", "mi", attrs = mapOf("role" to "menuitem"), onClick = { change(c.id, true) }) {
+                            E("div", "mi", attrs = mapOf("role" to "menuitem", "tabindex" to "-1"), onClick = { change(c.id, true) }) {
                                 Icon("add", "s")
                                 E("span", "grow ell who bot") { T(c.id) }
                                 E("span", "small mut ell", "max-width:96px;flex:none") { T(Follows.projectName(c.project)) }

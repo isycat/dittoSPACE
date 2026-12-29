@@ -836,8 +836,21 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                     })
                     Div({
                         classes("pop", "sheet", "ov-cols-pop")
-                        attr("role", "menu")
+                        attr("role", "menu"); attr("tabindex", "-1")
                         onClick { it.stopPropagation() }
+                        onKeyDown { e ->
+                            val menu = e.currentTarget as? org.w3c.dom.HTMLElement ?: return@onKeyDown
+                            space.ditto.web.ui.handleMenuKeyDown(e.nativeEvent as org.w3c.dom.events.KeyboardEvent, menu, onClose = { colsOpen = false })
+                        }
+                        onMouseMove { e ->
+                            val menu = e.currentTarget as? org.w3c.dom.HTMLElement ?: return@onMouseMove
+                            space.ditto.web.ui.focusMenuRowOnHover(e.nativeEvent as org.w3c.dom.events.MouseEvent, menu)
+                        }
+                        ref { el ->
+                            val before = kotlinx.browser.document.activeElement as? org.w3c.dom.HTMLElement
+                            el.focus()
+                            onDispose { if (kotlinx.browser.document.activeElement == null || kotlinx.browser.document.activeElement === kotlinx.browser.document.body) before?.focus() }
+                        }
                     }) {
                         Div({
                             ref { el ->
@@ -851,7 +864,7 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                                     classes("mi")
                                     if (isVis) classes("on")
                                     attr("data-drag", col.key); attr("data-group", "")
-                                    attr("role", "menuitemcheckbox"); attr("aria-checked", isVis.toString()); attr("title", "Drag to change the order")
+                                    attr("role", "menuitemcheckbox"); attr("aria-checked", isVis.toString()); attr("tabindex", "-1"); attr("title", "Drag to change the order")
                                     onClick { OverviewPrefs.toggleCol(col.key, col.defaultVisible) }
                                 }) {
                                     E("span", "ov-col-ic", col.iconColor?.let { "color:$it" }) { Icon(col.icon, "s") }
@@ -865,6 +878,8 @@ private fun LiveProjects(o: Overview, byProjectCoords: Map<String, List<Coord>>,
                             Button({
                                 classes("mi")
                                 attr("type", "button")
+                                attr("role", "menuitem")
+                                attr("tabindex", "-1")
                                 onClick {
                                     colsOpen = false
                                     manageCustomColumnsDialog { onReload() }
