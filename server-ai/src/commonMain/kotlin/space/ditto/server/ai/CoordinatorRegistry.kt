@@ -370,6 +370,8 @@ class CoordinatorRegistry(
 
     /** Ensures robots registered for already-private projects have access unless explicitly removed by an owner. */
     suspend fun syncPrivateProjectRobots() {
+        // Until the saved config is read, every project counts as private.
+        if (!accessControl.isSavedConfigRead()) return
         val byProject = coordinators.values
             .filter { it.project.isNotBlank() }
             .groupBy { it.project.trim().lowercase() }
@@ -396,7 +398,7 @@ class CoordinatorRegistry(
         } ?: normalized
         persistCoordinator(safeId)
         if (saved.project.isNotBlank()) {
-            val isPriv = runCatching { accessControl.isProjectPrivate(saved.project, dtoPrivate = projectPrivateResolver(saved.project)) }.getOrDefault(false)
+            val isPriv = accessControl.isSavedConfigRead() && runCatching { accessControl.isProjectPrivate(saved.project, dtoPrivate = projectPrivateResolver(saved.project)) }.getOrDefault(false)
             if (isPriv) {
                 runCatching { accessControl.ensureProjectRobotsAccess(saved.project, listOf(saved.id), authorId = saved.id) }
             }

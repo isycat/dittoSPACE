@@ -63,6 +63,9 @@ class AiPersistenceTest {
         /** Completed when GitHub may answer. */
         var gate: CompletableDeferred<Unit>? = null
 
+        /** While set, every request fails. */
+        var down = false
+
         init {
             for ((k, v) in initial) {
                 files[k] = "sha-${shaSeq++}" to v
@@ -72,6 +75,7 @@ class AiPersistenceTest {
         fun client(): GitHubClient {
             val http = HttpClient(MockEngine { req ->
                 gate?.await()
+                if (down) return@MockEngine respond("", HttpStatusCode.BadGateway)
                 val prefix = "/repos/org/data/contents/"
                 val path = req.url.encodedPath.removePrefix(prefix)
                 when (req.method) {
@@ -260,6 +264,40 @@ class AiPersistenceTest {
         assertEquals(listOf("v1", "t", "v2", "main"), reg2.get("ds-claude")!!.let { listOf(it.wakePrompt, it.wakePromptAt, it.wakePromptAsked, it.wakeTarget) })
         assertEquals(1, reg2.listCompanionDevices().size)
         assertEquals("win-pc", reg2.listCompanionDevices()[0].id)
+    }
+
+    @Test
+    fun aStartThatCannotReadTheSavedRolesLeavesThemAlone() = runTest {
+        val yaml = """
+            version: 3
+            roles:
+              robot: [PROJECTS_READ]
+              helper: [ROBOTS_MANAGE]
+              owner: [ADMIN]
+            actors:
+              open-1: [helper]
+            private_projects: [secret]
+        """.trimIndent()
+        val access = InMemoryGitHubMock(mapOf("config/access.yaml" to yaml))
+        val fsMock = InMemoryFirestoreMock()
+        CoordinatorRegistry(firestore = fsMock.client()).run {
+            register(CoordinatorRecord(id = "open-1", project = "open", runtime = "codex"))
+            register(CoordinatorRecord(id = "secret-1", project = "secret", runtime = "codex"))
+        }
+
+        access.down = true
+        val ac = AccessControl(github = access.client())
+        val reg = CoordinatorRegistry(firestore = fsMock.client(), accessControl = ac)
+        assertNotNull(reg.get("open-1"))
+        access.down = false
+        assertEquals(yaml, access.files["config/access.yaml"]?.second)
+
+        // Read again: only the private project's robot gets access, and the given role stays.
+        reg.syncPrivateProjectRobots()
+        val saved = AccessControl.parseAccessYaml(access.files["config/access.yaml"]!!.second)
+        assertEquals(mapOf("open-1" to listOf("helper")), saved.actors)
+        assertEquals(mapOf("secret" to mapOf("secret-1" to listOf("robot"))), saved.projects)
+        assertEquals(setOf("secret"), saved.privateProjects)
     }
 
     @Test

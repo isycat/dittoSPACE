@@ -482,6 +482,83 @@ class AccessControlTest {
         assertTrue("secret-claude" in reparsed.revokedProjectRobots["secret"].orEmpty())
     }
 
+    /** A data repo with a saved access.yaml that cannot be read while [broken] is set. */
+    private class SavedAccess(var yaml: String) {
+        var broken = true
+        var saves = 0
+
+        @OptIn(ExperimentalEncodingApi::class)
+        val github = GitHubClient(
+            http = HttpClient(MockEngine { req ->
+                val json = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                when {
+                    req.method == HttpMethod.Put -> {
+                        val body = CoreJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject
+                        yaml = Base64.decode(body["content"]!!.jsonPrimitive.content).decodeToString()
+                        saves++
+                        respond("""{"content":{"sha":"sha-new"}}""", HttpStatusCode.OK, json)
+                    }
+                    broken -> respond("", HttpStatusCode.BadGateway)
+                    else -> {
+                        val body = buildJsonObject {
+                            put("path", "config/access.yaml")
+                            put("sha", "sha-old")
+                            put("encoding", "base64")
+                            put("content", Base64.encode(yaml.encodeToByteArray()))
+                        }
+                        respond(CoreJson.encodeToString(body), HttpStatusCode.OK, json)
+                    }
+                }
+            }),
+            owner = "org",
+            repo = "data",
+            tokenProvider = { "tok" },
+        )
+    }
+
+    @Test
+    fun nothingIsSavedOverRolesThatWereNotReadYet() = testApplication {
+        val saved = SavedAccess(
+            """
+            version: 3
+            roles:
+              robot: [PROJECTS_READ]
+              helper: [PROJECTS_READ, ROBOTS_MANAGE]
+              owner: [ADMIN]
+            actors:
+              alpha-1: [helper]
+            """.trimIndent(),
+        )
+        val before = saved.yaml
+        val sam = Member(id = "sam", name = "Sam", role = "owner")
+        val ac = AccessControl(github = saved.github, membersProvider = { listOf(sam) })
+        application { routing { ac.install(this, SessionVerifier { if (it == "sam") MemberPrincipal(sam) else null }) } }
+        suspend fun put() = client.put("/api/access") {
+            cookie("__session", "sam")
+            contentType(ContentType.Application.Json)
+            setBody("""{"set_actors":{"beta-1":["helper"]}}""")
+        }.status
+
+        assertFalse(ac.isSavedConfigRead())
+        assertFailsWith<IllegalStateException> { ac.ensureProjectRobotsAccess("one", listOf("beta-1")) }
+        assertFailsWith<IllegalStateException> { ac.setProjectPrivate("one", true, "sam") }
+        assertFailsWith<IllegalStateException> { ac.removeActor("beta-1", "sam") }
+        assertFailsWith<IllegalStateException> { ac.saveConfig(AccessConfig.DEFAULT, "sam") }
+        assertEquals(HttpStatusCode.ServiceUnavailable, put())
+        assertEquals(0, saved.saves)
+        assertEquals(before, saved.yaml)
+
+        // Once the file can be read, changes are added to what it holds.
+        saved.broken = false
+        assertTrue(ac.isSavedConfigRead())
+        ac.ensureProjectRobotsAccess("one", listOf("beta-1"))
+        assertEquals(HttpStatusCode.OK, put())
+        val after = AccessControl.parseAccessYaml(saved.yaml)
+        assertEquals(mapOf("alpha-1" to listOf("helper"), "beta-1" to listOf("helper")), after.actors)
+        assertEquals(mapOf("beta-1" to listOf("robot")), after.projects["one"])
+        assertTrue("helper" in after.roles)
+    }
+
     @Test
     fun dittospaceAssistantRoleHasRobotsManageAndLawbookWriteAndRoundTripsYaml() = runTest {
         val ac = AccessControl(

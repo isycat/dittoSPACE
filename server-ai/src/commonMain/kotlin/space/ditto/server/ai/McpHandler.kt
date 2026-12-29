@@ -1484,7 +1484,15 @@ class McpHandler(
         accessControl.require(coordinatorId, "robot", Permission.ROBOTS_MANAGE)
         val svc = chat ?: return "chat unavailable"
         val channel = channelToManage(svc, coordinatorId, args)
-        val robot = coordinators.find(strArg(args, "robot")) ?: refuse("robot not found", "there is no robot called ${strArg(args, "robot")}")
+        val asked = strArg(args, "robot")
+        val robot = coordinators.find(asked)
+        if (robot == null) {
+            // A robot that is gone can still be on the channel's list. Only that list: the owners can be people.
+            val left = channel.coordinators.firstOrNull { it.equals(asked.trim(), ignoreCase = true) }
+                ?: refuse("robot not found", "there is no robot called $asked")
+            svc.removeChannelAgent(channel.id, left, coordinatorId, "robot")
+            return "$left is off #${channel.id}. ${ownersNote(svc, channel.id)}"
+        }
         val isOwnProject = channel.project.isNotBlank() && robot.project.equals(channel.project, ignoreCase = true)
         if (isOwnProject && args["deregister"]?.jsonPrimitive?.booleanOrNull != true) {
             refuse(

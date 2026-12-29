@@ -589,7 +589,7 @@ The companion's query must filter `device == <own>`, with `state in (pending, re
 
 ### 3.6 Who may do what
 
-Roles are sets of permissions in `config/access.yaml`, changed in Settings. A person has one for the whole workspace and can have another one in a project, which adds to it.
+Roles are sets of permissions in `config/access.yaml`, changed in Settings. A person has one for the whole workspace and can have another one in a project, which adds to it. While the saved file cannot be read from GitHub, the server answers with the built-in roles and refuses every change to roles or project privacy, so that it never saves the built-in ones over it.
 
 - **Owner** may do everything.
 - **Contributor** does the ordinary work: items, comments, wiki, chat. New people get this role. It was called `member` until DS-105. Files, sign-ins and open pages with the old name keep working, and a saved file gets the new name with its next change.

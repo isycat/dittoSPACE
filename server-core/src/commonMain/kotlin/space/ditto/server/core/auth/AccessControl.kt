@@ -383,6 +383,18 @@ class AccessControl(
         return current().config
     }
 
+    /** False while the saved config could not be read, so that [config] still answers with the built-in one. */
+    suspend fun isSavedConfigRead(): Boolean {
+        config()
+        return github == null || current().fromGit
+    }
+
+    /** The config to base a change on. Fails while the saved one is unread: a save would replace it with the built-in one. */
+    private suspend fun configToChange(): AccessConfig {
+        check(isSavedConfigRead()) { SAVED_CONFIG_UNREAD }
+        return current().config
+    }
+
     /** Loads current config and notifies registered listeners (e.g. to mirror `sys/access` to Firestore on startup). */
     suspend fun syncConfigListeners() {
         val cfg = config()
@@ -443,7 +455,7 @@ class AccessControl(
     suspend fun removeActor(actorId: String, authorId: String): Boolean = saveMutex.withLock {
         val clean = actorId.trim()
         if (clean.isEmpty()) return@withLock false
-        val before = current().config
+        val before = configToChange()
         val nextActors = before.actors.filterKeys { !it.equals(clean, ignoreCase = true) }
         val nextProjects = before.projects.mapValues { (_, map) ->
             map.filterKeys { !it.equals(clean, ignoreCase = true) }
@@ -461,7 +473,7 @@ class AccessControl(
         authorId: String,
         forcedProjects: Set<String> = emptySet(),
     ): AccessConfig {
-        val before = current().config
+        val before = configToChange()
         val mergedRoles = if (newConfig.roles.isEmpty()) AccessConfig.DEFAULT.roles else newConfig.roles
         val normalized = AccessConfig(
             roles = mergedRoles,
@@ -590,10 +602,11 @@ class AccessControl(
 
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
         val norm = projectId.trim().lowercase()
+        configToChange()
         privateOverrides[norm] = isPrivate
         val robots = if (isPrivate) runCatching { projectRobotsProvider?.invoke(norm).orEmpty() }.getOrDefault(emptyList()) else emptyList()
         return saveMutex.withLock {
-            val cur = config()
+            val cur = configToChange()
             val nextPrivate = if (isPrivate) cur.privateProjects + norm else cur.privateProjects - norm
             val nextProjects = if (isPrivate && robots.isNotEmpty()) {
                 grantProjectRobotsMap(cur, norm, robots)
@@ -621,7 +634,7 @@ class AccessControl(
         val cleanRobots = robotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (norm.isEmpty() || cleanRobots.isEmpty()) return config()
         return saveMutex.withLock {
-            val cur = config()
+            val cur = configToChange()
             val nextProjects = grantProjectRobotsMap(cur, norm, cleanRobots)
             if (nextProjects == cur.projects) cur else saveConfigLocked(cur.copy(projects = nextProjects), authorId)
         }
@@ -853,6 +866,14 @@ class AccessControl(
                 }
                 // From reading to saving in one go, so that two changes at once both count.
                 saveMutex.withLock {
+                    if (!isSavedConfigRead()) {
+                        val err = buildJsonObject {
+                            put("error", "unavailable")
+                            put("message", SAVED_CONFIG_UNREAD)
+                        }
+                        call.respondJson(HttpStatusCode.ServiceUnavailable, CoreJson.encodeToString(err))
+                        return@requireMember
+                    }
                     val cur = config()
                     if (!canWriteAccess) {
                         // Caller only holds PROJECTS_VISIBILITY: allow modifying private_projects only.
@@ -1070,6 +1091,7 @@ class AccessControl(
 
     companion object {
         const val ACCESS_YAML_PATH = "config/access.yaml"
+        private const val SAVED_CONFIG_UNREAD = "The saved roles could not be read from GitHub yet, so nothing was changed. Try again in a moment."
 
         fun parsePermission(name: String): Permission? {
             val clean = name.trim().uppercase()

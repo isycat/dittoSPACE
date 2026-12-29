@@ -265,6 +265,13 @@ class AssistantRolePermissionsTest {
         assertEquals(listOf("erin", "design-claude"), ownersNow())
         assertEquals("@owners in #shop is for shop-claude.", mcpCall("tok:ds-helper", "channel_set_robots", owners()))
 
+        // A robot that is no longer registered can still be on the list. A person's name is not a robot's.
+        store.saveChannel(chat.getChannel("shop")!!.copy(coordinators = listOf("gone-claude")))
+        assertEquals("gone-claude is off #shop. @owners in #shop is for shop-claude.", mcpCall("tok:ds-helper", "robot_remove", remove("gone-claude")))
+        assertTrue(chat.getChannel("shop")!!.coordinators.isEmpty())
+        assertTrue(mcpCall("tok:ds-helper", "robot_remove", remove("erin")).startsWith("error:"))
+        assertEquals(listOf("erin"), ownersNow())
+
         // Who owns a private channel decides who may read it, so it is out of reach.
         chat.createChannel("secret", owners = listOf("erin"), public = false, actorId = "erin", actorRole = "owner")
         val hidden = mcpCall("tok:ds-helper", "channel_set_robots", buildJsonObject {
