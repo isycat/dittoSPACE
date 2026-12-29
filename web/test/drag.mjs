@@ -78,6 +78,16 @@ const VIEWS = {
   },
 };
 
+// The animation itself, because on a busy computer it can outlast the class tc-sliding.
+const SLIDING = `document.querySelectorAll(".tc-sliding").length + document.getAnimations().filter((a) => a.transitionProperty === "transform" && a.effect.target?.matches(".tc")).length`;
+/** Cards slide for a moment after a move or Escape. A place measured before they rest is not where they end up. */
+const atRest = async (run) => {
+  for (let i = 0; await run(SLIDING); i++) {
+    if (i === 100) throw new Error("the cards never came to rest");
+    await sleep(20);
+  }
+};
+
 const LAPTOP = { width: 1440, height: 900, mobile: false };
 /** High enough to show every row. */
 const PHONE = { width: 390, height: 1300, mobile: true };
@@ -123,6 +133,7 @@ const checkView = (origin, server, name, finger, screen, quick) => inTab(chrome,
     }
   };
   const spots = async (move) => {
+    await atRest(run);
     const a = await box(view.row(move.from) + (move.grab ?? "")), b = await box(view.row(move.to));
     const from = { x: a.x + Math.min(60, a.w / 2), y: a.y + a.h / 2 };
     // On a phone the next lane is off the screen: holding the card at the edge brings it in.
@@ -219,12 +230,22 @@ const checkBoardSlide = (origin) => inTab(chrome, LAPTOP, async ({ tab, run, sho
   await sleep(300);
   const box = (sel) => run(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
   const mouse = (type, x, y) => tab("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
-  const slideState = (id) => run(`(() => {
-    const el = document.querySelector(${JSON.stringify(row(id))});
-    if (!el) return null;
+  // Noted when a slide starts, because on a busy computer it can be over before the next look at the page.
+  await run(`window.slides = {}; document.addEventListener("transitionrun", (e) => {
+    const el = e.target;
+    if (e.propertyName !== "transform" || !el.matches(".tc[data-row]")) return;
     const s = getComputedStyle(el);
-    return { dur: s.transitionDuration, ease: s.transitionTimingFunction, prop: s.transitionProperty, sliding: el.classList.contains("tc-sliding") };
-  })()`);
+    slides[el.dataset.row] = { dur: s.transitionDuration, ease: s.transitionTimingFunction, prop: s.transitionProperty, sliding: el.classList.contains("tc-sliding") };
+  }); 0`);
+  const forgetSlides = async () => { await atRest(run); await run("window.slides = {}; 0"); };
+  const slideState = async (id) => {
+    for (let i = 0; i < 50; i++) {
+      const s = await run(`slides[${JSON.stringify(id)}] ?? null`);
+      if (s) return s;
+      await sleep(20);
+    }
+    return null;
+  };
   const gapIndex = (laneState) => run(`(() => {
     const lane = document.querySelector('[data-lane="' + ${JSON.stringify(laneState)} + '"]');
     if (!lane) return -1;
@@ -266,6 +287,7 @@ const checkBoardSlide = (origin) => inTab(chrome, LAPTOP, async ({ tab, run, sho
   if (unique.length !== 1 || unique[0] < 0) problems.push(`landing index flickered while still: ${JSON.stringify(samples)}`);
 
   // 2. Escape: both lanes slide back in 120ms.
+  await forgetSlides();
   await tab("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape" });
   await mouse("mouseReleased", target.x, target.y);
   await sleep(25);
@@ -273,9 +295,9 @@ const checkBoardSlide = (origin) => inTab(chrome, LAPTOP, async ({ tab, run, sho
   const escB2 = await slideState("B-2");
   if (!escA2?.sliding || escA2.dur !== "0.12s") problems.push(`source lane did not slide on Escape: ${JSON.stringify(escA2)}`);
   if (!escB2?.sliding || escB2.dur !== "0.12s") problems.push(`target lane did not slide on Escape: ${JSON.stringify(escB2)}`);
-  await sleep(160);
 
   // 3. Within a lane: B-3 (P2) above B-1 (P1) -> slides B-1 & updates carried card's priority icon + pulse.
+  await forgetSlides();
   const b3 = await box(row("B-3"));
   const b1 = await box(row("B-1"));
   await mouse("mousePressed", b3.x + 60, b3.y + b3.h / 2);
