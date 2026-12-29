@@ -322,7 +322,7 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData, canWri
     }) {
         Div({ classes("rmtop") }) {
             Button({
-                classes("rmhead"); attr("aria-expanded", open.toString()); attr("title", if (open) "Hide items" else "Show items")
+                classes("rmhead"); attr("type", "button"); attr("aria-expanded", open.toString()); attr("title", if (open) "Hide items" else "Show items")
                 onClick { Roadmaps.expanded = if (open) Roadmaps.expanded - e.slug else Roadmaps.expanded + e.slug }
             }) {
                 Span({ classes("chev") }) { Icon("expand_more") }

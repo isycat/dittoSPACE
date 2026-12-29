@@ -106,6 +106,8 @@ object Hotkeys {
                 Ui.focus = if (Ui.focus < 0) 0 else (Ui.focus + d).coerceIn(0, rows.lastIndex)
                 document.querySelector("[data-row=\"${Sanitize.escapeCssAttr(rows[Ui.focus])}\"]")?.asDynamic()?.scrollIntoView(js("({block:'nearest'})"))
             }
+            // Tab moves on to a button or link, and Enter then presses that one, not the row marked before.
+            "Tab" -> Ui.focus = -1
             "Enter", "o" -> if (Ui.route !is Route.Item && Ui.modalItem == null && Ui.focus in rows.indices) { e.preventDefault(); Ui.openItem(rows[Ui.focus]) }
             "y" -> item?.let { copyLink(it.id) }
             "G" -> item?.links?.firstOrNull { it.type == "pr" || it.type == "issue" }?.let { Sanitize.safeWindowOpen(it.url, allowRelative = false) }

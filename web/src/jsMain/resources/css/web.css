@@ -429,13 +429,16 @@ body.middlescroll, body.middlescroll * { cursor: all-scroll !important; user-sel
 .it .side .tags { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 360px; }
 
 /* Collapsible state groups: click the subheader; the chevron turns, the list folds with a spring. */
-.igroup > header { cursor: pointer; user-select: none; border-radius: 12px; transition: background .15s; }
-.igroup > header:hover { background: var(--sc-h); }
-.igroup > header:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
-.igroup > header .chev { margin-left: auto; display: inline-grid; color: var(--mut); transition: transform .28s var(--spring); }
-.igroup > header .chev { width: 20px; height: 20px; place-items: center; }
-.igroup > header .chev svg { width: 14px; height: 14px; fill: currentColor; }
-.igroup:not(.shut) > header .chev { transform: rotate(180deg); }
+.igroup > .ghead { cursor: pointer; user-select: none; border-radius: 12px; transition: background .15s; }
+.igroup > .ghead:hover { background: var(--sc-h); }
+.igroup > .ghead:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
+.annhead-row { gap: 8px; align-items: center; }
+.annhead { background: transparent; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; user-select: none; border-radius: 10px; min-width: 0; }
+.annhead:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.igroup > .ghead .chev { margin-left: auto; display: inline-grid; color: var(--mut); transition: transform .28s var(--spring); }
+.igroup > .ghead .chev { width: 20px; height: 20px; place-items: center; }
+.igroup > .ghead .chev svg { width: 14px; height: 14px; fill: currentColor; }
+.igroup:not(.shut) > .ghead .chev { transform: rotate(180deg); }
 .igroup > .fold { display: block; }
 .igroup.shut > .fold { display: none; }
 .igroup > .fold > .ilist { overflow: hidden; min-height: 0; }

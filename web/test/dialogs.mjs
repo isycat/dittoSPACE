@@ -9,7 +9,7 @@ import { inTab, sleep, startChrome, startSite } from "./site.mjs";
 
 const pictures = process.argv[2];
 const LIST = `/p/${project}/items`, SHOWN = "One picker for every reference";
-const KEYS = { Enter: [13, "\r"], Escape: [27], Tab: [9], ArrowDown: [40], ArrowUp: [38] };
+const KEYS = { Enter: [13, "\r"], Escape: [27], Tab: [9], ArrowDown: [40], ArrowUp: [38], " ": [32, " "] };
 const asks = `!!document.querySelector(".discard-dlg")`;
 const lit = `[...document.querySelectorAll("[data-row]")].findIndex((r) => r.classList.contains("kf") || r.querySelector(".kf") || r.closest(".kf"))`;
 
@@ -96,6 +96,19 @@ const TESTS = {
     await until(`!document.querySelector(".itemmodal.keys")`);
     await key("Escape");
     await until(`${lit} === -1`);
+  }],
+  "Enter and Space fold the heading that Tab reached, also after a row was marked": [LIST, SHOWN, async ({ run, until, key }) => {
+    const head = `document.querySelector(".ghead")`, open = (is) => `${head}.getAttribute("aria-expanded") === "${is}" && document.activeElement === ${head}`;
+    await key("ArrowDown");
+    await until(`${lit} === 0`);
+    await run(`(() => { const all = [...document.querySelectorAll("button")]; all[all.indexOf(${head}) - 1].focus(); })()`);
+    await key("Tab");
+    await until(open(true));
+    await key("Enter");
+    await until(open(false));
+    await key(" ");
+    await until(open(true));
+    if (await run(`location.search.includes("item=")`)) throw new Error("Enter opened the marked row");
   }],
   "a page is deleted with Enter in the question": [`/p/${project}/wiki/design/panels`, "What stays visible", async ({ run, until, key, click }) => {
     const row = `document.querySelector('.wtree [data-wpath="design/panels"]')`;

@@ -13,6 +13,7 @@ import org.jetbrains.compose.web.attributes.ButtonType
 import org.jetbrains.compose.web.attributes.placeholder
 import org.jetbrains.compose.web.attributes.type
 import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.web.ui.Avatar
 import space.ditto.web.ui.E
@@ -360,14 +361,25 @@ fun AnnounceView(s: SessionState.Member) {
                         val canAck = me in a.recipients && myRcpt?.ackedAt == null
 
                         E("div", "card r16 col anncard") {
-                            E("div", "row wrap", "cursor:pointer", onClick = { toggleExpand(a.id) }) {
-                                if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s"); T("Alert") }
-                                else E("span", "pill") { Icon("campaign", "s"); T("Message") }
-                                E("span", "small") { E("b") { T(a.author) } }
-                                ago(a.at).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T(it) } }
-                                if (a.item.isNotEmpty()) E("button", "key", onClick = { Ui.openItem(a.item) }) { T(a.item) }
-                                E("span", "end small mut") { T(summary) }
-                                Icon(if (isOpen) "keyboard_arrow_up" else "keyboard_arrow_down", "s")
+                            Div({ classes("row", "wrap", "annhead-row") }) {
+                                Button({
+                                    classes("row", "wrap", "annhead", "grow")
+                                    attr("type", "button")
+                                    attr("aria-expanded", isOpen.toString())
+                                    onClick { toggleExpand(a.id) }
+                                }) {
+                                    if (a.kind == "alert") E("span", "pill warn") { Icon("warning", "s"); T("Alert") }
+                                    else E("span", "pill") { Icon("campaign", "s"); T("Message") }
+                                    E("span", "small") { E("b") { T(a.author) } }
+                                    ago(a.at).takeIf { it.isNotEmpty() }?.let { E("span", "time") { T(it) } }
+                                    E("span", "end small mut") { T(summary) }
+                                    Icon(if (isOpen) "keyboard_arrow_up" else "keyboard_arrow_down", "s")
+                                }
+                                if (a.item.isNotEmpty()) Button({
+                                    classes("key")
+                                    attr("type", "button")
+                                    onClick { Ui.openItem(a.item) }
+                                }) { T(a.item) }
                             }
                             E("p", style = "font-size:15px;line-height:22px;margin:0;white-space:pre-wrap") { T(a.text) }
                             E("div", "bar") { if (pct > 0) E("i", style = "width:$pct%"); if (pct < 100) E("i", "rest") }

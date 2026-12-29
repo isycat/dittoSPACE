@@ -733,12 +733,12 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, me: String?, done: Bo
             if (group.isEmpty()) return@forEach
             val shut = !done && st in BacklogPrefs.collapsed
             Section({ classes("igroup"); if (shut) classes("shut") }) {
-                Header({
+                Button({
                     classes("ghead")
-                    attr("role", "button"); attr("tabindex", "0"); attr("aria-expanded", (!shut).toString())
+                    attr("type", "button")
+                    attr("aria-expanded", (!shut).toString())
                     attr("title", if (shut) "Show" else "Hide")
                     onClick { BacklogPrefs.toggleGroup(st) }
-                    onKeyDown { e -> if (e.key == "Enter" || e.key == " ") { e.preventDefault(); BacklogPrefs.toggleGroup(st) } }
                 }) {
                     StateSubhead(st, group.size)
                     Span({ classes("chev") }) { Icon("expand_more") }
