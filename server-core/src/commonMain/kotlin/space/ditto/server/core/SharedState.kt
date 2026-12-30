@@ -84,6 +84,8 @@ class SharedSet<T> {
         synchronized(lock) { set.clear() }
     }
 
+    fun isEmpty(): Boolean = synchronized(lock) { set.isEmpty() }
+
     fun toSet(): Set<T> = synchronized(lock) { LinkedHashSet(set) }
 }
 

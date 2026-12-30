@@ -1310,7 +1310,7 @@ class McpHandler(
         requireProjectAccess(coordinatorId, space)
         accessControl.require(coordinatorId, "robot", Permission.WIKI_DELETE, project = space.takeUnless { it == "_shared" })
         val path = strArg(args, "path")
-        svc.deletePage(space, path, baseSha = optStrArg(args, "base_sha"))
+        svc.deletePage(space, path, coordinatorId, baseSha = optStrArg(args, "base_sha"))
         return CoreJson.encodeToString(
             buildJsonObject {
                 put("deleted", true)

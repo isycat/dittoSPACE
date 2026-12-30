@@ -34,6 +34,7 @@ import space.ditto.server.core.ensureDir
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.ResyncReport
+import space.ditto.server.core.git.gitBlobSha
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.StoredObject
@@ -43,6 +44,8 @@ import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.profile.ProfileStore
 import space.ditto.server.core.readFileBytes
 import space.ditto.server.core.reports.BugReportRoutes
+import space.ditto.server.core.wiki.WikiChange
+import space.ditto.server.core.wiki.WikiFile
 import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.subscriptions.LocalVaultSubscriptionStore
 import space.ditto.server.core.subscriptions.SubscriptionService
@@ -293,48 +296,42 @@ class LocalVaultBacklogStore(
 }
 
 /**
- * Local directory vault backed [WikiStore] reading/writing `<vaultDir>/wiki/<space>/<path>.md`.
+ * Local directory vault backed [WikiStore] with the files of [WikiFile] in `<vaultDir>/wiki/`.
  */
 class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
     private val vaultDir: String = rawVaultDir.trimEnd('/', '\\')
+    private val wikiRoot = "$vaultDir/wiki"
     private val mutex = Mutex()
     private val pages = SharedMap<Pair<String, String>, WikiPage>()
 
+    /** Where a page was read from, when that is not where it is written: older versions kept some elsewhere. */
+    private val oldFiles = SharedMap<Pair<String, String>, String>()
+
     @Volatile
     private var loaded = false
-
-    private fun pagePath(space: String, path: String): String = "$vaultDir/wiki/$space/$path.md"
 
     private suspend fun ensureLoaded() {
         if (loaded) return
         mutex.withLock {
             if (loaded) return
             pages.clear()
-            val wikiRoot = "$vaultDir/wiki"
-            for (rel in listFilesRecursive(wikiRoot)) {
-                if (!rel.endsWith(".md", ignoreCase = true)) continue
-                val clean = rel.removeSuffix(".md").removeSuffix(".MD")
-                val slash = clean.indexOf('/')
-                if (slash <= 0 || slash >= clean.lastIndex) continue
-                val space = clean.substring(0, slash)
-                val path = clean.substring(slash + 1)
-                val body = readFileBytes("$wikiRoot/$rel")?.decodeToString() ?: continue
-                val title = body.lineSequence()
-                    .map { it.trim() }
-                    .firstOrNull { it.startsWith("# ") }
-                    ?.removePrefix("# ")
-                    ?.trim()
-                    ?: path.substringAfterLast('/').replace('-', ' ').replaceFirstChar { it.uppercase() }
-                pages[space to path] = WikiPage(
-                    space = space,
-                    path = path,
-                    title = title,
-                    bodyMd = body,
-                    sha = "local-${body.hashCode()}",
-                )
+            oldFiles.clear()
+            for (rel in listFilesRecursive(wikiRoot).map { it.replace('\\', '/') }) {
+                val key = WikiFile.pageAt(rel) ?: continue
+                val current = rel == WikiFile.pathOf(key.first, key.second)
+                if (!current) oldFiles[key] = rel
+                if (key in pages && !current) continue
+                val raw = readFileBytes("$wikiRoot/$rel")?.decodeToString() ?: continue
+                pages[key] = WikiFile.parse(key.first, key.second, gitBlobSha(raw), raw)
             }
             loaded = true
         }
+    }
+
+    /** Reads the files again, for a resync that a person asked for. */
+    suspend fun reload() {
+        loaded = false
+        ensureLoaded()
     }
 
     override suspend fun listPages(space: String?): List<WikiPage> {
@@ -348,20 +345,26 @@ class LocalVaultWikiStore(rawVaultDir: String) : WikiStore {
         return pages[space to path]
     }
 
-    override suspend fun savePage(page: WikiPage) {
+    override suspend fun savePage(page: WikiPage, change: WikiChange) {
         ensureLoaded()
         mutex.withLock {
-            val saved = page.copy(sha = "local-${page.bodyMd.hashCode()}")
-            pages[saved.space to saved.path] = saved
-            writeFileBytes(pagePath(saved.space, saved.path), saved.bodyMd.encodeToByteArray())
+            val key = page.space to page.path
+            val file = "$wikiRoot/${WikiFile.pathOf(page.space, page.path)}"
+            check(writeFileBytes(file, WikiFile.render(page).encodeToByteArray())) { "could not write $file" }
+            pages[key] = page
+            oldFiles.remove(key)?.let { deleteFile("$wikiRoot/$it") }
         }
     }
 
-    override suspend fun deletePage(space: String, path: String): Boolean {
+    override suspend fun deletePage(space: String, path: String, change: WikiChange): Boolean {
         ensureLoaded()
         return mutex.withLock {
-            val removed = pages.remove(space to path) != null
-            if (removed) deleteFile(pagePath(space, path))
+            val key = space to path
+            val removed = pages.remove(key) != null
+            if (removed) {
+                deleteFile("$wikiRoot/${WikiFile.pathOf(space, path)}")
+                oldFiles.remove(key)?.let { deleteFile("$wikiRoot/$it") }
+            }
             removed
         }
     }
@@ -760,7 +763,10 @@ fun createLocalVaultRuntime(
             dataAppConfigured = false,
             eventsAppConfigured = false,
             publicOrigin = "http://127.0.0.1:$port",
-            onResync = { backlogStore.reload() },
+            onResync = {
+                wikiStore.reload()
+                backlogStore.reload()
+            },
             onDataPush = { backlogStore.reload() },
             accessControl = accessControl,
             http = http,

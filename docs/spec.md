@@ -109,7 +109,7 @@ items/
   examplecode/CODE-57.md
   ...
 chat/                  # permanent chat archive, one file per channel per day (§2.11)
-wiki/                  # reserved for the wiki, first feature after v1 (§2.10)
+wiki/                  # wiki pages (§2.10)
 imports/
   examplecad/backlog-2026-12-20.md   # original file, byte for byte
   examplecad/report-2026-12-20.yaml  # migration report
@@ -417,13 +417,15 @@ Members read all announcements and receipts (rules as other collections); the co
 - Deliveries carry `announcement_id`; the Deliveries screen has a "Announcement" filter.
 - The sender's list of past announcements shows counts (e.g. "8 sent · 6 read · 4 acked · 1 skipped").
 
-### 2.10 Wiki (first feature after v1, not in v1)
+### 2.10 Wiki
 
-A wiki is needed soon, but core functionality and deployment come first. So it is out of v1 scope and is the first feature after it. v1 only reserves room for it:
-- **Storage reserved:** `wiki/<project>/<slug>.md` in the data repo (and `wiki/_shared/` for cross-project pages), markdown + YAML front matter (`title`, `tags`, `created`, `updated`, `authors`). No JSON. Same single git writer, same sha checks, git history as page history.
-- **Nothing in v1 may use the `wiki/` path or a `wiki` Firestore collection** for anything else. The importer, reconciliation and Trees API reads ignore `wiki/` until the feature lands.
-- **Reused as is:** the Go markdown renderer and sanitizer, image pipeline, reactions (§2.7, target `page`), people directory and mentions, and the reconciliation by head sha. Item ids in pages (`CAD-142`) and `[[page]]` links get rendered as links.
-- **Expected additions then (sketch, not specified):** `wiki/{project}` index doc in Firestore (titles, tags, updated), page view/edit screens, MCP tools `wiki_get`, `wiki_list`, `wiki_set` (page edits with `base_sha`; coordinators allowed), events `wiki.changed` (no wake by default).
+Each project has a wiki space, and `_shared` is for pages about everything.
+- **Files:** `wiki/<project>/<path>.md` in the data repo, or in a local vault. The first page of a space is `_home.md`. Pages under `public/` are in `wiki/public/<project>/`, so that `wiki/public` can be a git submodule. No JSON.
+- **Front matter:** `title`, `kind`, `status`, `tags`, `created`, `updated`, `authors` (the last one edited last) and `moved_to`. Keys the server does not know stay in the file. A page is never saved without it: what is only in the server's memory is gone at the next restart.
+- **Reading:** the server reads all pages once after a start, in one request per 100 pages, so the page list, search and links are complete. When GitHub can't be reached it says so and never shows an empty wiki.
+- **sha:** a page's sha is the git blob sha of its file, before and after the push, so an open editor stays valid over a push or restart.
+- **Limit:** 64 KB of text per page.
+- **Links:** `[[page]]` and item ids such as `CAD-142` become links; the pages and items that link to a page are listed under it.
 
 ### 2.11 Chat (persistent, modelled on Slack)
 

@@ -390,7 +390,7 @@ class WikiRoutes(
             requireSpaceAccess(p, space)
             accessControl.require(p.member.id, p.member.role, Permission.WIKI_DELETE, project = projectScope(space))
             val baseSha = call.request.queryParameters["base_sha"]
-            service.deletePage(space, rawPath, baseSha)
+            service.deletePage(space, rawPath, p.member.id, baseSha)
             call.respondJson(HttpStatusCode.OK, """{"deleted":true}""")
         }
 
@@ -657,9 +657,9 @@ class WikiRoutes(
                 put("kind", page.kind)
                 put("status", page.status)
                 put("tags", JsonArray(page.tags.map(::JsonPrimitive)))
-                put("authors", JsonArray(listOfNotNull(page.updatedBy.takeIf { it.isNotBlank() }).map(::JsonPrimitive)))
+                put("authors", JsonArray(page.authors.map(::JsonPrimitive)))
                 put("updated", page.updatedAt)
-                put("created", page.createdAt.ifBlank { page.updatedAt })
+                put("created", page.createdAt)
                 put("moved_to", page.movedTo)
             })
             put("body_md", page.bodyMd)
@@ -706,6 +706,7 @@ class WikiRoutes(
                 "not_found" -> HttpStatusCode.NotFound
                 "stale", "exists" -> HttpStatusCode.Conflict
                 "too_large" -> HttpStatusCode.PayloadTooLarge
+                "unavailable" -> HttpStatusCode.ServiceUnavailable
                 else -> HttpStatusCode.InternalServerError
             }
             val err = buildJsonObject {

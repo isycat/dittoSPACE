@@ -5,6 +5,7 @@ import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -13,11 +14,15 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import kotlin.io.encoding.Base64
@@ -182,7 +187,8 @@ class GitHubClient(
             header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
             parameter("recursive", "1")
         }
-        if (resp.status == HttpStatusCode.NotFound) return emptyList()
+        // GitHub answers "conflict" for a repository without a single commit.
+        if (resp.status == HttpStatusCode.NotFound || resp.status == HttpStatusCode.Conflict) return emptyList()
         if (resp.status != HttpStatusCode.OK) {
             error("GitHub listTree($cleanPrefix) failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
         }
@@ -197,5 +203,47 @@ class GitHubClient(
             else if (cleanPrefix.isEmpty() || path.startsWith(cleanPrefix)) GitHubTreeEntry(path, type, sha)
             else null
         }
+    }
+
+    /**
+     * The texts of files by their sha, many per request (GitHub's GraphQL API). What GitHub does not give as whole
+     * text is left out.
+     */
+    suspend fun getBlobTexts(shas: List<String>): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for (batch in shas.filter(BLOB_SHA::matches).chunked(BLOBS_PER_REQUEST)) {
+            val blobs = batch.withIndex().joinToString(" ") { (i, sha) -> "b$i: object(oid: \"$sha\") { ...t }" }
+            val query = "query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { $blobs } } " +
+                "fragment t on Blob { text isTruncated }"
+            val body = buildJsonObject {
+                put("query", query)
+                putJsonObject("variables") {
+                    put("owner", owner)
+                    put("name", repo)
+                }
+            }
+            val tok = tokenProvider()
+            // GitHub Enterprise Server has it at /api/graphql, next to /api/v3.
+            val resp = http.post("${apiBase.trimEnd('/').removeSuffix("/v3")}/graphql") {
+                header(HttpHeaders.Authorization, "Bearer $tok")
+                header(HttpHeaders.UserAgent, "dittoSPACE-kotlin-native")
+                contentType(ContentType.Application.Json)
+                setBody(body.toString())
+            }
+            if (resp.status != HttpStatusCode.OK) error("GitHub getBlobTexts failed: HTTP ${resp.status.value}: ${resp.bodyAsText().take(300)}")
+            val found = CoreJson.parseToJsonElement(resp.bodyAsText()).jsonObject["data"] as? JsonObject
+            val texts = found?.get("repository") as? JsonObject ?: continue
+            for ((i, sha) in batch.withIndex()) {
+                val blob = texts["b$i"] as? JsonObject ?: continue
+                if (blob["isTruncated"]?.jsonPrimitive?.booleanOrNull != false) continue
+                out[sha] = blob["text"]?.jsonPrimitive?.contentOrNull ?: continue
+            }
+        }
+        return out
+    }
+
+    private companion object {
+        const val BLOBS_PER_REQUEST = 100
+        val BLOB_SHA = Regex("[0-9a-f]{40,64}")
     }
 }

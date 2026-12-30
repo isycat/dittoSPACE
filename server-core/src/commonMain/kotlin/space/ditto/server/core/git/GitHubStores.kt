@@ -30,6 +30,9 @@ import space.ditto.server.core.formatTiming
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.FirestoreDocument
 import space.ditto.server.core.normalizeTimestamp
+import space.ditto.server.core.wiki.WikiChange
+import space.ditto.server.core.wiki.WikiException
+import space.ditto.server.core.wiki.WikiFile
 import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiStore
 import kotlin.concurrent.Volatile
@@ -53,6 +56,9 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
 
     /** How many changes were made to [key]. A file read before the last of them is out of date. */
     fun changes(key: Any): Int = latest[key] ?: 0
+
+    /** [changes] of every key that has any. */
+    fun allChanges(): Map<Any, Int> = latest.toMap()
 
     /** Whether the file was read from the repo or pushed to it. */
     fun isInRepo(path: String): Boolean = path in shas
@@ -101,141 +107,147 @@ private class FilePusher(private val gh: GitHubClient, private val git: GitWorke
 }
 
 /**
- * GitHub data-repo backed [WikiStore] (`wiki/{space}/{path}.md`) with
- * cold-start tree hydration, write-through in-memory caching, and
- * non-blocking background GitHub pushes.
+ * GitHub data-repo backed [WikiStore]. The files are described in [WikiFile]. All pages are read once, so that the
+ * page list, search and links are complete from the first request on; changes are kept here and pushed in the
+ * background.
  */
 class GitHubWikiStore(
     private val gh: GitHubClient,
     private val rootPrefix: String = "wiki",
-    git: GitWorker = GitWorker.shared,
+    private val git: GitWorker = GitWorker.shared,
 ) : WikiStore {
     private val cache = SharedMap<Pair<String, String>, WikiPage>()
+
+    /** Pages that are in the repo but could not be read yet: they have a path and a sha, and no text. */
     private val stubPages = SharedSet<Pair<String, String>>()
     private val pusher = FilePusher(gh, git)
+    private val load = SingleFlight(git.scope, limit = 30.seconds)
 
     @Volatile
-    private var treeLoaded = false
+    private var loaded = false
 
-    /**
-     * Public pages (`public` or `public/<subpath>`) are stored under
-     * `wiki/public/<space>/<subpath>.md` so `wiki/public` can be mounted as a
-     * standalone public wiki git submodule. Private pages live under
-     * `wiki/<space>/<path>.md`.
-     */
-    private fun repoPath(space: String, path: String): String {
-        val root = rootPrefix.trimEnd('/')
-        val sp = space.trim('/')
-        val p = path.trim('/')
-        return when {
-            p == "public" -> "$root/public/$sp/home.md"
-            p.startsWith("public/") -> "$root/public/$sp/${p.removePrefix("public/")}.md"
-            p.isEmpty() || p == "home" || p == "_home" -> "$root/$sp/_home.md"
-            else -> "$root/$sp/$p.md"
+    private val root = "${rootPrefix.trimEnd('/')}/"
+
+    private fun repoPath(space: String, path: String): String = root + WikiFile.pathOf(space, path)
+
+    private suspend fun ensureLoaded() {
+        if (loaded && (stubPages.isEmpty() || load.coolingDown)) return
+        val result = if (load.stalledRecently) null else load.run(FIRST_LOAD_WAIT) { if (!loaded || !stubPages.isEmpty()) loadAll() }
+        // An empty list would look as if there were no pages.
+        if (!loaded) {
+            result?.exceptionOrNull()?.let { println("wiki: could not load the pages: ${it.message}") }
+            throw WikiException("unavailable", "the wiki could not be loaded from GitHub yet; try again")
         }
     }
 
-    private suspend fun ensureTreeLoaded() {
-        if (treeLoaded) return
-        val prefix = "${rootPrefix.trimEnd('/')}/"
-        val entries = runCatching { gh.listTree(prefix) }.getOrNull() ?: return
-        for (entry in entries) {
-            if (entry.type != "blob" || !entry.path.endsWith(".md", ignoreCase = true)) continue
-            val rel = entry.path.removePrefix(prefix).removeSuffix(".md").removeSuffix(".MD")
-            val (space, path) = if (rel.startsWith("public/")) {
-                val rest = rel.removePrefix("public/")
-                val slash = rest.indexOf('/')
-                if (slash <= 0 || slash >= rest.lastIndex) continue
-                val sp = rest.substring(0, slash)
-                val sub = rest.substring(slash + 1)
-                sp to (if (sub == "home") "public" else "public/$sub")
-            } else {
-                val slash = rel.indexOf('/')
-                if (slash <= 0 || slash >= rel.lastIndex) continue
-                rel.substring(0, slash) to rel.substring(slash + 1)
-            }
-            val key = space to path
-            if (key !in cache && !pusher.isPending(key)) {
-                val title = path.substringAfterLast('/')
-                    .replace('-', ' ')
-                    .replaceFirstChar { it.uppercase() }
-                val stub = WikiPage(
-                    space = space,
-                    path = path,
-                    title = title,
-                    bodyMd = "",
-                    sha = entry.sha,
-                )
-                stubPages += key
-                if (cache.putIfAbsent(key, stub) !== stub) stubPages.remove(key)
-            }
+    /** Reads every page that changed in the repo since it was last read. */
+    private suspend fun loadAll() {
+        val changesBefore = pusher.allChanges()
+        val known = cache.toMap().keys
+        val inRepo = linkedMapOf<Pair<String, String>, GitHubTreeEntry>()
+        for (entry in gh.listTree(root)) {
+            if (entry.type != "blob") continue
+            val key = WikiFile.pageAt(entry.path.removePrefix(root)) ?: continue
+            // A space can have both `_home.md` and an older `home.md`.
+            if (key in inRepo && entry.path != repoPath(key.first, key.second)) continue
+            inRepo[key] = entry
         }
-        if (entries.isNotEmpty()) treeLoaded = true
+        val wanted = inRepo.filter { (key, entry) -> !pusher.isPending(key) && (key in stubPages || cache[key]?.sha != entry.sha) }
+        val texts = runCatching { gh.getBlobTexts(wanted.values.map { it.sha }.distinct()) }.getOrDefault(emptyMap()).toMutableMap()
+        for (batch in wanted.values.filter { it.sha !in texts }.chunked(8)) {
+            coroutineScope {
+                batch.map { entry -> async { runCatching { gh.getFile(entry.path) }.getOrNull()?.let { entry.sha to it.content } } }.awaitAll()
+            }.forEach { if (it != null) texts[it.first] = it.second }
+        }
+        for ((key, entry) in wanted) {
+            val text = texts[entry.sha]
+            val page = if (text != null) {
+                WikiFile.parse(key.first, key.second, entry.sha, text)
+            } else {
+                WikiPage(space = key.first, path = key.second, title = WikiFile.titleFromPath(key.second), bodyMd = "", sha = entry.sha)
+            }
+            cacheFromRepo(key, page, entry.path, changesBefore[key] ?: 0, stub = text == null)
+        }
+        for (key in known) {
+            if (key !in inRepo && !pusher.isPending(key) && pusher.changes(key) == (changesBefore[key] ?: 0)) forget(key)
+        }
+        loaded = true
+    }
+
+    /** Caches what was read from the repo, unless the page was changed here since [changesBefore]. */
+    private fun cacheFromRepo(key: Pair<String, String>, page: WikiPage, repoPath: String, changesBefore: Int, stub: Boolean = false): WikiPage? {
+        if (pusher.isPending(key) || pusher.changes(key) != changesBefore) return cache[key]
+        if (repoPath == repoPath(key.first, key.second)) pusher.remember(repoPath, page.sha)
+        cache[key] = page
+        if (stub) stubPages += key else stubPages.remove(key)
+        return page
+    }
+
+    private fun forget(key: Pair<String, String>) {
+        cache.remove(key)
+        stubPages.remove(key)
     }
 
     override suspend fun listPages(space: String?): List<WikiPage> {
-        ensureTreeLoaded()
+        ensureLoaded()
         return if (space.isNullOrBlank()) cache.values
         else cache.values.filter { it.space == space }
     }
 
     override suspend fun getPage(space: String, path: String): WikiPage? {
+        ensureLoaded()
         val key = space to path
         if (key !in stubPages) cache[key]?.let { return it }
         if (key !in cache && pusher.isPending(key)) return null // deleted here, not in the repo yet
-        val primary = repoPath(space, path)
-        val file = gh.getFile(primary)
-            ?: (if (path == "home" || path == "_home" || path.isBlank()) gh.getFile("${rootPrefix.trimEnd('/')}/${space.trim('/')}/home.md") else null)
-            ?: return null
-        val title = file.content.lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("# ") }
-            ?.removePrefix("# ")
-            ?.trim()
-            ?: path.substringAfterLast('/')
-        val page = WikiPage(
-            space = space,
-            path = path,
-            title = title,
-            bodyMd = file.content,
-            sha = file.sha,
-        )
-        pusher.remember(file.path, file.sha)
-        val stored = cache.update(key) { cur ->
-            when {
-                cur == null && pusher.isPending(key) -> null
-                cur == null || key in stubPages -> page
-                else -> cur
-            }
-        }
-        stubPages.remove(key)
-        return stored
+        return readPage(key)
     }
 
-    override suspend fun savePage(page: WikiPage) {
+    private suspend fun readPage(key: Pair<String, String>): WikiPage? {
+        val (space, path) = key
+        val changesBefore = pusher.changes(key)
+        val file = gh.getFile(repoPath(space, path))
+            ?: (if (WikiFile.isHome(path)) gh.getFile("$root$space/home.md") else null)
+        if (file == null) {
+            if (!pusher.isPending(key) && pusher.changes(key) == changesBefore) forget(key)
+            return cache[key]
+        }
+        return cacheFromRepo(key, WikiFile.parse(space, path, file.sha, file.content), file.path, changesBefore)
+    }
+
+    override suspend fun savePage(page: WikiPage, change: WikiChange) {
         val key = page.space to page.path
+        val content = WikiFile.render(page)
         cache[key] = page
         stubPages.remove(key)
         pusher.enqueue(key, "push wiki page") {
-            val newSha = pusher.put(
-                path = repoPath(page.space, page.path),
-                content = page.bodyMd,
-                message = "wiki(${page.space}): update ${page.path}",
-            )
-            if (newSha.isNotBlank()) {
-                cache.update(key) { cur -> if (cur === page) page.copy(sha = newSha) else cur }
-            }
+            pusher.put(repoPath(page.space, page.path), content, change.message(page.space, page.path))
         }
     }
 
-    override suspend fun deletePage(space: String, path: String): Boolean {
+    override suspend fun deletePage(space: String, path: String, change: WikiChange): Boolean {
         val key = space to path
         stubPages.remove(key)
         cache.remove(key) ?: return false
         pusher.enqueue(key, "delete wiki page") {
-            pusher.delete(repoPath(space, path), "wiki($space): delete $path")
+            val message = change.message(space, path)
+            pusher.delete(repoPath(space, path), message)
+            if (WikiFile.isHome(path)) pusher.delete("$root$space/home.md", message)
         }
         return true
+    }
+
+    /** Reads the pages among [paths], the files a push to the data repo touched. */
+    suspend fun refreshPaths(paths: List<String>) {
+        if (!loaded) return
+        for (repoPath in paths) {
+            if (!repoPath.startsWith(root)) continue
+            readPage(WikiFile.pageAt(repoPath.removePrefix(root)) ?: continue)
+        }
+    }
+
+    /** Reads what changed in the repo, for a resync that a person asked for. */
+    suspend fun reload() {
+        load.run { loadAll() }?.getOrThrow()
     }
 }
 
@@ -2002,7 +2014,7 @@ class GitHubBacklogStore(
         )
 
         /** The lines of each front matter key: its own line and those under it. */
-        private fun frontMatterBlocks(front: List<String>): Map<String, List<String>> {
+        internal fun frontMatterBlocks(front: List<String>): Map<String, List<String>> {
             val blocks = linkedMapOf<String, MutableList<String>>()
             var current: MutableList<String>? = null
             for (line in front) {

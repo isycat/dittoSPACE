@@ -348,9 +348,12 @@ class CoreRuntime(
                 eventsAppConfigured = coreSecrets != null && coreSecrets.eventsAppId > 0L && coreSecrets.eventsAppKeyPem.isNotBlank(),
                 publicOrigin = publicUrl,
                 onResync = { projectFilter ->
-                    (backlogStore as? GitHubBacklogStore)?.resyncAll(projectFilter) ?: ResyncReport()
+                    val wiki = runCatching { (wikiStore as? GitHubWikiStore)?.reload() }
+                    val report = (backlogStore as? GitHubBacklogStore)?.resyncAll(projectFilter) ?: ResyncReport()
+                    wiki.exceptionOrNull()?.let { report.copy(errors = report.errors + "load wiki: ${it.message ?: "unknown error"}") } ?: report
                 },
                 onDataPush = { paths ->
+                    runCatching { (wikiStore as? GitHubWikiStore)?.refreshPaths(paths) }
                     (backlogStore as? GitHubBacklogStore)?.resyncPaths(paths) ?: ResyncReport()
                 },
                 accessControl = accessControl,
