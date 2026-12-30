@@ -1,13 +1,18 @@
 package space.ditto.server.core.git
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.withContext
@@ -26,6 +31,12 @@ class GitWorker(private val retryDelays: List<Duration> = RETRY_DELAYS) {
     /** For refreshes of single config files, which do not need to wait for queued pushes. */
     val scope = CoroutineScope(SupervisorJob() + newSingleThreadContext("git"))
     private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    /** Work that is queued, running or waiting for its next try. */
+    private val open = MutableStateFlow(0)
+
+    /** Completed when the server stops: what waits for its next try then goes at once. */
+    private val hurry = Job()
 
     init {
         scope.launch {
@@ -51,7 +62,11 @@ class GitWorker(private val retryDelays: List<Duration> = RETRY_DELAYS) {
      */
     suspend fun <T> pull(label: String, wait: Duration, work: suspend () -> T): Result<T>? {
         val done = CompletableDeferred<Result<T>>()
-        scope.launch { done.complete(logTimed("git", label) { runCatching { work() } }) }
+        open.update { it + 1 }
+        scope.launch {
+            done.complete(logTimed("git", label) { runCatching { work() } })
+            open.update { it - 1 }
+        }
         return withContext(Dispatchers.Default) { withTimeoutOrNull(wait) { done.await() } }
     }
 
@@ -60,23 +75,40 @@ class GitWorker(private val retryDelays: List<Duration> = RETRY_DELAYS) {
      * false. Without this a change stays in memory only and is gone when the instance stops.
      */
     fun retry(label: String, stillNeeded: () -> Boolean, work: suspend () -> Unit, onEnd: () -> Unit = {}) {
+        open.update { it + 1 }
         scope.launch {
             try {
                 for (wait in retryDelays) {
-                    delay(wait)
+                    if (hurry.isActive) withTimeoutOrNull(wait) { hurry.join() } else delay(minOf(wait, LAST_RETRY_DELAY))
                     if (!stillNeeded()) return@launch
                     if (submit("retry $label") { if (stillNeeded()) work() }.await().isSuccess) return@launch
                 }
                 println("git: gave up on $label, the change is not in the data repo")
             } finally {
                 onEnd()
+                open.update { it - 1 }
             }
+        }
+    }
+
+    /** Waits until every change is in the data repo or was given up. Those that failed before are tried again at once. */
+    suspend fun finish() {
+        hurry.complete()
+        try {
+            open.first { it == 0 }
+        } catch (e: CancellationException) {
+            println("git: the server stops before ${open.value} pushes or pulls were done")
+            throw e
         }
     }
 
     private fun <T> submit(label: String, work: suspend () -> T): CompletableDeferred<Result<T>> {
         val done = CompletableDeferred<Result<T>>()
-        queue.trySend { done.complete(logTimed("git", label) { runCatching { work() } }) }
+        open.update { it + 1 }
+        queue.trySend {
+            done.complete(logTimed("git", label) { runCatching { work() } })
+            open.update { it - 1 }
+        }
         return done
     }
 
@@ -88,6 +120,9 @@ class GitWorker(private val retryDelays: List<Duration> = RETRY_DELAYS) {
 
 /** Waits between the tries of a push that failed. */
 private val RETRY_DELAYS: List<Duration> = listOf(5.seconds, 15.seconds, 30.seconds, 1.minutes, 2.minutes, 5.minutes)
+
+/** The longest wait between tries while the server stops. */
+private val LAST_RETRY_DELAY: Duration = 1.seconds
 
 /** How long a request waits for a config file it already has an older copy of. It then uses that copy. */
 val REFRESH_WAIT: Duration = 2.seconds

@@ -449,6 +449,17 @@ class RobotWakeTest {
     }
 
     @Test
+    fun aServerThatStopsSendsWaitingWakesAtOnce() = robotTest(quietMs = 10_000, reachable = true) { robots ->
+        chat.postMessage("alpha", "erin", "@$b one", actorRole = "owner")
+        chat.postMessage("alpha", "erin", "@$b two", actorRole = "owner")
+        assertEquals(0, fired.size)
+        withContext(Dispatchers.Default) { withTimeout(5_000) { robots.finish() } }
+        assertEquals(1, fired.size, fired.toString())
+        // Saved as sent, or the next server would send it again.
+        assertEquals(listOf("sent", "sent"), robots.pendingFor(b).map { it.state })
+    }
+
+    @Test
     fun aPausedRobotGetsItsMessagesInOneWakeWhenResumed() = robotTest { robots ->
         robots.pause(b, "testing")
         assertTrue("NOT WOKEN: $b. $b is paused" in say(a, "@$b one"))

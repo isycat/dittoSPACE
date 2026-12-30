@@ -6,6 +6,17 @@ import kotlin.time.ExperimentalTime
 
 expect fun getEnv(name: String): String?
 
+/** From now on the signals that ask this process to stop only end [waitForStop]. */
+expect fun listenForStop()
+
+/** Blocks this thread until such a signal comes or [stopWaiting] is called. A second Ctrl+C then ends the process at once. */
+expect fun waitForStop()
+
+expect fun stopWaiting()
+
+/** Ends the process at once, whatever its other threads are doing. */
+expect fun endProcess(code: Int): Nothing
+
 /** An on/off setting, off when it is not set. Anything but `true` or `false` stops the start, so a typo is noticed. */
 fun envFlag(name: String, read: (String) -> String? = ::getEnv): Boolean =
     when (val value = read(name)?.trim()?.lowercase().orEmpty()) {

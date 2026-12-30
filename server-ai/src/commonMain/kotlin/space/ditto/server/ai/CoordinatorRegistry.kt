@@ -238,6 +238,12 @@ class CoordinatorRegistry(
     private val persistWrites = KeyedMutex<String>()
     private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** Wakes that wait for more messages or are being sent. */
+    private val sends = SharedSet<Job>()
+
+    /** Completed when the server stops: then no wake waits for more messages. */
+    private val hurry = Job()
+
     /** Wakes that [sendLeftBehind] still has to send. Used only while [registryMutex] is held. */
     private val leftBehind = mutableSetOf<String>()
 
@@ -1832,8 +1838,8 @@ class CoordinatorRegistry(
         }
         for (id in created) persistDelivery(id)
         val sends = toSend.map { (id, coord, wait) ->
-            wakeScope.launch {
-                delay(wait)
+            launchSend {
+                withTimeoutOrNull(wait) { hurry.join() }
                 closeWake(id, coord.id)?.let { sendWake(it, coord) }
             }
         }
@@ -1866,7 +1872,18 @@ class CoordinatorRegistry(
 
     /** Each wake on its own: a slow one holds up neither the others nor, for long, the post that caused it. */
     private suspend fun send(wakes: List<Pair<String, CoordinatorRecord>>) {
-        awaitSends(wakes.map { (id, coord) -> wakeScope.launch { sendWake(id, coord) } }, WAKE_WAIT)
+        awaitSends(wakes.map { (id, coord) -> launchSend { sendWake(id, coord) } }, WAKE_WAIT)
+    }
+
+    private fun launchSend(send: suspend () -> Unit): Job = wakeScope.launch { send() }.also { job ->
+        sends += job
+        job.invokeOnCompletion { sends.remove(job) }
+    }
+
+    /** Sends every wake that still waits for more messages now, and returns when all are sent. */
+    suspend fun finish() {
+        hurry.complete()
+        while (true) sends.toSet().ifEmpty { return }.joinAll()
     }
 
     private suspend fun awaitSends(sends: List<Job>, limit: Duration) {

@@ -1,17 +1,22 @@
 // Compiled into both the Linux and the macOS target (see build.gradle.kts).
 package space.ditto.server.core
 
-import kotlinx.cinterop.get
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.convert
+import kotlinx.cinterop.cstr
+import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
@@ -20,15 +25,21 @@ import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
 import platform.posix.DT_DIR
 import platform.posix.EEXIST
+import platform.posix.EINTR
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
+import platform.posix.SIGINT
+import platform.posix.SIGTERM
+import platform.posix.SIG_DFL
 import platform.posix.SOCK_STREAM
 import platform.posix.S_IFDIR
 import platform.posix.S_IFMT
+import platform.posix._exit
 import platform.posix.addrinfo
 import platform.posix.closedir
 import platform.posix.errno
 import platform.posix.fclose
+import platform.posix.fflush
 import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.freeaddrinfo
@@ -39,15 +50,60 @@ import platform.posix.getaddrinfo
 import platform.posix.getenv
 import platform.posix.mkdir
 import platform.posix.opendir
+import platform.posix.pipe
+import platform.posix.read
 import platform.posix.readdir
 import platform.posix.remove
 import platform.posix.rename
+import platform.posix.signal
 import platform.posix.sockaddr_in
 import platform.posix.sockaddr_in6
 import platform.posix.stat
+import platform.posix.write
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
+
+/** The two ends of the pipe that [waitForStop] reads from. A signal handler may do little more than write to one. */
+private var stopPipe: Pair<Int, Int>? = null
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun listenForStop() {
+    if (stopPipe == null) {
+        memScoped {
+            val ends = allocArray<IntVar>(2)
+            check(pipe(ends) == 0) { "pipe failed: $errno" }
+            stopPipe = ends[0] to ends[1]
+        }
+    }
+    for (s in listOf(SIGTERM, SIGINT)) signal(s, staticCFunction<Int, Unit> { stopWaiting() })
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun stopWaiting() {
+    val end = stopPipe?.second ?: return
+    write(end, "x".cstr, 1.convert())
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun waitForStop() {
+    val end = checkNotNull(stopPipe) { "listenForStop was not called" }.first
+    memScoped {
+        val byte = alloc<ByteVar>()
+        // A signal interrupts the read, and the next one finds what its handler wrote.
+        while (read(end, byte.ptr, 1.convert()) != 1L) check(errno == EINTR) { "read failed: $errno" }
+    }
+    // Left open, because a second signal may still write to it.
+    stopPipe = null
+    signal(SIGINT, SIG_DFL)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun endProcess(code: Int): Nothing {
+    fflush(null)
+    _exit(code)
+    error("unreachable")
+}
 
 private const val MAX_READ_FILE_BYTES = 64L * 1024L * 1024L
 

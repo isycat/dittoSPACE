@@ -6,8 +6,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.encodeURLParameter
-import io.ktor.server.cio.CIO
-import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,10 +16,10 @@ import space.ditto.server.ai.McpAuthenticator
 import space.ditto.server.core.CoreRuntime
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.ServerPlugin
-import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.envFlag
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.images.GcsImageStore
+import space.ditto.server.core.serve
 import space.ditto.server.core.updates.CompanionUpdateRoutes
 
 /**
@@ -119,7 +117,5 @@ fun main() {
     val plugins: List<ServerPlugin> = listOfNotNull(aiPlugin, updates)
 
     println("dittoSPACE Kotlin/Native server listening on http://${cfg.host}:${cfg.port} (plugins=${plugins.map { it.name }})")
-    embeddedServer(CIO, host = cfg.host, port = cfg.port) {
-        configureCoreServer(cfg, plugins = plugins, runtime = runtime)
-    }.start(wait = true)
+    serve(cfg, plugins, runtime)
 }

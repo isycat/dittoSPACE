@@ -13,12 +13,18 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
+import platform.posix.SIGINT
+import platform.posix.SIGTERM
+import platform.posix.SIG_DFL
+import platform.posix._exit
 import platform.posix.fclose
+import platform.posix.fflush
 import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.fseek
@@ -26,6 +32,7 @@ import platform.posix.ftell
 import platform.posix.fwrite
 import platform.posix.getenv
 import platform.posix.remove
+import platform.posix.signal
 import platform.windows.AF_INET
 import platform.windows.AF_UNSPEC
 import platform.windows.CRYPT_VERIFYCONTEXT
@@ -47,15 +54,43 @@ import platform.windows.MoveFileExW
 import platform.windows.NI_NUMERICHOST
 import platform.windows.PROV_RSA_FULL
 import platform.windows.SOCK_STREAM
+import platform.windows.Sleep
 import platform.windows.WIN32_FIND_DATAW
 import platform.windows.WSAStartup
 import platform.windows.addrinfo
 import platform.windows.freeaddrinfo
 import platform.windows.getaddrinfo
 import platform.windows.getnameinfo
+import kotlin.concurrent.Volatile
 
 @OptIn(ExperimentalForeignApi::class)
 actual fun getEnv(name: String): String? = getenv(name)?.toKString()
+
+@Volatile
+private var stopAsked = false
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun listenForStop() {
+    for (s in listOf(SIGTERM, SIGINT)) signal(s, staticCFunction<Int, Unit> { stopWaiting() })
+}
+
+actual fun stopWaiting() {
+    stopAsked = true
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun waitForStop() {
+    while (!stopAsked) Sleep(200u)
+    stopAsked = false
+    signal(SIGINT, SIG_DFL)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun endProcess(code: Int): Nothing {
+    fflush(null)
+    _exit(code)
+    error("unreachable")
+}
 
 actual fun createHttpClient(): HttpClient = HttpClient(WinHttp) {
     expectSuccess = false

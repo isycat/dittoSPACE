@@ -93,6 +93,8 @@ class AiServerPlugin(
         if (mcpEnabled) add("mcp")
     }
 
+    override suspend fun finish() = coordinators.finish()
+
     override fun install(routing: Routing) {
         if (chat != null && backlog != null && !chat.hasProjectsProvider) {
             chat.setProjectsProvider { backlog.listProjects().map { it.id } }

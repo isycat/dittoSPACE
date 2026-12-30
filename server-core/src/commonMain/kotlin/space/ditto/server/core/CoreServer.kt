@@ -143,6 +143,9 @@ interface ServerPlugin {
     val name: String
     val reportedNames: List<String> get() = listOf(name)
     fun install(routing: Routing)
+
+    /** Called when the server stops: completes work that goes on after its request got an answer, as fast as possible. */
+    suspend fun finish() {}
 }
 
 /**
