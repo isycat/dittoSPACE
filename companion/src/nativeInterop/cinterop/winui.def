@@ -1,11 +1,12 @@
 headers = windows.h
 package = platform.winui
 compilerOpts = -DUNICODE -D_UNICODE
-linkerOpts = -luser32 -lgdi32 -ldwmapi
+linkerOpts = -luser32 -lgdi32 -ldwmapi -lole32
 
 ---
 #include <windows.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <stdint.h>
 
 /* ---- DPI awareness & monitor metrics (dynamic loading for Win10/11 compatibility) ---- */
@@ -411,4 +412,80 @@ static void ds_path_fill(void* g, void* p, uint32_t argb) {
 
 static void ds_path_destroy(void* p) {
     if (p && g_gdip.DeletePath) g_gdip.DeletePath(p);
+}
+
+/* ---- Windows .lnk shortcut resolution (COM IShellLinkW / IPersistFile, no UI) ---- */
+
+static const GUID DS_CLSID_ShellLink = {0x00021401, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const GUID DS_IID_IShellLinkW = {0x000214F9, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const GUID DS_IID_IPersistFile = {0x0000010B, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
+static int ds_resolve_shortcut(const wchar_t* lnkPath, wchar_t* outTarget, int outCap, uint32_t* outSavedAttrs) {
+    if (!lnkPath || !outTarget || outCap <= 0) return 0;
+    outTarget[0] = L'\0';
+    if (outSavedAttrs) *outSavedAttrs = 0;
+
+    HRESULT initHr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    int didInit = (initHr == S_OK || initHr == S_FALSE);
+    if (!didInit && initHr != RPC_E_CHANGED_MODE) return 0;
+
+    int ok = 0;
+    IShellLinkW* psl = NULL;
+    if (SUCCEEDED(CoCreateInstance(&DS_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &DS_IID_IShellLinkW, (void**)&psl)) && psl) {
+        IPersistFile* ppf = NULL;
+        if (SUCCEEDED(psl->lpVtbl->QueryInterface(psl, &DS_IID_IPersistFile, (void**)&ppf)) && ppf) {
+            if (SUCCEEDED(ppf->lpVtbl->Load(ppf, lnkPath, STGM_READ))) {
+                WIN32_FIND_DATAW wfd;
+                ZeroMemory(&wfd, sizeof(wfd));
+                wchar_t raw[1024];
+                raw[0] = L'\0';
+                HRESULT hr = psl->lpVtbl->GetPath(psl, raw, 1024, &wfd, 0);
+                if (FAILED(hr) || raw[0] == L'\0') {
+                    ZeroMemory(&wfd, sizeof(wfd));
+                    hr = psl->lpVtbl->GetPath(psl, raw, 1024, &wfd, SLGP_RAWPATH);
+                }
+                if (SUCCEEDED(hr) && raw[0] != L'\0') {
+                    if (wcschr(raw, L'%') != NULL) {
+                        DWORD n = ExpandEnvironmentStringsW(raw, outTarget, (DWORD)outCap);
+                        if (n == 0 || n > (DWORD)outCap) lstrcpynW(outTarget, raw, outCap);
+                    } else {
+                        lstrcpynW(outTarget, raw, outCap);
+                    }
+                    if (outSavedAttrs) *outSavedAttrs = (uint32_t)wfd.dwFileAttributes;
+                    ok = outTarget[0] != L'\0';
+                }
+            }
+            ppf->lpVtbl->Release(ppf);
+        }
+        psl->lpVtbl->Release(psl);
+    }
+
+    if (didInit) CoUninitialize();
+    return ok;
+}
+
+static int ds_create_shortcut(const wchar_t* lnkPath, const wchar_t* targetPath) {
+    if (!lnkPath || !targetPath) return 0;
+
+    HRESULT initHr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    int didInit = (initHr == S_OK || initHr == S_FALSE);
+    if (!didInit && initHr != RPC_E_CHANGED_MODE) return 0;
+
+    int ok = 0;
+    IShellLinkW* psl = NULL;
+    if (SUCCEEDED(CoCreateInstance(&DS_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &DS_IID_IShellLinkW, (void**)&psl)) && psl) {
+        if (SUCCEEDED(psl->lpVtbl->SetPath(psl, targetPath))) {
+            IPersistFile* ppf = NULL;
+            if (SUCCEEDED(psl->lpVtbl->QueryInterface(psl, &DS_IID_IPersistFile, (void**)&ppf)) && ppf) {
+                if (SUCCEEDED(ppf->lpVtbl->Save(ppf, lnkPath, TRUE))) {
+                    ok = 1;
+                }
+                ppf->lpVtbl->Release(ppf);
+            }
+        }
+        psl->lpVtbl->Release(psl);
+    }
+
+    if (didInit) CoUninitialize();
+    return ok;
 }

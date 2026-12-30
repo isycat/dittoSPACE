@@ -41,4 +41,12 @@ class DirectoryPickerTest {
         assertEquals("1.5 MB", DirectoryPickerModel.formatSize((1.5 * 1024 * 1024).toLong()))
         assertEquals("28 Dec 2026", DirectoryPickerModel.formatDate(2026, 12, 28))
     }
+
+    @Test
+    fun stripsLnkSuffixFromShortcutDisplayNames() {
+        assertEquals("Projects", DirectoryPickerModel.shortcutDisplayName("Projects.lnk"))
+        assertEquals("Docs", DirectoryPickerModel.shortcutDisplayName("Docs.LNK"))
+        assertEquals(".lnk", DirectoryPickerModel.shortcutDisplayName(".lnk"))
+        assertEquals("normal", DirectoryPickerModel.shortcutDisplayName("normal"))
+    }
 }

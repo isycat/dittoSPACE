@@ -2,6 +2,7 @@ package space.ditto.companion
 
 import kotlin.math.roundToInt
 import kotlinx.cinterop.CFunction
+import kotlinx.cinterop.UIntVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -13,6 +14,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.value
 import kotlinx.cinterop.wcstr
 import platform.windows.CallWindowProcW
 import platform.windows.CreateDirectoryW
@@ -43,8 +45,11 @@ import platform.windows.FindFirstFileW
 import platform.windows.FindNextFileW
 import platform.windows.GWLP_WNDPROC
 import platform.windows.GetCursorPos
+import platform.windows.DRIVE_REMOTE
+import platform.windows.GetDriveTypeW
 import platform.windows.GetFileAttributesW
 import platform.windows.GetFocus
+import platform.windows.GetFullPathNameW
 import platform.windows.GetKeyState
 import platform.windows.GetLogicalDrives
 import platform.windows.GetModuleHandleW
@@ -119,6 +124,7 @@ import platform.windows.WS_CLIPCHILDREN
 import platform.windows.WS_SYSMENU
 import platform.windows.WS_TABSTOP
 import platform.windows.WS_VISIBLE
+import platform.winui.ds_resolve_shortcut
 
 internal enum class PickerSortCol { NAME, MODIFIED, SIZE }
 
@@ -130,7 +136,15 @@ internal data class DirEntry(
     val sizeBytes: Long,
     val modifiedKey: Long,
     val modifiedLabel: String,
+    val shortcutTarget: String? = null,
+    val targetMissing: Boolean = false,
 )
+
+internal sealed class ShortcutTarget {
+    data class Directory(val path: String) : ShortcutTarget()
+    data class File(val path: String) : ShortcutTarget()
+    data class Missing(val path: String) : ShortcutTarget()
+}
 
 internal data class PlaceItem(
     val label: String,
@@ -163,6 +177,11 @@ internal object DirectoryPickerModel {
         val clean = child.trim().trimStart('\\', '/')
         return if (base.isEmpty()) clean else "$base\\$clean"
     }
+
+    fun isShortcutName(name: String): Boolean = name.length > 4 && name.endsWith(".lnk", ignoreCase = true)
+
+    fun shortcutDisplayName(name: String): String =
+        if (isShortcutName(name)) name.dropLast(4) else name
 
     fun filterAndSort(
         entries: List<DirEntry>,
@@ -428,9 +447,79 @@ object DirectoryPickerDialog {
         return attrs != INVALID_FILE_ATTRIBUTES && (attrs.toInt() and FILE_ATTRIBUTE_DIRECTORY) != 0
     }
 
+    private fun fileExists(path: String): Boolean {
+        val norm = DirectoryPickerModel.normalizeDir(path)
+        if (norm.isEmpty()) return false
+        val attrs = GetFileAttributesW(norm)
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs.toInt() and FILE_ATTRIBUTE_DIRECTORY) == 0
+    }
+
+    private fun isAbsoluteWindowsPath(path: String): Boolean =
+        (path.length >= 2 && path[1] == ':') || path.startsWith("\\\\")
+
+    private fun canonicalizePath(path: String): String = memScoped {
+        val buf = allocArray<WCHARVar>(1024)
+        val n = GetFullPathNameW(path, 1024u, buf, null)
+        val resolved = if (n > 0u && n < 1024u) buf.toKString() else path
+        DirectoryPickerModel.normalizeDir(resolved)
+    }
+
+    private fun isNetworkPath(path: String): Boolean =
+        path.startsWith("\\\\") || (path.length >= 2 && path[1] == ':' && GetDriveTypeW("${path[0]}:\\") == DRIVE_REMOTE.toUInt())
+
+    /**
+     * Where a shortcut leads. An unreachable network location can take many seconds to answer, so with [askNetwork]
+     * false the kind that Windows saved in the shortcut is used for those instead.
+     */
+    internal fun resolveShortcut(lnkPath: String, askNetwork: Boolean = true): ShortcutTarget? {
+        var cur = DirectoryPickerModel.normalizeDir(lnkPath)
+        val seen = mutableSetOf<String>()
+        repeat(4) {
+            if (!seen.add(cur.lowercase())) return ShortcutTarget.Missing(cur)
+            var savedAttrs = 0
+            val rawTarget = memScoped {
+                val buf = allocArray<WCHARVar>(1024)
+                val saved = alloc<UIntVar>()
+                val ok = ds_resolve_shortcut(cur.wcstr.ptr, buf, 1024, saved.ptr)
+                savedAttrs = saved.value.toInt()
+                if (ok != 0) buf.toKString().trim() else ""
+            }
+            if (rawTarget.isEmpty()) return null
+            val candidate = if (isAbsoluteWindowsPath(rawTarget)) {
+                DirectoryPickerModel.normalizeDir(rawTarget)
+            } else {
+                val base = DirectoryPickerModel.parentOf(cur)
+                if (base != null) canonicalizePath(DirectoryPickerModel.joinPath(base, rawTarget))
+                else DirectoryPickerModel.normalizeDir(rawTarget)
+            }
+            if (candidate.isEmpty()) return null
+            val ledToFile = savedAttrs != 0 && (savedAttrs and FILE_ATTRIBUTE_DIRECTORY) == 0
+            if (!askNetwork && isNetworkPath(candidate)) {
+                return if (ledToFile) ShortcutTarget.File(candidate) else ShortcutTarget.Directory(candidate)
+            }
+            val attrs = GetFileAttributesW(candidate)
+            if (attrs == INVALID_FILE_ATTRIBUTES) {
+                return if (ledToFile) ShortcutTarget.File(candidate) else ShortcutTarget.Missing(candidate)
+            }
+            if ((attrs.toInt() and FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                return ShortcutTarget.Directory(candidate)
+            }
+            if (DirectoryPickerModel.isShortcutName(candidate)) {
+                cur = candidate
+            } else {
+                return ShortcutTarget.File(candidate)
+            }
+        }
+        return ShortcutTarget.Missing(cur)
+    }
+
     private fun resolveStartingDir(initialDir: String): String {
         val norm = DirectoryPickerModel.normalizeDir(initialDir)
         if (dirExists(norm)) return norm
+        if (DirectoryPickerModel.isShortcutName(norm) && fileExists(norm)) {
+            val r = resolveShortcut(norm)
+            if (r is ShortcutTarget.Directory) return r.path
+        }
         var p = DirectoryPickerModel.parentOf(norm)
         while (p != null) {
             if (dirExists(p)) return p
@@ -496,15 +585,50 @@ object DirectoryPickerDialog {
                     } else {
                         ""
                     }
-                    out += DirEntry(
-                        name = name,
-                        fullPath = DirectoryPickerModel.joinPath(norm, name),
-                        isDir = isDir,
-                        isHidden = isHidden,
-                        sizeBytes = size,
-                        modifiedKey = modKey,
-                        modifiedLabel = modLabel,
-                    )
+                    val fullPath = DirectoryPickerModel.joinPath(norm, name)
+                    if (!isDir && DirectoryPickerModel.isShortcutName(name)) {
+                        when (val target = resolveShortcut(fullPath, askNetwork = false)) {
+                            is ShortcutTarget.Directory -> {
+                                out += DirEntry(
+                                    name = DirectoryPickerModel.shortcutDisplayName(name),
+                                    fullPath = fullPath,
+                                    isDir = true,
+                                    isHidden = isHidden,
+                                    sizeBytes = 0L,
+                                    modifiedKey = modKey,
+                                    modifiedLabel = modLabel,
+                                    shortcutTarget = target.path,
+                                    targetMissing = false,
+                                )
+                            }
+                            is ShortcutTarget.Missing -> {
+                                out += DirEntry(
+                                    name = DirectoryPickerModel.shortcutDisplayName(name),
+                                    fullPath = fullPath,
+                                    isDir = true,
+                                    isHidden = isHidden,
+                                    sizeBytes = 0L,
+                                    modifiedKey = modKey,
+                                    modifiedLabel = modLabel,
+                                    shortcutTarget = target.path,
+                                    targetMissing = true,
+                                )
+                            }
+                            is ShortcutTarget.File, null -> {
+                                // Shortcuts to files (and non-filesystem links) are omitted in directory picker mode.
+                            }
+                        }
+                    } else {
+                        out += DirEntry(
+                            name = name,
+                            fullPath = fullPath,
+                            isDir = isDir,
+                            isHidden = isHidden,
+                            sizeBytes = size,
+                            modifiedKey = modKey,
+                            modifiedLabel = modLabel,
+                        )
+                    }
                 }
             } while (FindNextFileW(handle, data.ptr) != 0)
         } finally {
@@ -513,10 +637,46 @@ object DirectoryPickerDialog {
         out
     }
 
+    private fun resolveDirectoryTarget(path: String): String? {
+        val norm = DirectoryPickerModel.normalizeDir(path)
+        if (dirExists(norm)) return norm
+        if (DirectoryPickerModel.isShortcutName(norm) && fileExists(norm)) {
+            return when (val r = resolveShortcut(norm)) {
+                is ShortcutTarget.Directory -> r.path
+                is ShortcutTarget.Missing -> {
+                    errorText = "Shortcut target not found: ${r.path}"
+                    null
+                }
+                is ShortcutTarget.File -> {
+                    errorText = "Shortcut does not lead to a directory."
+                    null
+                }
+                null -> {
+                    errorText = "Shortcut target not found: $norm"
+                    null
+                }
+            }
+        }
+        errorText = "Directory not found: $norm"
+        return null
+    }
+
+    private fun openEntry(entry: DirEntry) {
+        if (entry.shortcutTarget != null) {
+            val resolved = resolveDirectoryTarget(entry.fullPath)
+            if (resolved == null) {
+                dialogHwnd?.let { InvalidateRect(it, null, 0) }
+                return
+            }
+            navigateTo(resolved)
+        } else {
+            navigateTo(entry.fullPath)
+        }
+    }
+
     private fun navigateTo(target: String, pushBack: Boolean = true) {
-        val norm = DirectoryPickerModel.normalizeDir(target)
-        if (!dirExists(norm)) {
-            errorText = "Directory not found: $norm"
+        val norm = resolveDirectoryTarget(target)
+        if (norm == null) {
             dialogHwnd?.let { InvalidateRect(it, null, 0) }
             return
         }
@@ -608,17 +768,44 @@ object DirectoryPickerDialog {
     private fun confirmSelection() {
         // If user typed a path directly into the path bar and pressed Choose directory, honor it.
         val typed = DirectoryPickerModel.normalizeDir(readEdit(editPath))
-        val target = when {
-            !typed.equals(currentDir, ignoreCase = true) && dirExists(typed) -> typed
-            selectedPath != null && dirExists(selectedPath!!) -> selectedPath!!
-            dirExists(currentDir) -> currentDir
-            else -> {
-                errorText = "Directory does not exist."
-                dialogHwnd?.let { InvalidateRect(it, null, 0) }
+        if (!typed.equals(currentDir, ignoreCase = true)) {
+            if (DirectoryPickerModel.isShortcutName(typed) && fileExists(typed)) {
+                val resolved = resolveDirectoryTarget(typed)
+                if (resolved != null) {
+                    close(resolved)
+                } else {
+                    dialogHwnd?.let { InvalidateRect(it, null, 0) }
+                }
+                return
+            }
+            if (dirExists(typed)) {
+                close(typed)
                 return
             }
         }
-        close(target)
+        val sel = selectedPath
+        if (sel != null) {
+            val selEntry = visibleEntries.firstOrNull { it.fullPath.equals(sel, ignoreCase = true) }
+            if (selEntry?.shortcutTarget != null || DirectoryPickerModel.isShortcutName(sel)) {
+                val resolved = resolveDirectoryTarget(selEntry?.fullPath ?: sel)
+                if (resolved != null) {
+                    close(resolved)
+                } else {
+                    dialogHwnd?.let { InvalidateRect(it, null, 0) }
+                }
+                return
+            }
+            if (dirExists(sel)) {
+                close(sel)
+                return
+            }
+        }
+        if (dirExists(currentDir)) {
+            close(currentDir)
+        } else {
+            errorText = "Directory does not exist."
+            dialogHwnd?.let { InvalidateRect(it, null, 0) }
+        }
     }
 
     private fun goBack() {
@@ -741,6 +928,8 @@ object DirectoryPickerDialog {
     internal fun hwndForTest(): HWND? = dialogHwnd
     internal fun currentDirForTest(): String = currentDir
     internal fun selectedPathForTest(): String? = selectedPath
+    internal fun errorTextForTest(): String? = errorText
+    internal fun visibleEntriesForTest(): List<DirEntry> = visibleEntries
     internal fun visibleDirPathsForTest(): List<String> = visibleEntries.filter { it.isDir }.map { it.fullPath }
     internal fun clickHitForTest(id: String): Boolean {
         val hit = hits.firstOrNull { it.id == id } ?: return false
@@ -829,7 +1018,8 @@ object DirectoryPickerDialog {
                             else -> {
                                 val sel = selectedPath
                                 if (sel != null) {
-                                    navigateTo(sel)
+                                    val entry = visibleEntries.firstOrNull { it.fullPath.equals(sel, ignoreCase = true) }
+                                    if (entry != null) openEntry(entry) else navigateTo(sel)
                                     SetFocus(h)
                                 } else {
                                     confirmSelection()
@@ -857,6 +1047,7 @@ object DirectoryPickerDialog {
                                     else -> if (idx < 0) dirs.lastIndex else maxOf(0, idx - 1)
                                 }
                                 selectedPath = dirs[nextIdx].fullPath
+                                errorText = null
                                 ensureRowVisible(nextIdx)
                                 InvalidateRect(h, null, 0)
                             }
@@ -915,6 +1106,7 @@ object DirectoryPickerDialog {
                     if (selectedPath != null) {
                         selectedPath = null
                     }
+                    errorText = null
                     SetFocus(h)
                 }
                 InvalidateRect(h, null, 0)
@@ -926,7 +1118,7 @@ object DirectoryPickerDialog {
                     val idx = (y - listBounds[1] + scrollOffset) / rowPitch
                     val entry = visibleEntries.getOrNull(idx)
                     if (entry != null && entry.isDir) {
-                        navigateTo(entry.fullPath)
+                        openEntry(entry)
                     }
                 }
                 return 0
@@ -1208,6 +1400,7 @@ object DirectoryPickerDialog {
                 if (e.isDir) {
                     out += RectHit(colL, ry, colR, ry + rowH, rid) {
                         selectedPath = e.fullPath
+                        errorText = null
                         dialogHwnd?.let { SetFocus(it) }
                     }
                 }
@@ -1227,7 +1420,8 @@ object DirectoryPickerDialog {
         c.drawButton(chooseL, btnY, chooseL + chooseW, btnY + btnH, chooseLabel, hoveredId == "fp:choose", ButtonKind.MAIN)
         out += RectHit(chooseL, btnY, chooseL + chooseW, btnY + btnH, "fp:choose") { confirmSelection() }
 
-        val status = errorText ?: (selectedPath ?: currentDir)
+        val selectedEntry = selectedPath?.let { sp -> visibleEntries.firstOrNull { it.fullPath.equals(sp, ignoreCase = true) } }
+        val status = errorText ?: (selectedEntry?.shortcutTarget ?: selectedPath ?: currentDir)
         val statusTint = if (errorText != null) GdiTheme.error else GdiTheme.onSurfaceVariant
         c.drawText(
             status,

@@ -7,10 +7,26 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.allocArray
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.wcstr
+import platform.windows.CREATE_ALWAYS
+import platform.windows.CloseHandle
 import platform.windows.CreateDesktopW
+import platform.windows.CreateDirectoryW
+import platform.windows.CreateFileW
+import platform.windows.DeleteFileW
+import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.GENERIC_ALL
+import platform.windows.GENERIC_WRITE
 import platform.windows.GetCurrentProcessId
 import platform.windows.GetFocus
+import platform.windows.GetTempPathW
+import platform.windows.INVALID_HANDLE_VALUE
+import platform.windows.RemoveDirectoryW
+import platform.windows.WCHARVar
+import platform.winui.ds_create_shortcut
 import platform.windows.SendMessageW
 import platform.windows.SetFocus
 import platform.windows.SetThreadDesktop
@@ -366,5 +382,122 @@ class BehaviourCheckTest {
         }
         val expected = setOf("general:tray_servers", "general:manage_servers", "general:open_logs", "rail:servers")
         assertEquals(emptySet(), expected - checked, "These were never beside the open list")
+    }
+
+    @Test
+    fun directoryPickerShortcutsToDirFileAndMissingTarget() {
+        val tempBase = memScoped {
+            val buf = allocArray<WCHARVar>(512)
+            GetTempPathW(512u, buf)
+            DirectoryPickerModel.normalizeDir(buf.toKString())
+        }
+        val root = DirectoryPickerModel.joinPath(tempBase, "ds-lnk-test-${GetCurrentProcessId()}")
+        val browseDir = DirectoryPickerModel.joinPath(root, "browse")
+        val realSubDir = DirectoryPickerModel.joinPath(browseDir, "alpha")
+        val targetDir = DirectoryPickerModel.joinPath(root, "real-target-dir")
+        val targetFile = DirectoryPickerModel.joinPath(root, "real-target-file.txt")
+        val deletedDir = DirectoryPickerModel.joinPath(root, "deleted-target-dir")
+        val dirLnk = DirectoryPickerModel.joinPath(browseDir, "beta-dir.lnk")
+        val fileLnk = DirectoryPickerModel.joinPath(browseDir, "gamma-file.lnk")
+        val goneLnk = DirectoryPickerModel.joinPath(browseDir, "delta-gone.lnk")
+        val deletedFile = DirectoryPickerModel.joinPath(root, "deleted-target-file.txt")
+        val goneFileLnk = DirectoryPickerModel.joinPath(browseDir, "epsilon-gone-file.lnk")
+        val shareDir = "\\\\127.0.0.1\\ds-no-such-share\\dir"
+        val shareLnk = DirectoryPickerModel.joinPath(browseDir, "zeta-share.lnk")
+
+        fun createEmptyFile(path: String) {
+            val fh = CreateFileW(path, GENERIC_WRITE.toUInt(), 0u, null, CREATE_ALWAYS.toUInt(), FILE_ATTRIBUTE_NORMAL.toUInt(), null)
+            assertTrue(fh != INVALID_HANDLE_VALUE, "Should create test file $path")
+            CloseHandle(fh)
+        }
+
+        fun makeShortcut(lnk: String, target: String) {
+            val ok = memScoped { ds_create_shortcut(lnk.wcstr.ptr, target.wcstr.ptr) }
+            assertEquals(1, ok, "Should create .lnk $lnk -> $target")
+        }
+
+        CreateDirectoryW(root, null)
+        CreateDirectoryW(browseDir, null)
+        CreateDirectoryW(realSubDir, null)
+        CreateDirectoryW(targetDir, null)
+        CreateDirectoryW(deletedDir, null)
+        createEmptyFile(targetFile)
+        createEmptyFile(deletedFile)
+
+        makeShortcut(dirLnk, targetDir)
+        makeShortcut(fileLnk, targetFile)
+        makeShortcut(goneLnk, deletedDir)
+        makeShortcut(goneFileLnk, deletedFile)
+        makeShortcut(shareLnk, shareDir)
+        assertTrue(DeleteFileW(deletedFile) != 0, "Should delete target file")
+        // Remove the target directory so delta-gone.lnk points to a target that is gone.
+        assertTrue(RemoveDirectoryW(deletedDir) != 0, "Should delete target directory to create broken shortcut")
+
+        try {
+            // Direct resolver checks
+            assertEquals(ShortcutTarget.Directory(targetDir), DirectoryPickerDialog.resolveShortcut(dirLnk))
+            assertEquals(ShortcutTarget.File(targetFile), DirectoryPickerDialog.resolveShortcut(fileLnk))
+            assertEquals(ShortcutTarget.Missing(deletedDir), DirectoryPickerDialog.resolveShortcut(goneLnk))
+            assertEquals(ShortcutTarget.File(deletedFile), DirectoryPickerDialog.resolveShortcut(goneFileLnk))
+            // Listing a directory doesn't wait for the network; opening the shortcut does.
+            assertEquals(ShortcutTarget.Directory(shareDir), DirectoryPickerDialog.resolveShortcut(shareLnk, askNetwork = false))
+            assertEquals(ShortcutTarget.Missing(shareDir), DirectoryPickerDialog.resolveShortcut(shareLnk))
+
+            var picked: String? = null
+            DirectoryPickerDialog.open(null, browseDir) { picked = it }
+            val h = assertNotNull(DirectoryPickerDialog.hwndForTest(), "DirectoryPickerDialog should open")
+            DirectoryPickerDialog.refreshHitsForTest()
+
+            val entries = DirectoryPickerDialog.visibleEntriesForTest()
+            val dirEntries = entries.filter { it.isDir }
+            // Shortcut to directory and broken shortcut stand with directories (display name without .lnk);
+            // shortcut to file does NOT show at all.
+            assertEquals(listOf("alpha", "beta-dir", "delta-gone", "zeta-share"), dirEntries.map { it.name })
+            assertTrue(entries.none { it.name.contains("gamma-file", ignoreCase = true) || it.fullPath.equals(fileLnk, ignoreCase = true) }, "Shortcut to file must not show")
+
+            // 1. Opening a shortcut whose target is gone reports an error and stays in browseDir.
+            DirectoryPickerDialog.selectForTest(goneLnk)
+            keyDown(h, VK_RETURN)
+            assertEquals(browseDir, DirectoryPickerDialog.currentDirForTest(), "Opening broken shortcut must keep picker in current dir")
+            val openErr = assertNotNull(DirectoryPickerDialog.errorTextForTest(), "Opening broken shortcut must show error")
+            assertTrue(openErr.contains("Shortcut target", ignoreCase = true), "Error should mention shortcut target, got: $openErr")
+            assertTrue(DirectoryPickerDialog.isOpenForTest(), "Dialog must remain open when broken shortcut is opened")
+
+            // Choosing a broken shortcut also reports an error and does not close/pick.
+            DirectoryPickerDialog.selectForTest(goneLnk)
+            assertTrue(DirectoryPickerDialog.clickHitForTest("fp:choose"))
+            assertTrue(DirectoryPickerDialog.isOpenForTest(), "Choosing broken shortcut must keep dialog open")
+            assertNull(picked, "Choosing broken shortcut must not return a path")
+            assertNotNull(DirectoryPickerDialog.errorTextForTest())
+
+            // 2. Opening a shortcut to a directory navigates into the target directory (not the .lnk path).
+            DirectoryPickerDialog.selectForTest(dirLnk)
+            keyDown(h, VK_RETURN)
+            assertEquals(targetDir, DirectoryPickerDialog.currentDirForTest(), "Opening directory shortcut must navigate to target directory")
+            assertNull(DirectoryPickerDialog.errorTextForTest(), "Navigating to valid shortcut clears error")
+
+            // Back returns to browseDir, then selecting the directory shortcut and clicking Choose directory returns targetDir.
+            DirectoryPickerDialog.refreshHitsForTest()
+            assertTrue(DirectoryPickerDialog.clickHitForTest("fp:back"))
+            assertEquals(browseDir, DirectoryPickerDialog.currentDirForTest())
+            DirectoryPickerDialog.selectForTest(dirLnk)
+            DirectoryPickerDialog.refreshHitsForTest()
+            assertTrue(DirectoryPickerDialog.clickHitForTest("fp:choose"))
+            assertFalse(DirectoryPickerDialog.isOpenForTest(), "Choosing valid directory shortcut closes dialog")
+            assertEquals(targetDir, picked, "Choosing directory shortcut must return target directory, not .lnk path")
+        } finally {
+            DirectoryPickerDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
+            DeleteFileW(dirLnk)
+            DeleteFileW(fileLnk)
+            DeleteFileW(goneLnk)
+            DeleteFileW(goneFileLnk)
+            DeleteFileW(shareLnk)
+            DeleteFileW(targetFile)
+            RemoveDirectoryW(realSubDir)
+            RemoveDirectoryW(browseDir)
+            RemoveDirectoryW(targetDir)
+            RemoveDirectoryW(deletedDir)
+            RemoveDirectoryW(root)
+        }
     }
 }
