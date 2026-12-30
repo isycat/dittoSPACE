@@ -1,7 +1,10 @@
 package space.ditto.server.core.auth
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
+import space.ditto.server.core.parseIsoTimestampMillis
 import kotlin.concurrent.Volatile
 
 /** Somebody who was removed: they cannot sign in, and all of theirs is kept so that they can be restored. */
@@ -12,6 +15,9 @@ data class RemovedMember(
     /** The roles they had, as [AccessControl.rolesOf] gives them. */
     val roles: Map<String, List<String>> = emptyMap(),
 )
+
+/** How long somebody who was removed can be restored. The website and the privacy notice name this number too. */
+const val REMOVED_KEPT_DAYS = 30
 
 /** The accounts of the people who may sign in, and what an owner changes about them. */
 class MemberAdmin(
@@ -27,6 +33,9 @@ class MemberAdmin(
     private var configIds: Set<String> = emptySet()
 
     private var cache: CachedMembersProvider? = null
+
+    /** Nobody is restored while they are being deleted. */
+    private val bringingBack = Mutex()
 
     /** Everybody, read anew. */
     suspend fun load(): List<Member> {
@@ -85,14 +94,33 @@ class MemberAdmin(
     }
 
     /** Lets a removed person back in with the roles they had. Null when nobody removed is called [id]. */
-    suspend fun restore(id: String, authorId: String): Member? {
-        val removed = removed().firstOrNull { it.member.id.equals(id, ignoreCase = true) } ?: return null
+    suspend fun restore(id: String, authorId: String): Member? = bringingBack.withLock {
+        val removed = removed().firstOrNull { it.member.id.equals(id, ignoreCase = true) } ?: return@withLock null
         // Before they can sign in: without these the role in their account counts, which can allow more.
         accessControl.restoreRoles(removed.member.id, removed.roles, authorId)
-        val member = store.restoreMember(removed.member.id) ?: return null
+        val member = store.restoreMember(removed.member.id) ?: return@withLock null
         showNow(member)
         accessControl.allowLiveAccess(member.id)
-        return member
+        member
+    }
+
+    /**
+     * Erases everybody who was removed more than [REMOVED_KEPT_DAYS] days ago. [eraseRest] erases what isn't in their account
+     * and runs first: when it fails, the account stays, so that the next try finds them again.
+     */
+    suspend fun eraseExpired(eraseRest: suspend (id: String) -> Unit, onErased: suspend (id: String) -> Unit) {
+        for (listed in removed().filter(::isExpired)) bringingBack.withLock {
+            val id = listed.member.id
+            // Another server may have restored them since the list was read.
+            if (store.removedNow(id)?.let(::isExpired) != true) return@withLock
+            eraseRest(id)
+            if (store.deleteMember(id)) onErased(id)
+        }
+    }
+
+    private fun isExpired(removed: RemovedMember): Boolean {
+        val at = parseIsoTimestampMillis(removed.removedAt) ?: return false
+        return nowMillis() - at > REMOVED_KEPT_DAYS * 86_400_000L
     }
 
     /** Erases the account of [id], removed or not. False when this account is not one that can be erased here. */

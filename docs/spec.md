@@ -681,6 +681,11 @@ A new permission is out of their reach until it is added to `WITHOUT_TRUST`. Add
   - An entry costs one write and no read. Reading a month costs one read, and only happens when an owner unfolds the log. Opening the same person's details again within 10 minutes adds nothing.
   - Sign-in details are not shown while the log can't be written. A change that was made already is kept, and the server's own log says that the entry is missing.
   - A local vault has one person and no log.
+- **How long it is kept.** Deleting has no schedule, timer, TTL policy or service of its own: it goes along with reads the server makes anyway.
+  - Removed people: 30 days (`REMOVED_KEPT_DAYS`), in which they can be restored. Then their picture, profile, read marks, roles and account are deleted as with "Delete for good", and the handle stays taken. The log says `expired`. Looked for after the people were read, once after each start and then at most once a day (`DailyWork.kt`). Finding nobody costs nothing.
+  - The log: a month is deleted once it is more than 12 months ago. The same check, one read.
+  - `wake_deliveries`: 30 days, with the copy in `deliveries`. Deleted when a start has just read them, which also keeps starts cheap. The newest stays, because the next id is counted from it.
+  - Items, chat and wiki pages: until somebody deletes them.
 
 ---
 

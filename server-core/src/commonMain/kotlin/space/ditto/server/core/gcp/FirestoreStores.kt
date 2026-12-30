@@ -199,6 +199,8 @@ class FirestoreMemberStore(
         return RemovedMember(memberOf(doc) ?: return null, at, doc.fields["removed_by"]?.jsonPrimitive?.contentOrNull.orEmpty(), roles)
     }
 
+    override suspend fun removedNow(id: String): RemovedMember? = fs.getDocument("members/${id.trim().lowercase()}")?.let(::removedOf)
+
     override suspend fun restoreMember(id: String): Member? = changing { bringBack(id) }
 
     private suspend fun bringBack(id: String): Member? {

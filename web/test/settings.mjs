@@ -85,7 +85,7 @@ const TESTS = {
     await until(named("Edit Corin Doe"));
 
     await click(named("Remove Corin Doe"));
-    await until(saysAll("can't sign in any more", "stay", "You can restore them"));
+    await until(saysAll("can't sign in any more", "stay", "For 30 days you can restore them", "deleted for good"));
     await picture("remove-person");
     await click(ok);
     await until(`!${named("Remove Corin Doe")} && ${starts("Removed people")}`);

@@ -132,7 +132,7 @@ internal suspend fun editMember(id: String, onDone: () -> Unit) {
 internal fun removeMember(id: String, name: String, onDone: () -> Unit, onUndo: (String, suspend () -> Unit) -> Unit) = Dlg.confirm(
     title = "Remove $name?",
     body = "@$id is signed out and can't sign in any more. Their items, comments, messages and wiki pages stay, " +
-        "and items assigned to them stay assigned. You can restore them under Removed people, with the same roles.",
+        "and items assigned to them stay assigned. For 30 days you can restore them under Removed people, with the same roles. Then their account and profile are deleted for good.",
     ok = "Remove",
     danger = true,
 ) {
@@ -289,6 +289,7 @@ private suspend fun readDataLog(before: String?): DataLogPart {
 }
 
 private fun DataLogRow.says(name: (String) -> String): String {
+    if (action == "expired") return "${name(person)} was deleted for good, 30 days after being removed"
     val own = by.equals(person, ignoreCase = true)
     val whose = if (own) "their own" else "${name(person)}'s"
     val done = when (action) {

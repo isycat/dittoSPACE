@@ -17,7 +17,7 @@ const LOG = {
     { at, by: "alex", action: "opened", person: "corin" }, { at, by: "alex", action: "changed", person: "corin", fields: ["name", "google"] },
     { at, by: "corin", action: "downloaded", person: "corin" }, { at, by: "corin", action: "erased", person: "corin" }, { at, by: "gone", action: "added", person: "corin" },
   ] },
-  "2026-12": { month: "2026-10", entries: [{ at: "2026-10-02T10:00:00Z", by: "alex", action: "removed", person: "corin" }] },
+  "2026-12": { month: "2026-10", entries: [{ at: "2026-10-02T10:00:00Z", by: "", action: "expired", person: "corin" }] },
   "2026-10": { month: "", entries: [] },
 };
 const firebase = { apiKey: "x", authDomain: "localhost", projectId: "demo" };
@@ -76,6 +76,7 @@ const TESTS = {
     await picture("log");
     await run(`${OLDER}.click()`);
     await until(`${ROWS}.length === 6`);
+    same("deleted by the server", (await run(ROWS)).at(-1), "Corin was deleted for good, 30 days after being removed");
     await until(OLDER);
     await run(`${OLDER}.click()`);
     await until(`document.querySelector(".set-log").innerText.includes("Nothing older.")`);

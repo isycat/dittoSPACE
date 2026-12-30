@@ -223,8 +223,10 @@ class CoreRuntime(
                 }
             }
             lateinit var memberAdmin: MemberAdmin
+            var oldData: DailyWork? = null
             val cachedMembers = CachedMembersProvider(
-                loader = { memberAdmin.load() },
+                // The people were just read, so finding who was removed long ago costs no further read, and no schedule is needed.
+                loader = { memberAdmin.load().also { oldData?.runIfDue() } },
                 ownerGoogle = ownerGoogle,
                 ownerGithubId = ownerGithubId,
             )
@@ -429,32 +431,35 @@ class CoreRuntime(
                 buttons = WorkspaceButtonsService(github = ghClient, accessControl = accessControl),
             )
 
+            val profileRoutes = ProfileRoutes(
+                verifier = verifier,
+                membersProvider = membersProvider,
+                store = profileStore,
+                images = imageStore,
+                accessControl = accessControl,
+                addMemberHandler = { newMember, _ -> memberAdmin.add(newMember) },
+                deleteMemberHandler = { memberId, _ -> memberAdmin.erase(memberId) },
+                isHandleRetired = memberAdmin::isHandleRetired,
+                memberAdmin = memberAdmin,
+                chat = chatService,
+                backlog = backlogService,
+                dataLog = dataLog,
+                privacy = PrivacyFacts(
+                    contact = privacyContact,
+                    googleCloud = fs != null,
+                    github = ghClient != null,
+                    robots = envFlag("DS_AI_ENABLED"),
+                ),
+            )
+            oldData = DailyWork { profileRoutes.deleteOldData() }
+
             return CoreRuntime(
                 config = cfg,
                 http = http,
                 members = staticMembers,
                 verifier = verifier,
                 sessionHandler = sessionHandler,
-                profileRoutes = ProfileRoutes(
-                    verifier = verifier,
-                    membersProvider = membersProvider,
-                    store = profileStore,
-                    images = imageStore,
-                    accessControl = accessControl,
-                    addMemberHandler = { newMember, _ -> memberAdmin.add(newMember) },
-                    deleteMemberHandler = { memberId, _ -> memberAdmin.erase(memberId) },
-                    isHandleRetired = memberAdmin::isHandleRetired,
-                    memberAdmin = memberAdmin,
-                    chat = chatService,
-                    backlog = backlogService,
-                    dataLog = dataLog,
-                    privacy = PrivacyFacts(
-                        contact = privacyContact,
-                        googleCloud = fs != null,
-                        github = ghClient != null,
-                        robots = envFlag("DS_AI_ENABLED"),
-                    ),
-                ),
+                profileRoutes = profileRoutes,
                 chat = chatService,
                 chatExtensions = chatExtensions,
                 backlog = backlogService,

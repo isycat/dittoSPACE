@@ -12,6 +12,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.currentEpochMillis
 import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.FirestoreClient
+import space.ditto.server.core.gcp.FirestoreDocument
 import kotlin.random.Random
 
 /** What somebody did with a person's data. [code] is what is stored and sent. */
@@ -25,6 +26,9 @@ enum class DataAction(val code: String) {
     REMOVED("removed"),
     RESTORED("restored"),
     ERASED("erased"),
+
+    /** Deleted by the server, some time after they were removed. Nobody did it, so [DataLogEntry.by] is empty. */
+    EXPIRED("expired"),
     DOWNLOADED("downloaded"),
 }
 
@@ -47,6 +51,9 @@ interface PersonalDataLogStore {
 
     /** The newest month that has entries, of those before [before] when it is given. */
     suspend fun newest(before: String?): DataLogMonth?
+
+    /** Deletes every month before [month]. */
+    suspend fun deleteBefore(month: String)
 }
 
 class InMemoryPersonalDataLogStore : PersonalDataLogStore {
@@ -58,6 +65,8 @@ class InMemoryPersonalDataLogStore : PersonalDataLogStore {
 
     override suspend fun newest(before: String?): DataLogMonth? =
         months.keys.filter { before == null || it < before }.maxOrNull()?.let { DataLogMonth(it, months[it].orEmpty().asReversed()) }
+
+    override suspend fun deleteBefore(month: String) = months.removeIf { m, _ -> m < month }
 }
 
 /**
@@ -85,6 +94,19 @@ class FirestorePersonalDataLogStore(private val fs: FirestoreClient) : PersonalD
     }
 
     override suspend fun newest(before: String?): DataLogMonth? {
+        val doc = months(before, "DESCENDING", limit = 1).firstOrNull() ?: return null
+        val entries = (doc.fields["entries"] as? JsonObject).orEmpty().entries
+            .sortedByDescending { it.key }
+            .mapNotNull { (it.value as? JsonPrimitive)?.contentOrNull?.let(::entryOf) }
+        return DataLogMonth(doc.id, entries)
+    }
+
+    /** One read when there is nothing to delete. */
+    override suspend fun deleteBefore(month: String) {
+        for (doc in months(month, "ASCENDING", limit = 12)) fs.deleteDocument("$COLLECTION/${doc.id}")
+    }
+
+    private suspend fun months(before: String?, direction: String, limit: Int): List<FirestoreDocument> {
         val field = buildJsonObject { put("fieldPath", "month") }
         val query = buildJsonObject {
             put("from", buildJsonArray { add(buildJsonObject { put("collectionId", COLLECTION) }) })
@@ -100,16 +122,12 @@ class FirestorePersonalDataLogStore(private val fs: FirestoreClient) : PersonalD
             put("orderBy", buildJsonArray {
                 add(buildJsonObject {
                     put("field", field)
-                    put("direction", "DESCENDING")
+                    put("direction", direction)
                 })
             })
-            put("limit", 1)
+            put("limit", limit)
         }
-        val doc = fs.runQuery("", query).firstOrNull() ?: return null
-        val entries = (doc.fields["entries"] as? JsonObject).orEmpty().entries
-            .sortedByDescending { it.key }
-            .mapNotNull { (it.value as? JsonPrimitive)?.contentOrNull?.let(::entryOf) }
-        return DataLogMonth(doc.id, entries)
+        return fs.runQuery("", query)
     }
 
     private fun entryOf(text: String): DataLogEntry? {
@@ -157,7 +175,16 @@ class PersonalDataLog(
 
     suspend fun newest(before: String? = null): DataLogMonth? = store.newest(before)
 
+    /** Deletes the months that ended more than [KEPT_MONTHS] months ago. */
+    suspend fun deleteOld() {
+        val today = formatEpochMillisIso(nowMillis())
+        val months = today.take(4).toInt() * 12 + today.substring(5, 7).toInt() - 1 - KEPT_MONTHS
+        store.deleteBefore("${months / 12}-${(months % 12 + 1).toString().padStart(2, '0')}")
+    }
+
     private companion object {
+        /** The privacy notice names this number too. */
+        const val KEPT_MONTHS = 12
         const val REPEAT_MILLIS = 10 * 60_000L
     }
 }

@@ -686,6 +686,22 @@ class ProfileRoutes(
     private suspend fun canSelfDelete(member: Member): Boolean =
         deleteMemberHandler != null && !isLastOwner(member.id)
 
+    /** Deletes what has been kept for as long as the privacy notice says. What fails is tried again the next time. */
+    suspend fun deleteOldData() {
+        erase("people removed long ago") {
+            memberAdmin?.eraseExpired(
+                eraseRest = { id ->
+                    deletePicture(id, store.getProfile(id).avatarHash)
+                    store.deleteProfile(id)
+                    chat?.deleteActorCursors(id)
+                    accessControl?.removeActor(id, authorId = "the server")
+                },
+                onErased = { dataLog?.addDone(by = "", DataAction.EXPIRED, it) },
+            )
+        }
+        erase("old personal data log") { dataLog?.deleteOld() }
+    }
+
     private suspend fun eraseMemberData(
         memberId: String,
         authorId: String,

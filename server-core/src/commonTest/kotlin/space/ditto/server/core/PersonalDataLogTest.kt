@@ -19,6 +19,8 @@ import io.ktor.http.headersOf
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -42,6 +44,7 @@ import space.ditto.server.core.profile.DataLogMonth
 import space.ditto.server.core.profile.FirestorePersonalDataLogStore
 import space.ditto.server.core.profile.InMemoryPersonalDataLogStore
 import space.ditto.server.core.profile.InMemoryProfileStore
+import space.ditto.server.core.profile.MemberProfile
 import space.ditto.server.core.profile.PersonalDataLog
 import space.ditto.server.core.profile.PersonalDataLogStore
 import space.ditto.server.core.profile.PrivacyFacts
@@ -65,18 +68,21 @@ class PersonalDataLogTest {
     )
     private var now = 1_798_600_000_000L // 2026-12-30
 
+    private lateinit var routes: ProfileRoutes
+    private val profiles = InMemoryProfileStore()
+
     private suspend fun ApplicationTestBuilder.start(log: PersonalDataLogStore = InMemoryPersonalDataLogStore(), privacy: PrivacyFacts = PrivacyFacts()) {
         lateinit var admin: MemberAdmin
         val cache = CachedMembersProvider(loader = { admin.load() })
         val access = AccessControl(initialConfig = config, membersProvider = { cache.getMembers() })
         val store = InMemoryMemberStore()
-        admin = MemberAdmin(store, { listOf(alex) }, access)
+        admin = MemberAdmin(store, { listOf(alex) }, access) { now }
         admin.keepCurrent(cache)
         for (m in listOf(corin, dana, vera)) store.saveMember(m)
-        val routes = ProfileRoutes(
+        routes = ProfileRoutes(
             verifier = SessionVerifier { tok -> cache.getMembers().firstOrNull { it.id == tok }?.let { MemberPrincipal(it) } },
             membersProvider = { cache.getMembers() },
-            store = InMemoryProfileStore(),
+            store = profiles,
             accessControl = access,
             addMemberHandler = { m, _ -> admin.add(m) },
             deleteMemberHandler = { id, _ -> admin.erase(id) },
@@ -154,6 +160,7 @@ class PersonalDataLogTest {
         start(object : PersonalDataLogStore {
             override suspend fun append(atMillis: Long, entry: DataLogEntry) = error("down")
             override suspend fun newest(before: String?): DataLogMonth? = null
+            override suspend fun deleteBefore(month: String) = Unit
         })
         val opened = call("GET", "/api/members/dana", "corin")
         assertEquals(HttpStatusCode.ServiceUnavailable, opened.status)
@@ -175,9 +182,72 @@ class PersonalDataLogTest {
     }
 
     @Test
+    fun removedPeopleAreDeletedAfter30Days() = testApplication {
+        start()
+        val day = 86_400_000L
+        profiles.saveProfile("dana", MemberProfile(status = "Away"))
+        call("POST", "/api/members/dana/remove", "corin", "{}")
+        now += 20 * day
+        call("POST", "/api/members/vera/remove", "corin", "{}")
+        now += 10 * day
+        routes.deleteOldData()
+        suspend fun removed() = CoreJson.parseToJsonElement(call("GET", "/api/removed-members", "alex").bodyAsText())
+            .jsonObject.getValue("members").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }.sorted()
+        assertEquals(listOf("dana", "vera"), removed(), "30 days are not over yet")
+        now += 1000
+        routes.deleteOldData()
+        assertEquals(listOf("vera"), removed())
+        assertEquals("", profiles.getProfile("dana").status)
+        assertEquals(" expired dana", log().lines().first())
+        assertEquals(HttpStatusCode.NotFound, call("POST", "/api/members/dana/restore", "alex", "{}").status)
+        assertFalse(call("POST", "/api/members", "alex", """{"id":"dana","name":"Dana","google":"d@example.com"}""").status.value in 200..299, "the handle stays taken")
+        assertEquals(HttpStatusCode.OK, call("POST", "/api/members/vera/restore", "alex", "{}").status)
+    }
+
+    @Test
+    fun anAccountStaysUntilTheRestOfItIsDeleted() = runTest {
+        val store = InMemoryMemberStore()
+        store.saveMember(dana)
+        val admin = MemberAdmin(store, { listOf(alex) }, AccessControl(initialConfig = config, membersProvider = { store.listMembers() })) { now }
+        admin.remove("dana", "alex")
+        now += 31L * 86_400_000
+        assertTrue(runCatching { admin.eraseExpired({ error("down") }, {}) }.isFailure)
+        assertEquals(1, admin.removed().size)
+        val erased = mutableListOf<String>()
+        admin.eraseExpired({}, { erased += it })
+        assertEquals(listOf("dana"), erased)
+        assertTrue(admin.removed().isEmpty())
+    }
+
+    @Test
+    fun theLogKeeps12Months() = testApplication {
+        start() // 2026-12
+        call("GET", "/api/members/dana", "alex")
+        now += 365L * 86_400_000 // 2027-12
+        routes.deleteOldData()
+        assertEquals("2026-12", log().getValue("month").jsonPrimitive.content)
+        now += 5L * 86_400_000 // 2028-01
+        routes.deleteOldData()
+        assertEquals("", log().getValue("month").jsonPrimitive.content)
+    }
+
+    @Test
+    fun dailyWorkRunsOnceADay() = runTest {
+        var runs = 0
+        val work = DailyWork(CoroutineScope(Dispatchers.Unconfined), { now }) { runs++; error("down") }
+        repeat(3) { work.runIfDue() }
+        assertEquals(1, runs)
+        now += 86_400_000
+        repeat(3) { work.runIfDue() }
+        assertEquals(2, runs)
+    }
+
+    @Test
     fun anEntryIsOneWriteAndAMonthOneRead() = runTest {
         val calls = mutableListOf<Pair<String, String>>()
+        val paths = mutableListOf<String>()
         val http = HttpClient(MockEngine { req ->
+            paths += req.method.value + " " + req.url.encodedPath
             calls += req.url.encodedPath.substringAfterLast(':') to req.body.toByteArray().decodeToString()
             val answer = if (req.url.encodedPath.endsWith(":runQuery")) {
                 """[{"document":{"name":"projects/p/databases/d/documents/personal_data_log/2026-12","fields":{"month":{"stringValue":"2026-12"},
@@ -204,6 +274,12 @@ class PersonalDataLogTest {
         assertContains(calls.single().second, "\"limit\":1")
         assertEquals(listOf("changed", "opened"), month.entries.map { it.action })
         assertEquals(listOf("name", "google"), month.entries.first().fields)
+
+        calls.clear()
+        paths.clear()
+        store.deleteBefore("2027-01")
+        assertEquals(2, paths.size, "one read and one delete: $paths")
+        assertTrue(paths.last().startsWith("DELETE") && paths.last().endsWith("/personal_data_log/2026-12"), paths.toString())
     }
 
     @Test

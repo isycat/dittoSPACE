@@ -330,6 +330,40 @@ class AiPersistenceTest {
     }
 
     @Test
+    fun wakeRecordsAreDeletedAfter30DaysAndIdsGoOn() = runTest {
+        val start = 1_797_900_000_000L
+        val fs = InMemoryFirestoreMock()
+        fun wake(n: Int, days: Int) {
+            val fields = mapOf("id" to "w_$n", "coordinator" to "demo-claude", "channel" to "demo", "author" to "erin", "text" to "text",
+                "state" to "acked", "created_at" to formatEpochMillisIso(start - days * 86_400_000L))
+            val doc = JsonObject(fields.mapValues { buildJsonObject { put("stringValue", it.value) } })
+            fs.docs["wake_deliveries/w_$n"] = doc
+            fs.docs["deliveries/w_$n"] = doc
+        }
+        suspend fun start(): CoordinatorRegistry =
+            CoordinatorRegistry(firestore = fs.client(), nowMillis = { start }, quietMs = 0).also { it.pendingFor("demo-claude") }
+        fun left(collection: String) = fs.docs.keys.filter { it.startsWith("$collection/") }.sorted()
+        suspend fun waitFor(count: Int) =
+            withContext(Dispatchers.Default) { withTimeout(10_000) { while (left("wake_deliveries").size != count) delay(20) } }
+
+        wake(8, days = 40)
+        wake(9, days = 31)
+        wake(10, days = 29)
+        val robots = start()
+        assertNull(robots.findDelivery("w_9"))
+        assertNotNull(robots.findDelivery("w_10"))
+        waitFor(1)
+        assertEquals(listOf("wake_deliveries/w_10"), left("wake_deliveries"))
+        assertEquals(listOf("deliveries/w_10"), left("deliveries"))
+
+        wake(11, days = 60)
+        wake(12, days = 50)
+        start()
+        waitFor(2)
+        assertEquals(listOf("wake_deliveries/w_10", "wake_deliveries/w_12"), left("wake_deliveries"), "the newest stays, as ids are counted from it")
+    }
+
+    @Test
     fun aConfigThatLoadsLateCompletesRobotsThatAreAlreadyLoaded() = runTest {
         val gh = InMemoryGitHubMock(
             mapOf(

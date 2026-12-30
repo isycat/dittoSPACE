@@ -20,6 +20,8 @@ interface MemberStore {
     /** Takes [removed] out of [listMembers], keeping all of it for [restoreMember]. */
     suspend fun removeMember(removed: RemovedMember): Boolean = false
     suspend fun listRemoved(): List<RemovedMember> = emptyList()
+    /** The removed person called [id] as they are stored right now, not from a list that was kept. */
+    suspend fun removedNow(id: String): RemovedMember? = listRemoved().firstOrNull { it.member.id.equals(id, ignoreCase = true) }
     suspend fun restoreMember(id: String): Member? = null
     /** True when [id] belonged to a removed or erased member and must never be re-issued to anyone else. */
     suspend fun isHandleRetired(id: String): Boolean = false

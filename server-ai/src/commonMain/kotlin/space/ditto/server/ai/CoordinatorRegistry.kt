@@ -353,11 +353,15 @@ class CoordinatorRegistry(
 
             val loadedDeliveries = delivDocs.mapNotNull { doc -> decodeDelivery(doc.id, doc.fields) }
                 .sortedWith(compareBy<WakeDelivery>({ wakeNumericId(it.id) ?: Long.MAX_VALUE }, { it.createdAt }))
+            val newest = loadedDeliveries.maxOfOrNull { wakeNumericId(it.id)?.toInt() ?: 0 } ?: 0
+            // The newest stays whatever its age: the next id is counted from it.
+            val (old, current) = loadedDeliveries.partition { isExpired(it) && wakeNumericId(it.id)?.toInt() != newest }
+            deleteOld(fs, old)
             registryMutex.withLock {
                 // Whole, in case an earlier try stopped halfway: nothing else adds wakes before this is done.
                 deliveries.clear()
-                deliveries += loadedDeliveries
-                wakeSeq = loadedDeliveries.maxOfOrNull { wakeNumericId(it.id)?.toInt() ?: 0 } ?: 0
+                deliveries += current
+                wakeSeq = newest
             }
 
             for (doc in leaseDocs) {
@@ -627,6 +631,26 @@ class CoordinatorRegistry(
 
     /** Its message is too old to go out as a new wake. It stays in the inbox. */
     private fun isOld(d: WakeDelivery): Boolean = nowMillis() - (parseIsoTimestampMillis(d.createdAt) ?: 0L) > DAY_MS
+
+    private fun isExpired(d: WakeDelivery): Boolean = nowMillis() - (parseIsoTimestampMillis(d.createdAt) ?: return false) > KEPT_DAYS * DAY_MS
+
+    /** Deletes records that were just read, so this costs no read. What a stop leaves over is deleted after the next start. */
+    private fun deleteOld(fs: DocumentStore, old: List<WakeDelivery>) {
+        if (old.isEmpty()) return
+        wakeScope.launch {
+            try {
+                for (d in old) {
+                    // First, because only the record leads to it.
+                    fs.deleteDocument("$COLLECTION_COMPANION_DELIVERIES/${d.id}")
+                    fs.deleteDocument("$COLLECTION_DELIVERIES/${d.id}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                println("wake records: old ones not deleted, ${e::class.simpleName}")
+            }
+        }
+    }
 
     /** One wake for everything that arrived while [coord] was paused, except what is old by now. */
     private suspend fun sendPaused(coord: CoordinatorRecord) {
@@ -2497,6 +2521,9 @@ class CoordinatorRegistry(
         /** By then a server that still runs has sent a wake: the longest wait, and time to send it. */
         private const val LEFT_BEHIND_MS = WakeLimits.MAX_WAIT_MS + 30_000L
         const val DAY_MS = 24 * HOUR_MS
+
+        /** How long the record of a wake is kept. The privacy notice names this number too. */
+        const val KEPT_DAYS = 30
         const val COLLECTION_DELIVERIES = "wake_deliveries"
         private val UNCONFIRMED = setOf("queued", "sent", "failed", "unread", "paused")
         const val COLLECTION_COMPANION_DELIVERIES = "deliveries"

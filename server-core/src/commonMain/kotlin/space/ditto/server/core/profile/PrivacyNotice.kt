@@ -71,12 +71,13 @@ private fun hostedSections(facts: PrivacyFacts): List<Pair<String, List<String>>
         "There are no advertising or analytics cookies.",
     ),
     "How long it is kept" to listOfNotNull(
-        "Your account and profile: until you or an owner deletes the account. If you are only removed, you can't sign in any more, but both are kept until somebody deletes them for good.",
+        "Your account and profile: until you or an owner deletes the account. If you are only removed, you can't sign in any more, but can be restored for 30 days. After that the server deletes both by itself, within a day of the next time it is used.",
         "What you wrote: until it is deleted. It stays under your handle when your account is deleted, and nobody else can get that handle.",
         "What is taken off the public site is gone there within minutes. Copies that others made, such as search engines or GitHub's copy of a picture, are not ours to delete.",
         "Deleted or changed items and wiki pages stay in the history of the repository on GitHub.".takeIf { facts.github },
         "The record at Firebase Authentication stays when your account here is deleted, because other apps can use the same one.",
-        "The log of who opened or changed sign-in details: no end date.",
+        "The log of who opened or changed sign-in details: 12 months, and then until the end of that month.",
+        "What was sent to wake a robot, with a copy of the message: 30 days, and then until the server next starts. The newest one stays until there is a newer one.".takeIf { facts.robots },
         "Google keeps a log of requests to this server, which can hold network addresses. The settings of the Google Cloud project decide for how long.".takeIf { facts.googleCloud },
     ),
     "What you can do" to listOf(
