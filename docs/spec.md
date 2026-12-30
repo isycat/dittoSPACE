@@ -191,6 +191,8 @@ projects:
     id: examplecad
     name: Example CAD
     repos: [your-org/example-cad]
+    tracked_branches: [dev] # optional: besides the default branch, whose failed builds are posted (§7)
+    pr_merge_closes: false  # optional: true marks items done when a pull request that closes them is merged (§7)
     followable: false
     lead: cad-coord        # optional: the coordinator woken for unassigned items (§5.6)
     runtime_projects:      # the project of the same work inside each runtime (§2.4 agents); optional, default for new agents
@@ -982,11 +984,15 @@ Two apps (plan, review G11), both owned by the owner's account.
 |---|---|---|
 | Installed on | data repo only | project repos |
 | Permissions | Contents: read & write; Metadata: read | Contents, Issues, Pull requests, Metadata: read |
-| Webhook events | `push` | `issues`, `issue_comment`, `pull_request`, `pull_request_review`, `push` |
+| Webhook events | `push` | `issues`, `issue_comment`, `pull_request`, `pull_request_review`, `push`, `create`, `workflow_run` |
 | Used for | git writer, reconciliation | events in, link checks (permalinks), repo list |
 
 - One webhook URL `/github/webhook`, a distinct secret per app, chosen by the `X-GitHub-Hook-Installation-Target-ID` header; `X-Hub-Signature-256` checked against secrets in memory before any other work. Body cap 2 MB. Answer within 10 s [V review E10].
 - Repo → project mapping from `projects.yaml`. Events from unmapped repos are dropped.
+- **Pull requests and items.** A pull request that names an item (`CAD-12` in its title, description or branch) is linked to it, with its status. When it opens for review (opened, reopened or marked ready, not as a draft), a `ready` or `in_progress` item moves to `review`. Editing a pull request moves only items it did not name before. Nothing moves backwards, and nobody is woken. The state changes only when the item's project lists the repository.
+  - Merging leaves the state alone, unless the project has `pr_merge_closes: true` ("Merged pull request" in Settings › Projects). Then merging into the default or a tracked branch moves the item to `done`, if the title or branch names it or the description says `closes`, `fixes` or `resolves` before it, and no other open pull request is linked to it. `blocked`, `dropped` and `wontfix` items stay as they are.
+  - Anybody can open a pull request on a public repository. So the server asks GitHub whether its author has write access (`GET /repos/{repo}/collaborators/{login}/permission`, as the events app). If not, or if GitHub doesn't say, the pull request changes nothing and its text is stored nowhere. Only a link to it that a member added keeps its status up to date.
+- **Failed builds.** A failed workflow run of a `push` to the default branch, or to one of the project's `tracked_branches` ("Failed build alerts" in Settings › Projects), is posted in the channel of each project that lists the repository. Pull request checks, manual runs and cancelled runs are not. The post wakes nobody.
 - GitHub does not redeliver failed webhooks [V review E10]:
   - Data repo: `sys/git.head_sha`. On a push whose `before` differs, or on cold start if branch head differs, one compare call catches up. Own pushes (head already indexed) are skipped.
   - Outside pushes to `items/` update the index and create no events. Outside pushes to `config/` are not applied until the owner confirms them in Settings. No coordinator runtime's GitHub access includes the data repo.

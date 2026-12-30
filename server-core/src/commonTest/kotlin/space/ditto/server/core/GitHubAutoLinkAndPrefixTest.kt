@@ -106,7 +106,7 @@ class GitHubAutoLinkAndPrefixTest {
         backlog.createItem("dittospace", "Auto-link PRs", "remy", actorRole = "owner") // DS-1
         backlog.createItem("dittospace", "Branch-only PR ref", "remy", actorRole = "owner") // DS-2
 
-        val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog)
+        val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, writers = { _, _ -> true })
         application { routing { ghSync.install(this) } }
 
         suspend fun sendPr(payload: String) {

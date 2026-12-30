@@ -55,7 +55,7 @@ and checks what is saved, also with an older server.
 
 `node web/test/roles.mjs` gives two people another role at nearly the same time, and checks that both keep it.
 
-`node web/test/settings.mjs` edits, removes and restores a person and a project in Settings, and checks that nobody without the permissions is offered it.
+`node web/test/settings.mjs` edits, removes and restores a person and a project in Settings, sets what its repositories do there, and checks that nobody without the permissions is offered it.
 
 `node web/test/visitor.mjs` opens the pages as a visitor, who may only read and send in items, and checks that nothing else is offered. A new action goes in there too.
 

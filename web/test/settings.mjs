@@ -128,6 +128,26 @@ const TESTS = {
     await click(named("Restore Example CAD"));
     await until(`${starts("Example CAD")} && !${starts("Deleted projects")}`);
   }],
+  "a project's failed build alerts and merges are set": [true, "s-projects", "Example IDE", async ({ run, until, click, enter, picture, sent }) => {
+    const merge = named("Merged pull request for Example CAD");
+    await click(starts("Example CAD"));
+    await until(`${named("Remove branch dev")} && ${merge}`);
+    if (await run(`!!${named("Remove branch Default branch")}`)) throw new Error("the default branch can be removed");
+    await enter(named("Add branch for Example CAD"), "release/2");
+    await click(`${named("Add branch for Example CAD")}.parentElement.querySelector("button")`);
+    await until(named("Remove branch release/2"));
+    if (!sent.at(-1).includes('"tracked_branches":["dev","release/2"]')) throw new Error(`sent ${sent.at(-1)}`);
+    await click(named("Remove branch dev"));
+    await until(`!${named("Remove branch dev")}`);
+    await click(button("Undo"));
+    await until(named("Remove branch dev"));
+    await click(merge);
+    await click(`[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')].find((e) => e.innerText.includes("Marks its items done"))`);
+    await until(`${merge}.innerText.includes("Marks its items done")`);
+    if (!sent.at(-1).includes('"pr_merge_closes":true')) throw new Error(`sent ${sent.at(-1)}`);
+    await run(`${merge}.scrollIntoView({ block: "center" })`);
+    await picture("project-github");
+  }],
   "somebody without the permissions is offered none of it": [false, "s-people", "Corin", async ({ run, until, click, compact }) => {
     if (compact) return;
     await click(starts("Example CAD"));

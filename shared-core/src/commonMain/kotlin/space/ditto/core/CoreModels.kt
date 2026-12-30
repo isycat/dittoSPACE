@@ -16,6 +16,10 @@ data class ProjectDto(
     val key: String,
     val name: String,
     val repos: List<String> = emptyList(),
+    /** Branches of [repos] whose failed builds are posted in the project's channel. The default branch always counts as one. */
+    @SerialName("tracked_branches") val trackedBranches: List<String> = emptyList(),
+    /** Merging a pull request into a tracked branch marks the items it closes as done. */
+    @SerialName("pr_merge_closes") val prMergeCloses: Boolean = false,
     val shared: Boolean = false,
     val icon: String = "",
     @SerialName("icon_image") val iconImage: String = "",

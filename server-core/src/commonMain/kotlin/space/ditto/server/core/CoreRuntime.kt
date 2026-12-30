@@ -29,10 +29,12 @@ import space.ditto.server.core.gcp.FirestoreMemberStore
 import space.ditto.server.core.gcp.FirestoreProfileStore
 import space.ditto.server.core.gcp.GcpTokenProvider
 import space.ditto.server.core.git.DataRepoSetupRoutes
+import space.ditto.server.core.git.EventsAppCredentials
 import space.ditto.server.core.git.GitHubAppTokenProvider
 import space.ditto.server.core.git.GitHubBacklogStore
 import space.ditto.server.core.git.GitHubClient
 import space.ditto.server.core.git.GitHubEventsAppStore
+import space.ditto.server.core.git.GitHubRepoWriters
 import space.ditto.server.core.git.GitHubSyncRoutes
 import space.ditto.server.core.git.GitHubWikiStore
 import space.ditto.server.core.git.ResyncReport
@@ -357,6 +359,10 @@ class CoreRuntime(
                 accessControl = accessControl,
                 http = http,
                 eventsAppStore = eventsAppStore,
+                writers = GitHubRepoWriters(http) {
+                    coreSecrets?.let { EventsAppCredentials(appId = it.eventsAppId, privateKeyPem = it.eventsAppKeyPem) }?.takeIf { it.isValid }
+                        ?: eventsAppStore?.current()
+                },
                 dataAppStore = dataAppStore,
             )
             val dataRepoSetupRoutes = if (dataAppStore != null && ghClient != null) {

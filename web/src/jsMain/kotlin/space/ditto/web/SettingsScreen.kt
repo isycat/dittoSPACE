@@ -1041,6 +1041,8 @@ private fun ProjectTagsRow(
     busy: Boolean,
     onAdd: (List<String>, () -> Unit) -> Unit,
     onRemove: (String) -> Unit,
+    /** One that is always there and can't be removed. */
+    fixed: String? = null,
 ) {
     var draft by remember(projectId) { mutableStateOf("") }
     val inputEl = remember(projectId) { arrayOf<HTMLElement?>(null) }
@@ -1065,6 +1067,7 @@ private fun ProjectTagsRow(
     E("div", "set-prow set-prow-top") {
         E("span", "set-plab") { T(label) }
         E("div", "set-pval set-tags-val") {
+            if (fixed != null) ProjectTagChip(fixed, noun)
             if (editable) {
                 tags.forEach { tag ->
                     key(tag) {
@@ -1122,7 +1125,7 @@ private fun ProjectTagsRow(
                     ) { Icon("add") }
                 }
             } else if (tags.isEmpty()) {
-                E("span", "set-ptext mut") { T("None") }
+                if (fixed == null) E("span", "set-ptext mut") { T("None") }
             } else {
                 E("div", "set-tags-ro") {
                     tags.forEach { tag ->
@@ -1259,6 +1262,7 @@ private fun Projects(
     var savingTags by remember { mutableStateOf(emptySet<String>()) }
     var savingFields by remember { mutableStateOf(emptySet<String>()) }
     var savingRepos by remember { mutableStateOf(emptySet<String>()) }
+    var savingGitHub by remember { mutableStateOf(emptySet<String>()) }
     var deletedTick by remember { mutableStateOf(0) }
     var savingAccess by remember { mutableStateOf(emptySet<String>()) }
     var visibilityConfirmSpec by remember { mutableStateOf<Dlg.Spec?>(null) }
@@ -1414,6 +1418,25 @@ private fun Projects(
                 Ui.toast("Could not change the repositories: ${e.message}")
             } finally {
                 savingRepos = savingRepos - p.id
+            }
+        }
+    }
+
+    suspend fun putBranches(p: ProjectInfo, branches: List<String>) {
+        api("PATCH", "/api/projects/${p.id}", json("tracked_branches" to branches.toTypedArray()))
+        Projects.reload()
+    }
+
+    fun updateGitHub(p: ProjectInfo, onError: () -> Unit = {}, change: suspend () -> Unit) {
+        savingGitHub = savingGitHub + p.id
+        scope.launch {
+            try {
+                change()
+            } catch (e: Throwable) {
+                onError()
+                Ui.toast("Could not change the GitHub settings: ${e.message}")
+            } finally {
+                savingGitHub = savingGitHub - p.id
             }
         }
     }
@@ -1738,6 +1761,62 @@ private fun Projects(
                                         })
                                     },
                                 )
+
+                                // 4c. What its repositories do here
+                                if (p.repos.isNotEmpty()) {
+                                    ProjectTagsRow(
+                                        label = "Failed build alerts",
+                                        noun = "branch",
+                                        projectId = "${p.id}/branches",
+                                        projectName = p.name,
+                                        tags = p.trackedBranches,
+                                        editable = canWriteProject,
+                                        busy = p.id in savingGitHub,
+                                        fixed = "Default branch",
+                                        onAdd = { added, revertDraft ->
+                                            updateGitHub(p, revertDraft) {
+                                                putBranches(p, p.trackedBranches + added)
+                                                Ui.toast("Failed builds on ${added.joinToString(", ")} are posted in #${p.id}")
+                                            }
+                                        },
+                                        onRemove = { branch ->
+                                            updateGitHub(p) {
+                                                putBranches(p, p.trackedBranches - branch)
+                                                onUndo("Removed $branch from ${p.name}") {
+                                                    val now = Projects.byId(p.id)?.trackedBranches.orEmpty()
+                                                    if (branch !in now) putBranches(p, now + branch)
+                                                    Ui.toast("Restored $branch on ${p.name}")
+                                                }
+                                            }
+                                        },
+                                    )
+                                    E("div", "set-prow") {
+                                        E("span", "set-plab") { T("Merged pull request") }
+                                        E("div", "set-pval") {
+                                            val now = if (p.prMergeCloses) "Marks its items done" else "Leaves its items open"
+                                            if (canWriteProject) {
+                                                SettingsPick(
+                                                    value = if (p.prMergeCloses) "done" else "open",
+                                                    displayText = now,
+                                                    options = listOf("open" to "Leaves its items open", "done" to "Marks its items done"),
+                                                    ariaLabel = "Merged pull request for ${p.name}",
+                                                    cls = "prop",
+                                                    disabled = p.id in savingGitHub,
+                                                ) { next ->
+                                                    val closes = next == "done"
+                                                    if (closes == p.prMergeCloses) return@SettingsPick
+                                                    updateGitHub(p) {
+                                                        api("PATCH", "/api/projects/${p.id}", json("pr_merge_closes" to closes))
+                                                        Projects.reload()
+                                                        Ui.toast(if (closes) "Merged pull requests mark items of ${p.name} done" else "Merged pull requests leave items of ${p.name} open")
+                                                    }
+                                                }
+                                            } else {
+                                                E("span", "set-ptext") { T(now) }
+                                            }
+                                        }
+                                    }
+                                }
 
                                 // 5. Robots
                                 if (Features.ai) {
@@ -2182,7 +2261,7 @@ private fun GitHub() {
                         E("div", "set-app-info") {
                             E("div", "set-app-title") { T("dittospace-events") }
                             E("div", "set-app-sub") {
-                                T("Project repos: auto-link commits, branches & PRs, default-branch CI alerts")
+                                T("Project repos: auto-link commits, branches & PRs, alerts for failed builds")
                                 g.lastEventAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · last event $it") }
                                 g.lastResyncAt?.let { ago(it) }?.takeIf { it.isNotEmpty() }?.let { T(" · resynced $it") }
                             }

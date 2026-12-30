@@ -124,7 +124,7 @@ class CoreParityTest {
         backlog.createItem("dittospace", "Test PR auto-link", "remy", actorRole = "owner")
         chat.createChannel("dittospace", project = "dittospace", actorRole = "owner")
 
-        val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, chat = chat)
+        val ghSync = GitHubSyncRoutes(verifier, webhookSecret = "sec", backlog = backlog, chat = chat, writers = { _, _ -> true })
         application { routing { ghSync.install(this) } }
 
         // 1. PR webhook referencing DS-1 auto-links PR onto DS-1

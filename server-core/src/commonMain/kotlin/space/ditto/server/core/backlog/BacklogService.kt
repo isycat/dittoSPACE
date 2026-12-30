@@ -424,6 +424,8 @@ class BacklogService(
         id: String,
         name: String? = null,
         repos: List<String>? = null,
+        trackedBranches: List<String>? = null,
+        prMergeCloses: Boolean? = null,
         private: Boolean? = null,
         icon: String? = null,
         status: String? = null,
@@ -464,6 +466,8 @@ class BacklogService(
             val next = existing.copy(
                 name = nextName,
                 repos = nextRepos,
+                trackedBranches = trackedBranches?.let(::sanitizeBranches) ?: existing.trackedBranches,
+                prMergeCloses = prMergeCloses ?: existing.prMergeCloses,
                 private = private ?: existing.private,
                 icon = nextIcon,
                 status = nextStatus,
@@ -794,7 +798,7 @@ class BacklogService(
             if (version != null && version != reviewVersion(cur)) {
                 throw BacklogException("stale", "${cur.id} changed after you opened it. Read it again.")
             }
-            val next = reviewed(cur, approved = true, state = cur.state, actorId = actorId)
+            val next = moved(cur, state = cur.state, actorId = actorId, approved = true)
             store.saveItem(next)
             cur to next
         }
@@ -826,7 +830,7 @@ class BacklogService(
             val cur = getItem(project, id)
             if (cur.state == "dropped" && !cur.approved) return@changing cur to cur
             if (cur.approved) throw BacklogException("invalid", "${cur.id} is already approved")
-            val next = reviewed(cur, approved = false, state = "dropped", actorId = actorId)
+            val next = moved(cur, state = "dropped", actorId = actorId, approved = false)
             store.saveItem(next)
             cur to next
         }
@@ -834,12 +838,14 @@ class BacklogService(
         return next
     }
 
-    private fun reviewed(cur: ItemRecord, approved: Boolean, state: String, actorId: String): ItemRecord {
+    /** [cur] in [state], with the move in its history. */
+    private fun moved(cur: ItemRecord, state: String, actorId: String, approved: Boolean = cur.approved): ItemRecord {
         val now = formatEpochMillisIso(nowMillis())
         val moved = state != cur.state
         return cur.copy(
             approved = approved,
             state = state,
+            completedAt = if (!moved) cur.completedAt else if (state == "done") now else "",
             stateChangedAt = if (moved) now else cur.stateChangedAt,
             phaseHistory = if (moved) (cur.phaseHistory + "$now|${cur.state}|$state|$actorId").takeLast(64) else cur.phaseHistory,
             sha = "v-$now-${cur.comments.size}",
@@ -1100,6 +1106,21 @@ class BacklogService(
         return next
     }
 
+    /**
+     * Moves an approved item to [to] when it is in one of the states [from], for an event outside dittoSPACE that the caller
+     * trusts. [by] is not a member. Returns null when nothing moved.
+     */
+    suspend fun advanceItem(project: String, id: String, from: Set<String>, to: String, by: String): ItemRecord? {
+        requireState(to)
+        val next = changing(project) {
+            val cur = getItem(project, id)
+            if (!cur.approved || cur.state == to || cur.state !in from) return@changing null
+            moved(cur, to, by).also { store.saveItem(it) }
+        } ?: return null
+        notify("updated", next, by, actorRole = "")
+        return next
+    }
+
     suspend fun removeLink(project: String, id: String, url: String): ItemRecord = changing(project) {
         val cur = getItem(project, id)
         val next = cur.copy(links = cur.links.filterNot { it.url == url }, updatedAt = formatEpochMillisIso(nowMillis()))
@@ -1190,6 +1211,16 @@ class BacklogService(
                 if (!REPO_RE.matches(name)) throw BacklogException("invalid", "\"${given.take(80)}\" is not a GitHub repository. Write it as owner/repo")
                 name
             }.distinctBy { it.lowercase() }
+
+        /** Not allowed in a branch name (git check-ref-format): blanks, control characters and `~^:?*[\\`. */
+        private val BRANCH_RE = Regex("^[^\\s\\u0000-\\u001F\\u007F~^:?*\\[\\\\]{1,200}$")
+
+        fun sanitizeBranches(raw: List<String>): List<String> =
+            raw.map { it.trim().removePrefix("refs/heads/") }.filter { it.isNotEmpty() }.onEach { name ->
+                if (!BRANCH_RE.matches(name) || ".." in name || name.first() in "-/") {
+                    throw BacklogException("invalid", "\"${name.take(80)}\" is not a branch name. Write one whole name, such as main")
+                }
+            }.distinct().also { if (it.size > 50) throw BacklogException("invalid", "at most 50 tracked branches") }
 
         /**
          * Canonical project status presets. Custom values (e.g. "Idea", "Parked", "Retired")

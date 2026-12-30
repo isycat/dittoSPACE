@@ -84,7 +84,7 @@ const coordinators = [
   coordinator("web-coord", "exampleweb", { status: "paused", enabled: false, pause_reason: "Loop guard" }),
 ];
 const projects = [["examplecad", "Example CAD", "CAD"], ["exampleide", "Example IDE", "IDE"], ["exampleweb", "Example Web", "WEB"]]
-  .map(([id, name, key], i) => ({ id, name, key, status: ["active", "planning", "paused"][i], private: i === 2, repos: i ? [] : ["example/cad", "example/cad-parts"], custom_fields: { Website: "https://example.org" } }));
+  .map(([id, name, key], i) => ({ id, name, key, status: ["active", "planning", "paused"][i], private: i === 2, repos: i ? [] : ["example/cad", "example/cad-parts"], tracked_branches: i ? [] : ["dev"], custom_fields: { Website: "https://example.org" } }));
 const counts = { inbox: 2, ready: 5, in_progress: 3, in_review: 1, blocked: 1, backlog: 6 };
 
 const pages = [["guides/numbers", "Numbers and units", "guide"], ["design/panels", "Panels fold", "design"]].map(([path, title, kind]) => ({ space: project, path, title, kind, updated: ago(300) }));

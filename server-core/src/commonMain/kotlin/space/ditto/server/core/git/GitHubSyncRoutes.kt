@@ -23,6 +23,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import space.ditto.core.ProjectDto
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
@@ -54,10 +55,11 @@ private val RESYNC_WAIT = 45.seconds
  * Implements the GitHub integration:
  * - Verifies HMAC-SHA256 against either the events or data webhook secret.
  * - Refreshes touched item paths and reconciles Firestore on pushes to `DS_DATA_REPO`.
- * - Auto-links commits and PRs referencing backlog item IDs (e.g. `DS-21`) onto matching items.
- * - Posts a formatted CI failure alert in the project's chat channel ONLY when a
- *   standard tracked-branch `push` workflow run fails (ignoring PR checks, manual runs,
- *   cancelled runs, and random feature branches).
+ * - Auto-links commits and PRs referencing backlog item IDs (e.g. `DS-21`) onto matching items, and moves the
+ *   items as the PR goes on. A PR by somebody who can't write to the repository changes nothing (see [RepoWriters]).
+ * - Posts a CI failure alert in the project's chat channel ONLY when the workflow run of a `push` to the default
+ *   branch, or to one of the project's tracked branches, fails (ignoring PR checks, manual runs, cancelled runs,
+ *   and other branches).
  */
 class GitHubSyncRoutes(
     private val verifier: SessionVerifier,
@@ -79,6 +81,7 @@ class GitHubSyncRoutes(
     private val dataAppStore: GitHubEventsAppStore? = null,
     private val githubApiBase: String = "https://api.github.com",
     private val git: GitWorker = GitWorker.shared,
+    private val writers: RepoWriters = RepoWriters { _, _ -> false },
 ) {
     private val manifest = GitHubAppManifest(http, githubApiBase, nowMillis)
     private var lastDataPushAt: String = ""
@@ -278,7 +281,7 @@ class GitHubSyncRoutes(
             },
         )
         val body = """
-            <p class="mut">Creates a private <b>dittospace-events</b> GitHub App on your account with read-only permissions and automatic webhooks for commits, branches, PRs, and default-branch CI alerts.</p>
+            <p class="mut">Creates a private <b>dittospace-events</b> GitHub App on your account with read-only permissions and automatic webhooks for commits, branches, PRs, and failed builds.</p>
             <form method="POST" action="${escapeHtml(GitHubAppManifest.formAction("https://github.com/settings/apps/new", state))}">
               <input type="hidden" name="manifest" value="${escapeHtml(manifestJson)}">
               <div class="actions">
@@ -533,10 +536,26 @@ class GitHubSyncRoutes(
         val headRef = pr["head"]?.jsonObject?.get("ref")?.jsonPrimitive?.contentOrNull.orEmpty()
 
         val prStatus = resolvePrStatus(payload, pr)
-        val refs = (extractItemIds("$prTitle\n$prBody") + extractItemIdsFromBranch(headRef)).distinct()
-        for (itemId in refs) {
-            val item = svc.findItemById(itemId) ?: continue
-            svc.addLink(
+        val items = (extractItemIds("$prTitle\n$prBody") + extractItemIdsFromBranch(headRef))
+            .mapNotNull { svc.findItemById(it) }.distinctBy { it.project to it.id }
+        if (items.isEmpty()) return
+        val repo = payload["repository"]?.jsonObject?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val author = (pr["user"] as? JsonObject)?.get("login")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (!writers.canWrite(repo, author)) {
+            // Robots read items, so nothing this author wrote may get there. A link that a member added keeps its status.
+            for (item in items) {
+                if (item.links.any { it.url == prUrl }) svc.addLink(item.project, item.id, ItemLink(type = "pr", url = prUrl, status = prStatus))
+            }
+            return
+        }
+        val action = payload["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val baseRef = pr["base"]?.jsonObject?.get("ref")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val defaultBranch = payload["repository"]?.jsonObject?.get("default_branch")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val closes = extractClosedItemIds(prTitle, prBody, headRef)
+        val projects = svc.listProjects().filter { it.hasRepo(repo) }.associateBy { it.id }
+        for (item in items) {
+            val wasLinked = item.links.any { it.url == prUrl }
+            val linked = svc.addLink(
                 project = item.project,
                 id = item.id,
                 link = ItemLink(
@@ -547,6 +566,17 @@ class GitHubSyncRoutes(
                     status = prStatus,
                 ),
             )
+            val project = projects[item.project] ?: continue
+            val asksForReview = prStatus == "open" &&
+                (action in setOf("opened", "reopened", "ready_for_review") || action == "edited" && !wasLinked)
+            val finishes = action == "closed" && prStatus == "merged" && project.prMergeCloses &&
+                isTrackedBranch(baseRef, defaultBranch, project.trackedBranches) &&
+                closes.any { it.equals(item.id, ignoreCase = true) } &&
+                linked.links.none { it.type == "pr" && it.url != prUrl && it.status in setOf("open", "draft") }
+            when {
+                asksForReview -> svc.advanceItem(item.project, item.id, BEFORE_REVIEW, "review", ACTOR)
+                finishes -> svc.advanceItem(item.project, item.id, BEFORE_DONE, "done", ACTOR)
+            }
         }
     }
 
@@ -564,17 +594,19 @@ class GitHubSyncRoutes(
         val repoName = repoObj?.get("full_name")?.jsonPrimitive?.contentOrNull.orEmpty()
         val defaultBranch = repoObj?.get("default_branch")?.jsonPrimitive?.contentOrNull.orEmpty()
         val branch = run["head_branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (!isTrackedCiBranch(branch, defaultBranch)) return
+        val projects = backlog?.listProjects().orEmpty().filter { it.hasRepo(repoName) }
+        val channels = when {
+            projects.isNotEmpty() -> projects.filter { isTrackedBranch(branch, defaultBranch, it.trackedBranches) }.map { it.id }
+            isTrackedBranch(branch, defaultBranch) -> listOf(repoName.substringAfterLast('/').lowercase())
+            else -> emptyList()
+        }
+        if (channels.isEmpty()) return
 
         val workflowName = run["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "CI" }
         val runUrl = run["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val commitMsg = run["head_commit"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
             ?.lineSequence()?.firstOrNull()?.trim().orEmpty()
 
-        val project = backlog?.listProjects()?.firstOrNull { p ->
-            p.repos.any { it.equals(repoName, ignoreCase = true) }
-        }
-        val channelId = project?.id ?: repoName.substringAfterLast('/').lowercase()
         val safeRepo = SecurityValidators.safeHeaderValue(repoName).replace('`', '\'')
         val safeBranch = SecurityValidators.safeHeaderValue(branch).replace('`', '\'')
         val safeWorkflow = sanitizeExternalText(workflowName, maxLen = 80).replace('*', ' ').ifBlank { "CI" }
@@ -587,16 +619,24 @@ class GitHubSyncRoutes(
         }
         // External webhook post: stored as kind="app" with no parsed mentions and without notifying listeners,
         // so text from GitHub (which can come from outside contributors) never wakes robots or impersonates members.
-        runCatching { chatSvc.postAppMessage(channelId, "github", msg) }.getOrNull()
+        for (channel in channels) runCatching { chatSvc.postAppMessage(channel, ACTOR, msg) }
     }
 
     companion object {
+        /** Who moved an item, in its history, and who wrote the post about a failed build. */
+        private const val ACTOR = "github"
+        private val BEFORE_REVIEW = setOf("ready", "in_progress")
+        private val BEFORE_DONE = setOf("inbox", "backlog", "ready", "in_progress", "review")
+
         // Matches `#KEY-123` / `#KEY-SUB-123` (case-insensitive) or bare uppercase `KEY-123` / `KEY-SUB-123`.
         private val ITEM_ID_REGEX =
             Regex("""(?<![A-Za-z0-9])(?:#([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z][A-Za-z0-9]{1,7})?-\d+)|([A-Z][A-Z0-9]{1,11}(?:-[A-Z][A-Z0-9]{1,7})?-\d+))(?![A-Za-z0-9])""")
         // Branch names are often lowercase (e.g. `feat/ds-31-auto-link` or `refs/heads/fix/code-perf-12`).
         private val BRANCH_ITEM_ID_REGEX =
             Regex("""(?<![A-Za-z0-9])#?([A-Za-z][A-Za-z0-9]{1,11}(?:-[A-Za-z][A-Za-z0-9]{1,7})?-\d+)(?![A-Za-z0-9])""")
+        // `Closes DS-1`, `fixes: #ds-1, #ds-2 and #ds-3`.
+        private val CLOSES_REGEX =
+            Regex("""(?<![A-Za-z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(#?[A-Za-z0-9-]+-\d+(?:[ \t]*(?:,|&|and)[ \t]*#?[A-Za-z0-9-]+-\d+)*)""", RegexOption.IGNORE_CASE)
         private val EXTERNAL_MENTION_REGEX = Regex("""(?<![A-Za-z0-9._%+-])@+([A-Za-z0-9._-]+)""")
         private val OWNER_TAG_REGEX = Regex("""\(\s*owner\s*\)""", RegexOption.IGNORE_CASE)
 
@@ -611,12 +651,18 @@ class GitHubSyncRoutes(
             return if (defused.length > maxLen) defused.take(maxLen - 1).trimEnd() + "…" else defused
         }
 
-        fun isTrackedCiBranch(branch: String, defaultBranch: String = ""): Boolean {
+        /** The repository's default branch, or one of the [tracked] ones from the project's settings. */
+        fun isTrackedBranch(branch: String, defaultBranch: String = "", tracked: List<String> = emptyList()): Boolean {
             val b = branch.trim()
             if (b.isEmpty()) return false
-            val target = defaultBranch.trim().ifEmpty { "main" }
-            return b.equals(target, ignoreCase = true)
+            return b.equals(defaultBranch.trim().ifEmpty { "main" }, ignoreCase = true) || b in tracked
         }
+
+        private fun ProjectDto.hasRepo(repo: String): Boolean = repo.isNotBlank() && repos.any { it.equals(repo, ignoreCase = true) }
+
+        /** The items that merging a pull request finishes. A description also names items that are only related. */
+        fun extractClosedItemIds(title: String, body: String, branch: String): List<String> =
+            (extractItemIds(title) + extractItemIdsFromBranch(branch) + CLOSES_REGEX.findAll(body).flatMap { extractItemIds(it.groupValues[1]) }).distinct()
 
         fun extractItemIds(text: String): List<String> =
             ITEM_ID_REGEX.findAll(text)

@@ -1562,12 +1562,13 @@ class GitHubBacklogStore(
             val out = mutableListOf<ParsedProject>()
             var current: MutableMap<String, String>? = null
             var repos = mutableListOf<String>()
+            var branches = mutableListOf<String>()
             var tags = mutableListOf<String>()
             var descLines = mutableListOf<String>()
             var descBlockStyle = "" // "" | "literal" | "folded"
             var prefixes = mutableListOf<String>()
             var customFields = linkedMapOf<String, String>()
-            var listMode = "" // "" | "repos" | "tags" | "id_prefixes" | "custom_fields" | "description"
+            var listMode = "" // "" | "repos" | "tracked_branches" | "tags" | "id_prefixes" | "custom_fields" | "description"
             var listKeyIndent = 0
 
             fun flush() {
@@ -1579,6 +1580,7 @@ class GitHubBacklogStore(
                     }
                     val inlineRepos = m["repos"]?.let(::parseInlineList).orEmpty()
                     val allRepos = (inlineRepos + repos).distinct()
+                    val inlineBranches = m["tracked_branches"]?.let(::parseInlineList).orEmpty()
                     val inlineTags = m["tags"]?.let(::parseInlineList).orEmpty()
                     val allTags = BacklogService.sanitizeProjectTags(inlineTags + tags)
                     val description = if (descLines.isNotEmpty()) {
@@ -1611,6 +1613,8 @@ class GitHubBacklogStore(
                             key = key,
                             name = m["name"].orEmpty().trim().ifEmpty { id },
                             repos = allRepos,
+                            trackedBranches = (inlineBranches + branches).distinct(),
+                            prMergeCloses = m["pr_merge_closes"]?.trim()?.equals("true", ignoreCase = true) ?: false,
                             shared = m["shared"]?.trim()?.equals("true", ignoreCase = true) ?: false,
                             private = isPrivateFlag,
                             icon = icon,
@@ -1633,6 +1637,7 @@ class GitHubBacklogStore(
                 }
                 current = null
                 repos = mutableListOf()
+                branches = mutableListOf()
                 tags = mutableListOf()
                 descLines = mutableListOf()
                 descBlockStyle = ""
@@ -1666,6 +1671,11 @@ class GitHubBacklogStore(
                     if (listMode == "repos" && trimmed.startsWith("- ")) {
                         val item = unquote(trimmed.removePrefix("- ").trim())
                         if (item.isNotEmpty()) repos += item
+                        continue
+                    }
+                    if (listMode == "tracked_branches" && trimmed.startsWith("- ")) {
+                        val item = unquote(trimmed.removePrefix("- ").trim())
+                        if (item.isNotEmpty()) branches += item
                         continue
                     }
                     if (listMode == "tags" && trimmed.startsWith("- ")) {
@@ -1705,7 +1715,7 @@ class GitHubBacklogStore(
                             listKeyIndent = indent + 2
                         } else {
                             current!![k] = v
-                            if (v.isEmpty() && (k == "repos" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
+                            if (v.isEmpty() && (k == "repos" || k == "tracked_branches" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
                                 listMode = if (k == "links" || k == "meta") "custom_fields" else k
                                 listKeyIndent = indent + 2
                             }
@@ -1725,7 +1735,7 @@ class GitHubBacklogStore(
                         listKeyIndent = indent
                     } else {
                         map[k] = v
-                        if (v.isEmpty() && (k == "repos" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
+                        if (v.isEmpty() && (k == "repos" || k == "tracked_branches" || k == "tags" || k == "id_prefixes" || k == "custom_fields" || k == "links" || k == "meta")) {
                             listMode = if (k == "links" || k == "meta") "custom_fields" else k
                             listKeyIndent = indent
                         }
@@ -1737,7 +1747,7 @@ class GitHubBacklogStore(
         }
 
         /**
-         * Updates an existing project's `name`, `description`, `tags`, `repos`, `private`, `status`,
+         * Updates an existing project's `name`, `description`, `tags`, `repos`, `tracked_branches`, `pr_merge_closes`, `private`, `status`,
          * and `custom_fields` inside `config/projects.yaml` (preserving surrounding comments and
          * other projects), or appends a new project block if not yet present.
          */
@@ -1784,6 +1794,10 @@ class GitHubBacklogStore(
                     if (project.repos.isNotEmpty()) {
                         appendLine("    repos: [${project.repos.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
                     }
+                    if (project.trackedBranches.isNotEmpty()) {
+                        appendLine("    tracked_branches: [${project.trackedBranches.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
+                    }
+                    if (project.prMergeCloses) appendLine("    pr_merge_closes: true")
                     if (project.shared) appendLine("    shared: true")
                     if (project.private) appendLine("    private: true")
                     if (!project.roadmapEnabled) appendLine("    roadmap_enabled: false")
@@ -1876,6 +1890,11 @@ class GitHubBacklogStore(
             if (!project.roadmapEnabled) setScalarProp("roadmap_enabled", "false") else setScalarProp("roadmap_enabled", null)
             setScalarProp("deleted_at", project.deletedAt.ifBlank { null }?.let(::yamlQuoteIfNeeded))
             setScalarProp("deleted_by", project.deletedAt.ifBlank { null }?.let { yamlQuoteIfNeeded(project.deletedBy) })
+            setScalarProp("pr_merge_closes", if (project.prMergeCloses) "true" else null)
+            removeNestedMap("tracked_branches")
+            if (project.trackedBranches.isNotEmpty()) {
+                block.add("${propIndent}tracked_branches: [${project.trackedBranches.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
+            }
             removeNestedMap("repos")
             if (project.repos.isNotEmpty()) {
                 block.add("${propIndent}repos: [${project.repos.joinToString(", ") { yamlQuoteFlowItem(it) }}]")

@@ -18,6 +18,9 @@ data class ProjectInfo(
     val description: String = "",
     val tags: List<String> = emptyList(),
     val repos: List<String> = emptyList(),
+    /** Besides the default branch. */
+    val trackedBranches: List<String> = emptyList(),
+    val prMergeCloses: Boolean = false,
     val roadmapEnabled: Boolean = true,
 )
 
@@ -109,6 +112,8 @@ object Projects {
                     description = (p.description as String?)?.trim().orEmpty(),
                     tags = tags,
                     repos = (p.repos as? Array<dynamic>)?.mapNotNull { (it as? String)?.takeIf(String::isNotBlank) }.orEmpty(),
+                    trackedBranches = (p.tracked_branches as? Array<dynamic>)?.mapNotNull { it as? String }.orEmpty(),
+                    prMergeCloses = p.pr_merge_closes == true,
                     roadmapEnabled = p.roadmap_enabled != false,
                 )
             }.filter { it.id.isNotEmpty() }
