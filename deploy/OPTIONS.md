@@ -85,6 +85,22 @@ GitHub signs in to Google with Workload Identity Federation, so no key is stored
 4. In the repository's Actions secrets, save `DEPLOY_YAML` (the whole file), `GCP_WORKLOAD_IDENTITY_PROVIDER`
    (`projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) and `GCP_SERVICE_ACCOUNT` (its e-mail address).
 
+### Old server images
+
+Every deploy adds an image to the registry. `deploy.mjs up` removes all but the newest two when you run it yourself. The
+account that deploys from GitHub can't, because Artifact Registry Writer may add images but not delete them, and it says
+so in the log. Leave it that way, and let the registry clean up by itself. Save this as `cleanup.json`:
+```json
+[
+  {"name": "keep-latest-2", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 2}},
+  {"name": "delete-old-untagged", "action": {"type": "Delete"}, "condition": {"tagState": "untagged", "olderThan": "1h"}}
+]
+```
+```bash
+gcloud artifacts repositories set-cleanup-policies <repository> --project=<project> --location=<region> --policy=cleanup.json --no-dry-run
+```
+The rule applies to every image in that repository. Images with a tag stay until you delete them; `deploy.mjs` adds none.
+
 ## A preview of main
 
 Every push to `main` can publish the website to a second address, so you can try it before a release. Only the website is

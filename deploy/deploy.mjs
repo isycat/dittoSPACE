@@ -237,8 +237,13 @@ async function pruneOldImages({ run }, repository, keepDigests) {
       if (kept.has(digest) || kept.size < 2) { kept.add(digest); continue; }
       toDelete.push(`${repository}@${digest}`);
     }
-    for (const ref of toDelete) {
-      await run("gcloud", ["artifacts", "docker", "images", "delete", ref, "--delete-tags", "--quiet"]);
+    for (const [i, ref] of toDelete.entries()) {
+      try {
+        await run("gcloud", ["artifacts", "docker", "images", "delete", ref, "--delete-tags", "--quiet"]);
+      } catch {
+        // The account that deploys from GitHub may only add images. A rule in the registry removes them instead.
+        return `${toDelete.length - i} old image(s) not removed, gcloud refused; see "Old server images" in deploy/OPTIONS.md`;
+      }
     }
     return toDelete.length ? `removed ${toDelete.length} old image(s)` : "already <= 2 images";
   } catch (e) {
