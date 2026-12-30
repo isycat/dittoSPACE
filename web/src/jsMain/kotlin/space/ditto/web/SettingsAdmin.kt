@@ -1,0 +1,198 @@
+package space.ditto.web
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlin.js.json
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.dom.Button
+import space.ditto.web.ui.E
+import space.ditto.web.ui.Icon
+import space.ditto.web.ui.T
+
+/** Editing, removing and restoring people, and deleting and restoring projects, in Settings. */
+
+private fun enc(id: String): String = js("encodeURIComponent")(id) as String
+
+private const val GOOGLE_HINT = "The Google account they sign in with."
+private const val GITHUB_HINT = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows."
+
+/** POST /api/members: adds a person who can sign in at once. */
+internal fun addMember(onDone: () -> Unit) = Dlg.form("Add member", listOf(
+    Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
+    Dlg.Field("name", "Name", placeholder = "Corin"),
+    Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = GOOGLE_HINT, required = false),
+    Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 1234567", hint = GITHUB_HINT, required = false, mono = true),
+), "Add member", okIcon = "person_add") { v ->
+    requireSignIn(v)
+    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
+    val handle = v["id"]!!.trim().removePrefix("@").lowercase()
+    onDone()
+    Ui.toast("Added @$handle. They can sign in right away.")
+}
+
+private fun requireSignIn(v: Map<String, String>) {
+    if (v["google"].isNullOrBlank() && v["github_id"].isNullOrBlank()) throw Exception("Give the Google email or the GitHub user id they sign in with.")
+}
+
+/** Asks the server how [id] signs in, which the people list does not hold, and then opens the form. */
+internal suspend fun editMember(id: String, onDone: () -> Unit) {
+    val m = api("GET", "/api/members/${enc(id)}")
+    val google = (m.google as? String).orEmpty()
+    val githubId = (m.github_id as? String).orEmpty()
+    Dlg.form("Edit @$id", listOf(
+        Dlg.Field("name", "Name", value = (m.name as? String).orEmpty()),
+        Dlg.Field("google", "Google email", value = google, placeholder = "name@gmail.com", hint = GOOGLE_HINT, required = false),
+        Dlg.Field("github_id", "GitHub user id (optional)", value = githubId, placeholder = "e.g. 1234567", hint = GITHUB_HINT, required = false, mono = true),
+    ), "Save", body = "If you change how they sign in, the old account stops working at once.") { v ->
+        requireSignIn(v)
+        api("PATCH", "/api/members/${enc(id)}", json("name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
+        onDone()
+        Ui.toast("Saved @$id")
+    }
+}
+
+internal fun removeMember(id: String, name: String, onDone: () -> Unit, onUndo: (String, suspend () -> Unit) -> Unit) = Dlg.confirm(
+    title = "Remove $name?",
+    body = "@$id is signed out and can't sign in any more. Their items, comments, messages and wiki pages stay, " +
+        "and items assigned to them stay assigned. You can restore them under Removed people, with the same roles.",
+    ok = "Remove",
+    danger = true,
+) {
+    api("POST", "/api/members/${enc(id)}/remove", json())
+    onDone()
+    onUndo("Removed @$id") { restoreMember(id, onDone) }
+}
+
+private suspend fun restoreMember(id: String, onDone: () -> Unit) {
+    api("POST", "/api/members/${enc(id)}/restore", json())
+    onDone()
+    Ui.toast("Restored @$id")
+}
+
+private class Gone(val id: String, val name: String, val at: String, val by: String)
+
+private fun parseGone(list: dynamic, at: String, by: String): List<Gone> =
+    (list as? Array<dynamic>).orEmpty().map { r ->
+        val id = (r.id as? String).orEmpty()
+        Gone(id, (r.name as? String)?.ifBlank { null } ?: id, (r[at] as? String).orEmpty(), (r[by] as? String).orEmpty())
+    }.filter { it.id.isNotEmpty() }
+
+/** People who were removed. [tick] changes when the list may have. */
+@Composable
+internal fun RemovedPeople(tick: Int, onDone: () -> Unit) {
+    val removed = useApi("/api/removed-members", tick) { parseGone(it.members, "removed_at", "removed_by") }
+    GoneList("Removed people", "person_remove", removed, "Removed", handles = true, onRestore = { restoreMember(it.id, onDone) }) { m ->
+        E(
+            "button", "set-ib", title = "Delete ${m.name} for good",
+            attrs = mapOf("type" to "button", "aria-label" to "Delete ${m.name} for good", "aria-haspopup" to "dialog", "data-opens-dialog" to ""),
+            onClick = {
+                Dlg.confirm(
+                    title = "Delete ${m.name} for good?",
+                    body = "This can't be undone. It erases @${m.id}'s account, profile, picture and what they have read. " +
+                        "Their items, comments, messages and wiki pages stay under @${m.id}, and nobody else can get that handle.",
+                    ok = "Delete for good",
+                    danger = true,
+                ) {
+                    api("DELETE", "/api/members/${enc(m.id)}")
+                    onDone()
+                    Ui.toast("Deleted @${m.id} for good")
+                }
+            },
+        ) { Icon("delete") }
+    }
+}
+
+internal fun deleteProject(p: ProjectInfo, name: String, onDone: suspend () -> Unit, onUndo: (String, suspend () -> Unit) -> Unit) = Dlg.confirm(
+    title = "Delete $name?",
+    body = "Its items, chat, wiki pages and roadmap disappear for everyone" + (if (Features.ai) ", robots too" else "") +
+        ". Nothing is erased: you can restore all of it under Deleted projects. " +
+        "Until then its name and item prefix stay taken. Repositories on GitHub are not touched.",
+    ok = "Delete project",
+    danger = true,
+) {
+    api("DELETE", "/api/projects/${enc(p.id)}")
+    onDone()
+    onUndo("Deleted $name") { restoreProject(p.id, name, onDone) }
+}
+
+private suspend fun restoreProject(id: String, name: String, onDone: suspend () -> Unit) {
+    api("POST", "/api/projects/${enc(id)}/restore", json())
+    onDone()
+    Ui.toast("Restored $name")
+}
+
+@Composable
+internal fun DeletedProjects(tick: Int, onDone: suspend () -> Unit) {
+    val deleted = useApi("/api/deleted-projects", tick) { parseGone(it.projects, "deleted_at", "deleted_by") }
+    GoneList("Deleted projects", "delete", deleted, "Deleted", handles = false, onRestore = { restoreProject(it.id, it.name, onDone) })
+}
+
+/** A closed list of what was removed and can come back. Not there when nothing was. */
+@Composable
+private fun GoneList(
+    title: String,
+    icon: String,
+    list: Load<List<Gone>>,
+    verb: String,
+    handles: Boolean,
+    onRestore: suspend (Gone) -> Unit,
+    more: @Composable (Gone) -> Unit = {},
+) {
+    val gone = (list as? Load.Ready)?.value.orEmpty()
+    if (gone.isEmpty()) return
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(emptySet<String>()) }
+    E("div", "set-list set-gone") {
+        E("div", "set-piece") {
+            Button({
+                classes("set-row", "set-proj-head")
+                attr("type", "button")
+                attr("aria-expanded", open.toString())
+                onClick { open = !open }
+            }) {
+                Icon(icon, "s")
+                E("span", "set-name") { E("span", "set-name-main") { T(title) } }
+                E("span", "set-val") { T(gone.size.toString()) }
+            }
+            if (open) gone.forEach { g ->
+                E("div", "set-row set-gone-row") {
+                    E("div", "set-gone-who") {
+                        E("span", "set-name") {
+                            E("span", "set-name-main") { T(g.name) }
+                            if (handles && !g.name.equals(g.id, ignoreCase = true)) E("span", "set-handle") { T("@${g.id}") }
+                        }
+                        val day = if (g.at.isBlank()) "" else " ${shortDate(g.at)}"
+                        E("span", "set-val") { T(verb + day + if (g.by.isBlank()) "" else " by @${g.by}") }
+                    }
+                    E(
+                        "button", "btn tonal",
+                        attrs = buildMap {
+                            put("type", "button")
+                            put("aria-label", "Restore ${g.name}")
+                            if (g.id in busy) put("disabled", "")
+                        },
+                        onClick = {
+                            if (g.id in busy) return@E
+                            busy = busy + g.id
+                            scope.launch {
+                                try {
+                                    onRestore(g)
+                                } catch (e: Throwable) {
+                                    Ui.toast("Could not restore ${g.name}: ${e.message}")
+                                } finally {
+                                    busy = busy - g.id
+                                }
+                            }
+                        },
+                    ) { T("Restore") }
+                    more(g)
+                }
+            }
+        }
+    }
+}

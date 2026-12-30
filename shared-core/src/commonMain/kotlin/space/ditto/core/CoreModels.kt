@@ -32,6 +32,9 @@ data class ProjectDto(
     val tags: List<String> = emptyList(),
     /** Whether the Roadmap view and roadmap fields are enabled for this project (default true). */
     @SerialName("roadmap_enabled") val roadmapEnabled: Boolean = true,
+    /** When and by whom the project was deleted, both empty while it is there. Everything in it is kept, so it can be restored. */
+    @SerialName("deleted_at") val deletedAt: String = "",
+    @SerialName("deleted_by") val deletedBy: String = "",
 )
 
 @Serializable

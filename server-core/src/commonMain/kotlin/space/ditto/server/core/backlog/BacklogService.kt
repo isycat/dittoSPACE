@@ -136,7 +136,11 @@ fun interface ProjectChangeListener {
 }
 
 interface BacklogStore {
+    /** Every project, deleted ones too. */
     suspend fun listProjects(): List<ProjectDto>
+
+    /** Ids, in lower case, of the deleted ones among the projects read so far. */
+    fun deletedProjectIds(): Set<String> = emptySet()
     suspend fun getProject(id: String): ProjectDto?
     suspend fun saveProject(project: ProjectDto)
     suspend fun listItems(project: String? = null): List<ItemRecord>
@@ -177,12 +181,16 @@ interface BacklogStore {
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = null
 }
 
+internal fun Collection<ProjectDto>.deletedIds(): Set<String> =
+    filter { it.deletedAt.isNotBlank() }.mapTo(HashSet()) { it.id.lowercase() }
+
 class InMemoryBacklogStore : BacklogStore {
     private val projects = SharedMap<String, ProjectDto>()
     private val items = SharedMap<Pair<String, String>, ItemRecord>()
     private val counters = SharedMap<String, Int>()
 
     override suspend fun listProjects(): List<ProjectDto> = projects.values
+    override fun deletedProjectIds(): Set<String> = projects.values.deletedIds()
     override suspend fun getProject(id: String): ProjectDto? = projects[id]
     override suspend fun saveProject(project: ProjectDto) {
         projects[project.id] = project
@@ -272,7 +280,23 @@ class BacklogService(
     private val projectWrites = KeyedMutex<String>()
 
     private suspend fun <T> changing(project: String, action: suspend () -> T): T =
-        projectWrites.withLock(project.trim().lowercase(), action)
+        projectWrites.withLock(project.trim().lowercase()) {
+            if (isDeleted(project)) throw BacklogException("not_found", "project $project not found")
+            action()
+        }
+
+    /** What is in a deleted project is kept, but in here it does not exist until the project is restored. */
+    private suspend fun isDeleted(project: String): Boolean = project.trim().lowercase() in store.listProjects().deletedIds()
+
+    private suspend fun storedItems(project: String?): List<ItemRecord> {
+        val items = store.listItems(project)
+        val deleted = store.listProjects().deletedIds()
+        return if (deleted.isEmpty()) items else items.filterNot { it.project.lowercase() in deleted }
+    }
+
+    init {
+        accessControl.setDeletedProjectsProvider(store::deletedProjectIds)
+    }
 
     private val allowedStates = setOf("inbox", "backlog", "ready", "in_progress", "review", "blocked", "done", "dropped", "wontfix")
     private val allowedKinds = setOf("task", "bug", "feature", "spec", "project", "epic", "chore", "spike", "decision")
@@ -295,7 +319,34 @@ class BacklogService(
         projectListeners += listener
     }
 
-    suspend fun listProjects(): List<ProjectDto> = store.listProjects()
+    suspend fun listProjects(): List<ProjectDto> = store.listProjects().filter { it.deletedAt.isBlank() }
+
+    suspend fun listDeletedProjects(): List<ProjectDto> =
+        store.listProjects().filter { it.deletedAt.isNotBlank() }.sortedByDescending { it.deletedAt }
+
+    /**
+     * Hides the project and all that is in it from everybody. Nothing is erased: its items, chat, wiki pages and
+     * roadmap come back with [restoreProject], and its id and item prefix stay taken.
+     */
+    suspend fun deleteProject(id: String, actorId: String): ProjectDto {
+        val deleted = changing(id) {
+            val existing = store.getProject(id) ?: throw BacklogException("not_found", "project $id not found")
+            existing.copy(deletedAt = formatEpochMillisIso(nowMillis()), deletedBy = actorId).also { store.saveProject(it) }
+        }
+        accessControl.projectDeletionChanged(deleted.id)
+        return deleted
+    }
+
+    suspend fun restoreProject(id: String): ProjectDto {
+        val restored = projectWrites.withLock(id.trim().lowercase()) {
+            val existing = store.getProject(id)?.takeIf { it.deletedAt.isNotBlank() }
+                ?: throw BacklogException("not_found", "no deleted project $id")
+            existing.copy(deletedAt = "", deletedBy = "").also { store.saveProject(it) }
+        }
+        accessControl.projectDeletionChanged(restored.id)
+        notifyProjectChanged(restored)
+        return restored
+    }
 
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = store.getProjectIcon(projectId)
 
@@ -317,7 +368,9 @@ class BacklogService(
         if (cleanName.isEmpty()) throw BacklogException("invalid", "project name is required")
         val id = cleanName.lowercase().replace(Regex("[^a-z0-9_-]"), "-").trim('-')
         if (id.isEmpty()) throw BacklogException("invalid", "invalid project id")
-        if (store.getProject(id) != null) throw BacklogException("invalid", "project $id already exists")
+        store.getProject(id)?.let {
+            throw BacklogException("invalid", if (it.deletedAt.isBlank()) "project $id already exists" else "a deleted project is called $id. Restore it, or pick another name")
+        }
         val rawKey = key.trim().ifEmpty {
             id.filter { it.isLetterOrDigit() }.take(4).ifEmpty { "PRJ" }
         }
@@ -343,7 +396,7 @@ class BacklogService(
             id = id,
             key = derivedKey,
             name = cleanName,
-            repos = repos,
+            repos = sanitizeRepos(repos),
             shared = shared,
             private = private,
             icon = cleanIcon,
@@ -385,7 +438,7 @@ class BacklogService(
             val nextName = name?.trim()?.also {
                 if (it.isEmpty()) throw BacklogException("invalid", "project name cannot be blank")
             } ?: existing.name
-            val nextRepos = repos?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: existing.repos
+            val nextRepos = if (repos != null) sanitizeRepos(repos, keep = existing.repos) else existing.repos
             val nextIcon = if (icon != null) {
                 val cleanIcon = icon.trim()
                 val lowerIcon = cleanIcon.lowercase()
@@ -503,7 +556,7 @@ class BacklogService(
             }
         }
         val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
-        val candidates = store.listItems(project)
+        val candidates = storedItems(project)
             .asSequence()
             .filter(visible)
             .map(::normalizeItem)
@@ -515,7 +568,7 @@ class BacklogService(
         val projectsById = if ((cleanTag != null || terms.isNotEmpty()) &&
             candidates.any { it.kind.equals("project", ignoreCase = true) && it.linkedProject.isNotBlank() }
         ) {
-            store.listProjects().associateBy { it.id.lowercase() }
+            listProjects().associateBy { it.id.lowercase() }
         } else {
             emptyMap()
         }
@@ -568,10 +621,10 @@ class BacklogService(
     fun seenBy(actorId: String, actorRole: String): BacklogView = BacklogView(this, accessControl, actorId, actorRole)
 
     /** Unapproved items as they are listed, which can be without their text. */
-    suspend fun unapprovedItems(project: String? = null): List<ItemRecord> = store.listItems(project).filterNot { it.approved }
+    suspend fun unapprovedItems(project: String? = null): List<ItemRecord> = storedItems(project).filterNot { it.approved }
 
     suspend fun getItem(project: String, id: String): ItemRecord =
-        store.getItem(project, id)?.let(::normalizeItem)
+        store.getItem(project, id)?.takeUnless { isDeleted(it.project) }?.let(::normalizeItem)
             ?: throw BacklogException("not_found", "item $project/$id not found")
 
     suspend fun createItem(
@@ -589,7 +642,7 @@ class BacklogService(
         deadline: String = "",
         linkedProject: String = "",
     ): ItemRecord {
-        val proj = store.getProject(project)
+        val proj = store.getProject(project)?.takeIf { it.deletedAt.isBlank() }
         val projectKey = proj?.id ?: project.trim().lowercase()
         accessControl.require(actorId, actorRole, Permission.ITEMS_CREATE, project = projectKey)
         if (proj == null) throw BacklogException("not_found", "project $project not found")
@@ -1055,7 +1108,7 @@ class BacklogService(
     }
 
     suspend fun findItemById(id: String): ItemRecord? =
-        store.findItem(id)?.let(::normalizeItem)
+        store.findItem(id)?.takeUnless { isDeleted(it.project) }?.let(::normalizeItem)
 
     private suspend fun notifyProjectChanged(project: ProjectDto) {
         for (l in projectListeners) {
@@ -1125,6 +1178,18 @@ class BacklogService(
             }
             return clean
         }
+
+        private val REPO_RE = Regex("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+
+        /** GitHub repositories as `owner/repo`, also when given as an address. Ones in [keep] stay as they are. */
+        fun sanitizeRepos(raw: List<String>, keep: List<String> = emptyList()): List<String> =
+            raw.map { it.trim() }.filter { it.isNotEmpty() }.map { given ->
+                if (given in keep) return@map given
+                val name = given.replace(Regex("^(https?://)?(www\\.)?github\\.com/", RegexOption.IGNORE_CASE), "")
+                    .trimEnd('/').removeSuffix(".git")
+                if (!REPO_RE.matches(name)) throw BacklogException("invalid", "\"${given.take(80)}\" is not a GitHub repository. Write it as owner/repo")
+                name
+            }.distinctBy { it.lowercase() }
 
         /**
          * Canonical project status presets. Custom values (e.g. "Idea", "Parked", "Retired")

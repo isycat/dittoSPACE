@@ -22,6 +22,7 @@ import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.SharedSet
 import space.ditto.server.core.SingleFlight
+import space.ditto.server.core.backlog.deletedIds
 import space.ditto.server.core.backlog.BacklogException
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogStore
@@ -853,6 +854,8 @@ class GitHubBacklogStore(
         return projects.values
     }
 
+    override fun deletedProjectIds(): Set<String> = projects.values.deletedIds()
+
     override suspend fun getProject(id: String): ProjectDto? {
         ensureProjectsLoaded()
         return projects[id]
@@ -1619,6 +1622,8 @@ class GitHubBacklogStore(
                             description = description,
                             tags = allTags,
                             roadmapEnabled = roadmapEnabled,
+                            deletedAt = m["deleted_at"].orEmpty().trim(),
+                            deletedBy = m["deleted_by"].orEmpty().trim(),
                         ),
                         prefixes = allPrefixes,
                         hidden = m["hidden"]?.trim()?.equals("true", ignoreCase = true) ?: false,
@@ -1782,6 +1787,10 @@ class GitHubBacklogStore(
                     if (project.shared) appendLine("    shared: true")
                     if (project.private) appendLine("    private: true")
                     if (!project.roadmapEnabled) appendLine("    roadmap_enabled: false")
+                    if (project.deletedAt.isNotBlank()) {
+                        appendLine("    deleted_at: ${yamlQuoteIfNeeded(project.deletedAt)}")
+                        appendLine("    deleted_by: ${yamlQuoteIfNeeded(project.deletedBy)}")
+                    }
                     if (project.icon.isNotBlank()) appendLine("    icon: ${yamlQuoteIfNeeded(project.icon)}")
                     if (project.customFields.isNotEmpty()) {
                         appendLine("    custom_fields:")
@@ -1865,9 +1874,10 @@ class GitHubBacklogStore(
             setScalarProp("status", if (project.status.isBlank() || project.status == "active") null else yamlQuoteIfNeeded(project.status))
             if (project.private) setScalarProp("private", "true") else setScalarProp("private", null)
             if (!project.roadmapEnabled) setScalarProp("roadmap_enabled", "false") else setScalarProp("roadmap_enabled", null)
+            setScalarProp("deleted_at", project.deletedAt.ifBlank { null }?.let(::yamlQuoteIfNeeded))
+            setScalarProp("deleted_by", project.deletedAt.ifBlank { null }?.let { yamlQuoteIfNeeded(project.deletedBy) })
+            removeNestedMap("repos")
             if (project.repos.isNotEmpty()) {
-                // Only rewrite repos if single-line or missing; if block list, replace cleanly.
-                removeNestedMap("repos")
                 block.add("${propIndent}repos: [${project.repos.joinToString(", ") { yamlQuoteFlowItem(it) }}]")
             }
             removeNestedMap("custom_fields")

@@ -310,6 +310,11 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-role-note { margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--mut); }
 
 /* Action button 10px below list */
+.set-gone { margin-top: 10px; }
+.set-gone-row { min-height: 48px; padding: 4px 6px 4px 12px; }
+.set-gone-who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-gone-who > * { flex: none; max-width: 100%; }
+.set-gone-who .set-val { overflow: hidden; text-overflow: ellipsis; }
 .set-act { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .set-act .btn > .ico:first-child .i { width: 16px; height: 16px; margin-left: 0; }
 
@@ -401,7 +406,7 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
   .set-prow { flex-direction: column; align-items: stretch; gap: 4px; padding: 4px 0; }
   .set-prow.set-prow-top > .set-plab { padding-top: 0; }
   .set-plab { width: auto; }
-  .set-pval { width: 100%; }
+  .set-pval { width: 100%; flex: none; }
   .inp.pick.set-pick.prop,
   .set-pick-wrap.prop,
   .inp.set-inp.prop { width: 100%; flex: 1 1 auto; }
@@ -456,6 +461,8 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
   color: hsl(var(--tag-h, 250), 55%, 28%);
   border-color: hsla(var(--tag-h, 250), 55%, 45%, .24);
 }
+.ptag.plain { background: var(--sc-hh); color: var(--ink); border-color: transparent; }
+.ptag.plain .ptag-x:hover { background: var(--hov); }
 .ptag:has(.ptag-x) { padding-right: 4px; }
 .ptag-x {
   width: 16px;

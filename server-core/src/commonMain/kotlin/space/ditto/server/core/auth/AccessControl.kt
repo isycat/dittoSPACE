@@ -29,6 +29,7 @@ import space.ditto.server.core.git.GitWorker
 import space.ditto.server.core.git.REFRESH_WAIT
 import space.ditto.server.core.git.SAVE_WAIT
 import space.ditto.server.core.receiveBoundedText
+import kotlin.concurrent.Volatile
 
 private const val MAX_ACCESS_BODY_BYTES = 256 * 1024
 
@@ -36,6 +37,9 @@ enum class Permission {
     PROJECTS_READ,
     PROJECTS_WRITE,
     PROJECTS_VISIBILITY,
+
+    /** Delete projects, and see and restore deleted ones. */
+    PROJECTS_DELETE,
     PROJECT_ICON_WRITE,
     BACKLOG_READ,
     CHANNELS_READ_PUBLIC,
@@ -78,6 +82,12 @@ enum class Permission {
 
     /** Change roles and access configuration (subject to non-escalation rules). */
     ACCESS_WRITE,
+
+    /** Add people, and change their name and how they sign in (subject to the same rules, see [AccessControl.mayManage]). */
+    MEMBERS_WRITE,
+
+    /** Remove people, and see, restore and delete for good the removed ones. */
+    MEMBERS_REMOVE,
 
     DELIVERIES_READ,
     OVERVIEW_READ,
@@ -316,6 +326,8 @@ class AccessControl(
 ) {
     private var projectRobotsProvider: (suspend (projectId: String) -> List<String>)? = null
     private var allRobotsProvider: (suspend () -> List<String>)? = null
+    @Volatile
+    private var deletedProjects: () -> Set<String> = { emptySet() }
     private val projectAccessListeners = SharedList<suspend (affectedProjects: Set<String>) -> Unit>()
     private val configChangedListeners = SharedList<suspend (AccessConfig) -> Unit>()
 
@@ -325,6 +337,18 @@ class AccessControl(
 
     fun setAllRobotsProvider(provider: suspend () -> List<String>) {
         allRobotsProvider = provider
+    }
+
+    /** [provider] gives the ids of the deleted projects. It is asked at every check, so it must not wait for anything. */
+    fun setDeletedProjectsProvider(provider: () -> Set<String>) {
+        deletedProjects = provider
+    }
+
+    private fun isProjectDeleted(projectId: String): Boolean = projectId.trim().lowercase() in deletedProjects()
+
+    /** Takes the live reads of a project away after it was deleted, and gives them back after it was restored. */
+    suspend fun projectDeletionChanged(projectId: String) {
+        for (listener in projectAccessListeners) listener(setOf(projectId.trim().lowercase()))
     }
 
     /** True when [id] belongs to a registered robot (or alias) or a configured robot actor in access.yaml. */
@@ -589,7 +613,11 @@ class AccessControl(
             ?: emptyList()
     }
 
-    suspend fun isProjectPrivate(projectId: String, dtoPrivate: Boolean = false): Boolean {
+    /** A deleted project counts as private, and nobody is let into it. */
+    suspend fun isProjectPrivate(projectId: String, dtoPrivate: Boolean = false): Boolean =
+        isProjectDeleted(projectId) || isPrivateWhenThere(projectId, dtoPrivate)
+
+    private suspend fun isPrivateWhenThere(projectId: String, dtoPrivate: Boolean): Boolean {
         val norm = projectId.trim().lowercase()
         if (norm.isEmpty()) return false
         privateOverrides[norm]?.let { return it }
@@ -632,7 +660,7 @@ class AccessControl(
     ): AccessConfig {
         val norm = projectId.trim().lowercase()
         val cleanRobots = robotIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (norm.isEmpty() || cleanRobots.isEmpty()) return config()
+        if (norm.isEmpty() || cleanRobots.isEmpty() || isProjectDeleted(norm)) return config()
         return saveMutex.withLock {
             val cur = configToChange()
             val nextProjects = grantProjectRobotsMap(cur, norm, cleanRobots)
@@ -715,7 +743,7 @@ class AccessControl(
     suspend fun allowedMembersForProject(projectId: String): List<String> {
         val cfg = config()
         val cleanProject = projectId.trim()
-        if (cleanProject.isEmpty()) return emptyList()
+        if (cleanProject.isEmpty() || isProjectDeleted(cleanProject)) return emptyList()
         val projectEntry = cfg.projects[cleanProject]
             ?: cfg.projects.entries.firstOrNull { it.key.equals(cleanProject, ignoreCase = true) }?.value
             ?: return emptyList()
@@ -731,7 +759,14 @@ class AccessControl(
         return out.toList()
     }
 
-    suspend fun canViewProject(actorId: String, role: String, projectId: String, isPrivate: Boolean): Boolean {
+    suspend fun canViewProject(actorId: String, role: String, projectId: String, isPrivate: Boolean): Boolean =
+        !isProjectDeleted(projectId) && canViewWhenThere(actorId, role, projectId, isPrivate)
+
+    /** Whether the actor could view the deleted project if it were restored. */
+    suspend fun couldViewProject(actorId: String, role: String, projectId: String, dtoPrivate: Boolean): Boolean =
+        canViewWhenThere(actorId, role, projectId, isPrivateWhenThere(projectId, dtoPrivate))
+
+    private suspend fun canViewWhenThere(actorId: String, role: String, projectId: String, isPrivate: Boolean): Boolean {
         if (!isPrivate) {
             return can(actorId, role, Permission.PROJECTS_READ, project = projectId)
         }
@@ -753,6 +788,7 @@ class AccessControl(
 
     suspend fun requireProjectView(actorId: String, role: String, projectId: String, isPrivate: Boolean) {
         if (!canViewProject(actorId, role, projectId, isPrivate)) {
+            if (isProjectDeleted(projectId)) throw AccessDeniedException(Permission.PROJECTS_READ, "project '$projectId' was deleted")
             throw AccessDeniedException(Permission.PROJECTS_READ, "actor '$actorId' cannot access private project '$projectId'")
         }
     }
@@ -809,6 +845,40 @@ class AccessControl(
         }
         call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
         return false
+    }
+
+    private suspend fun allPermissions(actorId: String, role: String): Set<Permission> {
+        val everywhere = effectivePermissions(actorId, role)
+        return config().projects.keys.fold(everywhere) { all, project -> all + effectivePermissions(actorId, role, project) }
+    }
+
+    /**
+     * Whether [caller] may change the account of somebody whose own role is [role]. Who changes how a person signs in
+     * can sign in as them, so nobody may do that to a person with a permission that they do not have themselves.
+     */
+    suspend fun mayManage(caller: Member, actorId: String, role: String): Boolean {
+        val mine = effectivePermissions(caller.id, caller.role)
+        return Permission.ADMIN in mine || mine.containsAll(allPermissions(actorId, role))
+    }
+
+    /** The roles set for [actorId]: by project, and the ones for everything under "". */
+    suspend fun rolesOf(actorId: String): Map<String, List<String>> {
+        val cfg = config()
+        fun of(people: Map<String, List<String>>) = people.entries.firstOrNull { it.key.equals(actorId, ignoreCase = true) }?.value.orEmpty()
+        return (cfg.projects.mapValues { (_, people) -> of(people) } + ("" to of(cfg.actors))).filterValues { it.isNotEmpty() }
+    }
+
+    /** Gives [actorId] the roles that [rolesOf] returned earlier, leaving out any that no longer exist. */
+    suspend fun restoreRoles(actorId: String, roles: Map<String, List<String>>, authorId: String) = saveMutex.withLock {
+        val before = configToChange()
+        val known = roles.mapValues { (_, names) -> names.filter { before.permissionsOf(it) != null } }.filterValues { it.isNotEmpty() }
+        if (known.isEmpty()) return@withLock
+        val byProject = known.filterKeys { it.isNotEmpty() }
+        val next = before.copy(
+            actors = before.actors + known[""]?.let { mapOf(actorId to it) }.orEmpty(),
+            projects = before.projects + byProject.mapValues { (project, names) -> before.projects[project].orEmpty() + (actorId to names) },
+        )
+        if (next != before) saveConfigLocked(next, authorId)
     }
 
     fun install(routing: Routing, verifier: SessionVerifier) {

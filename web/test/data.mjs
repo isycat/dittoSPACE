@@ -84,7 +84,7 @@ const coordinators = [
   coordinator("web-coord", "exampleweb", { status: "paused", enabled: false, pause_reason: "Loop guard" }),
 ];
 const projects = [["examplecad", "Example CAD", "CAD"], ["exampleide", "Example IDE", "IDE"], ["exampleweb", "Example Web", "WEB"]]
-  .map(([id, name, key], i) => ({ id, name, key, status: ["active", "planning", "paused"][i], private: i === 2, custom_fields: { Website: "https://example.org" } }));
+  .map(([id, name, key], i) => ({ id, name, key, status: ["active", "planning", "paused"][i], private: i === 2, repos: i ? [] : ["example/cad", "example/cad-parts"], custom_fields: { Website: "https://example.org" } }));
 const counts = { inbox: 2, ready: 5, in_progress: 3, in_review: 1, blocked: 1, backlog: 6 };
 
 const pages = [["guides/numbers", "Numbers and units", "guide"], ["design/panels", "Panels fold", "design"]].map(([path, title, kind]) => ({ space: project, path, title, kind, updated: ago(300) }));
@@ -109,7 +109,7 @@ export const messages = [
   { seq: 3, author: "corin", text: "Thanks", at: ago(30), edited_at: ago(20) },
 ];
 export const people = [
-  { id: "alex", name: "Alex", kind: "member", role: "owner" }, { id: "corin", name: "Corin", kind: "member", role: "contributor" },
+  { id: "alex", name: "Alex", kind: "member", role: "owner" }, { id: "corin", name: "Corin", kind: "member", role: "contributor", can_edit: true, can_remove: true },
   { id: "cad-coord", name: "cad-coord", kind: "coordinator", role: "" },
 ];
 export const board = withOddValues({ rows: items, counts: { open: 7, done: 1 } });
@@ -135,6 +135,7 @@ const everything = [
   "PROJECTS_READ",
   "PROJECTS_WRITE",
   "PROJECTS_VISIBILITY",
+  "PROJECTS_DELETE",
   "PROJECT_ICON_WRITE",
   "BACKLOG_READ",
   "ITEMS_CREATE",
@@ -175,6 +176,8 @@ const everything = [
   "DELIVERIES_READ",
   "APPS_APPROVE",
   "GITHUB_ADMIN",
+  "MEMBERS_WRITE",
+  "MEMBERS_REMOVE",
   "ACCESS_WRITE",
 ];
 
@@ -184,6 +187,9 @@ const ANSWERS = [
   ["me", () => ({ id: "alex", name: "Alex", role: "owner" })],
   ["members", () => ({ members: people.slice(0, 2) })],
   ["projects", () => ({ projects })],
+  ["deleted-projects", () => ({ projects: [] })],
+  ["removed-members", () => ({ members: [] })],
+  [/^members\/([^/]+)$/, (id) => ({ id, name: "Corin", google: "corin@example.com", github_id: "" })],
   ["coordinators", () => ({ coordinators })],
   ["runtimes", () => ({ runtimes: [
     { id: "claude-1", kind: "claude", label: "Claude (cloud)", coordinators: ["cad-coord"], last_seen: ago(1), state: "connected", wake_ready: true },

@@ -7,12 +7,11 @@ import space.ditto.server.core.auth.CachedMembersProvider
 import space.ditto.server.core.auth.FirebaseSessionVerifier
 import space.ditto.server.core.auth.InMemoryMemberStore
 import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberAdmin
 import space.ditto.server.core.auth.MemberStore
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.firstOwner
-import space.ditto.server.core.auth.deleteStored
-import space.ditto.server.core.auth.mergeMembers
 import space.ditto.server.core.auth.parseMembersYaml
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
@@ -208,12 +207,9 @@ class CoreRuntime(
                     else -> staticMembers.ifEmpty { listOfNotNull(firstOwner) }
                 }
             }
+            lateinit var memberAdmin: MemberAdmin
             val cachedMembers = CachedMembersProvider(
-                loader = {
-                    val base = configMembers()
-                    val stored = runCatching { memberStore.listMembers() }.getOrDefault(emptyList())
-                    mergeMembers(base, stored)
-                },
+                loader = { memberAdmin.load() },
                 ownerGoogle = ownerGoogle,
                 ownerGithubId = ownerGithubId,
             )
@@ -243,6 +239,8 @@ class CoreRuntime(
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
             val accessControl = AccessControl(github = ghClient, membersProvider = membersProvider)
+            memberAdmin = MemberAdmin(memberStore, configMembers, accessControl, forget = { sessionHandler?.forget(it) })
+            memberAdmin.keepCurrent(cachedMembers)
             val roadmapService = RoadmapService(github = ghClient)
             val backlogStore = if (ghClient != null) GitHubBacklogStore(ghClient, firestore = fs, accessControl = accessControl) else InMemoryBacklogStore()
             val backlogService = BacklogService(
@@ -389,23 +387,10 @@ class CoreRuntime(
                     store = profileStore,
                     images = imageStore,
                     accessControl = accessControl,
-                    addMemberHandler = { newMember, _ ->
-                        memberStore.saveMember(newMember)
-                        val current = cachedMembers.getMembers()
-                        cachedMembers.updateCache(mergeMembers(current, listOf(newMember)))
-                        accessControl.allowLiveAccess(newMember.id)
-                        newMember
-                    },
-                    deleteMemberHandler = { memberId, _ ->
-                        val removed = memberStore.deleteStored(memberId, configMembers()) { sessionHandler?.forget(it) }
-                        if (removed != null) {
-                            val current = cachedMembers.getMembers()
-                            cachedMembers.updateCache(current.filterNot { it.id.equals(memberId, ignoreCase = true) })
-                            accessControl.endLiveAccess(removed.id)
-                        }
-                        removed != null
-                    },
-                    isHandleRetired = { id -> memberStore.isHandleRetired(id) },
+                    addMemberHandler = { newMember, _ -> memberAdmin.add(newMember) },
+                    deleteMemberHandler = { memberId, _ -> memberAdmin.erase(memberId) },
+                    isHandleRetired = memberAdmin::isHandleRetired,
+                    memberAdmin = memberAdmin,
                     chat = chatService,
                     backlog = backlogService,
                 ),

@@ -324,18 +324,18 @@ fun FreeTag(tag: String, title: String? = null) {
 
 /** Coloured pill chip for project tags, using the same deterministic hue as [FreeTag]. */
 @Composable
-fun ProjectTagChip(tag: String, onRemove: (() -> Unit)? = null) {
+fun ProjectTagChip(tag: String, noun: String = "tag", onRemove: (() -> Unit)? = null) {
     Span({
         classes("ptag")
-        style { property("--tag-h", tagHue(tag).toString()) }
+        if (noun == "tag") style { property("--tag-h", tagHue(tag).toString()) } else classes("plain")
     }) {
         Text(tag)
         if (onRemove != null) {
             Button({
                 classes("ptag-x")
                 attr("type", "button")
-                attr("title", "Remove tag $tag")
-                attr("aria-label", "Remove tag $tag")
+                attr("title", "Remove $noun $tag")
+                attr("aria-label", "Remove $noun $tag")
                 onClick { e ->
                     e.stopPropagation()
                     onRemove()

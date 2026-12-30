@@ -17,13 +17,18 @@ interface MemberStore {
     suspend fun listMembers(): List<Member>
     suspend fun saveMember(member: Member)
     suspend fun deleteMember(id: String): Boolean = false
-    /** True when [id] belonged to a removed member and must never be re-issued to anyone else. */
+    /** Takes [removed] out of [listMembers], keeping all of it for [restoreMember]. */
+    suspend fun removeMember(removed: RemovedMember): Boolean = false
+    suspend fun listRemoved(): List<RemovedMember> = emptyList()
+    suspend fun restoreMember(id: String): Member? = null
+    /** True when [id] belonged to a removed or erased member and must never be re-issued to anyone else. */
     suspend fun isHandleRetired(id: String): Boolean = false
 }
 
 class InMemoryMemberStore : MemberStore {
     private val stored = SharedMap<String, Member>()
     private val retired = SharedMap<String, Boolean>()
+    private val removed = SharedMap<String, RemovedMember>()
 
     override suspend fun listMembers(): List<Member> = stored.values
 
@@ -35,9 +40,27 @@ class InMemoryMemberStore : MemberStore {
 
     override suspend fun deleteMember(id: String): Boolean {
         val clean = id.trim().lowercase()
-        val removed = stored.remove(clean) != null
-        if (removed) retired[clean] = true
-        return removed
+        val existed = (stored.remove(clean) != null) or (removed.remove(clean) != null)
+        if (existed) retired[clean] = true
+        return existed
+    }
+
+    override suspend fun removeMember(removed: RemovedMember): Boolean {
+        val clean = removed.member.id.trim().lowercase()
+        if (stored.remove(clean) == null) return false
+        this.removed[clean] = removed
+        retired[clean] = true
+        return true
+    }
+
+    override suspend fun listRemoved(): List<RemovedMember> = removed.values
+
+    override suspend fun restoreMember(id: String): Member? {
+        val clean = id.trim().lowercase()
+        val member = removed.remove(clean)?.member ?: return null
+        retired.remove(clean)
+        stored[clean] = member
+        return member
     }
 
     override suspend fun isHandleRetired(id: String): Boolean =

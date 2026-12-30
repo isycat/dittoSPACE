@@ -19,6 +19,7 @@ import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.SignInInfo
 import space.ditto.server.core.auth.UnauthenticatedSessionVerifier
+import space.ditto.server.core.backlog.deletedIds
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.ItemRecord
@@ -152,6 +153,8 @@ class LocalVaultBacklogStore(
         ensureLoaded()
         return projects.values
     }
+
+    override fun deletedProjectIds(): Set<String> = projects.values.deletedIds()
 
     override suspend fun getProject(id: String): ProjectDto? {
         ensureLoaded()
@@ -771,7 +774,7 @@ fun createLocalVaultRuntime(
     val initialProjects = readFileBytes("$cleanVault/config/projects.yaml")
         ?.decodeToString()
         ?.let(GitHubBacklogStore::parseProjectsYaml)
-        ?.filterNot { it.hidden }
+        ?.filterNot { it.hidden || it.dto.deletedAt.isNotBlank() }
         .orEmpty()
     val defaultProj = initialProjects.firstOrNull()?.dto
 

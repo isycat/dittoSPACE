@@ -17,6 +17,7 @@ data class ProjectInfo(
     val customFields: Map<String, String> = emptyMap(),
     val description: String = "",
     val tags: List<String> = emptyList(),
+    val repos: List<String> = emptyList(),
     val roadmapEnabled: Boolean = true,
 )
 
@@ -107,6 +108,7 @@ object Projects {
                     customFields = customFields,
                     description = (p.description as String?)?.trim().orEmpty(),
                     tags = tags,
+                    repos = (p.repos as? Array<dynamic>)?.mapNotNull { (it as? String)?.takeIf(String::isNotBlank) }.orEmpty(),
                     roadmapEnabled = p.roadmap_enabled != false,
                 )
             }.filter { it.id.isNotEmpty() }

@@ -175,6 +175,10 @@ class BacklogRoutes(
         return resolveProject(raw)
     }
 
+    private suspend fun canRestore(p: MemberPrincipal, deleted: ProjectDto): Boolean =
+        accessControl.can(p.member.id, p.member.role, Permission.PROJECTS_DELETE, project = deleted.id) &&
+            accessControl.couldViewProject(p.member.id, p.member.role, deleted.id, deleted.private)
+
     private suspend fun requireProjectAccess(p: MemberPrincipal, projectId: String) {
         val clean = SecurityValidators.safePathSegment(projectId.trim())
             ?: throw BacklogException("invalid", "invalid project id")
@@ -213,6 +217,38 @@ class BacklogRoutes(
                         .map { resolveProject(it) }
                         .filter { accessControl.canViewProject(p.member.id, p.member.role, it.id, it.private) }
                     call.respondJson(HttpStatusCode.OK, """{"projects":${CoreJson.encodeToString(projects)}}""")
+                }
+            }
+        }
+
+        routing.get("/api/deleted-projects") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val projects = service.listDeletedProjects().filter { canRestore(p, it) }
+                    call.respondJson(HttpStatusCode.OK, """{"projects":${CoreJson.encodeToString(projects)}}""")
+                }
+            }
+        }
+
+        routing.delete("/api/projects/{id}") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = findProject(call.parameters["id"].orEmpty())
+                        ?.takeIf { accessControl.canViewProject(p.member.id, p.member.role, it.id, it.private) }
+                        ?: throw BacklogException("not_found", "project not found")
+                    accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_DELETE, project = project.id)
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(service.deleteProject(project.id, p.member.id)))
+                }
+            }
+        }
+
+        routing.post("/api/projects/{id}/restore") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val id = call.parameters["id"].orEmpty()
+                    val project = service.listDeletedProjects().firstOrNull { it.id.equals(id, ignoreCase = true) && canRestore(p, it) }
+                        ?: throw BacklogException("not_found", "no deleted project $id")
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(resolveProject(service.restoreProject(project.id))))
                 }
             }
         }

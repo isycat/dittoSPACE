@@ -93,6 +93,7 @@ private val PERM_LABELS = mapOf(
     "PROJECTS_READ" to "Projects",
     "PROJECTS_WRITE" to "Create & edit projects",
     "PROJECTS_VISIBILITY" to "Project visibility",
+    "PROJECTS_DELETE" to "Delete projects",
     "PROJECT_ICON_WRITE" to "Change project icon",
     "BACKLOG_READ" to "Backlog",
     "ITEMS_CREATE" to "Create items",
@@ -133,6 +134,8 @@ private val PERM_LABELS = mapOf(
     "DELIVERIES_READ" to "Deliveries",
     "APPS_APPROVE" to "Approve connected apps",
     "GITHUB_ADMIN" to "GitHub setup & resync",
+    "MEMBERS_WRITE" to "Add & edit people",
+    "MEMBERS_REMOVE" to "Remove people",
     "ACCESS_WRITE" to "Change roles & access",
     "ADMIN" to "Admin",
 )
@@ -364,7 +367,7 @@ fun SettingsScreen() {
     @Composable
     fun renderSection(id: String) {
         when (id) {
-            "s-people" -> People(access) { accessTick++; Permissions.invalidate() }
+            "s-people" -> People(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-roles" -> Roles(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-projects" -> Projects(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
             "s-devices" -> if (showDevices) Devices()
@@ -470,10 +473,16 @@ private fun Sec(id: String, title: String, actions: @Composable () -> Unit = {},
 }
 
 @Composable
-private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
+private fun People(
+    access: Load<AccessPolicy>,
+    onReload: () -> Unit,
+    onUndo: (String, suspend () -> Unit) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val people = LocalPeople.current.filter { (k, p) -> k == p.id }.values.toList()
-    val canAddMember = Permissions.can("ADMIN")
+    val canAddMember = !Config.local && Permissions.can("MEMBERS_WRITE")
+    val peopleChanged = { PeopleChanges.rev++; onReload() }
+    var opening by remember { mutableStateOf<String?>(null) }
     val policy = (access as? Load.Ready)?.value
     val canEditAccess = policy != null && policy.canEdit
     var query by remember { mutableStateOf("") }
@@ -531,6 +540,7 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                     filtered.forEach { row ->
                         val busy = row.actorId in savingActors
                         val lastOwner = row.isOwner && ownerCount <= 1
+                        val person = row.person
                         E("div", "set-piece") {
                             E("div", "set-row") {
                                 Avatar(row.actorId, "xs")
@@ -539,6 +549,45 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                     if (!row.displayName.equals(row.actorId, ignoreCase = true)) {
                                         E("span", "set-handle") { T("@${row.actorId}") }
                                     }
+                                }
+                                if (person?.canEdit == true) {
+                                    E(
+                                        "button",
+                                        "set-ib",
+                                        title = "Edit ${row.displayName}",
+                                        attrs = buildMap {
+                                            put("type", "button")
+                                            put("aria-label", "Edit ${row.displayName}")
+                                            put("aria-haspopup", "dialog")
+                                            put("data-opens-dialog", "")
+                                            if (opening == row.actorId) put("disabled", "")
+                                        },
+                                        onClick = {
+                                            if (opening != null) return@E
+                                            opening = row.actorId
+                                            scope.launch {
+                                                try {
+                                                    editMember(row.actorId, peopleChanged)
+                                                } catch (e: Throwable) {
+                                                    Ui.toast("Could not open ${row.displayName}: ${e.message}")
+                                                } finally {
+                                                    opening = null
+                                                }
+                                            }
+                                        },
+                                    ) { Icon("edit") }
+                                }
+                                if (person?.canRemove == true) {
+                                    E(
+                                        "button",
+                                        "set-ib",
+                                        title = "Remove ${row.displayName}",
+                                        attrs = mapOf(
+                                            "type" to "button", "aria-label" to "Remove ${row.displayName}",
+                                            "aria-haspopup" to "dialog", "data-opens-dialog" to "",
+                                        ),
+                                        onClick = { removeMember(row.actorId, row.displayName, peopleChanged, onUndo) },
+                                    ) { Icon("person_remove") }
                                 }
                                 if (canEditAccess) {
                                     SettingsPick(
@@ -568,27 +617,6 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                                             }
                                         }
                                     }
-                                    if (canAddMember && !Config.local && !row.isOwner) {
-                                        E(
-                                            "button",
-                                            "ib",
-                                            title = "Remove ${row.displayName}",
-                                            attrs = mapOf("type" to "button", "aria-label" to "Remove ${row.displayName}"),
-                                            onClick = {
-                                                Dlg.confirm(
-                                                    title = "Remove ${row.displayName}?",
-                                                    body = "Removes @${row.actorId}'s dittoSPACE account record, profile, uploaded picture, read state, and role overrides, and retires their handle so nobody else can reuse it. Their underlying Firebase sign-in record is kept in case it is shared with other apps.",
-                                                    ok = "Remove member",
-                                                    danger = true,
-                                                ) {
-                                                    val encId = js("encodeURIComponent")(row.actorId) as String
-                                                    api("DELETE", "/api/members/$encId")
-                                                    onReload()
-                                                    Ui.toast("Removed @${row.actorId}")
-                                                }
-                                            },
-                                        ) { Icon("person_remove") }
-                                    }
                                 } else {
                                     E("span", "set-val") { T(row.effectiveRoles.joinToString(", ") { roleLabel(it) }) }
                                 }
@@ -598,32 +626,19 @@ private fun People(access: Load<AccessPolicy>, onReload: () -> Unit) {
                 }
             }
         }
-        if (canAddMember && !Config.local) {
+        if (!Config.local && Permissions.can("MEMBERS_REMOVE")) RemovedPeople(PeopleChanges.rev, peopleChanged)
+        if (canAddMember) {
             E("p", "small mut", "margin:8px 0 0") {
                 T("Members and personal sign-in details are kept in runtime storage, never committed to the workspace repo.")
             }
             E("div", "set-act") {
-                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(onReload) }) {
+                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(peopleChanged) }) {
                     Icon("person_add")
                     T("Add member")
                 }
             }
         }
     }
-}
-
-/** POST /api/members (owner): adds a person to runtime storage (Firestore) and refreshes live — no restart needed (DS-75). */
-private fun addMember(onReload: () -> Unit) = Dlg.form("Add member", listOf(
-    Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
-    Dlg.Field("name", "Name", placeholder = "Corin"),
-    Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = "The Google account they sign in with.", required = false),
-    Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 1234567", hint = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows.", required = false, mono = true),
-), "Add member", okIcon = "person_add") { v ->
-    if (v["google"].isNullOrBlank() && v["github_id"].isNullOrBlank()) throw Exception("Give the Google email or the GitHub user id they sign in with.")
-    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
-    val handle = v["id"]!!.trim().removePrefix("@").lowercase()
-    onReload()
-    Ui.toast("Added @$handle — they can sign in right away.")
 }
 
 /** Shown wherever the backend can't answer: says so plainly, never fills in sample values. */
@@ -1016,6 +1031,9 @@ private fun ProjectDescriptionRow(
 
 @Composable
 private fun ProjectTagsRow(
+    label: String,
+    /** What one of them is called, as in "Add tag". */
+    noun: String,
     projectId: String,
     projectName: String,
     tags: List<String>,
@@ -1045,20 +1063,20 @@ private fun ProjectTagsRow(
     }
 
     E("div", "set-prow set-prow-top") {
-        E("span", "set-plab") { T("Tags") }
+        E("span", "set-plab") { T(label) }
         E("div", "set-pval set-tags-val") {
             if (editable) {
                 tags.forEach { tag ->
                     key(tag) {
-                        ProjectTagChip(tag, onRemove = { if (!busy) onRemove(tag) })
+                        ProjectTagChip(tag, noun) { if (!busy) onRemove(tag) }
                     }
                 }
                 E("div", "set-tag-add") {
                     Input(InputType.Text) {
                         classes("inp", "set-inp", "set-tag-inp")
                         value(draft)
-                        attr("placeholder", "Add tag")
-                        attr("aria-label", "Add tag for $projectName")
+                        attr("placeholder", if (noun == "repository") "owner/repo" else "Add $noun")
+                        attr("aria-label", "Add $noun for $projectName")
                         attr("autocomplete", "off")
                         if (busy) attr("disabled", "")
                         ref { el ->
@@ -1087,10 +1105,10 @@ private fun ProjectTagsRow(
                     E(
                         "button",
                         "set-ib",
-                        title = "Add tag",
+                        title = "Add $noun",
                         attrs = buildMap {
                             put("type", "button")
-                            put("aria-label", "Add tag")
+                            put("aria-label", "Add $noun")
                             if (busy) put("disabled", "")
                         },
                         onClick = {
@@ -1108,7 +1126,7 @@ private fun ProjectTagsRow(
             } else {
                 E("div", "set-tags-ro") {
                     tags.forEach { tag ->
-                        key(tag) { ProjectTagChip(tag) }
+                        key(tag) { ProjectTagChip(tag, noun) }
                     }
                 }
             }
@@ -1240,6 +1258,8 @@ private fun Projects(
     var savingDesc by remember { mutableStateOf(emptySet<String>()) }
     var savingTags by remember { mutableStateOf(emptySet<String>()) }
     var savingFields by remember { mutableStateOf(emptySet<String>()) }
+    var savingRepos by remember { mutableStateOf(emptySet<String>()) }
+    var deletedTick by remember { mutableStateOf(0) }
     var savingAccess by remember { mutableStateOf(emptySet<String>()) }
     var visibilityConfirmSpec by remember { mutableStateOf<Dlg.Spec?>(null) }
 
@@ -1368,6 +1388,32 @@ private fun Projects(
                 Ui.toast("$errorPrefix: ${e.message}")
             } finally {
                 savingTags = savingTags - p.id
+            }
+        }
+    }
+
+    suspend fun projectsChanged() {
+        Projects.reload()
+        deletedTick++
+        onReload()
+    }
+
+    suspend fun putRepos(p: ProjectInfo, repos: List<String>) {
+        api("PATCH", "/api/projects/${p.id}", json("repos" to repos.toTypedArray()))
+        Projects.reload()
+    }
+
+    fun updateRepos(p: ProjectInfo, repos: List<String>, onSuccess: () -> Unit, onError: () -> Unit = {}) {
+        savingRepos = savingRepos + p.id
+        scope.launch {
+            try {
+                putRepos(p, repos)
+                onSuccess()
+            } catch (e: Throwable) {
+                onError()
+                Ui.toast("Could not change the repositories: ${e.message}")
+            } finally {
+                savingRepos = savingRepos - p.id
             }
         }
     }
@@ -1623,6 +1669,8 @@ private fun Projects(
 
                                 // 4. Tags
                                 ProjectTagsRow(
+                                    label = "Tags",
+                                    noun = "tag",
                                     projectId = p.id,
                                     projectName = p.name,
                                     tags = effTags,
@@ -1663,6 +1711,31 @@ private fun Projects(
                                             },
                                             errorPrefix = "Could not remove tag",
                                         )
+                                    },
+                                )
+
+                                // 4b. Repositories
+                                ProjectTagsRow(
+                                    label = "Repositories",
+                                    noun = "repository",
+                                    projectId = "${p.id}/repos",
+                                    projectName = p.name,
+                                    tags = p.repos,
+                                    editable = canWriteProject,
+                                    busy = p.id in savingRepos,
+                                    onAdd = { added, revertDraft ->
+                                        updateRepos(p, p.repos + added, {
+                                            Ui.toast(if (added.size == 1) "Added a repository to ${p.name}" else "Added ${added.size} repositories to ${p.name}")
+                                        }, revertDraft)
+                                    },
+                                    onRemove = { repo ->
+                                        updateRepos(p, p.repos - repo, {
+                                            onUndo("Removed $repo from ${p.name}") {
+                                                val now = Projects.byId(p.id)?.repos.orEmpty()
+                                                if (repo !in now) putRepos(p, now + repo)
+                                                Ui.toast("Restored $repo on ${p.name}")
+                                            }
+                                        })
                                     },
                                 )
 
@@ -1908,12 +1981,26 @@ private fun Projects(
                                         }
                                     }
                                 }
+                                if (Permissions.can("PROJECTS_DELETE", p.id)) {
+                                    E("div", "set-role-foot") {
+                                        E(
+                                            "button",
+                                            "btn dng",
+                                            attrs = mapOf("type" to "button", "aria-haspopup" to "dialog", "data-opens-dialog" to ""),
+                                            onClick = { deleteProject(p, effName, { projectsChanged() }, onUndo) },
+                                        ) {
+                                            Icon("delete")
+                                            T("Delete project")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        if (Permissions.can("PROJECTS_DELETE")) DeletedProjects(deletedTick) { projectsChanged() }
         if (canCreateProject) {
             E("div", "set-act") {
                 E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { newProjectDialog() }) {

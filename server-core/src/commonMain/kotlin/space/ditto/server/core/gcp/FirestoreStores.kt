@@ -23,6 +23,7 @@ import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberStore
+import space.ditto.server.core.auth.RemovedMember
 import space.ditto.server.core.auth.Roles
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatStore
@@ -79,43 +80,95 @@ class FirestoreMemberStore(
 ) : MemberStore {
     override suspend fun listMembers(): List<Member> {
         val docs = fs.listDocuments("members")
-        return docs.mapNotNull { doc ->
-            val f = doc.fields
-            if (f["deleted"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-            val id = f["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { doc.id } ?: doc.id
-            if (id.isBlank()) return@mapNotNull null
-            val emails = (f["emails"] as? JsonArray)
-                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { e -> e.isNotEmpty() } }
-                ?: emptyList()
-            Member(
-                id = id,
-                name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                role = Roles.canonical(f["role"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { Roles.CONTRIBUTOR }),
-                google = f["google"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                githubId = f["github_id"]?.jsonPrimitive?.longOrNull ?: 0L,
-                github = f["github"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                emails = emails,
-                firebaseUid = f["firebase_uid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            )
-        }
+        return docs.mapNotNull { doc -> if (isTakenOut(doc)) null else memberOf(doc) }
+    }
+
+    /** True for removed people too: servers from before people could be restored only know this mark, and must not let them in. */
+    private fun isTakenOut(doc: FirestoreDocument): Boolean = doc.fields["deleted"]?.jsonPrimitive?.booleanOrNull == true
+
+    private fun removedAt(doc: FirestoreDocument): String = doc.fields["removed_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+    private fun memberOf(doc: FirestoreDocument): Member? {
+        val f = doc.fields
+        val id = f["id"]?.jsonPrimitive?.contentOrNull?.trim()?.ifEmpty { doc.id } ?: doc.id
+        if (id.isBlank()) return null
+        val emails = (f["emails"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { e -> e.isNotEmpty() } }
+            ?: emptyList()
+        return Member(
+            id = id,
+            name = f["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            role = Roles.canonical(f["role"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { Roles.CONTRIBUTOR }),
+            google = f["google"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            githubId = f["github_id"]?.jsonPrimitive?.longOrNull ?: 0L,
+            github = f["github"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            emails = emails,
+            firebaseUid = f["firebase_uid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        )
     }
 
     override suspend fun saveMember(member: Member) {
         val clean = member.id.trim().lowercase()
         check(!isHandleRetired(clean)) { "Handle @$clean was previously used and cannot be reused." }
-        val fields = buildJsonObject {
-            put("id", clean)
-            put("name", member.name)
-            put("role", member.role)
-            put("google", member.google)
-            put("github_id", member.githubId)
-            put("github", member.github)
-            put("emails", buildJsonArray {
-                for (e in member.emails) add(JsonPrimitive(e))
-            })
-            put("firebase_uid", member.firebaseUid)
-        }
+        fs.patchDocument("members/$clean", fieldsOf(clean, member))
+    }
+
+    private fun fieldsOf(id: String, member: Member): JsonObject = buildJsonObject {
+        put("id", id)
+        put("name", member.name)
+        put("role", member.role)
+        put("google", member.google)
+        put("github_id", member.githubId)
+        put("github", member.github)
+        put("emails", buildJsonArray {
+            for (e in member.emails) add(JsonPrimitive(e))
+        })
+        put("firebase_uid", member.firebaseUid)
+    }
+
+    override suspend fun removeMember(removed: RemovedMember): Boolean {
+        val raw = removed.member.id.trim()
+        val clean = raw.lowercase()
+        val isLegacy = raw != clean && fs.getDocument("members/$clean") == null
+        val existing = fs.getDocument(if (isLegacy) "members/$raw" else "members/$clean") ?: return false
+        if (isTakenOut(existing)) return false
+        val fields = JsonObject(
+            fieldsOf(clean, removed.member) + buildJsonObject {
+                put("deleted", true)
+                put("removed_at", removed.removedAt)
+                put("removed_by", removed.removedBy)
+                put("removed_roles", buildJsonObject {
+                    for ((project, names) in removed.roles) put(project.ifEmpty { EVERYWHERE }, buildJsonArray { names.forEach { add(JsonPrimitive(it)) } })
+                })
+            },
+        )
         fs.patchDocument("members/$clean", fields)
+        // Last, so that the handle is never free in between.
+        if (isLegacy) fs.deleteDocument("members/$raw")
+        return true
+    }
+
+    override suspend fun listRemoved(): List<RemovedMember> = fs.listDocuments("members").mapNotNull(::removedOf)
+
+    private fun removedOf(doc: FirestoreDocument): RemovedMember? {
+        val at = removedAt(doc).ifEmpty { return null }
+        val roles = (doc.fields["removed_roles"] as? JsonObject).orEmpty().entries.associate { (project, names) ->
+            project.takeUnless { it == EVERYWHERE }.orEmpty() to (names as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+        }
+        return RemovedMember(memberOf(doc) ?: return null, at, doc.fields["removed_by"]?.jsonPrimitive?.contentOrNull.orEmpty(), roles)
+    }
+
+    override suspend fun restoreMember(id: String): Member? {
+        val clean = id.trim().lowercase()
+        if (clean.isEmpty()) return null
+        val member = fs.getDocument("members/$clean")?.let(::removedOf)?.member ?: return null
+        fs.patchDocument("members/$clean", fieldsOf(clean, member))
+        return member
+    }
+
+    private companion object {
+        /** The key of the roles for everything, as a field may not have an empty name. No project id has a star. */
+        const val EVERYWHERE = "*"
     }
 
     override suspend fun deleteMember(id: String): Boolean {
@@ -125,7 +178,7 @@ class FirestoreMemberStore(
         val cleanDoc = fs.getDocument("members/$clean")
         val legacyDoc = if (cleanDoc == null && raw != clean) fs.getDocument("members/$raw") else null
         val existing = cleanDoc ?: legacyDoc ?: return false
-        if (existing.fields["deleted"]?.jsonPrimitive?.booleanOrNull == true) return false
+        if (isTakenOut(existing) && removedAt(existing).isEmpty()) return false
         // Replace the entire document (no updateMask) with a zero-PII tombstone so all personal data
         // is erased while permanently reserving the handle against reuse.
         val tombstone = buildJsonObject {

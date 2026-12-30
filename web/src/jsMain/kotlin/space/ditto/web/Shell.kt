@@ -122,6 +122,12 @@ fun Workspace(s: SessionState.Member) {
         } catch (_: Throwable) { /* ids that look like coordinators still render as 🤖 */ }
     }
 
+    LaunchedEffect(PeopleChanges.rev) {
+        if (PeopleChanges.rev == 0) return@LaunchedEffect
+        val members = loadMembers()
+        if (members.isNotEmpty()) people = people.filterValues { it.agent } + members.filterValues { Features.ai || it.role != "robot" }
+    }
+
     CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {
         Shell(s, board)
         Palette(board)

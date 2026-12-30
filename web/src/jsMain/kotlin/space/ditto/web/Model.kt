@@ -1,5 +1,8 @@
 package space.ditto.web
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlin.js.Date
 
 /** One row of `boards/{project}` (spec §2.5). Only open items live on the board doc. */
@@ -44,7 +47,16 @@ data class BoardRow(
 data class Board(val project: String, val rows: List<BoardRow>, val doneCount: Int, val waitingRev: String = "")
 
 /** `sys/people`: members and agents in one directory (spec §2.8). */
-data class Person(val id: String, val name: String, val agent: Boolean, val role: String, val project: String = "")
+data class Person(
+    val id: String, val name: String, val agent: Boolean, val role: String, val project: String = "",
+    /** Whether the signed-in person may change or remove this one, as the server says. */
+    val canEdit: Boolean = false, val canRemove: Boolean = false,
+)
+
+/** Raise [rev] when people were added, changed or removed, so that the whole page shows it. */
+object PeopleChanges {
+    var rev: Int by mutableStateOf(0)
+}
 
 data class Link(val type: String, val url: String, val label: String?, val id: String = "", val status: String = "")
 

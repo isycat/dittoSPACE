@@ -31,6 +31,7 @@ import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedMap
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
+import space.ditto.server.core.auth.MemberAdmin
 import space.ditto.server.core.auth.MemberPrincipal
 import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.Roles
@@ -128,6 +129,8 @@ class ProfileRoutes(
     private val deleteMemberHandler: (suspend (memberId: String, authorId: String) -> Boolean)? = null,
     /** Checks whether a handle belonged to a removed member and is permanently retired (DS-108). */
     private val isHandleRetired: (suspend (String) -> Boolean)? = null,
+    /** Null where the people are set by whoever runs the server. */
+    private val memberAdmin: MemberAdmin? = null,
     /** Optional chat service used for GDPR data export and cursor erasure (DS-98). */
     private val chat: ChatService? = null,
     /** Optional backlog service used for GDPR data export (DS-98). */
@@ -141,7 +144,7 @@ class ProfileRoutes(
                 put("storage", buildJsonObject {
                     put("personal_data", "Runtime database only (profiles, sign-in emails/identities, chat read cursors). Never committed to the workspace git data repository for regular members.")
                     put("sign_in_provider", "Sign-in uses Firebase Authentication (Google/GitHub), which may be shared with other apps in the same Firebase project.")
-                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials). Removed handles are permanently retired so nobody else can reuse them.")
+                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials). Handles of removed people are permanently retired so nobody else can reuse them. When an owner removes somebody, their account can no longer sign in, but its record, profile and picture are kept until an owner restores it or deletes it for good.")
                     put("cookies", "One HttpOnly Secure session cookie (__session, 14-day lifetime) for authentication. No analytics, advertising, or third-party tracking cookies.")
                 })
                 put("rights", buildJsonObject {
@@ -399,6 +402,12 @@ class ProfileRoutes(
 
         if (images != null) installPictures(routing, images)
 
+        val people = if (memberAdmin != null && accessControl != null) {
+            MemberAdminRoutes(verifier, membersProvider, store, memberAdmin, accessControl).also { it.install(routing) }
+        } else {
+            null
+        }
+
         routing.get("/api/members") {
             call.requireMember(verifier) { p ->
                 val list = membersProvider()
@@ -407,7 +416,12 @@ class ProfileRoutes(
                     for (m in list) {
                         val view = buildMemberView(m, store.getProfile(m.id))
                         // Items show who wrote them, so everybody gets names and pictures.
-                        add(if (seesAll || m.id == p.member.id) view else JsonObject(view - "role" - "status"))
+                        val seen = if (seesAll || m.id == p.member.id) view else JsonObject(view - "role" - "status")
+                        val allowed = buildJsonObject {
+                            if (people?.mayEdit(p.member, m) == true) put("can_edit", true)
+                            if (people?.mayRemove(p.member, m) == true) put("can_remove", true)
+                        }
+                        add(JsonObject(seen + allowed))
                     }
                 }
                 val out = buildJsonObject { put("members", arr) }
@@ -418,14 +432,14 @@ class ProfileRoutes(
         routing.post("/api/members") {
             call.requireMember(verifier) { principal ->
                 val allowed = if (accessControl != null) {
-                    accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+                    accessControl.can(principal.member.id, principal.member.role, Permission.MEMBERS_WRITE)
                 } else {
                     principal.member.role.equals("owner", ignoreCase = true)
                 }
                 if (!allowed) {
                     call.respondJson(
                         HttpStatusCode.Forbidden,
-                        """{"error":{"code":"forbidden","message":"Only owners can add members."}}""",
+                        """{"error":{"code":"forbidden","message":"You don't have permission to add people."}}""",
                     )
                     return@requireMember
                 }
@@ -456,29 +470,10 @@ class ProfileRoutes(
                     return@requireMember
                 }
                 val cleanName = SecurityValidators.safeHeaderValue(req.name).trim().ifEmpty { cleanId }
-                val cleanGoogle = SecurityValidators.safeHeaderValue(req.google).trim()
-                if (cleanGoogle.isNotEmpty() && !cleanGoogle.contains('@')) {
-                    call.respondJson(
-                        HttpStatusCode.BadRequest,
-                        """{"error":{"code":"bad_google","message":"Enter a valid Google email address."}}""",
-                    )
-                    return@requireMember
-                }
-                val cleanGhRaw = req.githubId.trim()
-                val cleanGhId = if (cleanGhRaw.isEmpty()) 0L else {
-                    cleanGhRaw.toLongOrNull()?.takeIf { it > 0L } ?: run {
-                        call.respondJson(
-                            HttpStatusCode.BadRequest,
-                            """{"error":{"code":"bad_github_id","message":"GitHub user id must be a positive number."}}""",
-                        )
-                        return@requireMember
-                    }
-                }
-                if (cleanGoogle.isEmpty() && cleanGhId == 0L) {
-                    call.respondJson(
-                        HttpStatusCode.BadRequest,
-                        """{"error":{"code":"missing_identity","message":"Give a Google email or a GitHub user id they sign in with."}}""",
-                    )
+                val signIn = try {
+                    SignIn.of(req.google, req.githubId)
+                } catch (e: MemberRefusal) {
+                    call.respondRefusal(e)
                     return@requireMember
                 }
                 val cleanRole = Roles.canonical(SecurityValidators.safeHeaderValue(req.role).trim().ifEmpty { Roles.CONTRIBUTOR })
@@ -491,6 +486,12 @@ class ProfileRoutes(
                         )
                         return@requireMember
                     }
+                    if (!accessControl.mayManage(principal.member, cleanId, cleanRole)) {
+                        call.respondRefusal(
+                            MemberRefusal(HttpStatusCode.Forbidden, "privilege_escalation", "The role $cleanRole has permissions that you don't have, so you can't give it."),
+                        )
+                        return@requireMember
+                    }
                 }
                 val existing = membersProvider()
                 existing.firstOrNull { it.id.equals(cleanId, ignoreCase = true) }?.let {
@@ -498,6 +499,11 @@ class ProfileRoutes(
                         HttpStatusCode.Conflict,
                         """{"error":{"code":"duplicate_handle","message":"Handle @$cleanId is already taken."}}""",
                     )
+                    return@requireMember
+                }
+                val removedPeople = memberAdmin?.removed().orEmpty()
+                if (removedPeople.any { it.member.id.equals(cleanId, ignoreCase = true) }) {
+                    call.respondRefusal(MemberRefusal(HttpStatusCode.Conflict, "removed_handle", "@$cleanId was removed. Restore them instead."))
                     return@requireMember
                 }
                 if (isHandleRetired?.invoke(cleanId) == true) {
@@ -514,26 +520,11 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
-                if (cleanGoogle.isNotEmpty()) {
-                    existing.firstOrNull { m ->
-                        m.google.equals(cleanGoogle, ignoreCase = true) ||
-                            m.emails.any { it.equals(cleanGoogle, ignoreCase = true) }
-                    }?.let { dup ->
-                        call.respondJson(
-                            HttpStatusCode.Conflict,
-                            """{"error":{"code":"duplicate_google","message":"That Google account is already used by @${dup.id}."}}""",
-                        )
-                        return@requireMember
-                    }
-                }
-                if (cleanGhId > 0L) {
-                    existing.firstOrNull { it.githubId == cleanGhId }?.let { dup ->
-                        call.respondJson(
-                            HttpStatusCode.Conflict,
-                            """{"error":{"code":"duplicate_github_id","message":"That GitHub user id is already used by @${dup.id}."}}""",
-                        )
-                        return@requireMember
-                    }
+                try {
+                    signIn.requireFree(existing, removedPeople)
+                } catch (e: MemberRefusal) {
+                    call.respondRefusal(e)
+                    return@requireMember
                 }
                 val created = try {
                     handler(
@@ -541,8 +532,8 @@ class ProfileRoutes(
                             id = cleanId,
                             name = cleanName,
                             role = cleanRole,
-                            google = cleanGoogle,
-                            githubId = cleanGhId,
+                            google = signIn.google,
+                            githubId = signIn.githubId,
                         ),
                         principal.member.id,
                     )
@@ -561,14 +552,14 @@ class ProfileRoutes(
         routing.delete("/api/members/{id}") {
             call.requireMember(verifier) { principal ->
                 val allowed = if (accessControl != null) {
-                    accessControl.can(principal.member.id, principal.member.role, Permission.ADMIN)
+                    accessControl.can(principal.member.id, principal.member.role, Permission.MEMBERS_REMOVE)
                 } else {
                     principal.member.role.equals("owner", ignoreCase = true)
                 }
                 if (!allowed) {
                     call.respondJson(
                         HttpStatusCode.Forbidden,
-                        """{"error":{"code":"forbidden","message":"Only owners can remove members."}}""",
+                        """{"error":{"code":"forbidden","message":"You don't have permission to remove people."}}""",
                     )
                     return@requireMember
                 }
@@ -595,7 +586,8 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
-                val target = membersProvider().firstOrNull { it.id.equals(targetId, ignoreCase = true) }
+                val removed = memberAdmin?.removed()?.firstOrNull { it.member.id.equals(targetId, ignoreCase = true) }
+                val target = removed?.member ?: membersProvider().firstOrNull { it.id.equals(targetId, ignoreCase = true) }
                 if (target == null) {
                     call.respondJson(
                         HttpStatusCode.NotFound,
@@ -603,15 +595,23 @@ class ProfileRoutes(
                     )
                     return@requireMember
                 }
-                if (isOwner(target)) {
+                if (removed == null && isOwner(target)) {
                     call.respondJson(
                         HttpStatusCode.Conflict,
                         """{"error":{"code":"owner_protected","message":"Workspace owners cannot be removed here."}}""",
                     )
                     return@requireMember
                 }
-                val removed = eraseMemberData(target.id, authorId = principal.member.id, handler = handler)
-                if (!removed) {
+                val mayErase = if (removed != null) people?.mayRestore(principal.member, removed) == true
+                else accessControl?.mayManage(principal.member, target.id, target.role) != false
+                if (!mayErase) {
+                    call.respondRefusal(
+                        MemberRefusal(HttpStatusCode.Forbidden, "privilege_escalation", "@${target.id} has permissions that you don't have, so you can't do this."),
+                    )
+                    return@requireMember
+                }
+                val erased = eraseMemberData(target.id, authorId = principal.member.id, handler = handler)
+                if (!erased) {
                     call.respondJson(
                         HttpStatusCode.Conflict,
                         """{"error":{"code":"static_account","message":"Member @${target.id} is defined in static deployment config and cannot be removed here."}}""",
