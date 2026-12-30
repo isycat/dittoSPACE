@@ -86,7 +86,7 @@ class ProjectOwnersInboxTest {
         )
         val dms = ChatExtensions(chat, chatStore, accessControl = ac)
         val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("session_1") })
-        val robots = CoordinatorRegistry(accessControl = ac, chat = chat, claudeWakeStore = tasks, batchMs = 0)
+        val robots = CoordinatorRegistry(accessControl = ac, chat = chat, claudeWakeStore = tasks, quietMs = 0, joinMs = 0)
         val plugin = AiServerPlugin(
             verifier = verifier,
             mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
@@ -173,7 +173,7 @@ class ProjectOwnersInboxTest {
                 ac.isProjectPrivate(projId, dtoPriv)
             },
             claudeWakeStore = tasks,
-            batchMs = 0,
+            quietMs = 0, joinMs = 0,
         )
         val plugin = AiServerPlugin(
             verifier = verifier,

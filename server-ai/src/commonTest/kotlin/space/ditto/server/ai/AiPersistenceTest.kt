@@ -41,6 +41,7 @@ import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
@@ -246,7 +247,7 @@ class AiPersistenceTest {
         val ghMock = InMemoryGitHubMock(mapOf("config/coordinators.yaml" to yaml))
         val fsMock = InMemoryFirestoreMock()
 
-        val reg1 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        val reg1 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client(), quietMs = 0)
         assertNotNull(reg1.get("ds-ag"))
         reg1.pause("ds-ag", "maintenance")
         reg1.register(CoordinatorRecord(id = "ds-codex", project = "dittospace", runtime = "codex"))
@@ -254,7 +255,7 @@ class AiPersistenceTest {
         reg1.upsertCompanionDevice(CompanionDevice(id = "win-pc", label = "Remy PC", platform = "windows", lastSeen = "100"))
 
         // Cold start into a fresh CoordinatorRegistry
-        val reg2 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        val reg2 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client(), quietMs = 0)
         val ag = reg2.get("ds-ag")
         assertNotNull(ag)
         assertTrue(ag.paused)
@@ -280,14 +281,14 @@ class AiPersistenceTest {
         """.trimIndent()
         val access = InMemoryGitHubMock(mapOf("config/access.yaml" to yaml))
         val fsMock = InMemoryFirestoreMock()
-        CoordinatorRegistry(firestore = fsMock.client()).run {
+        CoordinatorRegistry(firestore = fsMock.client(), quietMs = 0).run {
             register(CoordinatorRecord(id = "open-1", project = "open", runtime = "codex"))
             register(CoordinatorRecord(id = "secret-1", project = "secret", runtime = "codex"))
         }
 
         access.down = true
         val ac = AccessControl(github = access.client())
-        val reg = CoordinatorRegistry(firestore = fsMock.client(), accessControl = ac)
+        val reg = CoordinatorRegistry(firestore = fsMock.client(), accessControl = ac, quietMs = 0)
         assertNotNull(reg.get("open-1"))
         access.down = false
         assertEquals(yaml, access.files["config/access.yaml"]?.second)
@@ -298,6 +299,34 @@ class AiPersistenceTest {
         assertEquals(mapOf("open-1" to listOf("helper")), saved.actors)
         assertEquals(mapOf("secret" to mapOf("secret-1" to listOf("robot"))), saved.projects)
         assertEquals(setOf("secret"), saved.privateProjects)
+    }
+
+    @Test
+    fun aNewServerSendsTheWakesTheLastOneLeftWaiting() = runTest {
+        val start = 1_797_900_000_000L
+        val fs = InMemoryFirestoreMock()
+        val fired = mutableListOf<String>()
+        val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("session_1") })
+        tasks.saveCoordinatorWakeTask("demo-claude", "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
+        CoordinatorRegistry(firestore = fs.client(), quietMs = 0).register(CoordinatorRecord(id = "demo-claude", project = "demo", runtime = "claude-2"))
+        fun wake(id: String, state: String, ageMs: Long, sentWith: String = "") {
+            val fields = mapOf("id" to id, "coordinator" to "demo-claude", "channel" to "demo", "author" to "erin", "text" to "text of $id",
+                "state" to state, "created_at" to formatEpochMillisIso(start - ageMs), "sent_with" to sentWith)
+            fs.docs["wake_deliveries/$id"] = JsonObject(fields.mapValues { buildJsonObject { put("stringValue", it.value) } })
+        }
+        wake("w_1", "queued", 2 * 3_600_000L)
+        wake("w_2", "queued", 600_000)
+        wake("w_3", "queued", 599_000, sentWith = "w_2")
+        wake("w_4", "sent", 600_000)
+        // The server before this one may still send it.
+        wake("w_5", "queued", 10_000)
+
+        val robots = CoordinatorRegistry(firestore = fs.client(), claudeWakeStore = tasks, nowMillis = { start }, quietMs = 0)
+        // Reading the inbox flags late wakes as failed: not the ones that are about to be sent.
+        robots.pendingFor("demo-claude")
+        withContext(Dispatchers.Default) { withTimeout(10_000) { while (robots.findDelivery("w_3")?.state != "sent") delay(20) } }
+        assertEquals(1, fired.size, fired.toString())
+        assertEquals(listOf("failed", "sent", "sent", "sent", "queued"), (1..5).map { robots.findDelivery("w_$it")?.state })
     }
 
     @Test
@@ -332,7 +361,7 @@ class AiPersistenceTest {
             put("address_id", buildJsonObject { put("stringValue", "new-thread") })
             put("paused", buildJsonObject { put("booleanValue", true) })
         }
-        val registry = CoordinatorRegistry(github = gh.client(), firestore = fs.client())
+        val registry = CoordinatorRegistry(github = gh.client(), firestore = fs.client(), quietMs = 0)
         assertEquals("", assertNotNull(registry.get("demo-codex")).runtime)
 
         slow.complete(Unit)
@@ -433,7 +462,7 @@ class AiPersistenceTest {
                 "config/runtimes.yaml" to "runtimes:\n  - id: helper-app\n    kind: other\n",
             ),
         )
-        val registry = CoordinatorRegistry(github = gh.client())
+        val registry = CoordinatorRegistry(github = gh.client(), quietMs = 0)
         assertEquals(listOf("examplecad-antigravity"), registry.list().map { it.id })
         assertTrue(registry.isApp("antigravity") && registry.isApp("helper-app"))
         assertTrue(!registry.isApp("examplecad-antigravity"))
@@ -443,7 +472,7 @@ class AiPersistenceTest {
     fun backlogMentionsEmitWakeDeliveriesForCreateUpdateAndComment() = runTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("dittoSPACE", "DS")
-        val registry = CoordinatorRegistry()
+        val registry = CoordinatorRegistry(quietMs = 0)
         registry.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
         registry.register(CoordinatorRecord(id = "ds-claude", project = "dittospace", runtime = "claude"))
         backlog.addListener(registry)

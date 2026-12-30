@@ -45,7 +45,7 @@ class PromptRollOutTest {
     private val fired = SharedList<Pair<String, String>>()
     private val tasks = ClaudeWakeStore(fireOverride = { url, _, text -> fired += url.substringAfter("trig_").substringBefore('/') to text; Result.success("session_1") })
 
-    private fun server() = CoordinatorRegistry(firestore = saved, claudeWakeStore = tasks, batchMs = 0)
+    private fun server() = CoordinatorRegistry(firestore = saved, claudeWakeStore = tasks, quietMs = 0, joinMs = 0)
 
     private suspend fun CoordinatorRegistry.add(name: String, prompt: String = "", paused: Boolean = false) {
         register(CoordinatorRecord(id = "$name-claude-2", project = name, runtime = "claude-2", paused = paused, wakePrompt = prompt, wakeTarget = ClaudeWakeSetup.MAIN_CHAT))
@@ -162,7 +162,7 @@ class PromptRollOutTest {
             fired += url.substringAfter("trig_").substringBefore('/') to text
             if (fired.size == 1) Result.failure(IllegalStateException("Anthropic routine fire failed: HTTP 403: closed")) else Result.success("session_1")
         })
-        val robots = CoordinatorRegistry(firestore = saved, claudeWakeStore = refusing, batchMs = 0)
+        val robots = CoordinatorRegistry(firestore = saved, claudeWakeStore = refusing, quietMs = 0, joinMs = 0)
         for (name in listOf("alpha", "beta", "gamma")) {
             robots.register(CoordinatorRecord(id = "$name-claude-2", project = name, runtime = "claude-2", wakePrompt = "older"))
             refusing.saveCoordinatorWakeTask("$name-claude-2", "https://api.anthropic.com/v1/claude_code/routines/trig_$name/fire", "test-token")

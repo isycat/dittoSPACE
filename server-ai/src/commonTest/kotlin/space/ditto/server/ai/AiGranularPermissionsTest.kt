@@ -528,7 +528,7 @@ class AiGranularPermissionsTest {
         val registry = CoordinatorRegistry(
             firestore = store,
             claudeWakeStore = wakeStore,
-            batchMs = 0L,
+            quietMs = 0, joinMs = 0,
         )
         registry.register(
             CoordinatorRecord(

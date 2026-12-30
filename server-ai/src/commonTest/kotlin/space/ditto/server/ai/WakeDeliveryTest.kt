@@ -61,7 +61,7 @@ class WakeDeliveryTest {
     private val everyoneMayWake = AccessControl(
         initialConfig = AccessConfig(AccessConfig.DEFAULT.roles.mapValues { it.value + Permission.ROBOTS_TALK }),
     )
-    private val robots = CoordinatorRegistry(nowMillis = { now }, accessControl = everyoneMayWake, chat = chat, claudeWakeStore = tasks, batchMs = 0)
+    private val robots = CoordinatorRegistry(nowMillis = { now }, accessControl = everyoneMayWake, chat = chat, claudeWakeStore = tasks, quietMs = 0, joinMs = 0)
     private val plugin = AiServerPlugin(
         verifier = verifier,
         mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },

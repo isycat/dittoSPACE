@@ -52,7 +52,8 @@ fun main() {
     val mcpAuth = McpAuthenticator { token ->
         if (staticMcpToken != null && SecurityValidators.constantTimeEquals(token, staticMcpToken)) staticMcpCoord else null
     }
-    val publicOrigin = getEnv("DS_PUBLIC_URL")?.takeIf { it.isNotBlank() } ?: "https://dittospace.example.com"
+    val publicUrl = getEnv("DS_PUBLIC_URL")?.takeIf { it.isNotBlank() }
+    val publicOrigin = publicUrl ?: "https://dittospace.example.com"
     val stateGcs = getEnv("DS_STATE_GCS")?.trim().orEmpty()
     val gcpTok = runtime.gcpTokenProvider
     val legacyStateLoader: (suspend () -> String?)? = if (stateGcs.isNotBlank() && gcpTok != null) {
@@ -98,6 +99,7 @@ fun main() {
         imageStore = runtime.imageStore,
         overview = runtime.overviewRoutes,
         publicOrigin = publicOrigin,
+        selfOrigin = publicUrl,
         github = runtime.githubClient,
         firestore = runtime.firestoreClient,
         http = runtime.http,

@@ -44,7 +44,7 @@ class AiTimestampAndImageTest {
         val expectedIso = "2026-12-20T04:22:49Z"
         val erin = Member(id = "erin", name = "Erin", role = "owner")
         val verifier = SessionVerifier { if (it == "erin") MemberPrincipal(erin) else null }
-        val coords = CoordinatorRegistry(nowMillis = { fixedNow })
+        val coords = CoordinatorRegistry(nowMillis = { fixedNow }, quietMs = 0)
         coords.register(CoordinatorRecord(id = "ds-coord", project = "dittospace", runtime = "antigravity"))
         val chat = ChatService(InMemoryChatStore(), nowMillis = { fixedNow })
         chat.addListener(coords)
@@ -95,7 +95,7 @@ class AiTimestampAndImageTest {
             actorRole = "owner",
         )
 
-        val coords = CoordinatorRegistry(nowMillis = { fixedNow })
+        val coords = CoordinatorRegistry(nowMillis = { fixedNow }, quietMs = 0)
         coords.register(CoordinatorRecord(id = "ds-coord", project = "dittospace", runtime = "antigravity"))
         val mcp = McpHandler(
             auth = McpAuthenticator { if (it == "tok") "ds-coord" else null },

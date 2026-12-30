@@ -46,7 +46,7 @@ class WriteLimitsTest {
     private val backlog = BacklogService(InMemoryBacklogStore())
 
     private fun limitTest(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
-        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, batchMs = 0)
+        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, quietMs = 0, joinMs = 0)
         val plugin = AiServerPlugin(
             verifier = SessionVerifier { if (it == "erin") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null },
             mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },

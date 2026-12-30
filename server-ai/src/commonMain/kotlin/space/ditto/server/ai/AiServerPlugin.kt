@@ -1,6 +1,8 @@
 package space.ditto.server.ai
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.post
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respondText
@@ -43,6 +45,8 @@ class AiServerPlugin(
     private val imageStore: ImageStore? = null,
     private val overview: OverviewRoutes? = null,
     private val publicOrigin: String = "https://dittospace.example.com",
+    /** This server's own address, for the request it keeps open to itself (see [OpenRequest]). Without it, posts wait for their wakes. */
+    selfOrigin: String? = null,
     private val github: GitHubClient? = null,
     private val firestore: DocumentStore? = null,
     private val http: HttpClient? = null,
@@ -69,6 +73,14 @@ class AiServerPlugin(
                 .getOrDefault(true) // not known yet: treat it as private
         },
         claudeWakeStore = claudeWakeStore,
+        callSelf = if (http == null || selfOrigin == null) null else { path ->
+            http.post(selfOrigin.trimEnd('/') + path) {
+                timeout {
+                    requestTimeoutMillis = OpenRequest.LONGEST.inWholeMilliseconds
+                    socketTimeoutMillis = OpenRequest.LONGEST.inWholeMilliseconds
+                }
+            }
+        },
     ),
     val lawbook: LawbookService = LawbookService(github = github, accessControl = accessControl),
     private val subscriptions: SubscriptionService? = null,

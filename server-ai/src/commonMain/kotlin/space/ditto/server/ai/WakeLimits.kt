@@ -14,8 +14,14 @@ data class RobotBudget(val wakes: Int = 60, val changes: Int = 300, val posts: I
  * Everything is worked out from the stored wakes, so the limit survives a restart.
  */
 object WakeLimits {
-    /** Wakes for one robot this soon after its last one go out together as one. */
-    const val BATCH_MS = 3_000L
+    /** A wake goes out once no message for that robot came for this long. Every new one starts the wait again. */
+    const val QUIET_MS = 5_000L
+
+    /** A wake never waits longer than this after its first message, however many follow. */
+    const val MAX_WAIT_MS = 30_000L
+
+    /** A message joins a wake that a robot was sent this recently and has not read yet, instead of waking it again. */
+    const val JOIN_MS = 2 * 60 * 1000L
 
     private const val HOUR_MS = 3_600_000L
 

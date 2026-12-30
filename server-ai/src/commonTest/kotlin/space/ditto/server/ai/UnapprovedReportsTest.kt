@@ -48,7 +48,7 @@ class UnapprovedReportsTest {
         val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("s") })
         backlog = BacklogService(store, accessControl = access)
         val roadmap = RoadmapService()
-        robots = CoordinatorRegistry(accessControl = access, claudeWakeStore = tasks, batchMs = 0)
+        robots = CoordinatorRegistry(accessControl = access, claudeWakeStore = tasks, quietMs = 0, joinMs = 0)
         val plugin = AiServerPlugin(
             mcpAuth = McpAuthenticator { it.removePrefix("tok:") },
             backlog = backlog,
