@@ -23,18 +23,26 @@ private fun enc(id: String): String = js("encodeURIComponent")(id) as String
 private const val GOOGLE_HINT = "The Google account they sign in with."
 private const val GITHUB_HINT = "Only to sign in with GitHub instead: the number api.github.com/users/<login> shows."
 
-/** POST /api/members: adds a person who can sign in at once. */
-internal fun addMember(onDone: () -> Unit) = Dlg.form("Add member", listOf(
+/** POST /api/members: adds a person who can sign in at once. [roles] are the ones to choose from, with their names, and [permissions] what each allows. */
+internal fun addMember(roles: List<Pair<String, String>>, permissions: Map<String, List<String>>, onDone: () -> Unit) = Dlg.form("Add member", listOf(
     Dlg.Field("id", "Handle", placeholder = "e.g. corin", hint = "Their @handle in chat and on items. Lowercase letters, digits and dashes.", mono = true),
     Dlg.Field("name", "Name", placeholder = "Corin"),
     Dlg.Field("google", "Google email", placeholder = "name@gmail.com", hint = GOOGLE_HINT, required = false),
     Dlg.Field("github_id", "GitHub user id (optional)", placeholder = "e.g. 1234567", hint = GITHUB_HINT, required = false, mono = true),
+    Dlg.Field("role", "Role", value = (roles.firstOrNull { it.first == "contributor" } ?: roles.firstOrNull())?.first.orEmpty(), options = roles, hintFor = { role -> permissions[role]?.let(::roleHint) }),
 ), "Add member", okIcon = "person_add") { v ->
     requireSignIn(v)
-    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"]))
+    api("POST", "/api/members", json("id" to v["id"], "name" to v["name"], "google" to v["google"], "github_id" to v["github_id"], "role" to v["role"]))
     val handle = v["id"]!!.trim().removePrefix("@").lowercase()
     onDone()
     Ui.toast("Added @$handle. They can sign in right away.")
+}
+
+/** What to know before giving somebody a role with [permissions]. Null when it is an ordinary one. */
+private fun roleHint(permissions: List<String>): String? = when {
+    "ADMIN" in permissions -> "Can do everything."
+    "ITEMS_CREATE_APPROVED" in permissions -> null
+    else -> (if ("PROJECTS_READ" in permissions) "From outside: can see projects that aren't private. " else "") + "What they send in waits for approval."
 }
 
 private fun requireSignIn(v: Map<String, String>) {

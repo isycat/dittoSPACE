@@ -61,8 +61,8 @@ const emulator = async (url, method, body) => {
   if (!r.ok) throw new Error(`${method} ${url}: HTTP ${r.status} ${await r.text()}`);
 };
 /** What the server does at a sign-in: marks the account as a member. */
-const makeMember = (idToken) => emulator(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${FIREBASE_PROJECT}/accounts:update`, "POST", {
-  localId: JSON.parse(Buffer.from(idToken.split(".")[1], "base64url")).user_id, customAttributes: JSON.stringify({ member: true, role: "owner", mid: "alex" }),
+const makeMember = (idToken, claims = { member: true, role: "owner", mid: "alex" }) => emulator(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${FIREBASE_PROJECT}/accounts:update`, "POST", {
+  localId: JSON.parse(Buffer.from(idToken.split(".")[1], "base64url")).user_id, customAttributes: JSON.stringify(claims),
 });
 const stored = (v) => v === null || v === undefined ? { nullValue: null } : typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { booleanValue: v }
   : typeof v === "number" ? { doubleValue: v } : Array.isArray(v) ? { arrayValue: { values: v.map(stored) } } : { mapValue: { fields: fieldsOf(v) } };
@@ -78,9 +78,9 @@ async function fillFirestore() {
   }
 }
 
-async function signIn(run) {
+async function signIn(run, who = "alex") {
   for (const end = Date.now() + PAGE_LIMIT_MS; Date.now() < end && !(await run("typeof dsEmulatorSignIn === 'function'")); ) await sleep(100);
-  await run("dsEmulatorSignIn('alex@example.com').then(() => null)");
+  await run(`dsEmulatorSignIn('${who}@example.com').then(() => null)`);
 }
 
 /**
@@ -111,6 +111,68 @@ const checkWaiting = (origin) => inTab(chrome, SCREENS.desktop, async ({ run, sh
   await press();
   await shows("Panels fold to their header");
 });
+
+/** Somebody from outside gets their pages from the server: the browser asks the database for nothing. */
+async function checkGuest(config) {
+  let reads = [], broken = false;
+  const { origin, stop } = await startSite(config, async (method, path, body) => {
+    if (method === "GET" && /^items(\/|$)/.test(path)) {
+      reads.push(path);
+      if (broken) return { refused: 503 };
+    }
+    if (path === "session" && method === "POST") {
+      await makeMember(JSON.parse(body).idToken, { member: true, role: "visitor", mid: "corin", guest: true });
+      return { member: true, id: "corin", role: "visitor", guest: true };
+    }
+    const data = structuredClone(answer(path));
+    if (path === "access") Object.assign(data, { actor: "corin", role: "visitor", permissions: ["PROJECTS_READ", "BACKLOG_READ", "OVERVIEW_READ", "ITEMS_CREATE", "WIKI_READ_PUBLIC"] });
+    return data;
+  });
+  const problems = [];
+  for (const id of ["overview", "board", "backlog", "item"]) {
+    problems.push(...(await inTab(chrome, SCREENS.desktop, async ({ run, shows, open, problems }) => {
+      await open(origin + PAGES[id].path);
+      await signIn(run, "corin");
+      await shows(PAGES[id].shows);
+      await sleep(2 * SETTLE_MS);
+      const asked = await run(`performance.getEntriesByType("resource").filter((e) => e.name.startsWith("${FIRESTORE}")).length`);
+      if (asked) problems.push(`${id} asks the database ${asked} times`);
+    })));
+  }
+  // The open item and the board behind it are read again, with the page's clock moved ahead instead of waiting.
+  problems.push(...(await inTab(chrome, SCREENS.desktop, async ({ tab, run, shows, open, problems }) => {
+    await tab("Page.enable");
+    await tab("Page.addScriptToEvaluateOnNewDocument", { source: `
+      const now = Date.now.bind(Date), every = window.setInterval.bind(window);
+      window.ahead = 0; window.fiveMinutes = [];
+      Date.now = () => now() + window.ahead;
+      window.setInterval = (f, ms, ...rest) => { if (ms === 300000) window.fiveMinutes.push(f); return every(f, ms, ...rest); };` });
+    await open(origin + PAGES.item.path);
+    await signIn(run, "corin");
+    await shows(PAGES.item.shows);
+    await sleep(2 * SETTLE_MS);
+    const comeBack = `document.dispatchEvent(new Event("visibilitychange"))`;
+    const step = async (what, seconds, event, wanted) => {
+      reads = [];
+      await run(`window.ahead += ${seconds * 1000}; ${event}; undefined`);
+      await sleep(2 * SETTLE_MS);
+      const board = reads.includes("items"), item = reads.some((r) => r.endsWith("/CAD-146"));
+      if (board !== wanted || item !== wanted) problems.push(`${what}: the board is ${board ? "" : "not "}read, the item is ${item ? "" : "not "}read`);
+    };
+    await step("back after 10 seconds", 10, comeBack, false);
+    await step("back after a minute", 61, comeBack, true);
+    await step("in front for 5 minutes", 300, "window.fiveMinutes.forEach((f) => f())", true);
+    broken = true;
+    await step("back while the server fails", 61, comeBack, true);
+    broken = false;
+    await step("back right after a failed read", 1, comeBack, true);
+    await step("back right after a good read", 1, comeBack, false);
+    if (!(await run(`document.body.innerText.toLowerCase().includes(${JSON.stringify(PAGES.item.shows.toLowerCase())})`))) problems.push("a failed read took the item away");
+    problems.splice(0, problems.length, ...problems.filter((p) => !/503/.test(p)));
+  })));
+  stop();
+  return problems;
+}
 
 const check = (origin, configName, page, screen) => inTab(chrome, SCREENS[screen], async ({ tab, run, shows, open, problems }) => {
   await open(origin + page.path);
@@ -252,6 +314,7 @@ try {
         { id: "top bar", screen: "every width", run: () => checkTopBar(origin) });
     }
     if (name === "signed in" && (!only.length || only.includes("waiting"))) jobs.push({ id: "waiting", screen: "desktop", run: () => checkWaiting(origin) });
+    if (name === "signed in" && (!only.length || only.includes("guest"))) jobs.push({ id: "guest", screen: "desktop", run: () => checkGuest(config) });
     total += jobs.length;
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let job; (job = jobs.shift()); ) {

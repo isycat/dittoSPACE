@@ -128,6 +128,38 @@ class AuthProfileTest {
     }
 
     @Test
+    fun somebodyFromOutsideIsMarkedInTheirSignInAndOthersAreNot() = testApplication {
+        val json = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+        var claims = ""
+        val mockHttp = HttpClient(MockEngine { req ->
+            val path = req.url.encodedPath
+            val body = (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
+            when {
+                path.endsWith("/v1/accounts:lookup") -> {
+                    val who = if ("vera" in body) "vera" else "sam"
+                    respond("""{"users":[{"localId":"u-$who","email":"$who@example.com","emailVerified":true}]}""", HttpStatusCode.OK, json)
+                }
+                path.endsWith("/accounts:update") -> { claims = body; respond("{}", HttpStatusCode.OK, json) }
+                else -> respond("""{"sessionCookie":"c"}""", HttpStatusCode.OK, json)
+            }
+        })
+        val handler = SessionHandler(
+            http = mockHttp,
+            projectId = "example-project",
+            apiKey = "pk-test",
+            membersProvider = { listOf(Member(id = "vera", role = "visitor", google = "vera@example.com"), Member(id = "sam", google = "sam@example.com")) },
+            tokenProvider = object : TokenProvider { override suspend fun accessToken() = "gcp-tok" },
+            isOutsider = { it.role == "visitor" },
+        )
+        application { routing { handler.install(this) } }
+        for ((who, guest) in listOf("vera" to true, "sam" to false)) {
+            val r = client.post("/api/session") { contentType(ContentType.Application.Json); setBody("""{"idToken":"$who"}""") }
+            assertTrue("\"guest\":$guest" in r.bodyAsText(), r.bodyAsText())
+            assertEquals(guest, "guest" in claims, claims)
+        }
+    }
+
+    @Test
     fun profileEndpointsEnforceAuthCsrfAndPersistPatch() = testApplication {
         val remy = Member(id = "remy", name = "Remy", role = "owner", google = "remy@example.com", githubId = 42L, github = "example-user")
         val verifier = SessionVerifier { cookie ->

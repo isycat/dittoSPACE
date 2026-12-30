@@ -441,6 +441,8 @@ data class AccessPolicy(
     val privateProjects: Set<String>,
     val allPermissions: List<String>,
     val canEdit: Boolean,
+    /** The roles this person may give to somebody they add; null when the server doesn't say. */
+    val grantableRoles: List<String>? = null,
 )
 
 fun parseAccessPolicy(d: dynamic): AccessPolicy {
@@ -467,5 +469,6 @@ fun parseAccessPolicy(d: dynamic): AccessPolicy {
         privateProjects = strList(privArr).map { it.lowercase() }.toSet(),
         allPermissions = strList(d?.all_permissions),
         canEdit = canEdit,
+        grantableRoles = if (d?.grantable_roles == null) null else strList(d.grantable_roles),
     )
 }

@@ -89,6 +89,7 @@ class CoreRuntime(
     val phaseTimeRoutes: PhaseTimeRoutes = PhaseTimeRoutes(verifier, backlog, accessControl),
     val subscriptions: SubscriptionService,
     private val publicOrigin: String = "",
+    private val outsideLimits: OutsideLimits = OutsideLimits(),
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -96,9 +97,9 @@ class CoreRuntime(
         profileRoutes.install(routing)
         ChatRoutes(verifier, chat, chatExtensions, accessControl).install(routing)
         SubscriptionRoutes(verifier, subscriptions, publicOrigin).install(routing)
-        BacklogRoutes(verifier, backlog, accessControl).install(routing)
+        BacklogRoutes(verifier, backlog, accessControl, limits = outsideLimits).install(routing)
         RoadmapRoutes(verifier, roadmap, backlog, accessControl).install(routing)
-        WikiRoutes(verifier, wiki, accessControl, backlog).install(routing)
+        WikiRoutes(verifier, wiki, accessControl, backlog, outsideLimits).install(routing)
         imagesRoutes.install(routing)
         bugReportRoutes.install(routing)
         githubSyncRoutes.install(routing)
@@ -221,11 +222,17 @@ class CoreRuntime(
             )
             val membersProvider: suspend () -> List<Member> = { cachedMembers.getMembers() }
 
+            val accessControl = AccessControl(github = ghClient, membersProvider = membersProvider)
+            val outsideLimits = OutsideLimits(usage = if (fs != null) FirestoreOutsideUsage(fs) else InMemoryOutsideUsage())
             val verifier: SessionVerifier = if (firebaseProject.isNotBlank()) {
-                FirebaseSessionVerifier(
-                    http = http,
-                    projectId = firebaseProject,
-                    membersProvider = membersProvider,
+                OutsideLimitedVerifier(
+                    FirebaseSessionVerifier(
+                        http = http,
+                        projectId = firebaseProject,
+                        membersProvider = membersProvider,
+                    ),
+                    outsideLimits,
+                    accessControl,
                 )
             } else {
                 SessionVerifier { null }
@@ -238,13 +245,14 @@ class CoreRuntime(
                     apiKey = firebaseApiKey,
                     membersProvider = membersProvider,
                     tokenProvider = tokenProvider,
+                    // While the saved roles are unread, nobody is taken for a guest by mistake.
+                    isOutsider = { accessControl.isSavedConfigRead() && !accessControl.isTrusted(it.id, it.role) },
                 )
             } else {
                 null
             }
 
             val profileStore = if (fs != null) FirestoreProfileStore(fs) else InMemoryProfileStore()
-            val accessControl = AccessControl(github = ghClient, membersProvider = membersProvider)
             memberAdmin = MemberAdmin(memberStore, configMembers, accessControl, forget = { sessionHandler?.forget(it) })
             memberAdmin.keepCurrent(cachedMembers)
             val roadmapService = RoadmapService(github = ghClient)
@@ -328,13 +336,14 @@ class CoreRuntime(
                 InMemoryImageStore()
             }
             val wikiService = WikiService(wikiStore)
-            val imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService, backlog = backlogService, wiki = wikiService)
+            val imagesRoutes = ImagesRoutes(verifier, imageStore, accessControl = accessControl, chat = chatService, backlog = backlogService, wiki = wikiService, limits = outsideLimits)
             val bugReportRoutes = BugReportRoutes(
                 verifier = verifier,
                 backlog = backlogService,
                 imageStore = imageStore,
                 accessControl = accessControl,
                 publicOrigin = publicUrl,
+                limits = outsideLimits,
             )
             val eventsAppSecret = env("DS_EVENTS_APP_SECRET")
             val eventsAppStore = if (eventsAppSecret.isNotBlank()) {
@@ -442,6 +451,7 @@ class CoreRuntime(
                     configured = SubscriptionService.parseConfigured(getEnv("DS_EVENT_SOURCES").orEmpty()),
                 ),
                 publicOrigin = publicUrl,
+                outsideLimits = outsideLimits,
             )
         }
     }

@@ -190,7 +190,12 @@ internal fun requestLimit(uri: String): Duration =
 private fun Application.installRequestLimit(limit: (String) -> Duration) {
     intercept(ApplicationCallPipeline.Plugins) {
         val started = TimeSource.Monotonic.markNow()
-        val finished = withTimeoutOrNull(limit(call.request.uri)) { proceed() }
+        val finished = try {
+            withTimeoutOrNull(limit(call.request.uri)) { proceed() }
+        } catch (e: OutsideRefusal) {
+            if (call.response.isCommitted) throw e
+            call.respondOutsideRefusal(e)
+        }
         if (finished == null) {
             println(formatTiming("request", "${call.request.httpMethod.value} ${call.request.path()}", started.elapsedNow(), "timed out"))
             if (!call.response.isCommitted) {

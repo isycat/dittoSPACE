@@ -66,7 +66,8 @@ sealed interface SessionState {
     data class Checking(val user: User) : SessionState
     data class NotMember(val user: User) : SessionState
     /** [mid] is the member id from the `mid` claim (spec §3.1), the id used in assignees, chat and rules. */
-    data class Member(val user: User, val role: String, val mid: String? = null) : SessionState
+    /** [guest]: somebody from outside. The rules let them read nothing directly, so the screens ask the server (see [RestData]). */
+    data class Member(val user: User, val role: String, val mid: String? = null, val guest: Boolean = false) : SessionState
     /** [fixUrl] is where the site's owner can put it right, shown as a link. */
     data class Failed(val message: String, val fixUrl: String? = null) : SessionState
 }
@@ -215,13 +216,15 @@ object Session {
                     val body: dynamic = runCatching { res.json().await() }.getOrNull()
                     val serverRole = if (body != null) body.role as? String else null
                     val serverMid = if (body != null) body.id as? String else null
+                    val guest = body != null && body.guest == true
                     next?.let { window.location.replace(it); return }
                     val claimsStale = claims.member != true ||
                         (serverRole != null && claims.role != serverRole) ||
-                        (serverMid != null && claims.mid != serverMid)
+                        (serverMid != null && claims.mid != serverMid) ||
+                        (claims.guest == true) != guest
                     val fresh = if (!claimsStale) claims else user.getIdTokenResult(true).await().claims
                     features.join()
-                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "contributor", fresh.mid as String?)
+                    state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "contributor", fresh.mid as String?, guest)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }
                 403 -> state = SessionState.NotMember(user)

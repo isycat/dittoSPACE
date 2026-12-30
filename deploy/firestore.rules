@@ -3,7 +3,11 @@ rules_version = '2';
 // Clients ONLY read via scoped queries; the Kotlin server writes with its service account.
 service cloud.firestore {
   match /databases/{db}/documents {
-    function member() { return request.auth != null && request.auth.token.member == true; }
+    // Somebody from outside ("guest", set at sign-in for people whose items need approval) reads through the server only, which
+    // answers from memory and counts. Ask member() before anything that reads a document: refused requests pay for those reads too.
+    function member() {
+      return request.auth != null && request.auth.token.get("member", false) == true && request.auth.token.get("guest", false) != true;
+    }
     function me() { return request.auth.token.mid; }
 
     // Live effective permissions mirrored from config/access.yaml by the Kotlin server (DS-84).
@@ -19,10 +23,8 @@ service cloud.firestore {
             : ((a.roles is map && "default" in a.roles) ? a.roles["default"] : {}));
     }
     function permsOf() { return hasAccessDoc() ? permsFrom(accessDoc()) : {}; }
-    function hasPerm(p) {
-      let ps = permsOf();
-      return member() && (ps.admin == true || ps[p] == true);
-    }
+    function allows(ps, p) { return ps.admin == true || ps[p] == true; }
+    function hasPerm(p) { return member() && allows(permsOf(), p); }
     function isOwner() { return hasPerm("admin"); }
 
     function canReadBoard(data) {
@@ -47,14 +49,14 @@ service cloud.firestore {
         || (isOwner() && data.kind == "channel");
     }
 
-    match /boards/{id} { allow read: if canReadBoard(resource.data); }
+    match /boards/{id} { allow read: if member() && canReadBoard(resource.data); }
     match /sys/people  { allow read: if hasPerm("trusted"); }
     match /sys/access  { allow read: if false; }
 
     match /channels/{c} {
       allow read: if canReadChannel(resource.data);
       match /chunks/{n} {
-        allow read: if canReadChannel(get(/databases/$(db)/documents/channels/$(c)).data);
+        allow read: if member() && canReadChannel(get(/databases/$(db)/documents/channels/$(c)).data);
       }
       // Legacy layout disabled for direct client reads.
       match /msgs/{m} { allow read: if false; }

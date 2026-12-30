@@ -602,7 +602,7 @@ The companion's query must filter `device == <own>`, with `state in (pending, re
 Roles are sets of permissions in `config/access.yaml`, changed in Settings. A person has one for the whole workspace and can have another one in a project, which adds to it. While the saved file cannot be read from GitHub, the server answers with the built-in roles and refuses every change to roles or project privacy, so that it never saves the built-in ones over it.
 
 - **Owner** may do everything.
-- **Contributor** does the ordinary work: items, comments, wiki, chat. New people get this role. It was called `member` until DS-105. Files, sign-ins and open pages with the old name keep working, and a saved file gets the new name with its next change.
+- **Contributor** does the ordinary work: items, comments, wiki, chat. New people get this role unless another one is picked under "Add member", which offers only the roles that the person adding them may give (`grantable_roles` in `GET /api/access`). It was called `member` until DS-105. Files, sign-ins and open pages with the old name keep working, and a saved file gets the new name with its next change.
 - **Visitor** is anybody from outside. They read the projects, items and roadmaps that are not private and the wiki pages under `public/`, and they send in items, which wait for approval. They see their own waiting items and nobody else's.
 - **Default** is for somebody without a role of their own.
 
@@ -612,6 +612,23 @@ Roles are sets of permissions in `config/access.yaml`, changed in Settings. A pe
 - Nothing they do reaches a robot: no chat, direct message, mention, wake, comment, reaction, assignment or edit. An item they send in does not exist for robots until somebody with `ITEMS_APPROVE` approves it. From then on it is an ordinary item, and its sender can't change it.
 - They see no chat, robots, deliveries or laws. They do read items that robots wrote.
 - A picture they upload can be opened by them alone until an approved item shows it.
+
+**Limits for people from outside** (`OutsideLimits.kt`): everybody whose items need approval, signed in or not. Nobody trusted is counted, except for the files of unsent reports. A refusal is 429 `{"error":"rate_limited","message":"…"}` with `Retry-After`.
+
+| What | One person | All of them together |
+|---|---|---|
+| Requests, when signed in | 240 a minute, 1,500 an hour | 6,000 an hour |
+| Items and feedback reports sent in | 10 an hour, 20 a day | 200 a day |
+| Pictures for items | 10 an hour, 20 a day, 20 MB a day | 1 GB a day, with the files of reports |
+| Files of reports | 100 MB a day | same 1 GB |
+| Downloads of pictures and files | 500 MB a day | 2 GB a day |
+| History of public wiki pages | 30 an hour | 200 an hour |
+
+- Without a sign-in, a person is a network address, kept in memory only.
+- Two limits hold over a restart: waiting items of the last 24 hours are counted from the items themselves, per signed-in person and together, and the bytes kept today are in Firestore `sys/outside_usage` (day and number, no names; one read after a start, one write per upload). The others start again.
+- Files of reports that nobody has sent yet: 1 GB an hour for everybody together, trusted people too, because an app hands them in before anybody signs in. They are deleted after an hour.
+- Asking for item ids that don't exist makes the server ask GitHub at most 500 times an hour, so nobody can use up GitHub's limit for the team.
+- Their browser reads nothing from Firestore. The sign-in marks them (`guest` claim), the rules refuse that mark before they read any document, and the website gets boards from the server, which answers from memory. So their board is not live: it and the open item are read again when they open them, when they come back to the page after a minute, and every 5 minutes while the page is in front. A read that fails is tried again the next time.
 
 A new permission is out of their reach until it is added to `WITHOUT_TRUST`. Add only what neither writes where robots read nor shows robots or chat.
 
@@ -1088,7 +1105,8 @@ From day one (plan).
 | Cloud Run | `max-instances=1`, no min instances, request-based CPU, concurrency 40, 512 MiB, timeout 60 s (`/mcp`, webhooks), 300 s (import only) |
 | Budget alerts | Budget on the whole GCP project (`budget` in `deploy.yaml`), email at 10%, 50%, 90%, 100%. These only warn: nothing stops traffic or spending automatically. |
 | Automatic stop | None. |
-| Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
+| Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB |
+| People from outside | limits for one person and for all together (§3.6) |
 | Cheap rejects | HMAC and token checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
 | Firestore | hourly limits per coordinator (§5.6); small board docs (open items only), chat paged 50 at a time and archived to git (§2.11), Firestore storage alert at 500 MB of the 1 GiB free, TTL on events/inbox/deliveries, item log capped at 50 in Firestore |

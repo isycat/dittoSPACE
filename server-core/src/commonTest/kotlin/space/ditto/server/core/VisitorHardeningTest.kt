@@ -76,8 +76,7 @@ class VisitorHardeningTest {
             verifier = verifier,
             service = backlog,
             accessControl = ac,
-            untrustedHourlyItemLimiter = ActorRateLimiter(windowMillis = 3_600_000L, maxCount = 2, nowMillis = { now }),
-            untrustedDailyItemLimiter = ActorRateLimiter(windowMillis = 86_400_000L, maxCount = 5, nowMillis = { now }),
+            limits = OutsideLimits(OutsideNumbers(itemsPerHour = 2), nowMillis = { now }),
         )
         val imageRoutes = ImagesRoutes(
             verifier = verifier,
@@ -85,8 +84,7 @@ class VisitorHardeningTest {
             nowMillis = { now },
             accessControl = ac,
             backlog = backlog,
-            untrustedHourlyUploadLimiter = ActorRateLimiter(windowMillis = 3_600_000L, maxCount = 2, maxBytes = 32L, nowMillis = { now }),
-            untrustedDailyUploadLimiter = ActorRateLimiter(windowMillis = 86_400_000L, maxCount = 5, maxBytes = 64L, nowMillis = { now }),
+            limits = OutsideLimits(OutsideNumbers(picturesPerHour = 2), nowMillis = { now }),
         )
         application {
             routing {

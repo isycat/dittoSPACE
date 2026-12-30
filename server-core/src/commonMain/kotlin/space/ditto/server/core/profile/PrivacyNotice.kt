@@ -53,7 +53,7 @@ private fun hostedSections(facts: PrivacyFacts): List<Pair<String, List<String>>
         "Your profile: status, picture, and how far you have read in each channel.",
         "What you write and upload: items, comments, reactions, messages, wiki pages and files, under your handle.",
         "Sign-in goes through Firebase Authentication, a Google service. It keeps its own record of your sign-in, with your email and name.",
-        "Feedback sent from an app without signing in is stored without a name. To limit how often somebody can send, the server remembers their network address in memory for a short time and doesn't save it.",
+        "Feedback sent from an app without signing in is stored without a name. To limit how often somebody can send, the server remembers their network address in memory for up to a day and doesn't save it.",
     ),
     "Who sees it" to listOfNotNull(
         "People here see your name, handle, role, status and picture, and what you write in the projects and channels they can open.",

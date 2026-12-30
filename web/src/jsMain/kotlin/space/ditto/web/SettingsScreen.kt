@@ -588,7 +588,10 @@ private fun People(
                 T("Members and personal sign-in details are kept in runtime storage, never committed to the workspace repo.")
             }
             E("div", "set-act") {
-                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = { addMember(peopleChanged) }) {
+                E("button", "btn tonal", attrs = mapOf("type" to "button"), onClick = {
+                    val mayGive = policy?.grantableRoles
+                    addMember(roleOptions.filter { (role, _) -> role !in AI_ROLES && (mayGive == null || role in mayGive) }, policy?.roles.orEmpty(), peopleChanged)
+                }) {
                     Icon("person_add")
                     T("Add member")
                 }
@@ -1843,7 +1846,9 @@ private fun Projects(
                                                                 label = label,
                                                                 lead = { Avatar(id, "xs") },
                                                             ) {
-                                                                val nextVisible = visibleAccess + (id to listOf("contributor"))
+                                                                // Somebody from outside stays that, unless the role is changed on purpose.
+                                                                val outside = effectiveActorRoles(policy, id, peopleById[id]).all { it.equals("visitor", ignoreCase = true) }
+                                                                val nextVisible = visibleAccess + (id to listOf(if (outside) "visitor" else "contributor"))
                                                                 updateProjectAccess(
                                                                     p = p,
                                                                     pol = pol,

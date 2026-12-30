@@ -45,6 +45,8 @@ object Dlg {
         val markdown: Boolean = false,
         /** Optional warning note shown in yellow inside the field description underneath. */
         val warn: String? = null,
+        /** A hint that depends on the value, instead of [hint]. */
+        val hintFor: ((String) -> String?)? = null,
     )
     class Spec(
         val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
@@ -187,11 +189,12 @@ private fun DialogBody(s: Dlg.Spec) {
                         }
                     }
                     if (f.suggest.isNotEmpty()) Datalist({ attr("id", "dlg-${f.key}") }) { f.suggest.forEach { Option(it) } }
-                    if (!confirms && (f.hint != null || f.warn != null)) {
+                    val hint = if (f.hintFor != null) f.hintFor.invoke(v) else f.hint
+                    if (!confirms && (hint != null || f.warn != null)) {
                         E("span", "help") {
-                            f.hint?.let { T(it) }
+                            hint?.let { T(it) }
                             f.warn?.let {
-                                if (f.hint != null) T(" ")
+                                if (hint != null) T(" ")
                                 E("span", "help-warn") { T(it) }
                             }
                         }

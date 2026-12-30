@@ -18,6 +18,9 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.OutsideLimits
+import space.ditto.server.core.OutsideRefusal
+import space.ditto.server.core.respondOutsideRefusal
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.auth.AccessControl
@@ -106,7 +109,12 @@ class WikiRoutes(
     private val service: WikiService,
     private val accessControl: AccessControl = AccessControl(),
     private val backlog: BacklogService? = null,
+    private val limits: OutsideLimits = OutsideLimits(),
 ) {
+    private suspend fun countHistoryIfFromOutside(p: MemberPrincipal) {
+        if (!accessControl.isTrusted(p.member.id, p.member.role)) limits.history(p.member.id)
+    }
+
     private fun isPublicPath(path: String): Boolean {
         val clean = path.trim().trim('/')
         return clean == "public" || clean.startsWith("public/")
@@ -475,6 +483,7 @@ class WikiRoutes(
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
+            countHistoryIfFromOutside(p)
             val out = buildJsonObject { put("commits", historyJson(service.history(space, rawPath, onlyPublic = !canPrivate))) }
             call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
         }
@@ -501,6 +510,7 @@ class WikiRoutes(
             if (!canPrivate && !isPublicPath(rawPath)) {
                 throw AccessDeniedException(Permission.WIKI_READ_PRIVATE, "private wiki page requires WIKI_READ_PRIVATE")
             }
+            countHistoryIfFromOutside(p)
             val history = service.history(space, rawPath, onlyPublic = !canPrivate)
             val commit = call.request.queryParameters["commit"].orEmpty()
             val index = history.indexOfFirst { it.id == commit }
@@ -764,6 +774,8 @@ class WikiRoutes(
                 put("message", e.message)
             }
             call.respondJson(HttpStatusCode.Forbidden, CoreJson.encodeToString(err))
+        } catch (e: OutsideRefusal) {
+            call.respondOutsideRefusal(e)
         } catch (e: WikiException) {
             val status = when (e.code) {
                 "invalid" -> HttpStatusCode.BadRequest

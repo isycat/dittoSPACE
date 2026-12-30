@@ -24,7 +24,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
-import space.ditto.server.core.ActorRateLimiter
+import space.ditto.server.core.OutsideLimits
+import space.ditto.server.core.OutsideRefusal
+import space.ditto.server.core.respondOutsideRefusal
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.receiveBoundedText
@@ -137,27 +139,14 @@ class BacklogRoutes(
     private val service: BacklogService,
     private val accessControl: AccessControl = AccessControl(),
     private val chat: ChatService? = null,
-    private val untrustedHourlyItemLimiter: ActorRateLimiter = ActorRateLimiter(windowMillis = 3_600_000L, maxCount = 10),
-    private val untrustedDailyItemLimiter: ActorRateLimiter = ActorRateLimiter(windowMillis = 86_400_000L, maxCount = 20),
+    private val limits: OutsideLimits = OutsideLimits(),
 ) {
-    private suspend fun checkUntrustedCreateQuota(call: ApplicationCall, p: MemberPrincipal, project: String): Boolean {
+    private suspend fun countIfFromOutside(p: MemberPrincipal, project: String) {
         val scope = project.trim().lowercase().takeIf { it.isNotEmpty() }
-        if (accessControl.can(p.member.id, p.member.role, Permission.ITEMS_CREATE_APPROVED, project = scope)) {
-            return true
-        }
-        val waitMs = untrustedHourlyItemLimiter.tryAcquire(p.member.id).takeIf { it > 0L }
-            ?: untrustedDailyItemLimiter.tryAcquire(p.member.id)
-        if (waitMs > 0L) {
-            val retryAfterSecs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-            call.response.header(HttpHeaders.RetryAfter, retryAfterSecs.toString())
-            call.respondJson(
-                HttpStatusCode.TooManyRequests,
-                """{"error":"rate_limited","message":"Too many items created recently. Please try again later."}""",
-            )
-            return false
-        }
-        return true
+        if (accessControl.can(p.member.id, p.member.role, Permission.ITEMS_CREATE_APPROVED, project = scope)) return
+        limits.item(p.member.id, author = p.member.id, backlog = service)
     }
+
     init {
         if (chat != null && !chat.hasProjectsProvider) {
             chat.setProjectsProvider { service.listProjects().map { it.id } }
@@ -438,7 +427,7 @@ class BacklogRoutes(
                 runBacklog(call) {
                     val req = decode<CreateItemReq>(call)
                     requireProjectAccess(p, req.project)
-                    if (!checkUntrustedCreateQuota(call, p, req.project)) return@runBacklog
+                    countIfFromOutside(p, req.project)
                     val item = service.createItem(
                         project = req.project,
                         title = req.title,
@@ -466,7 +455,7 @@ class BacklogRoutes(
                     val req = decode<CreateItemReq>(call)
                     val targetProject = pathProject.ifEmpty { req.project }
                     requireProjectAccess(p, targetProject)
-                    if (!checkUntrustedCreateQuota(call, p, targetProject)) return@runBacklog
+                    countIfFromOutside(p, targetProject)
                     val item = service.createItem(
                         project = targetProject,
                         title = req.title,
@@ -755,6 +744,8 @@ class BacklogRoutes(
                 put("message", e.message)
             }
             call.respondJson(status, CoreJson.encodeToString(err))
+        } catch (e: OutsideRefusal) {
+            call.respondOutsideRefusal(e)
         }
     }
 }

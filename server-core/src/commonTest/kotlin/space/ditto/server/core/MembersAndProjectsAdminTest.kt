@@ -101,8 +101,9 @@ class MembersAndProjectsAdminTest {
         suspend fun ApplicationTestBuilder.start() {
             for (m in listOf(rowan, dana, corin, plain)) store.saveMember(m)
             admin.keepCurrent(cache)
+            val verifier = SessionVerifier { tok -> cache.getMembers().firstOrNull { it.id == tok }?.let { MemberPrincipal(it) } }
             val routes = ProfileRoutes(
-                verifier = SessionVerifier { tok -> cache.getMembers().firstOrNull { it.id == tok }?.let { MemberPrincipal(it) } },
+                verifier = verifier,
                 membersProvider = cache::getMembers,
                 store = profiles,
                 accessControl = access,
@@ -111,8 +112,31 @@ class MembersAndProjectsAdminTest {
                 isHandleRetired = admin::isHandleRetired,
                 memberAdmin = admin,
             )
-            application { routing { routes.install(this) } }
+            application {
+                routing {
+                    routes.install(this)
+                    access.install(this, verifier)
+                }
+            }
             startApplication()
+        }
+    }
+
+    @Test
+    fun theRolesOfferedAreTheOnesThatMayBeGiven() = testApplication {
+        with(People()) { start() }
+        suspend fun offered(by: String, query: String = "") =
+            client.call("GET", "/api/access$query", by).json()["grantable_roles"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet()
+
+        assertEquals(config.roles.keys, offered("alex"))
+        assertNull(offered("plain"), "who can't add people is told nothing")
+        assertNull(offered("corin", "?project=one"))
+        val byCorin = assertNotNull(offered("corin"))
+        assertTrue("owner" !in byCorin && Roles.VISITOR in byCorin && Roles.CONTRIBUTOR in byCorin, "$byCorin")
+        config.roles.keys.forEachIndexed { i, role ->
+            val added = client.call("POST", "/api/members", "corin", """{"id":"new$i","name":"N","google":"new$i@example.com","role":"$role"}""")
+            if (role in byCorin) assertTrue(added.status.value in 200..299, "$role: ${added.bodyAsText()}")
+            else added.refused(HttpStatusCode.Forbidden, "privilege_escalation")
         }
     }
 

@@ -901,6 +901,11 @@ class AccessControl(
                             put(roleName, buildJsonArray { rolePerms.map { it.name }.sorted().forEach { add(JsonPrimitive(it)) } })
                         }
                     })
+                    if (project == null && can(p.member.id, p.member.role, Permission.MEMBERS_WRITE)) {
+                        // The roles they may give to somebody they add, by the same rule that adding checks.
+                        val grantable = fullCfg.roles.keys.filter { mayManage(p.member, "", it) }
+                        put("grantable_roles", buildJsonArray { grantable.forEach { add(JsonPrimitive(it)) } })
+                    }
                     if (isAccessReader) {
                         val cfgJson = encodeConfigJson(fullCfg)
                         put("actors", cfgJson["actors"]!!)

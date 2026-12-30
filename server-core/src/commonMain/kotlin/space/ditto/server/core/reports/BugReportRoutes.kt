@@ -30,6 +30,9 @@ import kotlinx.serialization.json.put
 import space.ditto.core.FeedbackType
 import space.ditto.core.FeedbackVibe
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.OutsideLimits
+import space.ditto.server.core.OutsideRefusal
+import space.ditto.server.core.respondOutsideRefusal
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.AccessDeniedException
@@ -222,6 +225,7 @@ class BugReportRoutes(
     private val nowMillis: () -> Long = ::currentEpochMillis,
     reportGapMillis: Long = REPORT_GAP_MILLIS,
     private val chat: ChatService? = null,
+    private val limits: OutsideLimits = OutsideLimits(nowMillis = nowMillis),
 ) {
     private val staged = linkedMapOf<String, StagedReport>()
 
@@ -325,6 +329,13 @@ class BugReportRoutes(
                 return@post
             }
             sweepStaged(now)
+            if (binaries.isNotEmpty()) try {
+                limits.staged(binaries.sumOf { it.third.size.toLong() })
+            } catch (e: OutsideRefusal) {
+                stageGate.leave(address)
+                call.respondOutsideRefusal(e)
+                return@post
+            }
             val token = newToken(now)
             val cleanProject = sanitizeSingleLine(req.project, 64).ifEmpty { sanitizeSingleLine(req.app, 64) }.lowercase()
             val cleanApp = sanitizeSingleLine(req.app, 64).ifEmpty { cleanProject }
@@ -491,6 +502,7 @@ class BugReportRoutes(
                 call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
                 return@get
             }
+            if (!call.mayDownload(optionalPrincipal(call), first?.total ?: bytes!!.size.toLong())) return@get
             val ext = report.screenshotExt ?: "png"
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.response.header("X-Content-Type-Options", "nosniff")
@@ -588,6 +600,7 @@ class BugReportRoutes(
                 }
                 FileAccessResult.ALLOWED -> {}
             }
+            if (!call.mayDownload(principal, first.total)) return@get
             call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
             call.response.header("X-Content-Type-Options", "nosniff")
             call.response.header("Content-Security-Policy", "sandbox; default-src 'none'")
@@ -688,6 +701,12 @@ class BugReportRoutes(
                 counted = true
                 val preApproved = accessControl.can(actorId, actorRole, Permission.ITEMS_CREATE_APPROVED, project = targetProject)
 
+                if (!preApproved) {
+                    val who = principal?.member?.id ?: sender
+                    limits.item(who, author = principal?.member?.id, backlog = backlog)
+                    limits.reportFiles(who, report.fileBytes)
+                }
+
                 val submittedAtIso = formatEpochMillisIso(nowMillis())
                 val projectScope = FileScope(project = targetProject)
                 val screenshotUrl = report.screenshotBytes?.let { bytes ->
@@ -760,6 +779,8 @@ class BugReportRoutes(
                 report.files = emptyList()
                 report.screenshotFile = null
                 call.respondJson(HttpStatusCode.Created, CoreJson.encodeToString(encodeSubmitted(summary)))
+            } catch (e: OutsideRefusal) {
+                call.respondOutsideRefusal(e)
             } catch (e: AccessDeniedException) {
                 val err = buildJsonObject {
                     put("error", "forbidden")
@@ -845,7 +866,16 @@ class BugReportRoutes(
             else -> {
                 val type = request.headers[HttpHeaders.ContentType]?.let { sanitizeSingleLine(it, 80) }.orEmpty()
                 val file = uploads.withPermit { storeStaged(report.token, name, type, receiveChannel(), minOf(MAX_FILE_BYTES, room)) }
-                if (file != null) return file
+                if (file != null) {
+                    try {
+                        limits.staged(file.size)
+                    } catch (e: OutsideRefusal) {
+                        drop(file.path)
+                        respondOutsideRefusal(e)
+                        return null
+                    }
+                    return file
+                }
                 if (room < MAX_FILE_BYTES) Refusal.REPORT else Refusal.FILE
             }
         }
@@ -883,7 +913,19 @@ class BugReportRoutes(
     }
 
     private suspend fun optionalPrincipal(call: ApplicationCall): MemberPrincipal? =
-        runCatching { call.resolveMember(verifier) }.getOrNull()
+        runCatching { call.resolveMember(verifier) }.onFailure { if (it is OutsideRefusal) throw it }.getOrNull()
+
+    /** Counts a download by somebody from outside. Answers the call itself when they had too many. */
+    private suspend fun ApplicationCall.mayDownload(by: MemberPrincipal?, bytes: Long): Boolean {
+        if (by != null && accessControl.isTrusted(by.member.id, by.member.role)) return true
+        return try {
+            limits.download(by?.member?.id ?: "address:${clientAddress(this)}", bytes)
+            true
+        } catch (e: OutsideRefusal) {
+            respondOutsideRefusal(e)
+            false
+        }
+    }
 
     private suspend fun findReport(token: String): StagedReport? {
         val safeToken = SecurityValidators.safePathSegment(token) ?: return null
@@ -894,7 +936,8 @@ class BugReportRoutes(
     }
 
     private fun evictExpiredLocked(now: Long): List<StagedReport> =
-        staged.entries.filter { (_, v) -> now - v.createdAtMillis > ttlMillis }.mapNotNull { staged.remove(it.key) }
+        // The keys first: an entry can't be asked for its key once another one is gone.
+        staged.entries.filter { (_, v) -> now - v.createdAtMillis > ttlMillis }.map { it.key }.mapNotNull { staged.remove(it) }
 
     private fun reportMemoryBytes(r: StagedReport): Long {
         var total = (r.screenshotBytes?.size ?: 0).toLong()

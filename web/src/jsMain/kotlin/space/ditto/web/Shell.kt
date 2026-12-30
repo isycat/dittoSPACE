@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.browser.document
 import kotlinx.browser.window
 import org.jetbrains.compose.web.attributes.disabled
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.B
 import org.jetbrains.compose.web.dom.Button
@@ -77,10 +78,10 @@ fun Workspace(s: SessionState.Member) {
     var people by remember { mutableStateOf(emptyMap<String, Person>()) }
     // Demo config (local preview) uses the sample backlog. Local mode uses REST directly with no Firebase.
     // The live site never shows sample data: a project with no board doc yet is simply empty.
-    val data: DataSource = remember {
+    val data: DataSource = remember(s.guest) {
         when {
             Config.demo -> SampleData
-            Config.local -> RestData
+            Config.local || s.guest -> RestData
             else -> FirestoreData
         }
     }
@@ -97,6 +98,20 @@ fun Workspace(s: SessionState.Member) {
             { code, msg -> board = BoardState.Error(code, msg) },
         )
         onDispose { unsubscribe() }
+    }
+    // Nothing is live for a guest, so what is open is read again on coming back to the page, at most once a minute, and
+    // every 5 minutes while it is in front.
+    if (s.guest) DisposableEffect(project) {
+        fun readAgain(minAge: Int) {
+            if (kotlinx.browser.document.asDynamic().visibilityState != "hidden") kotlinx.coroutines.MainScope().launch { RestData.readAgain(project, minAge) }
+        }
+        val onVisible: (org.w3c.dom.events.Event) -> Unit = { readAgain(60_000) }
+        kotlinx.browser.document.addEventListener("visibilitychange", onVisible)
+        val timer = kotlinx.browser.window.setInterval({ readAgain(60_000) }, 300_000)
+        onDispose {
+            kotlinx.browser.document.removeEventListener("visibilitychange", onVisible)
+            kotlinx.browser.window.clearInterval(timer)
+        }
     }
     // People directory: one read on start, no listener.
     LaunchedEffect(data) {

@@ -17,6 +17,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import space.ditto.core.ProjectDto
 import space.ditto.server.core.KeyedMutex
+import space.ditto.server.core.ActorRateLimiter
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.SharedList
 import space.ditto.server.core.SharedMap
@@ -893,6 +894,9 @@ class GitHubBacklogStore(
         else items.values.filter { it.project == project }
     }
 
+    /** Asking for ids that don't exist must not use up what GitHub allows the server in an hour (5,000 requests). */
+    private val unknownIds = ActorRateLimiter(windowMillis = 3_600_000L, maxCount = 500)
+
     private suspend fun hydrateCanonicalRecord(record: ItemRecord): ItemRecord {
         val canonKey = record.project to record.id
         if (canonKey !in stubItems) return record
@@ -921,7 +925,7 @@ class GitHubBacklogStore(
         if (key !in items && pusher.isPending(key)) return null // deleted here, not in the repo yet
         findCachedMatch(resolvedProject, safeId)?.let { return hydrateCanonicalRecord(it) }
 
-        val file = runCatching { gh.getFile(itemPath(resolvedProject, safeId)) }.getOrNull()
+        val file = if (unknownIds.tryAcquire("all") == 0L) runCatching { gh.getFile(itemPath(resolvedProject, safeId)) }.getOrNull() else null
         if (file != null) {
             val parsed = parseItemMarkdown(resolvedProject, safeId, file.sha, file.content)
             return cacheFromRepo(parsed, itemPath(resolvedProject, safeId), replace = false)

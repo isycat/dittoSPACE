@@ -248,8 +248,9 @@ object FirestoreData : DataSource {
 }
 
 /**
- * REST-only [DataSource] for localhost-only companion vault mode (`Config.local == true`).
- * Uses `/api/items` and `/api/members` directly with zero Firebase or Firestore calls.
+ * REST-only [DataSource] for localhost-only companion vault mode (`Config.local == true`), and for people from outside
+ * ([SessionState.Member.guest]), whose reads must not cost database reads. Uses `/api/items` and `/api/members` directly
+ * with zero Firebase or Firestore calls. Nothing is live here: [readAgain] reads what is open again.
  */
 object RestData : DataSource {
     override val note: String? = null
@@ -268,23 +269,45 @@ object RestData : DataSource {
         return Board(project, open, doneCount)
     }
 
-    private suspend fun refreshBoards(project: String = Config.project) {
-        val listeners = boardListeners[project].orEmpty()
-        if (listeners.isEmpty()) return
-        runCatching { fetchBoard(project) }.getOrNull()?.let { b ->
-            listeners.forEach { it(b) }
-        }
+    /** Whether the board was read, or nobody shows it. */
+    suspend fun refreshBoards(project: String = Config.project): Boolean {
+        if (boardListeners[project].isNullOrEmpty()) return true
+        val b = runCatching { fetchBoard(project) }.getOrNull() ?: return false
+        boardListeners[project].orEmpty().forEach { it(b) }
+        return true
+    }
+
+    /** When everything open was last read, in milliseconds. A failed read doesn't count, so the next return tries again. */
+    private var readAt = 0.0
+    private var reading = false
+
+    /** Reads the board of [project] and the open items again, unless that was done less than [minAge] milliseconds ago. */
+    suspend fun readAgain(project: String, minAge: Int) {
+        val started = kotlin.js.Date.now()
+        if (reading || started - readAt < minAge) return
+        reading = true
+        try {
+            val board = project.isEmpty() || refreshBoards(project)
+            val items = itemListeners.filterValues { it.isNotEmpty() }.keys.map { id ->
+                try { refresh(id); true }
+                catch (e: ApiError) { if (e.status == 404) itemListeners[id].orEmpty().forEach { it(null) }; e.status == 404 }
+                catch (_: Throwable) { false }
+            }
+            if (board && items.all { it }) readAt = started
+        } finally { reading = false }
     }
 
     override fun watchBoard(project: String, onNext: (Board?) -> Unit, onError: (String, String) -> Unit): () -> Unit {
         boardListeners = boardListeners + (project to (boardListeners[project].orEmpty() + onNext))
         scope.launch {
             try {
+                val started = kotlin.js.Date.now()
                 onNext(fetchBoard(project))
+                readAt = started
             } catch (e: ApiError) {
-                onError("http_${e.status}", e.message ?: "Could not load board")
+                readAt = 0.0; onError("http_${e.status}", e.message ?: "Could not load board")
             } catch (e: Throwable) {
-                onError("local_error", e.message ?: "Could not load board")
+                readAt = 0.0; onError("local_error", e.message ?: "Could not load board")
             }
         }
         return {
@@ -299,8 +322,8 @@ object RestData : DataSource {
         itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() + onNext))
         scope.launch {
             try { onNext(parseApiItem(api("GET", path(id)))) }
-            catch (e: ApiError) { if (e.status == 404) onNext(null) else onError(e.message ?: "Could not load $id") }
-            catch (e: Throwable) { onError(e.message ?: "Could not load $id") }
+            catch (e: ApiError) { if (e.status == 404) onNext(null) else { readAt = 0.0; onError(e.message ?: "Could not load $id") } }
+            catch (e: Throwable) { readAt = 0.0; onError(e.message ?: "Could not load $id") }
         }
         return { itemListeners = itemListeners + (id to (itemListeners[id].orEmpty() - onNext)) }
     }
@@ -416,7 +439,7 @@ object RestData : DataSource {
     }
 }
 
-/** Reloads an item in whichever real data source is active (`RestData` in local mode, `FirestoreData` otherwise). */
+/** Reloads an item in whichever real data source is active (`RestData` in local mode and for guests, `FirestoreData` otherwise). */
 suspend fun reloadItemData(id: String) {
-    if (Config.local) RestData.reload(id) else FirestoreData.reload(id)
+    if (Config.local || (Session.state as? SessionState.Member)?.guest == true) RestData.reload(id) else FirestoreData.reload(id)
 }

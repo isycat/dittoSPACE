@@ -135,6 +135,8 @@ class SessionHandler(
     private val membersProvider: suspend () -> List<Member>,
     private val tokenProvider: TokenProvider,
     private val identityToolkitBase: String = "https://identitytoolkit.googleapis.com",
+    /** Whether somebody is from outside, so that their items need approval. They read through this server only. */
+    private val isOutsider: suspend (Member) -> Boolean = { false },
 ) {
     fun install(routing: Routing) {
         routing.post("/api/session") {
@@ -207,10 +209,13 @@ class SessionHandler(
             return
         }
 
+        val guest = isOutsider(member)
         val claims = buildJsonObject {
             put("member", true)
             put("role", member.role)
             put("mid", member.id)
+            // deploy/firestore.rules refuses this before it reads anything, so such requests cost nothing.
+            if (guest) put("guest", true)
         }.toString()
         if (account.customAttributes != claims) {
             val upd = http.post("${identityToolkitBase.trimEnd('/')}/v1/projects/$projectId/accounts:update") {
@@ -266,6 +271,7 @@ class SessionHandler(
             put("member", true)
             put("id", member.id)
             put("role", member.role)
+            put("guest", guest)
         }
         call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(ok))
     }
@@ -308,7 +314,7 @@ class SessionHandler(
                 setBody(
                     buildJsonObject {
                         put("localId", account.localId)
-                        put("customAttributes", JsonObject(claims - setOf("member", "role", "mid")).toString())
+                        put("customAttributes", JsonObject(claims - setOf("member", "role", "mid", "guest")).toString())
                     }.toString(),
                 )
             }

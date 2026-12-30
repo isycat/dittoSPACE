@@ -11,7 +11,9 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import space.ditto.server.core.ActorRateLimiter
+import space.ditto.server.core.OutsideLimits
+import space.ditto.server.core.OutsideRefusal
+import space.ditto.server.core.respondOutsideRefusal
 import space.ditto.server.core.CoreJson
 import space.ditto.server.core.SecurityValidators
 import space.ditto.server.core.auth.AccessControl
@@ -55,18 +57,7 @@ class ImagesRoutes(
     private val chat: ChatService? = null,
     private val backlog: BacklogService? = null,
     private val wiki: WikiService? = null,
-    private val untrustedHourlyUploadLimiter: ActorRateLimiter = ActorRateLimiter(
-        windowMillis = 3_600_000L,
-        maxCount = 10,
-        maxBytes = 20L * 1024 * 1024,
-        nowMillis = nowMillis,
-    ),
-    private val untrustedDailyUploadLimiter: ActorRateLimiter = ActorRateLimiter(
-        windowMillis = 86_400_000L,
-        maxCount = 20,
-        maxBytes = 20L * 1024 * 1024,
-        nowMillis = nowMillis,
-    ),
+    private val limits: OutsideLimits = OutsideLimits(nowMillis = nowMillis),
 ) {
     fun install(routing: Routing) {
         routing.post("/api/images") {
@@ -323,16 +314,10 @@ class ImagesRoutes(
         val normScope = scope?.normalized()?.takeIf { it.hasPlace() }
         val trustedUploader = accessControl.isTrusted(principal.member.id, principal.member.role, project = normScope?.project)
         if (!trustedUploader) {
-            val byteCount = bytes.size.toLong()
-            val waitMs = untrustedHourlyUploadLimiter.tryAcquire(principal.member.id, byteCount).takeIf { it > 0L }
-                ?: untrustedDailyUploadLimiter.tryAcquire(principal.member.id, byteCount)
-            if (waitMs > 0L) {
-                val retryAfterSecs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-                call.response.header(HttpHeaders.RetryAfter, retryAfterSecs.toString())
-                call.respondJson(
-                    HttpStatusCode.TooManyRequests,
-                    """{"error":"rate_limited","message":"Upload limit reached. Please try again later."}""",
-                )
+            try {
+                limits.picture(principal.member.id, bytes.size.toLong())
+            } catch (e: OutsideRefusal) {
+                call.respondOutsideRefusal(e)
                 return
             }
         }
@@ -452,6 +437,14 @@ class ImagesRoutes(
         if (safeMime == null || !SecurityValidators.isAllowedImageMime(safeMime)) {
             call.respondJson(HttpStatusCode.NotFound, """{"error":"not_found"}""")
             return
+        }
+        if (!accessControl.isTrusted(principal.member.id, principal.member.role)) {
+            try {
+                limits.download(principal.member.id, first.total)
+            } catch (e: OutsideRefusal) {
+                call.respondOutsideRefusal(e)
+                return
+            }
         }
         call.response.header(HttpHeaders.CacheControl, "private, max-age=31536000, immutable")
         call.response.header("X-Content-Type-Options", "nosniff")

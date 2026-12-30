@@ -49,6 +49,11 @@ function server(may) {
     const data = structuredClone(answer(path));
     if (path === "github/status") data.events_app_configured = false;
     if (path === "access") data.config.actors = Object.fromEntries(members.map((m) => [m.id, [m.role]]));
+    if (path === "access") {
+      Object.assign(data.config.roles, { reader: ["PROJECTS_READ"], sender: ["ITEMS_CREATE"] });
+      data.config.roles.contributor.push("ITEMS_CREATE_APPROVED");
+      data.grantable_roles = Object.keys(data.config.roles).filter((r) => r !== "reader");
+    }
     if (path === "access" && !may) data.permissions = data.permissions.filter((p) => p !== "ADMIN" && !NEW.includes(p));
     return data;
   };
@@ -97,6 +102,41 @@ const TESTS = {
     await click(ok);
     await until(`!${starts("Removed people")} && !${named("Remove Corin Doe")}`);
     if (!sent.some((s) => s.startsWith("DELETE members/corin"))) throw new Error(`sent ${sent}`);
+  }],
+  "a person is added as a visitor": [true, "s-people", "Corin", async ({ run, until, click, enter, picture, sent }) => {
+    await click(button("Add member"));
+    await until(saysAll("Role", "Contributor"));
+    if (await run(saysAll("waits for approval"))) throw new Error("an ordinary role has a hint");
+    const inputs = `${dialog}.querySelectorAll("input")`;
+    await enter(`${inputs}[0]`, "vera");
+    await enter(`${inputs}[1]`, "Vera");
+    await enter(`${inputs}[2]`, "vera@example.com");
+    await click(`[...${dialog}.querySelectorAll("button")].find((b) => b.innerText.includes("Contributor"))`);
+    await until(`[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')].some((e) => e.innerText.includes("Visitor"))`);
+    if (await run(`[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')].some((e) => e.innerText.includes("Robot"))`)) throw new Error("a person can be added as a robot");
+    await click(`[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')].find((e) => e.innerText.includes("Visitor"))`);
+    await until(saysAll("From outside: can see projects that aren't private. What they send in waits for approval."));
+    await picture("add-person");
+    await click(ok);
+    await until(`!${dialog}`);
+    if (!sent.some((s) => s.startsWith("POST members ") && s.includes('"id":"vera"') && s.includes('"role":"visitor"'))) throw new Error(`sent ${sent}`);
+  }],
+  "only roles that may be given are offered": [true, "s-people", "Corin", async ({ run, until, click, picture }) => {
+    const options = `[...document.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')]`;
+    const pick = async (from, to) => {
+      await click(`[...${dialog}.querySelectorAll("button")].find((b) => b.innerText.includes("${from}"))`);
+      await until(`${options}.some((e) => e.innerText.includes("${to}"))`);
+    };
+    await click(button("Add member"));
+    await pick("Contributor", "Visitor");
+    if (await run(`${options}.some((e) => e.innerText.includes("Reader"))`)) throw new Error("a role that may not be given is offered");
+    await click(`${options}.find((e) => e.innerText.includes("Owner"))`);
+    await until(saysAll("Can do everything."));
+    await picture("add-owner");
+    await pick("Owner", "Sender");
+    await click(`${options}.find((e) => e.innerText.includes("Sender"))`);
+    await until(saysAll("What they send in waits for approval."));
+    if (await run(saysAll("From outside"))) throw new Error("says that somebody who can't read projects sees them");
   }],
   "a project's repositories change, and it is deleted and restored": [true, "s-projects", "Example IDE", async ({ run, until, click, enter, picture, sent }) => {
     await click(starts("Example CAD"));

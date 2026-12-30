@@ -33,12 +33,12 @@ async function admin(method, url, body) {
 const put = (path, data) => admin("PATCH", `${DOCS}/${path}`, { fields: fields(data) });
 
 /** A sign-in as the emulator takes it: not signed. */
-function signIn(mid, role, member = true) {
+function signIn(mid, role, member = true, more = {}) {
   const part = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, sub: `uid-${mid}`, user_id: `uid-${mid}`,
-    iat: now, auth_time: now, exp: now + 3600, firebase: { identities: {}, sign_in_provider: "custom" }, mid, role, member,
+    iat: now, auth_time: now, exp: now + 3600, firebase: { identities: {}, sign_in_provider: "custom" }, mid, role, member, ...more,
   };
   return `${part({ alg: "none", typ: "JWT" })}.${part(claims)}.`;
 }
@@ -116,26 +116,28 @@ const people = {
   vera: signIn("vera", "visitor"), // listed in a private channel, but her role may not read chat
   gone: signIn("gone", "contributor"),
   gus: signIn("gus", "guest"),
+  // Signed in as somebody from outside: nothing is read directly, not even what the roles would allow since.
+  outsider: signIn("sam", "contributor", true, { guest: true }),
   nameless: signIn(undefined, "contributor"), // a sign-in without a member id
   stranger: signIn("corin", "contributor", false), // signed in, not on the member list, says it is corin
   nobody: null,
 };
-const mids = { nameless: "nameless", stranger: "corin", nobody: "corin" };
+const mids = { outsider: "sam", nameless: "nameless", stranger: "corin", nobody: "corin" };
 
 // The sidebar's query for the private channels and direct messages somebody is in.
 const mine = {
   alex: "gdm~alex~corin~sam", corin: "dm~corin~sam dm~corin~vera gdm~alex~corin~sam hiring secret", sam: "design dm~corin~sam gdm~alex~corin~sam",
-  nora: "", gus: "", nameless: "refused", vera: "refused", gone: "refused", stranger: "refused", nobody: "refused",
+  nora: "", gus: "", outsider: "refused", nameless: "refused", vera: "refused", gone: "refused", stranger: "refused", nobody: "refused",
 };
 // Its query for the open channels.
-const open = { alex: "design general", corin: "design general", sam: "design general", nora: "design general", gus: "refused", nameless: "refused", vera: "refused", gone: "refused", stranger: "refused", nobody: "refused" };
+const open = { alex: "design general", corin: "design general", sam: "design general", nora: "design general", gus: "refused", outsider: "refused", nameless: "refused", vera: "refused", gone: "refused", stranger: "refused", nobody: "refused" };
 // Single channels and their messages.
 const reads = {
   alex: ["general", "design", "hiring", "secret", "owned", "gdm~alex~corin~sam", "odd-text", "odd-null", "odd-none"], // not other people's DMs
   corin: ["general", "design", "hiring", "secret", "owned", "dm~corin~sam", "dm~corin~vera", "gdm~alex~corin~sam"],
   sam: ["general", "design", "dm~corin~sam", "gdm~alex~corin~sam"],
   nora: ["general", "design"],
-  nameless: [],
+  nameless: [], outsider: [],
   gus: [], vera: [], gone: [], stranger: [], nobody: [],
 };
 
@@ -161,6 +163,17 @@ for (const [name, token] of Object.entries(people)) {
     check(`${name} reads messages in ${id}`, await get(token, `channels/${encodeURIComponent(id)}/chunks/000000`), want);
   }
 }
+// Boards: the visitor's own sign-in from before "guest" existed still follows their role.
+await put("boards/open", { private: false, rows: [] });
+await put("boards/closed", { private: true, allowed_members: ["sam", "vera"], rows: [] });
+for (const [name, seen] of Object.entries({ alex: "open closed", corin: "open", sam: "open closed", vera: "open closed", outsider: "", gone: "", stranger: "", nobody: "" })) {
+  for (const id of ["open", "closed"]) check(`${name} opens the board ${id}`, await get(people[name], `boards/${id}`), seen.split(" ").includes(id) ? "read" : "refused");
+}
+await put("chat_state/sam", { channels: {} });
+check("sam reads own chat state", await get(people.sam, "chat_state/sam"), "read");
+check("outsider reads own chat state", await get(people.outsider, "chat_state/sam"), "refused");
+for (const name of ["alex", "outsider"]) check(`${name} reads how much came from outside`, await get(people[name], "sys/outside_usage"), "refused");
+
 // Reading is all a browser may do.
 for (const name of ["alex", "corin"]) {
   const r = await call("PATCH", `${DOCS}/channels/hiring`, people[name], { fields: fields({ members: ["nora"] }) });
