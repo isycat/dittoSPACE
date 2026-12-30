@@ -20,7 +20,7 @@ object WakeLimits {
     /** A wake never waits longer than this after its first message, however many follow. */
     const val MAX_WAIT_MS = 30_000L
 
-    /** A message joins a wake that Claude was sent this recently and has not read yet, instead of starting another run. */
+    /** A message joins a wake that a robot was sent this recently and has not read yet, instead of waking it again. */
     const val JOIN_MS = 2 * 60 * 1000L
 
     private const val HOUR_MS = 3_600_000L

@@ -7,6 +7,7 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -199,6 +200,8 @@ class CoordinatorRegistry(
     private val quietMs: Long = WakeLimits.QUIET_MS,
     private val maxWaitMs: Long = WakeLimits.MAX_WAIT_MS,
     private val joinMs: Long = WakeLimits.JOIN_MS,
+    /** Sends a POST to a path of this server's own public address, see [OpenRequest]. Without it, posts wait for their wakes. */
+    callSelf: (suspend (path: String) -> Unit)? = null,
 ) : ChatEventListener, BacklogEventListener {
     private val registryMutex = Mutex()
     private val coordinators = SharedMap<String, CoordinatorRecord>()
@@ -234,6 +237,11 @@ class CoordinatorRegistry(
     private val yamlBudgets = SharedMap<String, RobotBudget>()
     private val persistWrites = KeyedMutex<String>()
     private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Wakes that [sendLeftBehind] still has to send. Used only while [registryMutex] is held. */
+    private val leftBehind = mutableSetOf<String>()
+
+    private val openRequest = callSelf?.let { OpenRequest(wakeScope, it) }
 
     val lastUse = LastUse(firestore, nowMillis)
     val writeLimits = WriteLimits(nowMillis)
@@ -377,8 +385,47 @@ class CoordinatorRegistry(
         }
 
         removeAppNames()
+        sendLeftBehind()
         stateLoaded = true
         syncPrivateProjectRobots()
+    }
+
+    /**
+     * Sends the wakes that were still waiting when the last server stopped. That one may only be on its way out and
+     * send them itself, so each gets [LEFT_BEHIND_MS] from its creation first.
+     */
+    private suspend fun sendLeftBehind() {
+        val fs = firestore ?: return
+        val now = nowMillis()
+        val left = registryMutex.withLock {
+            deliveries.filter {
+                it.state == "queued" && it.sentWith.isEmpty() && projectFromOwnersTarget(it.coordinator) == null &&
+                    (parseIsoTimestampMillis(it.createdAt) ?: 0L) > now - HOUR_MS
+            }.onEach { leftBehind += it.id }
+        }
+        for (d in left) {
+            wakeScope.launch {
+                try {
+                    delay((parseIsoTimestampMillis(d.createdAt) ?: 0L) + LEFT_BEHIND_MS - now)
+                    // The app on the PC has it and reports back.
+                    if (fs.getDocument("$COLLECTION_COMPANION_DELIVERIES/${d.id}") != null) return@launch
+                    val stored = fs.getDocument("$COLLECTION_DELIVERIES/${d.id}")?.let { decodeDelivery(it.id, it.fields) }
+                    if (stored == null || stored.state == "queued") {
+                        resend(d.id)
+                    } else {
+                        for (m in sentWith(d.id) + d) {
+                            changeDelivery(m.id) { if (it.state == "queued") it.copy(state = stored.state, sentAt = stored.sentAt, ackedAt = stored.ackedAt, runId = stored.runId, lastError = stored.lastError) else it }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    println("wake problem: ${d.id} was left behind by the last server and could not be sent: ${e::class.simpleName}")
+                } finally {
+                    registryMutex.withLock { leftBehind -= d.id }
+                }
+            }
+        }
     }
 
     /** Ensures robots registered for already-private projects have access unless explicitly removed by an owner. */
@@ -1120,7 +1167,7 @@ class CoordinatorRegistry(
                 when (it.state) {
                     // Apps on the PC hold a wake until the robot's turn ends, so waiting there is not a failure.
                     "sent" -> it.sentAt.isNotBlank() && it.sentAt <= before && coordinators[it.coordinator]?.let(::isClaude) == true
-                    "queued" -> it.createdAt.isNotBlank() && it.createdAt <= before
+                    "queued" -> it.createdAt.isNotBlank() && it.createdAt <= before && it.sentWith.ifEmpty { it.id } !in leftBehind
                     else -> false
                 }
             }
@@ -1784,32 +1831,34 @@ class CoordinatorRegistry(
             }
         }
         for (id in created) persistDelivery(id)
-        awaitSends(
-            toSend.map { (id, coord, wait) ->
-                wakeScope.launch {
-                    delay(wait)
-                    closeWake(id, coord.id)?.let { sendWake(it, coord) }
-                }
-            },
-            WAKE_WAIT + (toSend.maxOfOrNull { it.third } ?: 0L).milliseconds,
-        )
+        val sends = toSend.map { (id, coord, wait) ->
+            wakeScope.launch {
+                delay(wait)
+                closeWake(id, coord.id)?.let { sendWake(it, coord) }
+            }
+        }
+        val longest = toSend.maxOfOrNull { it.third } ?: 0L
+        val limit = WAKE_WAIT + longest.milliseconds
+        // A robot is told whether its wakes went out, so it waits. A person or a webhook gets the answer at once.
+        val tellsResult = authorRole.equals(ChatService.ROBOT_ROLE, ignoreCase = true) || author in coordinators
+        if (longest > 0 && !tellsResult && openRequest?.holdFor(sends, limit) == true) return
+        awaitSends(sends, limit)
     }
 
     /**
      * The wake that [coord] was sent last, if it can still take another message: reading it returns everything that
-     * joined it. Only for Claude, where every wake is a run of its own and one that stays unread is noticed. After
-     * [joinMs] a new wake goes out, because the first may never have arrived. Call it while [registryMutex] is held.
+     * joined it. After [joinMs] a new wake goes out, because the first may never have arrived. Call it while
+     * [registryMutex] is held.
      */
     private fun unreadWake(coord: CoordinatorRecord, nowMs: Long): WakeDelivery? {
-        if (!isClaude(coord)) return null
         val last = deliveries.lastOrNull { it.coordinator == coord.id && it.sentWith.isEmpty() && it.sentAt.isNotBlank() } ?: return null
         return last.takeIf { it.state == "sent" && (parseIsoTimestampMillis(it.sentAt) ?: 0L) > nowMs - joinMs }
     }
 
     /**
      * The wake to send now that the wait after message [id] is over, or null when a newer message came: then the
-     * request of that one waits and sends it. A request must stay open for it, because the server may get no
-     * processor time without one.
+     * wait of that one sends it. A request must stay open for it, because the server may get no processor time
+     * without one.
      */
     private suspend fun closeWake(id: String, coordId: String): String? = registryMutex.withLock {
         waiting[coordId]?.takeIf { it.newest == id }?.also { waiting.remove(coordId) }?.lead
@@ -2052,6 +2101,7 @@ class CoordinatorRegistry(
     }
 
     fun install(routing: Routing, verifier: SessionVerifier) {
+        openRequest?.install(routing)
         routing.get("/api/coordinators") {
             call.requireMember(verifier) { p ->
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.ROBOTS_READ)) {
@@ -2408,6 +2458,9 @@ class CoordinatorRegistry(
         private val WAKE_WAIT = 8.seconds
         private const val ACK_WINDOW_MS = 2 * 60 * 1000L
         private const val HOUR_MS = 3_600_000L
+
+        /** By then a server that still runs has sent a wake: the longest wait, and time to send it. */
+        private const val LEFT_BEHIND_MS = WakeLimits.MAX_WAIT_MS + 30_000L
         const val DAY_MS = 24 * HOUR_MS
         const val COLLECTION_DELIVERIES = "wake_deliveries"
         private val UNCONFIRMED = setOf("queued", "sent", "failed", "unread", "paused")

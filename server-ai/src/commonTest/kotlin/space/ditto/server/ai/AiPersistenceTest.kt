@@ -41,6 +41,7 @@ import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.chat.ChatService
 import space.ditto.server.core.chat.InMemoryChatStore
 import space.ditto.server.core.configureCoreServer
+import space.ditto.server.core.formatEpochMillisIso
 import space.ditto.server.core.gcp.FirestoreClient
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.git.GitHubClient
@@ -298,6 +299,34 @@ class AiPersistenceTest {
         assertEquals(mapOf("open-1" to listOf("helper")), saved.actors)
         assertEquals(mapOf("secret" to mapOf("secret-1" to listOf("robot"))), saved.projects)
         assertEquals(setOf("secret"), saved.privateProjects)
+    }
+
+    @Test
+    fun aNewServerSendsTheWakesTheLastOneLeftWaiting() = runTest {
+        val start = 1_797_900_000_000L
+        val fs = InMemoryFirestoreMock()
+        val fired = mutableListOf<String>()
+        val tasks = ClaudeWakeStore(fireOverride = { _, _, text -> fired += text; Result.success("session_1") })
+        tasks.saveCoordinatorWakeTask("demo-claude", "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire", "test-token")
+        CoordinatorRegistry(firestore = fs.client(), quietMs = 0).register(CoordinatorRecord(id = "demo-claude", project = "demo", runtime = "claude-2"))
+        fun wake(id: String, state: String, ageMs: Long, sentWith: String = "") {
+            val fields = mapOf("id" to id, "coordinator" to "demo-claude", "channel" to "demo", "author" to "erin", "text" to "text of $id",
+                "state" to state, "created_at" to formatEpochMillisIso(start - ageMs), "sent_with" to sentWith)
+            fs.docs["wake_deliveries/$id"] = JsonObject(fields.mapValues { buildJsonObject { put("stringValue", it.value) } })
+        }
+        wake("w_1", "queued", 2 * 3_600_000L)
+        wake("w_2", "queued", 600_000)
+        wake("w_3", "queued", 599_000, sentWith = "w_2")
+        wake("w_4", "sent", 600_000)
+        // The server before this one may still send it.
+        wake("w_5", "queued", 10_000)
+
+        val robots = CoordinatorRegistry(firestore = fs.client(), claudeWakeStore = tasks, nowMillis = { start }, quietMs = 0)
+        // Reading the inbox flags late wakes as failed: not the ones that are about to be sent.
+        robots.pendingFor("demo-claude")
+        withContext(Dispatchers.Default) { withTimeout(10_000) { while (robots.findDelivery("w_3")?.state != "sent") delay(20) } }
+        assertEquals(1, fired.size, fired.toString())
+        assertEquals(listOf("failed", "sent", "sent", "sent", "queued"), (1..5).map { robots.findDelivery("w_$it")?.state })
     }
 
     @Test

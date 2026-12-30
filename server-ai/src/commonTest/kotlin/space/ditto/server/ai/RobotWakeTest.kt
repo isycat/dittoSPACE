@@ -18,6 +18,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -56,6 +57,7 @@ class RobotWakeTest {
     private val b = "beta-claude-2"
     private val c = "gamma-claude-2"
     private val fired = mutableListOf<String>()
+    private val selfCalls = mutableListOf<Int>()
     private var now = 1_797_900_000_000L
     private val chatStore = InMemoryChatStore()
     private val chat = ChatService(chatStore)
@@ -70,8 +72,9 @@ class RobotWakeTest {
         nowMillis = { now },
     )
 
-    private fun robotTest(quietMs: Long = 0, maxWaitMs: Long = 60_000, joinMs: Long = 0, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
-        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, quietMs = quietMs, maxWaitMs = maxWaitMs, joinMs = joinMs)
+    private fun robotTest(quietMs: Long = 0, maxWaitMs: Long = 60_000, joinMs: Long = 0, reachable: Boolean? = null, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
+        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, quietMs = quietMs, maxWaitMs = maxWaitMs, joinMs = joinMs,
+            callSelf = reachable?.let { works -> { path -> selfCalls += client.post(if (works) path else "/elsewhere").status.value } })
         val plugin = AiServerPlugin(
             verifier = SessionVerifier { if (it == "erin") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null },
             mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
@@ -389,7 +392,7 @@ class RobotWakeTest {
     }
 
     @Test
-    fun messagesJoinAWakeThatClaudeHasNotReadYet() = robotTest(joinMs = 120_000) { robots ->
+    fun messagesJoinAWakeThatIsStillUnread() = robotTest(joinMs = 120_000) { robots ->
         say(a, "@$b one")
         now += 60_000
         assertTrue("woke $b" in say(a, "@$b two"))
@@ -412,6 +415,37 @@ class RobotWakeTest {
         robots.pause(b, "testing")
         say(a, "@$b three")
         assertEquals("paused", robots.pendingFor(b).last().state)
+    }
+
+    @Test
+    fun aPersonGetsTheAnswerBeforeTheWakeIsSent() = robotTest(quietMs = 1_000, reachable = true) { robots ->
+        chat.postMessage("alpha", "erin", "@$b one", actorRole = "owner")
+        assertEquals(0, fired.size, "the answer came only after the wake")
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (selfCalls.isEmpty()) delay(10) } }
+        assertEquals(1, fired.size, "the request of the server to itself ended before the wake was sent")
+        assertEquals(listOf(204), selfCalls)
+        assertEquals("sent", robots.pendingFor(b).single().state)
+        assertEquals(404, client.post("/api/wakes/hold/guess").status.value)
+        // A robot is told who it woke, so its call waits.
+        say(a, "@$c two")
+        assertEquals(2, fired.size)
+    }
+
+    @Test
+    fun postsCloseTogetherShareOneOpenRequest() = robotTest(quietMs = 1_000, reachable = true) { _ ->
+        for (robot in listOf(b, c, a)) chat.postMessage("alpha", "erin", "@$robot hello", actorRole = "owner")
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (selfCalls.isEmpty()) delay(10) } }
+        assertEquals(3, fired.size, "the request ended before every wake was sent")
+        assertEquals(listOf(204), selfCalls)
+        chat.postMessage("alpha", "erin", "@$b again", actorRole = "owner")
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (selfCalls.size < 2) delay(10) } }
+        assertEquals(4, fired.size, "a post after the request ended needs a new one")
+    }
+
+    @Test
+    fun aServerThatCannotReachItselfStillSendsTheWake() = robotTest(quietMs = 300, reachable = false) {
+        chat.postMessage("alpha", "erin", "@$b one", actorRole = "owner")
+        assertEquals(1, fired.size)
     }
 
     @Test

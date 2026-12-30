@@ -25,6 +25,7 @@ fun createLocalAiPlugin(
         imageStore = runtime.imageStore,
         overview = runtime.overviewRoutes,
         publicOrigin = origin,
+        selfOrigin = origin,
         firestore = LocalDocumentStore(aiDir),
         http = runtime.http,
         accessControl = runtime.accessControl,
