@@ -22,6 +22,7 @@ import platform.windows.GENERIC_ALL
 import platform.windows.GENERIC_WRITE
 import platform.windows.GetCurrentProcessId
 import platform.windows.GetFocus
+import platform.windows.GetLongPathNameW
 import platform.windows.GetTempPathW
 import platform.windows.INVALID_HANDLE_VALUE
 import platform.windows.RemoveDirectoryW
@@ -389,7 +390,10 @@ class BehaviourCheckTest {
         val tempBase = memScoped {
             val buf = allocArray<WCHARVar>(512)
             GetTempPathW(512u, buf)
-            DirectoryPickerModel.normalizeDir(buf.toKString())
+            // The temporary directory can have a short name (RUNNER~1), and a shortcut always gives the long one.
+            val long = allocArray<WCHARVar>(512)
+            val n = GetLongPathNameW(buf.toKString(), long, 512u)
+            DirectoryPickerModel.normalizeDir((if (n in 1u..511u) long else buf).toKString())
         }
         val root = DirectoryPickerModel.joinPath(tempBase, "ds-lnk-test-${GetCurrentProcessId()}")
         val browseDir = DirectoryPickerModel.joinPath(root, "browse")
