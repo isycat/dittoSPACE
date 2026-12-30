@@ -34,10 +34,14 @@ service cloud.firestore {
     // Channel access is strictly governed by document metadata (never by channel ID prefix regexes).
     // Robots write in all of them, so somebody whose items need approval ("trusted" is false) reads none.
     // DMs and group DMs are strictly restricted to their explicit members/owners (even owners cannot read other people's DMs).
+    // Don't put "data.members is list" before the members check: Firestore can't prove it for a query, so it refuses the chat
+    // sidebar's query for the channels somebody is in. The server always writes a list; with text or nothing there, the check fails
+    // and nothing opens.
+    // web/test/rules.mjs checks who may read what.
     function canReadChannel(data) {
       return (data.kind == "channel" && data.public_visible == true && hasPerm("channels_read_public"))
         || (hasPerm("trusted") && (
-             (data.members is list && me() in data.members)
+             me() in data.members
              || (data.owners is list && me() in data.owners)
            ))
         || (isOwner() && data.kind == "channel");

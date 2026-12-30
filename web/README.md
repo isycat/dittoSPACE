@@ -46,6 +46,9 @@ data that has odd values in it (`web/test/data.mjs`), and fails on any error. It
 `node web/test/dialogs.mjs` works the dialogs, menus and settings fields with keys.
 `node web/test/menus.mjs` presses beside open menus with a mouse and a finger.
 
+`FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node web/test/rules.mjs` checks with the emulator above who may read which channels under
+`deploy/firestore.rules`. Run it after every change to those rules.
+
 `node web/test/drag.mjs` moves cards, backlog rows and roadmap entries with a mouse and with a finger, on a desktop and a phone screen,
 and checks what is saved, also with an older server.
 
