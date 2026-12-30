@@ -51,7 +51,12 @@ data class Person(
     val id: String, val name: String, val agent: Boolean, val role: String, val project: String = "",
     /** Whether the signed-in person may change or remove this one, as the server says. */
     val canEdit: Boolean = false, val canRemove: Boolean = false,
-)
+    /** Somebody from outside, whom chat and robots are kept apart from, except in the projects of [trustedIn]. */
+    val outside: Boolean = false, val trustedIn: Set<String> = emptySet(),
+) {
+    /** Whether they can be assigned, mentioned or written to in [project], or everywhere when it is empty. */
+    fun reachableIn(project: String): Boolean = !outside || project.lowercase() in trustedIn
+}
 
 /** Raise [rev] when people were added, changed or removed, so that the whole page shows it. */
 object PeopleChanges {
@@ -443,6 +448,10 @@ data class AccessPolicy(
     val canEdit: Boolean,
     /** The roles this person may give to somebody they add; null when the server doesn't say. */
     val grantableRoles: List<String>? = null,
+    /** Whether anyone can sign in; null for people who may not change that. */
+    val openSignIn: Boolean? = null,
+    /** Why nobody new can become a visitor, whatever [openSignIn] says: the role is "gone" or "trusted". */
+    val openSignInProblem: String? = null,
 )
 
 fun parseAccessPolicy(d: dynamic): AccessPolicy {
@@ -470,5 +479,7 @@ fun parseAccessPolicy(d: dynamic): AccessPolicy {
         allPermissions = strList(d?.all_permissions),
         canEdit = canEdit,
         grantableRoles = if (d?.grantable_roles == null) null else strList(d.grantable_roles),
+        openSignIn = d?.open_sign_in as? Boolean,
+        openSignInProblem = d?.open_sign_in_problem as? String,
     )
 }

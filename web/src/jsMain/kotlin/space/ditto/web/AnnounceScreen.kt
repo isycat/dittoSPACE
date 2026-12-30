@@ -96,7 +96,7 @@ private fun groupLabel(g: String): String = when {
 fun AnnounceView(s: SessionState.Member) {
     val scope = rememberCoroutineScope()
     val me = me(s) ?: s.user.uid
-    val people = LocalPeople.current.filter { (k, p) -> k == p.id && k != me }.values
+    val people = LocalPeople.current.filter { (k, p) -> k == p.id && k != me && p.reachableIn("") }.values
         .sortedWith(compareBy({ !it.agent }, { it.name.lowercase() }))
     val coordsLoad = if (Features.ai) useApi("/api/coordinators") { (it.coordinators as Array<dynamic>).map(::parseCoord) } else null
     val runtimesLoad = if (Features.ai) useApi("/api/runtimes") { (it.runtimes as Array<dynamic>).map(::parseRuntime) } else null

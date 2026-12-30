@@ -117,7 +117,7 @@ private fun DialogBody(s: Dlg.Spec) {
             E("button", "ib end", attrs = mapOf("aria-label" to "Close") + tipAttrs("Close", "Esc"), onClick = { if (!busy) Dlg.cur = null }) { Icon("close") }
         }
         E("div", "imbody col") {
-            s.body?.let { E("p", "mut") { T(it) } }
+            s.body?.split("\n")?.forEach { E("p", "mut") { T(it) } }
             // The one field of a dangerous step asks for a name to be typed, and says so itself.
             val confirms = s.danger && s.fields.size == 1
             if (confirms) s.fields[0].hint?.let { E("p") { T(it) } }

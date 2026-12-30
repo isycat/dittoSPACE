@@ -43,6 +43,16 @@ class MemberAdmin(
     /** Whether [id] was in the config when it was last read. */
     fun isInConfig(id: String): Boolean = id.lowercase() in configIds
 
+    /**
+     * Everybody who may sign in, or an exception when that isn't known now: unlike [load] it never leaves out people who
+     * couldn't be read, so that nobody is taken for a stranger by mistake.
+     */
+    suspend fun loadAll(): List<Member> {
+        val base = configMembers()
+        check(base.isNotEmpty()) { "the people in the config could not be read" }
+        return mergeMembers(base, store.listMembers())
+    }
+
     suspend fun removed(): List<RemovedMember> = store.listRemoved()
 
     suspend fun isHandleRetired(id: String): Boolean = store.isHandleRetired(id)

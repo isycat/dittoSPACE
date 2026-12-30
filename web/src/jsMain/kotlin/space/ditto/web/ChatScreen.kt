@@ -804,7 +804,7 @@ val LocalMentionCands = androidx.compose.runtime.compositionLocalOf { emptyList<
 /** People and coordinators (directory, channel members, project coordinators) plus open channels. */
 private fun mentionCands(people: Map<String, Person>, ch: ChatChannel, chans: List<ChatChannel>, extraCoords: List<String>): List<MentionCand> {
     // Only canonical entries (former coordinator aliases stay in people for lookups, never as duplicate @suggestions).
-    val canonicalPeople = people.filter { (k, p) -> k == p.id }
+    val canonicalPeople = people.filter { (k, p) -> k == p.id && p.reachableIn(ch.project) }
     val members = ch.members.map(CoordDir::canon).toSet()
     val agents = ch.agents.map(CoordDir::canon).toSet()
     val ids = (canonicalPeople.keys + members + agents + extraCoords.map(CoordDir::canon)).distinct()

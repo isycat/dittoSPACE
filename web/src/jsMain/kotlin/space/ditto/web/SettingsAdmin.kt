@@ -14,6 +14,7 @@ import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
 import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.T
+import space.ditto.web.ui.tip
 import space.ditto.web.ui.tipAttrs
 
 /** Editing, removing and restoring people, and deleting and restoring projects, in Settings. */
@@ -43,6 +44,68 @@ private fun roleHint(permissions: List<String>): String? = when {
     "ADMIN" in permissions -> "Can do everything."
     "ITEMS_CREATE_APPROVED" in permissions -> null
     else -> (if ("PROJECTS_READ" in permissions) "From outside: can see projects that aren't private. " else "") + "What they send in waits for approval."
+}
+
+/** Lets anyone sign in, or only the people who were added. Only for who may change it, which the server says. */
+@Composable
+internal fun OpenSignIn(policy: AccessPolicy, onReload: () -> Unit) {
+    val saved = policy.openSignIn ?: return
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val problem = policy.openSignInProblem?.let { "Nobody new can get in: the Visitor role is $it." }
+    val stuck = !saved && problem != null
+    suspend fun save(open: Boolean) {
+        api("PUT", "/api/access/sign-in", json("open" to open))
+        onReload()
+    }
+    E("div", "set-list set-open") {
+        E("div", "set-piece") {
+            Button({
+                classes("set-row", "set-switch")
+                attr("type", "button"); attr("role", "switch"); attr("aria-checked", saved.toString())
+                if (stuck) { attr("aria-disabled", "true"); tip(problem!!) }
+                onClick {
+                    if (busy || stuck) return@onClick
+                    if (!saved) {
+                        Dlg.confirm("Let anyone sign in?", openSignInText(policy), "Let anyone in", danger = false) { save(true) }
+                        return@onClick
+                    }
+                    busy = true
+                    scope.launch {
+                        try {
+                            save(false)
+                            Ui.toast("Only people you add can sign in now. Those who already joined keep their account.")
+                        } catch (e: Throwable) {
+                            Ui.toast("Could not turn it off: ${e.message}")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            }) {
+                E("span", "set-name") { E("span", "set-name-main") { T("Anyone can sign in") } }
+                E("span", "switch")
+            }
+        }
+        if (saved && problem != null) E("p", "set-role-note row", "gap:6px", attrs = mapOf("role" to "status")) { Icon("warning", "s"); T(problem) }
+    }
+}
+
+/** What anyone gets by signing in, by what the visitor role allows today. */
+private fun openSignInText(policy: AccessPolicy): String {
+    val may = policy.roles["visitor"].orEmpty()
+    val accounts = listOfNotNull("Google".takeIf { "google" in Config.providers }, "GitHub".takeIf { "github" in Config.providers }).joinToString(" or ")
+    val all = Projects.list.size
+    val public = Projects.list.count { !it.private && it.id.lowercase() !in policy.privateProjects }
+    val read = listOfNotNull(
+        ("$public of your $all project" + (if (all == 1) "" else "s") + (if ("BACKLOG_READ" in may) ", with items, comments and roadmaps" else "")).takeIf { "PROJECTS_READ" in may },
+        "the public wiki pages".takeIf { "WIKI_READ_PUBLIC" in may },
+        "the names and pictures of your team",
+    )
+    val list = if (read.size == 1) read[0] else read.dropLast(1).joinToString(", ") + ", and " + read.last()
+    return "Anyone with a $accounts account can then sign in as a visitor. They can read $list." +
+        (if ("ITEMS_CREATE" in may) " What they send in waits for approval." else "") +
+        (if (Config.privacy) "" else "\nThe sign-in page has no Privacy link yet.")
 }
 
 private fun requireSignIn(v: Map<String, String>) {
@@ -234,6 +297,7 @@ private fun DataLogRow.says(name: (String) -> String): String {
         "changed" -> "changed $whose " + fields.map {
             when (it) { "google" -> "Google email"; "github" -> "GitHub user id"; else -> it }
         }.ifEmpty { listOf("details") }.joinToString(" and ")
+        "joined" -> "signed in for the first time and got an account"
         "removed" -> "removed ${name(person)}"
         "restored" -> "restored ${name(person)}"
         "erased" -> if (own) "deleted their own account" else "deleted ${name(person)} for good"

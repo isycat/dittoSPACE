@@ -409,12 +409,20 @@ class ProfileRoutes(
                 val seesAll = accessControl == null || accessControl.isTrusted(p.member.id, p.member.role)
                 val arr = buildJsonArray {
                     for (m in list) {
+                        val outside = accessControl != null && !accessControl.isTrusted(m.id, m.role)
+                        val trustedIn = if (outside) accessControl.projectsTrusting(m.id, m.role) else emptyList()
+                        // People from outside don't get to know each other: anybody may be one of them.
+                        if (!seesAll && outside && trustedIn.isEmpty() && m.id != p.member.id) continue
                         val view = buildMemberView(m, store.getProfile(m.id))
-                        // Items show who wrote them, so everybody gets names and pictures.
+                        // Items show who wrote them, so everybody gets the names and pictures of the team.
                         val seen = if (seesAll || m.id == p.member.id) view else JsonObject(view - "role" - "status")
                         val allowed = buildJsonObject {
                             if (people?.mayEdit(p.member, m) == true) put("can_edit", true)
                             if (people?.mayRemove(p.member, m) == true) put("can_remove", true)
+                            if (seesAll && outside) {
+                                put("outside", true)
+                                put("trusted_in", buildJsonArray { trustedIn.forEach { add(JsonPrimitive(it)) } })
+                            }
                         }
                         add(JsonObject(seen + allowed))
                     }

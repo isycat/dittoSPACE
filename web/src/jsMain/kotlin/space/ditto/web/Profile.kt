@@ -99,7 +99,8 @@ suspend fun loadMembers(): Map<String, Person> = try {
         val id = it.id as String
         val name = (it.name as String?)?.ifBlank { null } ?: (it.handle as String?) ?: id
         val role = (it.role as String?)?.ifBlank { null } ?: "contributor"
-        id to Person(id, name, false, role, canEdit = it.can_edit == true, canRemove = it.can_remove == true)
+        id to Person(id, name, false, role, canEdit = it.can_edit == true, canRemove = it.can_remove == true,
+            outside = it.outside == true, trustedIn = (it.trusted_in as? Array<String>).orEmpty().map { p -> p.lowercase() }.toSet())
     }
 } catch (_: Throwable) { emptyMap() }
 

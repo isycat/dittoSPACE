@@ -24,13 +24,13 @@ private const val MB = 1024L * 1024L
 private const val EVERYONE = "everyone"
 
 /** Somebody from outside reached a limit. The call ends with 429 and this [message]. */
-class OutsideRefusal(val waitMillis: Long, override val message: String) : RuntimeException(message)
+class OutsideRefusal(val waitMillis: Long, override val message: String, val code: String = "rate_limited") : RuntimeException(message)
 
 suspend fun ApplicationCall.respondOutsideRefusal(e: OutsideRefusal) {
     response.header(HttpHeaders.RetryAfter, ((e.waitMillis + 999L) / 1000L).coerceAtLeast(1L).toString())
     respondJson(
         HttpStatusCode.TooManyRequests,
-        buildJsonObject { put("error", "rate_limited"); put("message", e.message) }.toString(),
+        buildJsonObject { put("error", e.code); put("message", e.message) }.toString(),
     )
 }
 
@@ -42,6 +42,11 @@ data class OutsideNumbers(
     /** A look at a wiki page's history makes the server ask GitHub several times, which allows it 5,000 requests an hour. */
     val historiesPerHour: Int = 30,
     val historiesPerHourTogether: Int = 200,
+    /** New accounts of people who sign in without having been added, by network address. */
+    val joinsPerHour: Int = 5,
+    val joinsPerDayTogether: Int = 100,
+    /** People from outside with an account. The server reads and keeps everybody's, so this bounds what they cost for good. */
+    val peopleTogether: Int = 500,
     val itemsPerHour: Int = 10,
     val itemsPerDay: Int = 20,
     val itemsPerDayTogether: Int = 200,
@@ -99,6 +104,8 @@ class OutsideLimits(
     private val allRequests = limiter(HOUR, numbers.requestsPerHourTogether)
     private val histories = limiter(HOUR, numbers.historiesPerHour)
     private val allHistories = limiter(HOUR, numbers.historiesPerHourTogether)
+    private val joins = limiter(HOUR, numbers.joinsPerHour)
+    private val allJoins = limiter(DAY, numbers.joinsPerDayTogether)
     private val hourItems = limiter(HOUR, numbers.itemsPerHour)
     private val dayItems = limiter(DAY, numbers.itemsPerDay)
     private val hourPictures = limiter(HOUR, numbers.picturesPerHour)
@@ -127,6 +134,12 @@ class OutsideLimits(
         val message = "You looked at many page histories recently. Please try again later."
         histories.take(who, message)
         allHistories.take(EVERYONE, message)
+    }
+
+    /** Somebody at [address] signs in without having been added, while [people] from outside have an account. */
+    suspend fun join(address: String, people: Int) {
+        val wait = if (people >= numbers.peopleTogether) DAY else joins.tryAcquire(address).takeIf { it > 0L } ?: allJoins.tryAcquire(EVERYONE)
+        if (wait > 0L) throw OutsideRefusal(wait, "No new accounts right now. Please try again later.", "no_new_accounts")
     }
 
     /**

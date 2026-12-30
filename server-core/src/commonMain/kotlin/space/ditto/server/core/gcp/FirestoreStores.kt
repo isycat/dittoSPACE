@@ -2,6 +2,8 @@ package space.ditto.server.core.gcp
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -38,9 +40,18 @@ import kotlin.concurrent.Volatile
  * Firestore-backed [ProfileStore] reading/writing `profiles/{memberId}`.
  */
 class FirestoreProfileStore(
-    private val fs: FirestoreClient,
+    private val fs: DocumentStore,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : ProfileStore {
+    /** A list of people asks for everybody's, and each would be a read. Changes are made through this server only. */
+    private val kept = SharedMap<String, Pair<Long, MemberProfile>>()
+
     override suspend fun getProfile(memberId: String): MemberProfile {
+        kept[memberId]?.let { (until, profile) -> if (nowMillis() < until) return profile }
+        return read(memberId).also { kept[memberId] = nowMillis() + PEOPLE_KEPT_MS to it }
+    }
+
+    private suspend fun read(memberId: String): MemberProfile {
         val doc = fs.getDocument("profiles/$memberId") ?: return MemberProfile()
         val f = doc.fields
         return MemberProfile(
@@ -62,12 +73,19 @@ class FirestoreProfileStore(
             put("photo_from", profile.photoFrom)
             put("avatar_hash", profile.avatarHash)
         }
+        kept.remove(memberId)
         fs.patchDocument("profiles/$memberId", fields)
+        kept[memberId] = nowMillis() + PEOPLE_KEPT_MS to profile
     }
 
-    override suspend fun deleteProfile(memberId: String): Boolean =
-        fs.deleteDocument("profiles/$memberId")
+    override suspend fun deleteProfile(memberId: String): Boolean {
+        kept.remove(memberId)
+        return fs.deleteDocument("profiles/$memberId").also { kept.remove(memberId) }
+    }
 }
+
+/** How long people and their profiles are kept in memory, so that many of them don't cost many reads. */
+private const val PEOPLE_KEPT_MS = 10 * 60_000L
 
 /**
  * Firestore-backed [MemberStore] reading/writing server-only `members/{id}` documents.
@@ -77,9 +95,29 @@ class FirestoreProfileStore(
  */
 class FirestoreMemberStore(
     private val fs: DocumentStore,
+    private val nowMillis: () -> Long = ::currentEpochMillis,
 ) : MemberStore {
+    /** The whole list, until when it counts. Changes are made through this server only, and each one ends it. */
+    @Volatile
+    private var kept: Pair<Long, List<FirestoreDocument>>? = null
+    private val listing = Mutex()
+
+    private suspend fun allDocuments(): List<FirestoreDocument> = listing.withLock {
+        kept?.let { (until, docs) -> if (nowMillis() < until) return docs }
+        fs.listDocuments("members").also { kept = nowMillis() + PEOPLE_KEPT_MS to it }
+    }
+
+    /** Makes a change to the documents, while nobody reads the list. */
+    private suspend fun <T> changing(change: suspend () -> T): T = listing.withLock {
+        try {
+            change()
+        } finally {
+            kept = null
+        }
+    }
+
     override suspend fun listMembers(): List<Member> {
-        val docs = fs.listDocuments("members")
+        val docs = allDocuments()
         return docs.mapNotNull { doc -> if (isTakenOut(doc)) null else memberOf(doc) }
     }
 
@@ -107,10 +145,11 @@ class FirestoreMemberStore(
         )
     }
 
-    override suspend fun saveMember(member: Member) {
+    override suspend fun saveMember(member: Member) = changing {
         val clean = member.id.trim().lowercase()
         check(!isHandleRetired(clean)) { "Handle @$clean was previously used and cannot be reused." }
         fs.patchDocument("members/$clean", fieldsOf(clean, member))
+        Unit
     }
 
     private fun fieldsOf(id: String, member: Member): JsonObject = buildJsonObject {
@@ -126,7 +165,9 @@ class FirestoreMemberStore(
         put("firebase_uid", member.firebaseUid)
     }
 
-    override suspend fun removeMember(removed: RemovedMember): Boolean {
+    override suspend fun removeMember(removed: RemovedMember): Boolean = changing { takeOut(removed) }
+
+    private suspend fun takeOut(removed: RemovedMember): Boolean {
         val raw = removed.member.id.trim()
         val clean = raw.lowercase()
         val isLegacy = raw != clean && fs.getDocument("members/$clean") == null
@@ -148,7 +189,7 @@ class FirestoreMemberStore(
         return true
     }
 
-    override suspend fun listRemoved(): List<RemovedMember> = fs.listDocuments("members").mapNotNull(::removedOf)
+    override suspend fun listRemoved(): List<RemovedMember> = allDocuments().mapNotNull(::removedOf)
 
     private fun removedOf(doc: FirestoreDocument): RemovedMember? {
         val at = removedAt(doc).ifEmpty { return null }
@@ -158,7 +199,9 @@ class FirestoreMemberStore(
         return RemovedMember(memberOf(doc) ?: return null, at, doc.fields["removed_by"]?.jsonPrimitive?.contentOrNull.orEmpty(), roles)
     }
 
-    override suspend fun restoreMember(id: String): Member? {
+    override suspend fun restoreMember(id: String): Member? = changing { bringBack(id) }
+
+    private suspend fun bringBack(id: String): Member? {
         val clean = id.trim().lowercase()
         if (clean.isEmpty()) return null
         val member = fs.getDocument("members/$clean")?.let(::removedOf)?.member ?: return null
@@ -171,7 +214,9 @@ class FirestoreMemberStore(
         const val EVERYWHERE = "*"
     }
 
-    override suspend fun deleteMember(id: String): Boolean {
+    override suspend fun deleteMember(id: String): Boolean = changing { erase(id) }
+
+    private suspend fun erase(id: String): Boolean {
         val raw = id.trim()
         val clean = raw.lowercase()
         if (clean.isEmpty()) return false

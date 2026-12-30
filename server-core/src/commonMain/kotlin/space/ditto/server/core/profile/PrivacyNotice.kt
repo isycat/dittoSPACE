@@ -50,14 +50,15 @@ private fun hostedSections(facts: PrivacyFacts): List<Pair<String, List<String>>
     facts.contact.takeIf { it.isNotBlank() }?.let { "Who runs this" to listOf(it) },
     "What is stored" to listOf(
         "Your account: handle, name, role, and the Google email or GitHub user id that you sign in with.",
+        "If the owners let anyone sign in, your first sign-in makes an account for you, with a random handle and the name from your Google or GitHub account. To limit how many accounts are made, the server remembers your network address in memory for up to a day and doesn't save it.",
         "Your profile: status, picture, and how far you have read in each channel.",
         "What you write and upload: items, comments, reactions, messages, wiki pages and files, under your handle.",
         "Sign-in goes through Firebase Authentication, a Google service. It keeps its own record of your sign-in, with your email and name.",
         "Feedback sent from an app without signing in is stored without a name. To limit how often somebody can send, the server remembers their network address in memory for up to a day and doesn't save it.",
     ),
     "Who sees it" to listOfNotNull(
-        "People here see your name, handle, role, status and picture, and what you write in the projects and channels they can open.",
-        "Owners, and others who may manage people, can also see and change how you sign in. That is written to a log which only owners can read. The log also says who added, removed, restored or deleted somebody, and who downloaded their own data. It holds handles and times, never the details themselves.",
+        "People here see your name, handle, role, status and picture, and what you write in the projects and channels they can open. Visitors don't see other visitors' names and pictures, only the handle on what they wrote.",
+        "Owners, and others who may manage people, can also see and change how you sign in. That is written to a log which only owners can read. The log also says who added, removed, restored or deleted somebody, who got an account by signing in, and who downloaded their own data. It holds handles and times, never the details themselves.",
         "Google processes your sign-in.".takeIf { !facts.googleCloud },
         "Google processes your sign-in, and hosts the database with accounts, profiles and messages.".takeIf { facts.googleCloud },
         "GitHub hosts the repository with items, comments and wiki pages. They name people by handle. An account that was set up in that repository, such as the first owner's, is stored there with its email.".takeIf { facts.github },

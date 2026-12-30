@@ -11,8 +11,11 @@ import { inTab, sleep, startChrome, startSite } from "./site.mjs";
 const pictures = process.argv[2];
 const NEW = ["PROJECTS_DELETE", "MEMBERS_WRITE", "MEMBERS_REMOVE"];
 
-/** A server that keeps people and projects. `may` is whether the signed-in person has the permissions to change them. */
-function server(may) {
+/**
+ * A server that keeps people and projects. `may` is whether the signed-in person has the permissions to change them. With
+ * `problem`, "gone" or "trusted", that is what is wrong with the visitor role, and anyone may sign in at first.
+ */
+function server(may, problem) {
   const at = new Date().toISOString();
   let members = [
     { id: "alex", name: "Alex", role: "owner" },
@@ -22,6 +25,7 @@ function server(may) {
   projects = projects.slice(0, 3);
   const signIn = { google: "corin@example.com", github_id: "" };
   const sent = [];
+  let open = !!problem;
   const api = async (method, path, text) => {
     const body = text ? JSON.parse(text) : {};
     if (method !== "GET") sent.push(`${method} ${path} ${text}`);
@@ -41,6 +45,7 @@ function server(may) {
       if (action === "restore") { deleted = []; projects = [...projects, p]; }
       return p;
     }
+    if (path === "access/sign-in") { open = body.open; return { open }; }
     if (method !== "GET") return { ok: true };
     if (path === "members") return { members };
     if (path === "removed-members") return may ? { members: removed } : null;
@@ -54,6 +59,7 @@ function server(may) {
       data.config.roles.contributor.push("ITEMS_CREATE_APPROVED");
       data.grantable_roles = Object.keys(data.config.roles).filter((r) => r !== "reader");
     }
+    if (path === "access" && may) { data.open_sign_in = open; if (problem) data.open_sign_in_problem = problem; }
     if (path === "access" && !may) data.permissions = data.permissions.filter((p) => p !== "ADMIN" && !NEW.includes(p));
     return data;
   };
@@ -103,6 +109,36 @@ const TESTS = {
     await until(`!${starts("Removed people")} && !${named("Remove Corin Doe")}`);
     if (!sent.some((s) => s.startsWith("DELETE members/corin"))) throw new Error(`sent ${sent}`);
   }],
+  "anyone can be let in, and kept out again": [true, "s-people", "Corin", async ({ run, until, click, picture, sent }) => {
+    const row = `[...document.querySelectorAll('[role="switch"]')].find((b) => b.innerText.trim() === "Anyone can sign in")`;
+    const is = (on) => `${row}?.getAttribute("aria-checked") === "${on}"`;
+    await until(is(false));
+    await picture("sign-in-closed");
+    await click(row);
+    await until(saysAll("Let anyone sign in?", "Google or GitHub account can then sign in as a visitor", "They can read 2 of your 3 projects, with items, comments and roadmaps, the public wiki pages, and the names and pictures of your team.", "What they send in waits for approval.", "no Privacy link yet"));
+    if (sent.length) throw new Error(`sent before the answer: ${sent}`);
+    await picture("let-anyone-in");
+    await click(ok);
+    await until(is(true));
+    if (!sent.some((s) => s.startsWith("PUT access/sign-in") && s.includes('"open":true'))) throw new Error(`sent ${sent}`);
+    await picture("sign-in-open");
+    await click(row);
+    await until(is(false));
+    await until(`document.body.innerText.includes("Those who already joined keep their account.")`);
+    if (await run(`!!${dialog}`)) throw new Error("turning it off asks");
+  }],
+  "a visitor role that lets nobody in is named": [true, "s-people", "Corin", async ({ run, until, click, picture, sent }) => {
+    const row = `document.querySelector(".set-open .set-switch")`;
+    const warning = `document.querySelector(".set-open").innerText.includes("Nobody new can get in: the Visitor role is trusted.")`;
+    await until(warning);
+    await picture("sign-in-stuck");
+    await click(row);
+    await until(`${row}.getAttribute("aria-disabled") === "true" && !(${warning})`);
+    await picture("sign-in-dimmed");
+    const before = sent.length;
+    await click(row);
+    if ((await run(`!!${dialog}`)) || sent.length !== before) throw new Error("it can be turned on");
+  }, "trusted"],
   "a person is added as a visitor": [true, "s-people", "Corin", async ({ run, until, click, enter, picture, sent }) => {
     await click(button("Add member"));
     await until(saysAll("Role", "Contributor"));
@@ -203,7 +239,7 @@ const TESTS = {
     if (compact) return;
     await click(starts("Example CAD"));
     await until(named("Add repository for Example CAD"));
-    for (const what of [named("Edit Corin"), named("Remove Corin"), button("Add member"), button("Delete project"), starts("Deleted projects")]) {
+    for (const what of [named("Edit Corin"), named("Remove Corin"), `document.querySelector(".set-open")`, button("Add member"), button("Delete project"), starts("Deleted projects")]) {
       if (await run(`!!${what}`)) throw new Error(`offered: ${what}`);
     }
   }],
@@ -212,8 +248,8 @@ const TESTS = {
 const chrome = await startChrome();
 let failed = 0;
 const screens = { wide: { width: 1300, height: 900, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
-await Promise.all(Object.entries(screens).flatMap(([size, screen]) => Object.entries(TESTS).map(async ([name, [may, section, text, test]]) => {
-  const { api, sent } = server(may);
+await Promise.all(Object.entries(screens).flatMap(([size, screen]) => Object.entries(TESTS).map(async ([name, [may, section, text, test, problem]]) => {
+  const { api, sent } = server(may, problem);
   const site = await startSite({ demo: true, demoApi: true, firebase: {} }, api);
   const problems = await inTab(chrome, screen, async ({ tab, run, shows, open }) => {
     const until = async (condition) => {

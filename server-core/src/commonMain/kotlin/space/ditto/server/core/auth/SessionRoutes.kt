@@ -29,8 +29,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import space.ditto.server.core.CoreJson
+import space.ditto.server.core.OutsideRefusal
 import space.ditto.server.core.gcp.TokenProvider
 import space.ditto.server.core.receiveBoundedText
+import space.ditto.server.core.reports.clientAddress
+import space.ditto.server.core.respondOutsideRefusal
 
 private const val SESSION_DAYS = 14
 private const val SESSION_MAX_AGE_SECONDS = SESSION_DAYS * 24 * 3600
@@ -41,15 +44,18 @@ private data class SessionRequest(
 )
 
 @Serializable
-private data class IdentityProviderInfo(
+internal data class IdentityProviderInfo(
     val providerId: String = "",
+    val displayName: String = "",
+    val screenName: String = "",
     val rawId: String = "",
     val email: String = "",
 )
 
 @Serializable
-private data class IdentityAccount(
+internal data class IdentityAccount(
     val localId: String = "",
+    val displayName: String = "",
     val email: String = "",
     val emailVerified: Boolean = false,
     val customAttributes: String = "",
@@ -137,10 +143,16 @@ class SessionHandler(
     private val identityToolkitBase: String = "https://identitytoolkit.googleapis.com",
     /** Whether somebody is from outside, so that their items need approval. They read through this server only. */
     private val isOutsider: suspend (Member) -> Boolean = { false },
+    /** Gives an account to people who were never added, while the owners allow that. */
+    private val selfSignUp: SelfSignUp? = null,
 ) {
     fun install(routing: Routing) {
         routing.post("/api/session") {
-            handle(call)
+            try {
+                handle(call)
+            } catch (e: OutsideRefusal) {
+                call.respondOutsideRefusal(e)
+            }
         }
         routing.delete("/api/session") {
             call.response.cookies.append(
@@ -197,7 +209,7 @@ class SessionHandler(
             return
         }
         val account = users[0]
-        val member = matchMember(membersProvider(), account)
+        val member = matchMember(membersProvider(), account) ?: selfSignUp?.join(account, clientAddress(call))
         if (member == null) {
             call.respondJson(HttpStatusCode.Forbidden, """{"error":"not_a_member"}""")
             return
@@ -321,35 +333,34 @@ class SessionHandler(
             check(changed.status == HttpStatusCode.OK) { "the sign-in service answered ${changed.status.value} to the change" }
         }
     }
+}
 
-    companion object {
-        private fun matchMember(members: List<Member>, account: IdentityAccount): Member? {
-            if (account.localId.isNotBlank()) {
-                members.firstOrNull { it.firebaseUid.isNotBlank() && it.firebaseUid == account.localId }?.let { return it }
-            }
-            for (p in account.providers) {
-                for (m in members) {
-                    when (p.providerId) {
-                        "google.com" -> {
-                            if (account.emailVerified && (m.matchesEmail(p.email) || m.matchesEmail(account.email))) {
-                                return m
-                            }
-                        }
-                        "github.com" -> {
-                            if (m.githubId != 0L && p.rawId == m.githubId.toString()) {
-                                return m
-                            }
-                            if (account.emailVerified && m.matchesEmail(account.email)) {
-                                return m
-                            }
-                        }
+/** The one of [members] whose sign-in [account] is. */
+internal fun matchMember(members: List<Member>, account: IdentityAccount): Member? {
+    if (account.localId.isNotBlank()) {
+        members.firstOrNull { it.firebaseUid.isNotBlank() && it.firebaseUid == account.localId }?.let { return it }
+    }
+    for (p in account.providers) {
+        for (m in members) {
+            when (p.providerId) {
+                "google.com" -> {
+                    if (account.emailVerified && (m.matchesEmail(p.email) || m.matchesEmail(account.email))) {
+                        return m
+                    }
+                }
+                "github.com" -> {
+                    if (m.githubId != 0L && p.rawId == m.githubId.toString()) {
+                        return m
+                    }
+                    if (account.emailVerified && m.matchesEmail(account.email)) {
+                        return m
                     }
                 }
             }
-            if (account.emailVerified && account.email.isNotBlank()) {
-                members.firstOrNull { it.matchesEmail(account.email) }?.let { return it }
-            }
-            return null
         }
     }
+    if (account.emailVerified && account.email.isNotBlank()) {
+        members.firstOrNull { it.matchesEmail(account.email) }?.let { return it }
+    }
+    return null
 }

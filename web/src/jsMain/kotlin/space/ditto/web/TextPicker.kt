@@ -30,8 +30,9 @@ typealias TextPicker = (before: String, whole: Boolean) -> TextPick?
 @Composable
 fun rememberTextPicker(pages: List<PageRef>): TextPicker {
     val people = LocalPeople.current
-    val who = remember(people) {
+    val who = remember(people, Config.project) {
         people.values
+            .filter { it.reachableIn(Config.project) }
             .sortedWith(compareBy<Person> { it.agent }.thenBy { it.name.lowercase() })
             .map { p -> PickOption(p.id, p.name.ifBlank { p.id }, "@${p.id} ", bot = p.agent || CoordDir.looksLikeCoordinator(p.id)) }
     }

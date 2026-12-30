@@ -18,6 +18,9 @@ import kotlin.random.Random
 enum class DataAction(val code: String) {
     OPENED("opened"),
     ADDED("added"),
+
+    /** They signed in without having been added. */
+    JOINED("joined"),
     CHANGED("changed"),
     REMOVED("removed"),
     RESTORED("restored"),

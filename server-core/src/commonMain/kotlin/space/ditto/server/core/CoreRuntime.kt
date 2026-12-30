@@ -9,6 +9,7 @@ import space.ditto.server.core.auth.InMemoryMemberStore
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberAdmin
 import space.ditto.server.core.auth.MemberStore
+import space.ditto.server.core.auth.SelfSignUp
 import space.ditto.server.core.auth.SessionHandler
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.auth.firstOwner
@@ -45,6 +46,7 @@ import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
+import space.ditto.server.core.profile.DataAction
 import space.ditto.server.core.profile.FirestorePersonalDataLogStore
 import space.ditto.server.core.profile.InMemoryPersonalDataLogStore
 import space.ditto.server.core.profile.InMemoryProfileStore
@@ -238,6 +240,7 @@ class CoreRuntime(
                 SessionVerifier { null }
             }
 
+            val dataLog = PersonalDataLog(if (fs != null) FirestorePersonalDataLogStore(fs) else InMemoryPersonalDataLogStore())
             val sessionHandler = if (firebaseProject.isNotBlank() && firebaseApiKey.isNotBlank()) {
                 SessionHandler(
                     http = http,
@@ -246,7 +249,18 @@ class CoreRuntime(
                     membersProvider = membersProvider,
                     tokenProvider = tokenProvider,
                     // While the saved roles are unread, nobody is taken for a guest by mistake.
-                    isOutsider = { accessControl.isSavedConfigRead() && !accessControl.isTrusted(it.id, it.role) },
+                    isOutsider = {
+                        val outsider = accessControl.isSavedConfigRead() && !accessControl.isTrusted(it.id, it.role)
+                        if (outsider) outsideLimits.request(it.id)
+                        outsider
+                    },
+                    selfSignUp = SelfSignUp(
+                        accessControl,
+                        admin = { memberAdmin },
+                        membersProvider = membersProvider,
+                        limits = outsideLimits,
+                        onJoined = { dataLog.addDone(it.id, DataAction.JOINED, it.id) },
+                    ),
                 )
             } else {
                 null
@@ -322,6 +336,7 @@ class CoreRuntime(
                     board = env("DS_BOARD"),
                     boardName = env("DS_BOARD_NAME"),
                     privacy = privacyContact.isNotEmpty(),
+                    openSignIn = accessControl::isSignInOpen,
                 ),
             )
 
@@ -420,7 +435,7 @@ class CoreRuntime(
                     memberAdmin = memberAdmin,
                     chat = chatService,
                     backlog = backlogService,
-                    dataLog = PersonalDataLog(if (fs != null) FirestorePersonalDataLogStore(fs) else InMemoryPersonalDataLogStore()),
+                    dataLog = dataLog,
                     privacy = PrivacyFacts(
                         contact = privacyContact,
                         googleCloud = fs != null,

@@ -1,5 +1,6 @@
 package space.ditto.web
 
+import space.ditto.web.fb.User
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import space.ditto.web.ai.AiWebPlugin
@@ -49,7 +50,8 @@ fun App() {
         SessionState.Loading, is SessionState.Checking -> Splash()
         SessionState.SignedOut -> SignIn(null)
         is SessionState.Failed -> SignIn(s.message, s.fixUrl)
-        is SessionState.NotMember -> NotMember(s)
+        is SessionState.NotMember -> TurnedAway(s.user, "lock", "Not on the member list", "Ask the owner to add this account.")
+        is SessionState.NoNewAccounts -> TurnedAway(s.user, "schedule", "No new accounts right now", "Try again later.")
         is SessionState.Member -> {
             val plugins = WebPluginRegistry(
                 if (!Features.ai) emptyList() else listOf(
@@ -98,7 +100,7 @@ private fun SignIn(error: String?, fixUrl: String? = null) {
     Card {
         Brand()
         H1({ style { property("margin-bottom", "8px") } }) { Text("Sign in") }
-        P({ classes("mut"); style { property("margin-bottom", "24px") } }) { Text("Use an account that has been added as a member.") }
+        P({ classes("mut"); style { property("margin-bottom", "24px") } }) { Text(if (Config.openSignIn) "If you're new, signing in creates an account." else "Use an account that has been added as a member.") }
         Div({ classes("col"); style { property("gap", "10px") } }) {
             if ("google" in Config.providers) ProviderButton("google", "Continue with Google", G_SVG)
             if ("github" in Config.providers) ProviderButton("github", "Continue with GitHub", GH_SVG)
@@ -134,14 +136,14 @@ private fun ProviderButton(id: String, label: String, svg: String) {
 }
 
 @Composable
-private fun NotMember(s: SessionState.NotMember) {
+private fun TurnedAway(user: User, icon: String, title: String, what: String) {
     Card {
-        Span({ classes("kind", "bug", "big-kind") }) { Icon("lock", "l") }
-        H1({ style { property("margin-bottom", "8px") } }) { Text("Not on the member list") }
+        Span({ classes("kind", "bug", "big-kind") }) { Icon(icon, "l") }
+        H1({ style { property("margin-bottom", "8px") } }) { Text(title) }
         P({ classes("mut"); style { property("margin-bottom", "24px") } }) {
             Text("You signed in as ")
-            TagElement<HTMLElement>("b", { style { property("color", "var(--ink)") } }) { Text(s.user.label()) }
-            Text(". Ask the owner to add this account.")
+            TagElement<HTMLElement>("b", { style { property("color", "var(--ink)") } }) { Text(user.label()) }
+            Text(". $what")
         }
         Button({ classes("btn", "out"); onClick { Session.signOutNow() } }) { Text("Sign out") }
         PrivacyLink()

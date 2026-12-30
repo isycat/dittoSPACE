@@ -323,7 +323,7 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
         is SessionState.Checking -> "checking"
         SessionState.SignedOut -> "signed_out"
         is SessionState.Failed -> "failed"
-        is SessionState.NotMember -> "not_member"
+        is SessionState.NotMember, is SessionState.NoNewAccounts -> "not_member"
         is SessionState.Member -> "member:${sessionState.mid ?: sessionState.user.uid}:${sessionState.role}"
     }
 

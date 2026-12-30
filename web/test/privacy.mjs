@@ -53,10 +53,16 @@ const TESTS = {
     await run(`document.querySelector('[aria-label="Back"]').click()`);
     await until(LINK);
   }],
+  "when anyone can sign in": [{ firebase, providers: ["google"], openSignIn: true }, "/", async ({ run, until, picture }) => {
+    await until(`document.querySelector("h1")?.innerText === "Sign in"`);
+    await picture("sign-in-open");
+    same("what happens to new people", await run(`document.body.innerText.includes("If you're new, signing in creates an account.")`), true);
+  }],
   "by its address": [{ firebase, providers: ["google"] }, "/privacy", async ({ run, until }) => {
     await until(`document.querySelectorAll(".privacy h2").length === 6`);
     await run(`document.querySelector('[aria-label="Back"]').click()`);
     await until(`document.querySelector("h1")?.innerText === "Sign in"`);
+    same("only for people who were added", await run(`document.body.innerText.includes("Use an account that has been added as a member.")`), true);
     same("no link while nobody is named", await run(`!!${LINK}`), false);
   }],
   "the log": [{ local: false, demo: true, demoApi: true }, "/settings", async ({ run, until, picture, reads, small }) => {

@@ -463,7 +463,7 @@ private fun People(
         }
         .sortedWith(
             compareBy<PersonRow>(
-                { if (it.isOwner) 0 else if (!it.isBot) 1 else 2 },
+                { if (it.isOwner) 0 else if (it.isBot) 3 else if (it.person?.outside == true) 2 else 1 },
                 { it.displayName.lowercase() },
                 { it.actorId.lowercase() },
             ),
@@ -484,6 +484,7 @@ private fun People(
             E("h2") { T("People") }
             SettingsSearchField(query, "Find by name or role", "Find people by name or role") { query = it }
         }
+        if (!Config.local && policy != null) OpenSignIn(policy, onReload)
         when {
             allRows.isEmpty() -> E("p", "mut small") { T("The people directory is empty.") }
             filtered.isEmpty() -> E("div", "set-empty") {

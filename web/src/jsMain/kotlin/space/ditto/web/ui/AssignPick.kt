@@ -55,7 +55,7 @@ fun AssignLayer() {
     val left = (p.right - W).coerceIn(8.0, (vw - W - 8).coerceAtLeast(8.0))
     val below = p.bottom + 6 + H <= vh - 8
     val top = if (below) p.bottom + 6 else (p.top - 6 - H).coerceAtLeast(8.0)
-    val all = people.filter { (k, v) -> k == v.id }.values
+    val all = people.filter { (k, v) -> k == v.id && (v.reachableIn(space.ditto.web.Config.project) || k in chosen) }.values
         .sortedWith(compareBy({ it.id !in chosen }, { it.agent }, { it.name.lowercase() }))
     val needle = q.trim().lowercase()
     val shown = all.filter { needle.isEmpty() || it.name.lowercase().contains(needle) || it.id.lowercase().contains(needle) }

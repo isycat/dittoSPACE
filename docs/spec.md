@@ -521,6 +521,7 @@ projects:
 - After sign-in the web app POSTs the ID token to `/api/session`. The backend checks the user against `members.yaml` (Google email, or GitHub numeric id from `providerData`), then:
   - sets custom claim `member: true` (and `role`) if missing; the client refreshes its ID token once;
   - sets a Firebase session cookie named `__session` (HttpOnly, Secure, SameSite=Lax, 14 days, Path=/). The name is forced: Firebase Hosting passes only a cookie called `__session` through to Cloud Run [O; see https://firebase.google.com/docs/hosting/manage-cache]. Used for `/img/*`, `/items/*.md` and the web API [V today: https://firebase.google.com/docs/auth/admin/manage-cookies].
+- **Anyone can sign in** is a switch in Settings > People, off unless an owner turns it on (`open_sign_in: true` in `config/access.yaml`, `PUT /api/access/sign-in` with `{"open": true}`, `ADMIN` only; saving roles never changes it). While it is on, somebody who was never added gets an account with the role Visitor at their first sign-in (`SelfSignUp.kt`): a random handle such as `visitor-k3m9xq`, their name, and the proven Google email or GitHub user id. Removed people stay out. Nobody gets in while the Visitor role is gone or trusted, or while the list of people can't be read completely. Turning it off keeps the accounts that were made.
 - Non-members see "Not on the member list" and nothing else. The backend never sets their claim, so rules deny every read. Nothing to clean up.
 - Every web request checks the uid against the in-memory member list after verifying the cookie signature, so removal takes effect at once for the backend.
 - Removing a member: edit `members.yaml` (via Settings), backend revokes refresh tokens and clears the claim. Firestore reads by a removed member can continue until their ID token expires (up to 1 h); accepted.
@@ -618,13 +619,16 @@ Roles are sets of permissions in `config/access.yaml`, changed in Settings. A pe
 | What | One person | All of them together |
 |---|---|---|
 | Requests, when signed in | 240 a minute, 1,500 an hour | 6,000 an hour |
+| New accounts, when anyone can sign in | 5 an hour | 100 a day, and 500 people from outside at any time |
 | Items and feedback reports sent in | 10 an hour, 20 a day | 200 a day |
 | Pictures for items | 10 an hour, 20 a day, 20 MB a day | 1 GB a day, with the files of reports |
 | Files of reports | 100 MB a day | same 1 GB |
 | Downloads of pictures and files | 500 MB a day | 2 GB a day |
 | History of public wiki pages | 30 an hour | 200 an hour |
 
-- Without a sign-in, a person is a network address, kept in memory only.
+- Without a sign-in, and for new accounts, a person is a network address, kept in memory only.
+- People and profiles are kept in memory for 10 minutes, so that many accounts don't mean many reads. Changes through the server show at once.
+- People from outside don't see each other in `GET /api/members`. The team sees who is from outside (`outside`) and the projects that trust them (`trusted_in`).
 - Two limits hold over a restart: waiting items of the last 24 hours are counted from the items themselves, per signed-in person and together, and the bytes kept today are in Firestore `sys/outside_usage` (day and number, no names; one read after a start, one write per upload). The others start again.
 - Files of reports that nobody has sent yet: 1 GB an hour for everybody together, trusted people too, because an app hands them in before anybody signs in. They are deleted after an hour.
 - Asking for item ids that don't exist makes the server ask GitHub at most 500 times an hour, so nobody can use up GitHub's limit for the team.

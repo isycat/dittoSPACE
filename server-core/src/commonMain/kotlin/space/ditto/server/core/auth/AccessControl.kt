@@ -142,6 +142,8 @@ data class AccessConfig(
     val projects: Map<String, Map<String, List<String>>> = emptyMap(),
     @SerialName("private_projects") val privateProjects: Set<String> = emptySet(),
     @SerialName("revoked_project_robots") val revokedProjectRobots: Map<String, Set<String>> = emptyMap(),
+    /** Whether somebody who was never added gets an account as a visitor when they sign in, see [SelfSignUp]. */
+    @SerialName("open_sign_in") val openSignIn: Boolean = false,
 ) {
     /** The permissions of [role], also by its old name, or null when there is no such role. */
     fun permissionsOf(role: String): Set<Permission>? =
@@ -305,6 +307,9 @@ private data class PutAccessReq(
     @SerialName("private_projects") val privateProjects: List<String>? = null,
     val yaml: String? = null,
 )
+
+@Serializable
+private data class OpenSignInReq(val open: Boolean? = null)
 
 /** This map with the entries of [changes] in place of its own, whatever the case of their names. Empty ones are left out. */
 private fun <V> Map<String, V>.withChanges(changes: Map<String, V>, isEmpty: (V) -> Boolean): Map<String, V> =
@@ -526,6 +531,7 @@ class AccessControl(
                 .filterKeys { it.isNotEmpty() }
                 .mapValues { (_, ids) -> ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
                 .filterValues { it.isNotEmpty() },
+            openSignIn = newConfig.openSignIn,
         ).withCurrentRoleNames()
         val gh = github
         if (gh != null) {
@@ -627,6 +633,17 @@ class AccessControl(
         if (github != null && !current().fromGit) return true
         return norm in cfg.privateProjects
     }
+
+    suspend fun setOpenSignIn(open: Boolean, authorId: String): AccessConfig = saveMutex.withLock {
+        val cur = configToChange()
+        if (cur.openSignIn == open) cur else saveConfigLocked(cur.copy(openSignIn = open), authorId)
+    }
+
+    /** Whether anyone can sign in, by the config read last. Never waits. False until the saved config was read. */
+    fun isSignInOpen(): Boolean = current().let { (it.fromGit || github == null) && maySignUp(it.config) }
+
+    /** Whether anyone can sign in, by the saved config. */
+    suspend fun strangersMayJoin(): Boolean = isSavedConfigRead() && maySignUp(config())
 
     suspend fun setProjectPrivate(projectId: String, isPrivate: Boolean, authorId: String): AccessConfig {
         val norm = projectId.trim().lowercase()
@@ -817,6 +834,10 @@ class AccessControl(
     suspend fun isTrusted(actorId: String, role: String, project: String? = null): Boolean =
         role.trim().equals("robot", ignoreCase = true) || AccessConfig.isTrusted(effectivePermissions(actorId, role, project))
 
+    /** The projects in which somebody is trusted by a role they have there. */
+    suspend fun projectsTrusting(actorId: String, role: String): List<String> =
+        config().projects.keys.filter { projectRolesFor(config(), actorId, it).isNotEmpty() && isTrusted(actorId, role, it) }
+
     suspend fun can(actorId: String, role: String = "default", permission: Permission, project: String? = null): Boolean {
         val perms = effectivePermissions(actorId, role, project)
         return permission in perms || Permission.ADMIN in perms
@@ -906,6 +927,10 @@ class AccessControl(
                         val grantable = fullCfg.roles.keys.filter { mayManage(p.member, "", it) }
                         put("grantable_roles", buildJsonArray { grantable.forEach { add(JsonPrimitive(it)) } })
                     }
+                    if (project == null && Permission.ADMIN in perms) {
+                        put("open_sign_in", fullCfg.openSignIn)
+                        visitorRoleProblem(fullCfg)?.let { put("open_sign_in_problem", it) }
+                    }
                     if (isAccessReader) {
                         val cfgJson = encodeConfigJson(fullCfg)
                         put("actors", cfgJson["actors"]!!)
@@ -915,6 +940,29 @@ class AccessControl(
                     }
                 }
                 call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(out))
+            }
+        }
+
+        routing.put("/api/access/sign-in") {
+            call.requireMember(verifier) { p ->
+                if (!requireOrRespond(call, p.member.id, p.member.role, Permission.ADMIN)) return@requireMember
+                val open = call.receiveBoundedText(1024)
+                    ?.let { raw -> runCatching { CoreJson.decodeFromString<OpenSignInReq>(raw) }.getOrNull() }?.open
+                if (open == null) {
+                    call.respondJson(HttpStatusCode.BadRequest, """{"error":"bad_json"}""")
+                    return@requireMember
+                }
+                fun refusal(error: String, message: String) = buildJsonObject { put("error", error); put("message", message) }.toString()
+                if (!isSavedConfigRead()) {
+                    call.respondJson(HttpStatusCode.ServiceUnavailable, refusal("unavailable", SAVED_CONFIG_UNREAD))
+                    return@requireMember
+                }
+                if (open && visitorRoleProblem(config()) != null) {
+                    call.respondJson(HttpStatusCode.Conflict, refusal("visitor_role", VISITOR_ROLE_UNFIT))
+                    return@requireMember
+                }
+                val saved = setOpenSignIn(open, p.member.id)
+                call.respondJson(HttpStatusCode.OK, buildJsonObject { put("open", saved.openSignIn) }.toString())
             }
         }
 
@@ -1062,7 +1110,8 @@ class AccessControl(
                         )
                         return@requireMember
                     }
-                    val saved = saveConfigLocked(nextConfig, p.member.id)
+                    // Not changed here, as only an admin may: see PUT /api/access/sign-in.
+                    val saved = saveConfigLocked(nextConfig.copy(openSignIn = cur.openSignIn), p.member.id)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(encodeConfigJson(saved)))
                 }
             }
@@ -1167,6 +1216,16 @@ class AccessControl(
     companion object {
         const val ACCESS_YAML_PATH = "config/access.yaml"
         private const val SAVED_CONFIG_UNREAD = "The saved roles could not be read from GitHub yet, so nothing was changed. Try again in a moment."
+
+        private const val VISITOR_ROLE_UNFIT = "People who sign in by themselves become visitors. The Visitor role is missing, or what its people send in needs no approval. Change that under Roles first."
+
+        /** Why nobody can become a visitor by signing in: the role is "gone", or it is "trusted" and no longer keeps them apart. */
+        private fun visitorRoleProblem(cfg: AccessConfig): String? {
+            val perms = cfg.permissionsOf(Roles.VISITOR) ?: return "gone"
+            return if (AccessConfig.isTrusted(perms)) "trusted" else null
+        }
+
+        private fun maySignUp(cfg: AccessConfig): Boolean = cfg.openSignIn && visitorRoleProblem(cfg) == null
 
         fun parsePermission(name: String): Permission? {
             val clean = name.trim().uppercase()
@@ -1285,6 +1344,7 @@ class AccessControl(
 
         fun renderAccessYaml(cfg: AccessConfig): String = buildString {
             appendLine("version: 3")
+            if (cfg.openSignIn) appendLine("open_sign_in: true")
             appendLine("roles:")
             for ((roleName, perms) in cfg.roles) {
                 val safeRole = safeYamlToken(roleName)
@@ -1342,6 +1402,7 @@ class AccessControl(
             val projects = linkedMapOf<String, MutableMap<String, MutableList<String>>>()
             val privateProjects = linkedSetOf<String>()
             val revokedProjectRobots = linkedMapOf<String, MutableSet<String>>()
+            var openSignIn = false
             var version = 1
             var section = "" // "roles" | "actors" | "projects" | "private_projects" | "revoked_project_robots"
             var currentKey = ""
@@ -1358,6 +1419,11 @@ class AccessControl(
                     when {
                         trimmed.startsWith("version:") -> {
                             version = trimmed.removePrefix("version:").trim().toIntOrNull() ?: 1
+                            section = ""; currentKey = ""; currentProject = ""; projectIndent = -1
+                            continue
+                        }
+                        trimmed.startsWith("open_sign_in:") -> {
+                            openSignIn = trimmed.removePrefix("open_sign_in:").trim() == "true"
                             section = ""; currentKey = ""; currentProject = ""; projectIndent = -1
                             continue
                         }
@@ -1457,6 +1523,7 @@ class AccessControl(
                 projects = projects.mapValues { (_, m) -> m.mapValues { (_, l) -> l.distinct() } },
                 privateProjects = privateProjects.toSet(),
                 revokedProjectRobots = revokedProjectRobots.mapValues { it.value.toSet() },
+                openSignIn = openSignIn,
             )
             return if (version < 3) upgradedToContributor(parsed) else parsed.withCurrentRoleNames()
         }

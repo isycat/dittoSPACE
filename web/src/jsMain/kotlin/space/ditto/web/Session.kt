@@ -51,6 +51,8 @@ object Config {
     val local: Boolean = c.local == true
     /** The notice at /privacy names who runs this server, so pages for people who haven't signed in link to it. */
     val privacy: Boolean = c.privacy == true
+    /** Anyone can sign in, and gets an account as a visitor. */
+    val openSignIn: Boolean = c.openSignIn == true
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
@@ -65,6 +67,8 @@ sealed interface SessionState {
     data object SignedOut : SessionState
     data class Checking(val user: User) : SessionState
     data class NotMember(val user: User) : SessionState
+    /** Anyone can sign in, but too many new people did lately. */
+    data class NoNewAccounts(val user: User) : SessionState
     /** [mid] is the member id from the `mid` claim (spec §3.1), the id used in assignees, chat and rules. */
     /** [guest]: somebody from outside. The rules let them read nothing directly, so the screens ask the server (see [RestData]). */
     data class Member(val user: User, val role: String, val mid: String? = null, val guest: Boolean = false) : SessionState
@@ -228,6 +232,11 @@ object Session {
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }
                 403 -> state = SessionState.NotMember(user)
+                429 -> {
+                    val body: dynamic = runCatching { res.json().await() }.getOrNull()
+                    state = if (body?.error == "no_new_accounts") SessionState.NoNewAccounts(user)
+                    else SessionState.Failed((body?.message as? String) ?: "Too many requests. Please wait a moment and try again.")
+                }
                 else -> state = SessionState.Failed("Session check failed (HTTP ${res.status}).")
             }
         } catch (e: Throwable) {

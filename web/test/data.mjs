@@ -203,7 +203,7 @@ const ANSWERS = [
   ["devices", () => ({ devices: [{ id: "d1", name: "EXAMPLE-PC", online: true, last_seen: ago(1), companion_version: "1.0.0" }] })],
   ["access", () => ({
     actor: "alex", role: "owner", permissions: everything, all_permissions: everything,
-    config: { roles: { owner: ["ADMIN"], contributor: ["PROJECTS_READ", "BACKLOG_READ", "ITEMS_CREATE", "ITEMS_WRITE"], visitor: ["PROJECTS_READ", "BACKLOG_READ"] }, actors: { alex: ["owner"], corin: ["contributor"] }, projects: { exampleweb: { corin: ["contributor"] } }, private_projects: ["exampleweb"] },
+    config: { roles: { owner: ["ADMIN"], contributor: ["PROJECTS_READ", "BACKLOG_READ", "ITEMS_CREATE", "ITEMS_WRITE"], visitor: ["PROJECTS_READ", "BACKLOG_READ", "OVERVIEW_READ", "ITEMS_CREATE", "WIKI_READ_PUBLIC"] }, actors: { alex: ["owner"], corin: ["contributor"] }, projects: { exampleweb: { corin: ["contributor"] } }, private_projects: ["exampleweb"] },
   })],
   ["overview", () => ({
     coordinators: { total: 3, by_status: { working: 1, idle: 1, paused: 1 } }, deliveries_last_24h: { acked: 18, failed: 1 },

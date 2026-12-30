@@ -27,6 +27,7 @@ data class ClientConfigPayload(
     val projectName: String = "",
     val local: Boolean = false,
     val privacy: Boolean = false,
+    val openSignIn: Boolean = false,
 )
 
 data class ClientConfig(
@@ -40,6 +41,8 @@ data class ClientConfig(
     val local: Boolean = false,
     /** Whether the notice at `/privacy` names who runs this server. Until then the sign-in page has no link to it. */
     val privacy: Boolean = false,
+    /** Whether anyone can sign in at the moment, so that the sign-in page can say so. */
+    val openSignIn: () -> Boolean = { false },
 ) {
     fun toScriptBytes(): ByteArray {
         val payload = ClientConfigPayload(
@@ -50,6 +53,7 @@ data class ClientConfig(
             projectName = boardName,
             local = local,
             privacy = privacy,
+            openSignIn = openSignIn(),
         )
         return ("window.DITTOSPACE_CONFIG = " + CoreJson.encodeToString(payload) + ";\n").encodeToByteArray()
     }
@@ -97,11 +101,10 @@ fun Routing.installStaticWeb(
     exists: (String) -> Boolean = ::fileExists,
 ) {
     val root = webDir.trimEnd('/', '\\')
-    val configScript = clientConfig.toScriptBytes()
 
     get("/config.js") {
         call.response.header(HttpHeaders.CacheControl, "no-cache")
-        call.respondBytes(configScript, JsContentType, HttpStatusCode.OK)
+        call.respondBytes(clientConfig.toScriptBytes(), JsContentType, HttpStatusCode.OK)
     }
 
     get("/{path...}") {
@@ -179,11 +182,10 @@ fun Routing.installEmbeddedStaticWeb(
     clientConfig: ClientConfig,
     readAsset: (String) -> ByteArray?,
 ) {
-    val configScript = clientConfig.toScriptBytes()
 
     get("/config.js") {
         call.response.header(HttpHeaders.CacheControl, "no-cache")
-        call.respondBytes(configScript, JsContentType, HttpStatusCode.OK)
+        call.respondBytes(clientConfig.toScriptBytes(), JsContentType, HttpStatusCode.OK)
     }
 
     get("/{path...}") {
