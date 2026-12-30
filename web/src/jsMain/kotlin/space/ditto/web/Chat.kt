@@ -77,6 +77,8 @@ interface ChatSource {
     fun setWakeOn(channel: String, mode: String) {}
     /** Replace a channel's explicit owner/admin list (humans and/or coordinators pinged by @owners). */
     fun setOwners(channel: String, owners: List<String>) {}
+    /** What the channel is for; empty for no topic. Throws with the server's reason. */
+    suspend fun setTopic(channel: String, topic: String)
     /** Change the text of my own message. Throws with the server's reason. */
     suspend fun edit(channel: String, seq: Long, text: String)
     /** Delete my own message (it stays as "This message was deleted."). Throws with the server's reason. */
@@ -186,6 +188,10 @@ object SampleChat : ChatSource {
         val id = name.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-')
         if (chans.none { it.id == id }) chans = chans + ChatChannel(id, "channel", id, topic, public = public)
         version++; return id
+    }
+    override suspend fun setTopic(channel: String, topic: String) {
+        chans = chans.map { if (it.id == channel) it.copy(topic = topic) else it }
+        version++
     }
     override suspend fun deleteChannel(channel: String) {
         if (channel == "general") error("cannot delete #general")

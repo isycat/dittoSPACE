@@ -1267,6 +1267,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .annrcpts > div { display: flex; align-items: center; gap: 10px; min-height: 38px; }
 .details { overflow: auto; padding: 0 16px 16px; font-size: 13px; line-height: 18px; }
 .details .lab { margin: 12px 0 6px; }
+.details .topicfield { field-sizing: content; resize: none; padding-block: calc((var(--field) - 1lh) / 2); min-height: var(--field); max-height: 160px; }
 .details .note { font-size: 12px; line-height: 18px; color: var(--mut); }
 .chmembers > div { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .chmembers .av { width: 28px; height: 28px; font-size: 11px; }

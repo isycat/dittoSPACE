@@ -11,8 +11,10 @@ import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.placeholder
+import org.jetbrains.compose.web.attributes.rows
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Button
+import org.jetbrains.compose.web.dom.TextArea
 import space.ditto.core.SubscriptionCommands
 import space.ditto.web.ui.MenuItem
 import space.ditto.web.ui.openMenu
@@ -644,6 +646,36 @@ private fun ThreadPane(src: ChatSource, ch: ChatChannel, me: String, canPost: Bo
     }
 }
 
+/** The topic, edited where it stands: Enter or leaving the field saves it, Escape puts the old one back. */
+@Composable
+private fun TopicField(src: ChatSource, ch: ChatChannel) {
+    var typed by remember { mutableStateOf<String?>(null) }
+    fun save() {
+        // A topic is one line: pasted line breaks become spaces.
+        val topic = typed?.trim()?.replace(Regex("\\s*\\n\\s*"), " ") ?: return
+        typed = null
+        if (topic != ch.topic) chatTry("Saving the topic") { src.setTopic(ch.id, topic) }
+    }
+    // The pane can close, or show another channel, while the field still has the focus.
+    val saveNow by androidx.compose.runtime.rememberUpdatedState(::save)
+    DisposableEffect(Unit) { onDispose { saveNow() } }
+    TextArea(typed ?: ch.topic) {
+        classes("inp", "topicfield")
+        rows(1)
+        placeholder("What it's for")
+        attr("aria-label", "Topic")
+        onInput { typed = it.value }
+        onBlur { save() }
+        onKeyDown { e ->
+            if ((e.nativeEvent as? org.w3c.dom.events.KeyboardEvent)?.isComposing == true) return@onKeyDown
+            if (e.key != "Enter" && e.key != "Escape") return@onKeyDown
+            e.preventDefault(); e.stopPropagation()
+            if (e.key == "Escape") typed = null
+            (e.nativeEvent.target as? org.w3c.dom.HTMLElement)?.blur()
+        }
+    }
+}
+
 @Composable
 private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
     val people = LocalPeople.current
@@ -704,7 +736,10 @@ private fun Details(src: ChatSource, ch: ChatChannel, me: String) {
                     }
                 }
             }
-            if (ch.topic.isNotEmpty()) {
+            if (ch.kind == "channel" && Permissions.can("CHANNELS_TOPIC_WRITE")) {
+                E("div", "lab") { T("Topic") }
+                androidx.compose.runtime.key(ch.id) { TopicField(src, ch) }
+            } else if (ch.topic.isNotEmpty()) {
                 E("div", "lab") { T("Topic") }
                 E("p") { T(ch.topic) }
             }

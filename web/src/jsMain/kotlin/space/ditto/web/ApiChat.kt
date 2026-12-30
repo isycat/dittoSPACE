@@ -610,6 +610,18 @@ object ApiChat : ChatSource {
         }
     }
 
+    /** PATCH topic. Shown at once; a failure puts the old one back. */
+    override suspend fun setTopic(channel: String, topic: String) {
+        fun show(topic: String) {
+            live[channel]?.let { live[channel] = it.copy(topic = topic) }
+            apiChans[channel]?.let { apiChans[channel] = it.copy(topic = topic) }
+            refresh()
+        }
+        val before = (live[channel] ?: apiChans[channel])?.topic.orEmpty()
+        show(topic)
+        try { api("PATCH", "/api/chat/channels/$channel", json("topic" to topic)) } catch (e: Throwable) { show(before); throw e }
+    }
+
     private val readJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
     /**
