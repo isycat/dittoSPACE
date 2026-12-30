@@ -71,7 +71,7 @@ private val TOOL_ARGUMENTS: Map<String, List<Arg>> = mapOf(
     "announcement_ack" to listOf(must("id", "Announcement id.")),
     "task_list" to listOf(
         may("project", "Project id. All your projects when left out."),
-        may("q", "Text to find."),
+        may("q", "Text to find. roadmap:<slug> gives an entry's items, roadmap:none those without one."),
         may("state", STATES),
         may("kind", "Such as task, bug, feature or project. tag_schema lists them."),
         may("assignee", "Person or coordinator id."),

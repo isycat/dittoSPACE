@@ -491,10 +491,13 @@ class BacklogService(
         if (state?.trim().equals("triage", ignoreCase = true)) requireState("triage")
         val rawTokens = q?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotEmpty() }
         var sortBy = ""
+        var roadmapSlug: String? = null
         val terms = mutableListOf<String>()
         for (tok in rawTokens) {
             if (tok.startsWith("sort:", ignoreCase = true)) {
                 sortBy = tok.substring(5).lowercase()
+            } else if (tok.startsWith("roadmap:", ignoreCase = true)) {
+                roadmapSlug = tok.substring(8).lowercase().let { if (it == "none") "" else it }
             } else {
                 terms += tok.lowercase()
             }
@@ -507,6 +510,7 @@ class BacklogService(
             .filter { state.isNullOrBlank() || it.state.equals(state.trim(), ignoreCase = true) }
             .filter { kind.isNullOrBlank() || it.kind.equals(kind, ignoreCase = true) }
             .filter { assignee.isNullOrBlank() || assignee in it.assignees }
+            .filter { roadmapSlug == null || it.roadmap.equals(roadmapSlug, ignoreCase = true) }
             .toList()
         val projectsById = if ((cleanTag != null || terms.isNotEmpty()) &&
             candidates.any { it.kind.equals("project", ignoreCase = true) && it.linkedProject.isNotBlank() }

@@ -42,6 +42,7 @@ import space.ditto.server.core.auth.Rs256Verifier
 import space.ditto.server.core.backlog.BacklogService
 import space.ditto.server.core.backlog.BacklogView
 import space.ditto.server.core.backlog.ItemLink
+import space.ditto.server.core.backlog.RoadmapEntry
 import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.chat.ChannelRecord
 import space.ditto.server.core.chat.ChatExtensions
@@ -61,6 +62,7 @@ import space.ditto.server.core.receiveBoundedText
 import space.ditto.server.core.resolveHostIps
 import space.ditto.server.core.subscriptions.SubscriptionActor
 import space.ditto.server.core.subscriptions.SubscriptionService
+import space.ditto.server.core.wiki.WikiPage
 import space.ditto.server.core.wiki.WikiRoutes
 import space.ditto.server.core.wiki.WikiService
 import space.ditto.server.core.wiki.WikiSpaceInfo
@@ -96,6 +98,8 @@ private data class JsonRpcRequest(
 private class ToolRefusal(override val logCause: String, message: String) : IllegalStateException(message), LoggedCause
 
 /** [cause] is logged, so it must be fixed text. Anything from the call belongs in [message] only. */
+private val CODE_PERMALINK = Regex("https://github\\.com/[^/\\s]+/[^/\\s]+/blob/[0-9a-f]{40}/\\S+")
+
 private fun refuse(cause: String, message: String = cause): Nothing = throw ToolRefusal(cause, message)
 
 fun interface McpAuthenticator {
@@ -602,6 +606,7 @@ class McpHandler(
             if (asked.isEmpty()) refuse("project is required")
             val project = SecurityValidators.safePathSegment(asked) ?: refuse("invalid project")
             requireProjectAccess(coordinatorId, project)
+            requireRoadmapEntry(project, optStrArg(args, "roadmap"))
             val item = svc.createItem(
                 project = project,
                 title = strArg(args, "title"),
@@ -683,6 +688,7 @@ class McpHandler(
             val enumTags = (args["enum_tags"] as? JsonObject)?.entries?.associate { (k, v) ->
                 k to (v.jsonPrimitive.contentOrNull.orEmpty())
             }
+            requireRoadmapEntry(project, optStrArg(args, "roadmap"))
             val item = svc.updateItem(
                 project = project,
                 id = id,
@@ -993,6 +999,16 @@ class McpHandler(
 
     // --- Roadmap handlers ---
 
+    /** An item's roadmap is an entry of its project, or empty. */
+    private suspend fun requireRoadmapEntry(project: String, slug: String?) {
+        val asked = slug?.trim().orEmpty()
+        if (asked.isEmpty()) return
+        val slugs = (roadmap ?: return).list(project, "all").map { it.slug }
+        if (asked in slugs) return
+        val known = if (slugs.isEmpty()) "the project has none yet" else slugs.joinToString(", ")
+        refuse("bad_roadmap", "no roadmap entry \"$asked\" in $project. Entries: $known")
+    }
+
     private suspend fun handleRoadmapList(coordinatorId: String, args: JsonObject): String {
         val svc = roadmap ?: return "roadmap unavailable"
         val project = SecurityValidators.safePathSegment(strArg(args, "project").trim())
@@ -1060,7 +1076,26 @@ class McpHandler(
         requireProjectAccess(coordinatorId, project)
         accessControl.require(coordinatorId, "robot", Permission.BACKLOG_READ, project = project)
         val entry = svc.get(project, slug)
-        return CoreJson.encodeToString(entry)
+        val items = itemsFor(coordinatorId)?.listItems(project = project, limit = 5000).orEmpty().filter { it.roadmap == slug }
+        val out = buildJsonObject {
+            CoreJson.encodeToJsonElement(RoadmapEntry.serializer(), entry).jsonObject.forEach { (k, v) -> put(k, v) }
+            put("items", buildJsonArray {
+                for (item in items) add(buildJsonObject {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("state", item.state)
+                })
+            })
+            put("done_links", buildJsonArray {
+                for (item in items.filter { it.state == "done" }) for (link in item.links) add(buildJsonObject {
+                    put("item", item.id)
+                    put("type", link.type)
+                    put("url", link.url)
+                    put("label", link.label)
+                })
+            })
+        }
+        return CoreJson.encodeToString(out)
     }
 
     private suspend fun handleRoadmapSet(coordinatorId: String, args: JsonObject): String {
@@ -1256,7 +1291,16 @@ class McpHandler(
             accessControl.require(coordinatorId, "robot", Permission.WIKI_READ_PUBLIC, project = scope)
         }
         val page = svc.getPage(space, path)
-        return CoreJson.encodeToString(page)
+        val readsPrivate = accessControl.can(coordinatorId, "robot", Permission.WIKI_READ_PRIVATE, project = scope)
+        val names = setOf(page.path, "$space/${page.path}", "$space:${page.path}")
+        val backlinks = svc.tree(space)
+            .filter { it.path != page.path && (readsPrivate || it.path == "public" || it.path.startsWith("public/")) }
+            .filter { other -> WikiRoutes.extractWikiLinks(other.bodyMd).any { it.substringBefore('|').trim().trim('/') in names } }
+        val out = buildJsonObject {
+            CoreJson.encodeToJsonElement(WikiPage.serializer(), page).jsonObject.forEach { (k, v) -> put(k, v) }
+            put("backlinks", buildJsonArray { for (b in backlinks) add(buildJsonObject { put("path", b.path); put("title", b.title) }) })
+        }
+        return CoreJson.encodeToString(out)
     }
 
     private suspend fun handleWikiSet(coordinatorId: String, args: JsonObject): String {
@@ -1396,6 +1440,9 @@ class McpHandler(
             isIdBased && rawTarget.isNotBlank() -> rawTarget
             isIdBased && rawUrl.isNotBlank() -> rawUrl
             else -> ""
+        }
+        if (type == "code" && !CODE_PERMALINK.matches(resolvedUrl)) {
+            refuse("bad_link", "a code link must be a permalink to a commit: https://github.com/<owner>/<repo>/blob/<40-character commit>/<path>")
         }
         val link = ItemLink(
             type = type,

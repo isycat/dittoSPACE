@@ -115,6 +115,12 @@ object Roadmaps {
     /** All entries a new link may point at (open ones first), for the item picker. */
     fun choices(): List<RoadmapEntry> = open?.entries.orEmpty() + done?.entries.orEmpty()
 
+    /** Unfolds [e] in the list it is in. */
+    fun show(e: RoadmapEntry) {
+        showDone = done?.entries.orEmpty().any { it.slug == e.slug }
+        expanded = expanded + e.slug
+    }
+
     suspend fun create(title: String, section: String, target: String, body: String, subPrefix: String = "") {
         val p = project ?: Config.project
         val payload = json("title" to title, "section" to section, "target" to target, "body_md" to body)

@@ -46,7 +46,7 @@ To keep your risk low:
 
 - Turn on two-step verification for the Google and GitHub accounts of everybody who can sign in, above all the owner's.
 - Give the data repository and the Google Cloud project only to people who need them, and keep the repository private.
-- Take people out of `config/members.yaml` when they leave.
+- Remove people in Settings when they leave, and take them out of `config/members.yaml` if they are listed there.
 - Install new versions soon after they come out. To hear about security problems, choose **Watch › Custom › Security alerts** on GitHub.
 - Leave robots off unless you use them. A robot reads what people write, and can be tricked by it.
 - Keep your own copy of anything you can't lose. Tasks and wiki are in your git repository, but chat and pictures are only in Google Cloud.

@@ -125,6 +125,14 @@ class McpEpicPrefixAndAliasTest {
         ).jsonObject
         assertEquals("PERF", rmList["entries"]!!.jsonArray.single().jsonObject["sub_prefix"]?.jsonPrimitive?.content)
 
+        // An unknown entry is refused, with the ones there are.
+        val unknown = mcpCall(
+            "tok-bot",
+            "task_create",
+            buildJsonObject { put("project", "alphacode"); put("title", "Lost"); put("roadmap", "no-such") },
+        )
+        assertTrue("no-such" in unknown && "fast-start" in unknown, unknown)
+
         // 3. task_create ignores any rogue "prefix" arg and strictly derives CODE-PERF-1 from roadmap epic
         val createdEpicTask = CoreJson.parseToJsonElement(
             mcpCall(
@@ -179,5 +187,25 @@ class McpEpicPrefixAndAliasTest {
         ).jsonObject
         assertEquals("true", releasedViaCanon["released"]?.jsonPrimitive?.content)
         assertEquals("CODE-PERF-2", releasedViaCanon["id"]?.jsonPrimitive?.content)
+
+        // 5. A code link names a commit; the entry lists its items, and the links of the done ones.
+        val site = "https://github.com/a/b/blob"
+        fun code(url: String) = buildJsonObject { put("id", "CODE-PERF-1"); put("type", "code"); put("url", url) }
+        assertTrue("permalink" in mcpCall("tok-bot", "link_add", code("$site/main/x.kt")))
+        mcpCall("tok-bot", "link_add", code("$site/${"a".repeat(40)}/x.kt#L3"))
+        mcpCall("tok-bot", "task_set_state", buildJsonObject { put("id", "CODE-PERF-1"); put("state", "done") })
+        val entry = CoreJson.parseToJsonElement(
+            mcpCall("tok-bot", "roadmap_get", buildJsonObject { put("project", "alphacode"); put("slug", "fast-start") }),
+        ).jsonObject
+        assertEquals(setOf("CODE-PERF-1", "CODE-PERF-2"), entry["items"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet())
+        assertEquals("CODE-PERF-1", entry["done_links"]!!.jsonArray.single().jsonObject["item"]?.jsonPrimitive?.content)
+
+        // 6. The backlog can be searched by entry.
+        suspend fun found(q: String) = CoreJson.parseToJsonElement(
+            mcpCall("tok-bot", "task_list", buildJsonObject { put("project", "alphacode"); put("q", q) }),
+        ).jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet()
+        mcpCall("tok-bot", "task_create", buildJsonObject { put("project", "alphacode"); put("title", "Loose") })
+        assertEquals(setOf("CODE-PERF-1", "CODE-PERF-2"), found("roadmap:fast-start"))
+        assertEquals(1, found("roadmap:none").size)
     }
 }

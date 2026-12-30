@@ -55,7 +55,9 @@ and the owner.
 
 ## Add people
 
-Add them to `config/members.yaml` in the data repository. They can sign in a minute or so later.
+Add them on the website, in Settings under People. They can sign in a minute or so later.
+
+You can also list people in `config/members.yaml` in the data repository. Those can only be removed there:
 
 ```yaml
 members:

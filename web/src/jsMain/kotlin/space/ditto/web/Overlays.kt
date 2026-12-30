@@ -102,9 +102,17 @@ fun Palette(board: BoardState) {
             }
         } catch (_: Throwable) { emptyList() }
     }
+    val roadmapOn = proj.isNotEmpty() && canBacklog && Projects.roadmapEnabled(proj)
+    LaunchedEffect(proj, roadmapOn, needle.length >= 2) {
+        if (roadmapOn && needle.length >= 2 && Roadmaps.project != proj) Roadmaps.load(proj)
+    }
+    val entries = if (!roadmapOn || Roadmaps.project != proj || needle.isEmpty()) emptyList() else Roadmaps.choices().map { e ->
+        Cmd("Roadmap", "flag", e.title, sub = e.section) { Roadmaps.show(e); Ui.go(Route.Roadmap) }
+    }
     val shown = buildList {
         if (scope != "items") addAll(actions.filter(::hit))
         if (scope != "actions") addAll(items.filter(::hit).let { if (needle.isEmpty() && scope == "all") it.take(6) else it.take(30) })
+        if (scope == "all") addAll(entries.filter(::hit).take(6))
         if (scope == "all") addAll(wikiHits)
     }
     if (sel > shown.lastIndex) sel = shown.lastIndex.coerceAtLeast(0)
@@ -167,7 +175,7 @@ fun Palette(board: BoardState) {
 }
 
 /** What a hit is, at the end of its row. */
-private val KIND_OF_GROUP = mapOf("Actions" to "Command", "Go to" to "Command", "Items" to "Item", "Wiki" to "Wiki")
+private val KIND_OF_GROUP = mapOf("Actions" to "Command", "Go to" to "Command", "Items" to "Item", "Roadmap" to "Roadmap", "Wiki" to "Wiki")
 
 /** [text] with the typed words in it marked. */
 @Composable

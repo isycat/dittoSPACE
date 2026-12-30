@@ -127,7 +127,7 @@ class DataRepoSetupRoutes(
             HttpStatusCode.OK,
             "GitHub is connected",
             """<p class="mut">Your team's tasks and wiki are saved in ${repoLink()}.${if (added) " You are its first member." else ""}</p>
-            <p class="mut">To let others in, add them to <code>$MEMBERS_YAML</code> there.</p>${button("/", "Open dittoSPACE")}""",
+            <p class="mut">To let others in, add them in Settings, under People.</p>${button("/", "Open dittoSPACE")}""",
         )
     }
 
