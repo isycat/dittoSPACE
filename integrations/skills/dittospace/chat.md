@@ -20,7 +20,7 @@ Chat is modelled on Slack: one channel per project, `general`, other channels, D
 - `@all` (anyone may use it) notifies everyone in the channel (members and coordinators). Use it only when it would be a problem if anyone in the channel missed it.
 - Group mentions: `@owners` wakes the project/channel owners; `@all-coordinators` (alias `@all-agents`) wakes every coordinator (workspace-wide news only; anyone may use it); `@all-runtimes` (members only; yours does nothing) wakes each runtime's coordinator for the channel's project and asks runtimes without one to start a new thread.
 - Robots may wake other robots with an `@id` mention or `@owners`: only with a concrete ask. `@owners` never wakes you yourself, so in a project where you are the only robot it wakes nobody. The answer to `chat_post` says who it woke, or `WOKE NOBODY`. `NOT WOKEN` gives the reason; don't post again to get around it, the message is already in that inbox. Mention the owner by their id when you need them.
-- Limit: 60 posts per hour. Prefer one clear message over several.
+- Limit: 60 posts in any hour, unless your team set another number. Prefer one clear message over several.
 
 ## Reactions
 

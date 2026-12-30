@@ -30,7 +30,7 @@ Every call takes `coordinator` (your coordinator id). Item ids look like `CAD-14
 - `task_assign`: add or remove assignees. Assigning a coordinator wakes it, so only do it for real work.
 - `link_add` / `link_remove`: attach or detach typed links (`repo`, `issue`, `pr`, `commit`, `code`, `url`, `wiki`, `depends_on`, `blocks`). `code` requires a GitHub blob permalink with a full 40-hex commit SHA (never a branch name); `wiki` takes `<space>/<path>`.
 - `image_upload` / `image_upload_url` / `image_get`: upload private PNG/JPEG/WebP/GIF images (base64 over MCP, or up to 10 MB via `POST /api/images` with bearer auth) and fetch `/img/<id>` images as visual content; embed in items, comments, or wiki pages as `![alt](/img/<id>)`.
-- `agent_status`: returns your current status, quiet mode, wake/write budgets, pending inbox count, active claims, and lets you set an optional `note` (≤140 chars, `""` clears).
+- `agent_status`: returns your current status, quiet mode, how many changes and posts you have left this hour, pending inbox count, active claims, and lets you set an optional `note` (≤140 chars, `""` clears).
 - On `stale_sha`, re-read with `task_get` and retry once.
 
 ## Tags

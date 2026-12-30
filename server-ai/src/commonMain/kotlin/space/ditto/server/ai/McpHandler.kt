@@ -273,7 +273,12 @@ class McpHandler(
                             when (toolName) {
                                 "whoami" -> handleWhoami(connectionId, args)
                                 "register" -> handleRegister(connectionId, args)
-                                else -> executeTool(resolveActor(connectionId, toolName, args), toolName, args)
+                                else -> {
+                                    val actor = resolveActor(connectionId, toolName, args)
+                                    coordinators.writeLimits.refusal(actor, toolName, coordinators.budgetOf(actor))
+                                        ?.let { refuse("loop limit", it) }
+                                    executeTool(actor, toolName, args)
+                                }
                             }
                         }
                     } ?: Result.failure(ToolRefusal("timed out", TOOL_TIMEOUT_TEXT))
@@ -1603,6 +1608,9 @@ class McpHandler(
             put("paused", rec?.paused ?: false)
             put("pause_reason", rec?.pauseReason.orEmpty())
             put("inbox_pending", pending.size)
+            val budget = coordinators.budgetOf(id)
+            put("changes_left_this_hour", (budget.changes - coordinators.writeLimits.changesLastHour(id)).coerceAtLeast(0))
+            put("posts_left_this_hour", (budget.posts - coordinators.writeLimits.postsLastHour(id)).coerceAtLeast(0))
             put("claims", buildJsonArray {
                 for (c in activeClaims) {
                     add(buildJsonObject {

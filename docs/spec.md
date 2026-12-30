@@ -220,19 +220,16 @@ runtimes:
     label: Claude 1        # owner's install using ~/.claude
     account: "<Claude account label>"
     auth: oauth
-    budget: {wakes_per_hour: 60, wakes_per_day: 400}   # under the 100/h account limit
   - id: claude-2
     kind: claude
     label: Claude 2        # owner's install using ~/.claude-alt
     account: "<Claude account label>"
     auth: oauth
-    budget: {wakes_per_hour: 60, wakes_per_day: 400}
   - id: codex-local
     kind: codex-local
     label: Codex (desktop PC)
     auth: static
     device: pc-main
-    budget: {wakes_per_hour: 60, wakes_per_day: 400}
   - id: antigravity
     kind: antigravity
     label: Antigravity (desktop PC)
@@ -251,7 +248,7 @@ agents:
     route: claude-wake-task
     pr_events: native      # native | dittospace  (review E4)
     subscriptions: [examplecad, host]
-    budget: {wakes_per_hour: 60, writes_per_hour: 120, writes_per_day: 400}
+    budget: {wakes_per_hour: 60, changes_per_hour: 300, posts_per_hour: 60}   # optional; these are the defaults
     enabled: true          # member decision only. Loop pauses live in Firestore
   - id: cad-codex
     project: examplecad
@@ -271,7 +268,7 @@ agents:
 
 `config/tags.yaml`: enum tag keys and values (§2.12).
 
-`config/limits.yaml`: ack timeout, working timeout, global daily breaker, max depth, pair caps, body caps, chat message caps, image caps. Values listed where each rule is defined below.
+`config/limits.yaml`: ack timeout, working timeout, body caps, chat message caps, image caps. Values listed where each rule is defined below.
 
 Volatile per-agent fields (current Claude session id, Codex thread id, Antigravity conversation id, last wake, counters, `status`, `pause_reason`) are in Firestore `agents/{id}`, not git, so a session swap or a loop pause does not cost a commit. A rebuild of Firestore resumes loop-paused coordinators and posts that it did so. Claude wake-task fire URL and token are pasted by a member (§5.4) and kept encrypted in `sys/auth`.
 
@@ -303,7 +300,6 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `channel_subscriptions/{channel}` | what the channel follows: source, package, `snapshots`, `mention`, who subscribed | backend | none |
 | `announcements/{id}` (+ `receipts`) | see §2.9 | members | 90 days |
 | `sys/people` | people directory derived from members + coordinators (§2.8) | members | none |
-| `sys/usage` | today's Firestore read/write counts kept by the backend (global breaker, R7) | backend | none |
 
 TTL is a Firestore TTL policy on `expire_at`: deletes usually within 24 h of expiry and count as billed deletes [V today: https://docs.cloud.google.com/firestore/docs/ttl]. No hub schedule.
 
@@ -335,7 +331,7 @@ Free tier per day: 50,000 reads, 20,000 writes, 20,000 deletes, one free databas
 | GitHub webhook (trusted) | 0 + fan-out | 1 + fan-out | 0 | HMAC checked from memory |
 | GitHub webhook (rejected / own echo) | 0 | 0 | 0 | |
 | Edit made on github.com (push to data repo) | 2 | 2 per file | 1 compare | |
-| Cold start | 4 (`sys/config`, `sys/auth`, `sys/git`, `sys/usage`) | 0 | 1 (head check) | |
+| Cold start | 3 (`sys/config`, `sys/auth`, `sys/git`) | 0 | 1 (head check) | |
 
 Assumed busy day (1 member, 6 coordinators): 40 app loads, 150 item opens, 180 field changes/comments, 30 creates, 300 chat messages, 100 events fanning to 1.5 coordinators, 80 wake cycles, 40 companion deliveries.
 
@@ -347,7 +343,7 @@ Assumed busy day (1 member, 6 coordinators): 40 app loads, 150 item opens, 180 f
 | Commits to data repo | ~210 | 500 content-creating requests per hour [V review E10] | — |
 | Cloud Run requests | ~3,000 | 2M per month [V review E9] | <5% |
 
-The real risk is not a busy day but a loop: a coordinator rewriting items in a tight cycle, or many tabs listening to a hot board. §5.6 budgets and §10 caps cover both. Coordinator budgets alone could exceed the free tier (6 coordinators × 120 writes/h), so a global daily breaker sits on top: at 15,000 Firestore writes or 40,000 reads in a UTC day (counted in memory, persisted in `sys/usage` with each commit batch), all coordinators are paused and the chat says why.
+The real risk is not a busy day but a loop: a coordinator rewriting items in a tight cycle, or many tabs listening to a hot board. §5.6 limits and §10 caps cover both. The limit of 300 changes an hour also keeps one coordinator below the 500 commits an hour that GitHub allows, so a loop cannot hold up the changes of people.
 
 ### 2.7 Reactions and thumbs-up approval
 
@@ -366,7 +362,7 @@ Comments, item descriptions and chat messages get emoji reactions like GitHub, w
 - Coordinators may react (e.g. 👀 for "seen"), but a coordinator's reaction is never an approval and creates no event (trust rule: coordinators are not principals).
 - Other emoji are social only: no event, no wake.
 - An approval does not change state by itself (Q22). Coordinators' own reactions show with their 🤖 icon. The coordinator sees it in its inbox and in `task_get` (`approvals[]`), and acts.
-- Approval events are `origin: human`, depth 0, so they reset the pair cap like any human event.
+- Approval events are `origin: human`, so the wake they cause is never limited (§5.6).
 
 ### 2.8 Coordinators as users
 
@@ -650,7 +646,7 @@ Common rules:
 | `subscribe` | `agent, add[]?, remove[]?` (project ids) | `{subscriptions[]}`. Own record; `add` only for `followable` projects (Q3). |
 | `wake_relay` | `agent, caller_session_id` | `{wake_id, target_session_id, sentence, self: bool}` with `self = (caller_session_id == registered address)`. Never acks; sets the delivery to `relayed`. With no pending wake: `{wake_id: null, sentence: "No pending wake. Stop."}`. Only for the Claude wake task (§5.4, R2). |
 | `inbox_read` | `agent, wake_id?, limit? (≤20, default 10)` | `{wake_id, quiet: {on, reason, since}, events: [{event_id, type, project, item?, title, link, origin, depth, actor, at, untrusted: {body, note}}], more: bool, idle: bool}`. First call acks the wake. Each call confirms (marks `read`) the batch returned by the previous call; entries returned but never confirmed come back after `working_timeout`. Empty result marks the coordinator idle. Without `wake_id` it acks the oldest pending wake of that coordinator (Antigravity's fixed line has no id). |
-| `agent_status` | `agent, note? (≤140)` (state changes only through `inbox_read`, R9) | `{status, quiet, budgets: {wakes_left_hour, writes_left_hour}, paused_reason?}` |
+| `agent_status` | `agent, note? (≤140)` (state changes only through `inbox_read`, R9) | `{status, paused, pause_reason, changes_left_this_hour, posts_left_this_hour, inbox_pending, claims}` |
 | `pause` | `reason? (≤140)` | Pauses the calling coordinator, as Pause on the website does. |
 | `unpause` | `owner_asked` (must be true) | Ends the pause, however it began. Only when the owner asks. The server cannot see who asked, so the coordinator has to state it. |
 | `project_list` | `agent` | `[{id, key, name, repos[], participants[], counts: {open, mine}}]` |
@@ -695,7 +691,7 @@ Robots without MCP: `GET /items/<id>.md` (session cookie or bearer) returns the 
 source (web, MCP tool, GitHub webhook)
   → event doc (origin, depth, trust)          [same request]
   → targets: project agent + subscribers, minus self, minus pr_events=native for PR types
-  → rules: trust gate, depth, pair cap, budgets, paused       (§5.6, §5.7)
+  → rules: trust gate, wake limit, paused       (§5.6, §5.7)
   → inbox entry per target
   → if target has no unacked wake: new wake + delivery, sent by its route   [same request]
     else: coalesce (entry only)
@@ -824,13 +820,14 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - One runaway stop (it replaces the earlier chain, pair and daily limits, which were too restrictive): robots together cause at most 60 wakes per coordinator in any rolling hour (`budget.wakes_per_hour` in `coordinators.yaml`). Wakes that never arrived don't count.
 - Mentions, DMs and assignments always wake, so these limits count and stop only wakes caused by robots. A person's wake is never limited.
 - Wakes for one coordinator within 3 seconds of its last one go out together as one.
-- Limits on writes and posts, per runtime, and the global daily breaker (§2.6) are planned, not built.
+- One coordinator can make at most 300 changes (`budget.changes_per_hour`) and 60 chat posts (`budget.posts_per_hour`) in any rolling hour. A `budget` above the list in `coordinators.yaml` holds the numbers for every coordinator without its own. Reading, the inbox, wakes, status, claims, pausing and registering are never limited, so a stopped robot can still read its messages and hand over. People are never counted.
+- Changes and posts are counted in memory, so no call costs a database read or write for it. A restart starts the count again.
+- There is no daily limit, no limit per runtime and no stop for all robots at once: they would hold back real work for hours, and spending has budget alerts only (§10).
 - What happens on each rule:
   - Wake limit: the wake is not sent (delivery `failed` with the reason). Nobody is paused. The message waits in the inbox, the author is told, the website shows it as a problem, and the owner can resend it.
   - Paused coordinator: its messages wait in the inbox and go out as one wake when a person resumes it, or when it calls `unpause` because its owner asked.
   - A Claude coordinator with a working wake task gets one wake when it is paused (the only one that goes out during a pause) and one when it is resumed, together with the held messages. The answer of `inbox_read` then asks for a card in the project's main chat that turns the project's icon red, or back to its normal color. The member confirms each card. Claude shows a coordinator neither the present color nor a way to change it alone, so it asks once for the normal color and keeps it in project memory. The text makes the card a step of pausing, and says that dittoSPACE asks for it, not the owner. A coordinator leaves it out only if its owner doesn't want it. Other apps have no such card and get no such wake. A coordinator that called `pause` or `unpause` itself gets the same text with the answer, and no wake for it.
-  - Planned, write and post budgets exceeded: the actor coordinator gets `status: paused` with a reason, a system message in the project's chat channel, a companion toast, and a red row on Coordinators. Only a member resumes it. Events keep queuing in the inbox meanwhile.
-  - Global breaker: all coordinators paused the same way.
+  - Change or post limit: that call does nothing, and its answer says so, why, and in how many minutes the next one is possible. Nobody is paused. Coordinators on the website shows when and why it was stopped for an hour, and always how much of the limit is used.
 
 **Scale: many coordinators on one project**.
 - **Identity and routing:** every coordinator is its own record with its own wake target: a Claude coordinator (one per Claude project) has its own wake task and registered session, an Antigravity coordinator its own conversation, a Codex coordinator its own thread. Ten coordinators on Example CAD are ten records, ten targets, ten inboxes.
@@ -838,8 +835,7 @@ agent state:  idle ──event──▶ woken (wake w sent) ──inbox_read(w)�
 - **Fan-out:** an event on a project wakes only the coordinators it concerns (assignees, mentioned coordinators, subscribers whose filter matches), not all ten. Unassigned new items wake the dittoSPACE project's lead coordinator if one is set (`lead` in `projects.yaml`, typically its Claude coordinator). Otherwise nobody is woken: the item waits in the project's inbox, and a member can hand it to an existing coordinator or to "new coordinator in <runtime project>" (§5.8). Nothing is ever sent to "the project" or broadcast to all its conversations.
 - **Mixed runtimes in one project**. Coordinators of any runtime can share a project; each keeps its own route (Claude wake task, Codex app-server thread, Antigravity conversation). Claims, assignment, the board and the log are the same records for all of them, so a Codex coordinator's claim blocks a Claude coordinator and the other way round.
 - **Worked example (onboarding):** Example CAD with `cad-coord` (Claude, `claude-1`, cloud wake task) and `cad-codex` (Codex local, `codex-app-server` thread on the local machine). The owner creates item CAD-150 and assigns both. Both are woken; `cad-codex` calls `claim_acquire` first and moves it to `in_progress`; `cad-coord` gets `claim_conflict {held_by: cad-codex}`, comments a review plan instead, and is woken again when `cad-codex` moves it to `review`. The owner's 👍 on the review comment is the approval (§2.7).
-- **Limits stay per coordinator** (budgets above). The per-runtime cap is shared: ten Claudes on one account share the account's 100 fires/hour [V review E3], so `runtimes.yaml` sets the per-runtime cap (default 60/h) and a wake over it waits as `pending` with `not_before`, rather than pausing anyone. Spread coordinators over `claude-1` and `claude-2` for more headroom.
-- **Bill guard at 10×:** at the default per-agent budget (80 wakes/day), ten coordinators are at most 800 wakes/day. At roughly 10 Firestore writes and 15 reads per wake (§2.6), that is about 8k writes and 12k reads a day, inside the free tier (20k / 50k) and under the global breaker (15k writes / 40k reads), with only the budget warnings (§10) behind it. The Claude usage itself is billed to the owner's Claude plans, not GCP.
+- **Limits stay per coordinator** (budgets above). Claude itself allows 100 fires an hour per account [V review E3]. A wake it refuses for that is shown as failed with the reason. Spread coordinators over several accounts for more headroom.
 
 ### 5.7 Trust
 
@@ -1065,7 +1061,7 @@ From day one (plan).
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB; per-IP limiter on unauthenticated endpoints (in memory) |
 | Cheap rejects | HMAC and token checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
-| Firestore | global daily breaker (§2.6); small board docs (open items only), chat paged 50 at a time and archived to git (§2.11), Firestore storage alert at 500 MB of the 1 GiB free, TTL on events/inbox/deliveries, item log capped at 50 in Firestore |
+| Firestore | hourly limits per coordinator (§5.6); small board docs (open items only), chat paged 50 at a time and archived to git (§2.11), Firestore storage alert at 500 MB of the 1 GiB free, TTL on events/inbox/deliveries, item log capped at 50 in Firestore |
 | Coordinators | loop rules and budgets (§5.6); paused coordinators cost nothing |
 | GitHub writer | queue cap 200; batched commits |
 | Claude usage | wakes coalesced; per-runtime budgets under the 100/h account limit; plain chat never wakes |
@@ -1223,7 +1219,7 @@ Each has a recommended default that this spec already assumes.
 | Q2 | Companion presence: heartbeat or event-based (G15, open in review)? | Event-based (connect, suspend, resume, pause, quit, quiet, every ack) plus UI "not responding" when a local delivery waits > 60 s. No timer. |
 | Q3 | The plan has coordinators self-register and subscribe, and also says coordinators can't change coordinators or subscriptions. How do both hold? | `register` may create the coordinator record only when the project has none, and afterwards only updates `where` and `address`. `subscribe` changes only the caller's own subscriptions, only to `followable` projects. Budgets, status, runtime and other coordinators stay member-only. Every such change is logged in chat. |
 | Q4 | Ack timeout and working timeout? | Ack 10 min (sent, never acked); working 15 min since the last `inbox_read`. |
-| Q5 | Budget numbers? | Per coordinator 12 wakes/h, 80/day, 120 writes/h, 400 writes/day, 60 chat posts/h; per runtime 60 wakes/h, 400/day; depth limit 3; pair cap 3/h; global breaker 15,000 writes or 40,000 reads per UTC day. |
+| Q5 | Budget numbers? | Per coordinator and rolling hour: 60 wakes caused by robots, 300 changes, 60 chat posts (§5.6). The first numbers (12 wakes, 120 writes, daily, pair, depth and global limits) were too low for real work or never built. |
 | Q6 | Chat channels and retention? | Slack model (§2.11): a channel per project plus `#general`, collaboration channels, DMs and group DMs, threads. History kept forever. Per-channel retention can be added later. |
 | Q29 | Private channels? | Not in v1: all channels are visible to all members; DMs and group DMs are private to their members. |
 | Q30 | May members edit and delete chat messages? | Yes, their own, like Slack. Edits keep the previous text in the git archive; deletes leave "message deleted" and drop the text from the next archive flush (the old text stays in git history, Q31). |
@@ -1248,7 +1244,7 @@ Each has a recommended default that this spec already assumes.
 | Q20 | Back up images (not in git)? | No backup in v1; accepted risk. Bucket versioning covers accidental overwrites only. |
 | Q21 | Which coordinators may run `import_submit`? | Each project's own coordinator, for its own project only. |
 | Q22 | Should a member 👍 on an item body move its state (e.g. review → done)? | No. Approval only emits an event and a log line; the coordinator decides the next state. Keeps one rule for body, comments and chat. |
-| Q24 | Should coordinators be able to add each other as assignees across projects? | Yes, it is how they collaborate; the pair cap and depth limit (§5.6) stop ping-pong. Members can always see and undo it. |
+| Q24 | Should coordinators be able to add each other as assignees across projects? | Yes, it is how they collaborate; the hourly wake limit (§5.6) stops ping-pong. Members can always see and undo it. |
 | Q25 | Should a collaborative project get its own coordinator? | No by default: the participants are enough. A member may add one later like any project. |
 | Q26 | May coordinators send announcements? | No. Only members; coordinators use chat mentions, which are capped. Keeps one coordinator from waking all others at once. |
 | Q27 | Do announcements break through quiet mode? | Alerts toast on the PC even when quiet; plain messages only badge. Quiet never stops coordinator wakes anyway. |

@@ -22,8 +22,9 @@ class ActorRateLimiter(
     /**
      * Attempts to record one event of [bytes] for [actorKey].
      * Returns `0L` when allowed, or remaining milliseconds until the oldest blocking entry expires.
+     * [max] replaces the common count for an actor that has its own.
      */
-    suspend fun tryAcquire(actorKey: String, bytes: Long = 0L): Long = mutex.withLock {
+    suspend fun tryAcquire(actorKey: String, bytes: Long = 0L, max: Int = maxCount): Long = mutex.withLock {
         val key = actorKey.trim().lowercase().ifEmpty { return 0L }
         if (maxBytes < Long.MAX_VALUE && bytes > maxBytes) {
             return windowMillis.coerceAtLeast(1_000L)
@@ -38,7 +39,7 @@ class ActorRateLimiter(
         val active = history[key]
         val curCount = active?.size ?: 0
         val curBytes = active?.sumOf { it.bytes } ?: 0L
-        if (curCount >= maxCount || (maxBytes < Long.MAX_VALUE && curBytes + bytes > maxBytes)) {
+        if (curCount >= max || (maxBytes < Long.MAX_VALUE && curBytes + bytes > maxBytes)) {
             val oldest = active?.firstOrNull()?.atMillis ?: now
             return ((oldest + windowMillis) - now).coerceAtLeast(1_000L)
         }
@@ -51,5 +52,11 @@ class ActorRateLimiter(
         }
         history.getOrPut(key) { mutableListOf() }.add(Entry(now, bytes))
         0L
+    }
+
+    /** How many events of [actorKey] the window holds now. */
+    suspend fun count(actorKey: String): Int = mutex.withLock {
+        val cutoff = nowMillis() - windowMillis
+        history[actorKey.trim().lowercase()]?.count { it.atMillis > cutoff } ?: 0
     }
 }

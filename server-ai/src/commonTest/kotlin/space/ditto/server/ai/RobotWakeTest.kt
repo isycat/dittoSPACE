@@ -254,14 +254,14 @@ class RobotWakeTest {
     fun robotsKeepAnsweringEachOtherUntilTheHourlyLimitAndTheStopIsShown() = robotTest { robots ->
         fun other(who: String) = if (who == a) b else a
         var who = a
-        repeat(2 * WakeBudget().perHour) {
+        repeat(2 * RobotBudget().wakes) {
             assertTrue("; woke ${other(who)}" in say(who, "@${other(who)} over to you"))
             who = other(who)
             call(who, "inbox_read", "wake_id" to robots.pendingFor(who).single().id)
             now += 10_000
         }
         val sentBefore = fired.size
-        val answer = say(a, "@$b and again")
+        val answer = say(c, "@$b and again")
         assertTrue("NOT WOKEN: $b. stopped by the loop limit: robots already woke $b 60 times" in answer, answer)
         assertEquals(sentBefore, fired.size)
         val stopped = robots.pendingFor(b).single()
@@ -279,16 +279,16 @@ class RobotWakeTest {
         chat.postMessage("alpha", "erin", "@$b go on", actorRole = "owner")
         assertEquals(sentBefore + 1, fired.size)
         now += 3_600_000
-        assertTrue("; woke $b" in say(a, "@$b later"))
+        assertTrue("; woke $b" in say(c, "@$b later"))
     }
 
     @Test
     fun aStoppedWakeCanBeSentFromTheWebsite() = robotTest { robots ->
-        repeat(WakeBudget().perHour) {
+        repeat(RobotBudget().wakes) {
             say(a, "@$b $it")
             now += 1_000
         }
-        say(a, "@$b one more")
+        say(c, "@$b one more")
         val stopped = robots.listDeliveries().single { it.stopped }
         val retried = client.post("/api/deliveries/${stopped.id}/retry") {
             cookie("__session", "erin")
@@ -304,9 +304,9 @@ class RobotWakeTest {
             WakeDelivery("w_$it", b, "alpha", 1, author = "robot-$it", preview = "", state = "sent", createdAt = "2026-12-22T10:00:00Z", sentAt = "2026-12-22T10:00:01Z", byRobot = true)
         }
         val at = 1_797_934_000_000L // some minutes later
-        val five = WakeBudget(5)
+        val five = RobotBudget(5)
         assertTrue("5 times in the last hour" in WakeLimits.refusal(sent, b, five, at).orEmpty())
-        assertEquals(null, WakeLimits.refusal(sent, b, WakeBudget(6), at))
+        assertEquals(null, WakeLimits.refusal(sent, b, RobotBudget(6), at))
         assertEquals(null, WakeLimits.refusal(sent, a, five, at))
         assertEquals(null, WakeLimits.refusal(sent, b, five, at + 3_600_000))
         assertEquals(null, WakeLimits.refusal(sent.map { it.copy(byRobot = false) }, b, five, at))
@@ -317,16 +317,22 @@ class RobotWakeTest {
     fun budgetsAreReadInBothFormsOfTheConfig() {
         val budgets = WakeLimits.parseBudgets(
             """
+            budget: {posts_per_hour: 40}
             coordinators:
               - id: one
-                budget: {wakes_per_hour: 5, writes_per_hour: 120}
+                budget: {wakes_per_hour: 5, changes_per_hour: 120}
               - id: two
                 budget:
                   wakes_per_hour: 7
               - id: three
             """.trimIndent(),
         )
-        assertEquals(mapOf("one" to WakeBudget(5), "two" to WakeBudget(7), "three" to WakeBudget()), budgets)
+        assertEquals(mapOf(
+                WakeLimits.FOR_ALL to RobotBudget(posts = 40),
+                "one" to RobotBudget(wakes = 5, changes = 120, posts = 40),
+                "two" to RobotBudget(wakes = 7, posts = 40),
+                "three" to RobotBudget(posts = 40),
+            ), budgets)
     }
 
     @Test

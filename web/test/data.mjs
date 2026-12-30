@@ -75,11 +75,12 @@ const detail = (row) => ({
 const coordinator = (id, own, fields = {}) => ({
   id, project: own, runtime: "claude-1", runtime_kind: "claude", runtime_label: "claude-1", route: "wake_task", where: "cloud", enabled: true,
   status: "idle", wake_task_set: true, last_wake: ago(90), last_read: ago(88), last_seen: ago(88), inbox_pending: 0, subscriptions: ["design"],
-  budget: { wakes_per_hour: 20, wakes_per_day: 100 }, wakes_last_hour: 4, wakes_last_day: 19, wake_state: "ok", wake_confirmed: ago(90), ...fields,
+  changes_last_hour: 12, changes_per_hour: 300, posts_last_hour: 3, posts_per_hour: 60, wakes_last_hour: 4, wakes_last_day: 19, wake_state: "ok", wake_confirmed: ago(90), ...fields,
 });
 const coordinators = [
   coordinator("cad-coord", project, { status: "working" }),
-  coordinator("ide-coord", "exampleide", { runtime: "codex-1", runtime_kind: "codex", runtime_label: "codex-1", route: "app_server" }),
+  coordinator("ide-coord", "exampleide", { runtime: "codex-1", runtime_kind: "codex", runtime_label: "codex-1", route: "app_server",
+    posts_last_hour: 60, limit_stop: "stopped by the loop limit: ide-coord already made 60 chat posts in the last hour", limit_stop_at: ago(5) }),
   coordinator("web-coord", "exampleweb", { status: "paused", enabled: false, pause_reason: "Loop guard" }),
 ];
 const projects = [["examplecad", "Example CAD", "CAD"], ["exampleide", "Example IDE", "IDE"], ["exampleweb", "Example Web", "WEB"]]

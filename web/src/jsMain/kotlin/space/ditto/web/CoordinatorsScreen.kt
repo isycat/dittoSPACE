@@ -32,6 +32,7 @@ private class AgentRow(
     val wakeState: String? = null, val wakeProblem: String? = null, val wakeConfirmed: String? = null, val wakePrompt: String? = null,
     val wakePromptVersion: String? = null, val wakePromptAt: String? = null, val wakeTarget: String? = null,
     val wakeLook: String? = null, val wakeFix: String? = null, val wakeProblemRaw: String? = null, val oldTaskWakes: Boolean = false,
+    val changes: String? = null, val posts: String? = null,
 ) {
     val promptTrouble: Boolean get() = wakePrompt == "old" || wakePrompt == "unknown" || (claude && wakeTarget == "unknown")
     /** "Prompt f5ef4e3 · reported 10:47". */
@@ -65,10 +66,13 @@ private fun routeLabel(route: String) = when (route) {
     else -> route.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
+private fun ofLimit(used: Int, limit: Int): String? = if (used < 0 || limit < 0) null else "$used of $limit"
+
 private fun Coord.toRow(): AgentRow {
     val (tone, label) = statusShown()
     val noteText = when {
         pauseReason != null -> pauseReason
+        limitStop != null -> "${hhmm(limitStopAt)} ${limitStop.replaceFirstChar { it.uppercase() }}"
         wakeBroken -> wakeCause(wakeState, wakeFix, wakeProblem, wakeTrigger, oldTaskWakes) ?: "Its wakes need a repair"
         !note.isNullOrBlank() -> note
         inboxPending > 0 -> "$inboxPending event${if (inboxPending == 1) "" else "s"} waiting"
@@ -90,6 +94,7 @@ private fun Coord.toRow(): AgentRow {
         wakeState = wakeState, wakeProblem = wakeProblem, wakeConfirmed = wakeConfirmed, wakePrompt = wakePrompt,
         wakePromptVersion = wakePromptVersion, wakePromptAt = wakePromptAt, wakeTarget = wakeTarget, wakeLook = wakeLook,
         wakeFix = wakeFix, wakeProblemRaw = wakeProblemRaw, oldTaskWakes = oldTaskWakes,
+        changes = ofLimit(changesLastHour, changesPerHour), posts = ofLimit(postsLastHour, postsPerHour),
     )
 }
 
@@ -545,6 +550,13 @@ private fun AgentAside(a: AgentRow, canManage: Boolean, canDmRobot: Boolean, onP
                 }
                 E("dt") { T("Last hour") }; E("dd", "num") { T(count(a.wakesH)) }
                 E("dt") { T("Last 24 hours") }; E("dd", "num") { T(count(a.wakesD)) }
+            }
+        }
+        if (a.changes != null && a.posts != null) E("div") {
+            E("div", "lab", "margin-bottom:4px") { T("Used of its hourly limit") }
+            E("dl", "kv") {
+                E("dt") { T("Changes") }; E("dd", "num") { T(a.changes) }
+                E("dt") { T("Chat posts") }; E("dd", "num") { T(a.posts) }
             }
         }
         if (a.live && canManage) E("div", "row", "padding-top:8px;border-top:1px solid var(--line)") {

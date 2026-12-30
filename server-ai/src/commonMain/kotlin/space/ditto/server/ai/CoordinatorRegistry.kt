@@ -226,11 +226,12 @@ class CoordinatorRegistry(
 
     /** Per coordinator, the wake that waits for [batchMs] to pass. Used only while [registryMutex] is held. */
     private val waiting = mutableMapOf<String, String>()
-    private val yamlBudgets = SharedMap<String, WakeBudget>()
+    private val yamlBudgets = SharedMap<String, RobotBudget>()
     private val persistWrites = KeyedMutex<String>()
     private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val lastUse = LastUse(firestore, nowMillis)
+    val writeLimits = WriteLimits(nowMillis)
 
     private val yamlLoad = SingleFlight(GitWorker.shared.scope)
     private val stateLoad = SingleFlight(limit = 20.seconds)
@@ -707,7 +708,8 @@ class CoordinatorRegistry(
         return null
     }
 
-    fun budgetOf(coordinatorId: String): WakeBudget = yamlBudgets[coordinatorId] ?: WakeBudget()
+    fun budgetOf(coordinatorId: String): RobotBudget =
+        yamlBudgets[coordinatorId] ?: yamlBudgets[WakeLimits.FOR_ALL] ?: RobotBudget()
 
     /** The id of the newest wake, to pass to [wakesCausedBy] after an action. */
     suspend fun newestWake(): Int {
@@ -2103,7 +2105,15 @@ class CoordinatorRegistry(
                             put("wakes_last_hour", day.count { (parseIsoTimestampMillis(it.createdAt) ?: 0L) > hourAgo })
                             put("wakes_last_day", day.size)
                             val budget = budgetOf(c.id)
-                            put("robot_wakes_per_hour", budget.perHour)
+                            put("robot_wakes_per_hour", budget.wakes)
+                            put("changes_last_hour", writeLimits.changesLastHour(c.id))
+                            put("changes_per_hour", budget.changes)
+                            put("posts_last_hour", writeLimits.postsLastHour(c.id))
+                            put("posts_per_hour", budget.posts)
+                            writeLimits.lastStop(c.id)?.let {
+                                put("limit_stop", it.reason)
+                                put("limit_stop_at", formatEpochMillisIso(it.atMs))
+                            }
                         })
                     }
                 }

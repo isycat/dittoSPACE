@@ -29,14 +29,16 @@ fun <T> useApi(path: String, key: Any? = null, parse: (dynamic) -> T): Load<T> {
 
 // ---------------------------------------------------------------- shapes (backend/internal/webapi, agents-overview-api.md)
 
-data class Budget(val wakesH: Int, val wakesD: Int, val writesH: Int, val writesD: Int)
-
 data class Coord(
     val id: String, val project: String, val runtime: String, val runtimeKind: String, val runtimeLabel: String,
     val route: String, val where: String, val enabled: Boolean, val status: String, val pauseReason: String?,
     val pendingWake: String?, val lastWake: String?, val lastRead: String?, val wakeTaskSet: Boolean, val inboxPending: Int,
-    val subscriptions: List<String>, val budget: Budget, val wakesLastHour: Int,
+    val subscriptions: List<String>, val wakesLastHour: Int,
     val wakesLastDay: Int = -1,
+    /** What it did in the last hour and how much it may; -1 = the server doesn't say. */
+    val changesLastHour: Int = -1, val changesPerHour: Int = -1, val postsLastHour: Int = -1, val postsPerHour: Int = -1,
+    /** Why and when a limit stopped it, if that was in the last hour. */
+    val limitStop: String? = null, val limitStopAt: String? = null,
     val note: String? = null,
     /** connected | idle from its last recorded call; null = the server doesn't know. */
     val useState: String? = null,
@@ -190,13 +192,16 @@ private fun counts(v: dynamic): Map<String, Int> =
     if (v == null) emptyMap() else (js("Object").keys(v) as Array<String>).associateWith { k -> n(v[k]) }
 
 fun parseCoord(a: dynamic): Coord {
-    val b = a.budget
+    fun known(v: dynamic): Int = (v as? Number)?.toInt() ?: -1
     return Coord(
         id = s(a.id), project = s(a.project), runtime = s(a.runtime), runtimeKind = s(a.runtime_kind), runtimeLabel = s(a.runtime_label).ifEmpty { s(a.runtime) },
         route = s(a.route), where = s(a.where), enabled = a.enabled != false, status = s(a.status).ifEmpty { "idle" }, pauseReason = so(a.pause_reason),
         pendingWake = so(a.pending_wake), lastWake = so(a.last_wake), lastRead = so(a.last_read), wakeTaskSet = a.wake_task_set == true,
         inboxPending = n(a.inbox_pending), subscriptions = strs(a.subscriptions),
-        budget = Budget(n(b?.wakes_per_hour), n(b?.wakes_per_day), n(b?.writes_per_hour), n(b?.writes_per_day)), wakesLastHour = (a.wakes_last_hour as? Number)?.toInt() ?: -1,
+        changesLastHour = known(a.changes_last_hour), changesPerHour = known(a.changes_per_hour),
+        postsLastHour = known(a.posts_last_hour), postsPerHour = known(a.posts_per_hour),
+        limitStop = so(a.limit_stop), limitStopAt = so(a.limit_stop_at),
+        wakesLastHour = (a.wakes_last_hour as? Number)?.toInt() ?: -1,
         wakesLastDay = (a.wakes_last_day as? Number)?.toInt() ?: -1, note = so(a.note), useState = so(a.use_state), lastSeen = so(a.last_seen), aliases = strs(a.aliases), wakeTrigger = so(a.wake_trigger), follows = strs(a.follows).ifEmpty { listOf(s(a.project)) + strs(a.subscriptions) },
         wakeState = so(a.wake_state), wakeProblem = so(a.wake_problem), wakeConfirmed = so(a.wake_confirmed), wakePrompt = so(a.wake_prompt), wakeTarget = so(a.wake_target), wakeLook = so(a.wake_look), wakeFix = so(a.wake_fix)?.ifEmpty { null }, wakeProblemRaw = so(a.wake_problem_raw), oldTaskWakes = a.old_task_wakes == true,
         wakePromptVersion = so(a.wake_prompt_version), wakePromptAt = so(a.wake_prompt_at),
