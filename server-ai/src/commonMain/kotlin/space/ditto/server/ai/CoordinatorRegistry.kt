@@ -9,6 +9,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
@@ -58,6 +59,8 @@ import space.ditto.server.core.normalizeTimestamp
 import space.ditto.server.core.parseIsoTimestampMillis
 import space.ditto.server.core.receiveBoundedText
 import kotlin.concurrent.Volatile
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @Serializable
@@ -193,7 +196,9 @@ class CoordinatorRegistry(
     private val chat: ChatService? = null,
     private val projectPrivateResolver: suspend (String) -> Boolean = { false },
     val claudeWakeStore: ClaudeWakeStore? = null,
-    private val batchMs: Long = WakeLimits.BATCH_MS,
+    private val quietMs: Long = WakeLimits.QUIET_MS,
+    private val maxWaitMs: Long = WakeLimits.MAX_WAIT_MS,
+    private val joinMs: Long = WakeLimits.JOIN_MS,
 ) : ChatEventListener, BacklogEventListener {
     private val registryMutex = Mutex()
     private val coordinators = SharedMap<String, CoordinatorRecord>()
@@ -221,11 +226,11 @@ class CoordinatorRegistry(
     private val runtimeToDevice = SharedMap<String, String>()
     private var wakeSeq = 0
 
-    /** Per coordinator, when its last wake was sent. Used only while [registryMutex] is held. */
-    private val lastWakeAt = mutableMapOf<String, Long>()
+    /** A wake that is still collecting messages: the first one, which the others join, and the newest one. */
+    private class OpenWake(val lead: String, val sinceMs: Long, val newest: String)
 
-    /** Per coordinator, the wake that waits for [batchMs] to pass. Used only while [registryMutex] is held. */
-    private val waiting = mutableMapOf<String, String>()
+    /** Per coordinator, the wake that waits until no message came for [quietMs]. Used only while [registryMutex] is held. */
+    private val waiting = mutableMapOf<String, OpenWake>()
     private val yamlBudgets = SharedMap<String, RobotBudget>()
     private val persistWrites = KeyedMutex<String>()
     private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -576,7 +581,6 @@ class CoordinatorRegistry(
             val held = deliveries.filter { it.coordinator == coord.id && it.state == "paused" }
             val last = held.lastOrNull() ?: return
             for (d in held) replaceDelivery(d.copy(state = "queued", lastError = "", sentWith = if (d.id == last.id) "" else last.id))
-            lastWakeAt[coord.id] = nowMillis()
             last.id
         }
         send(listOf(lead to coord))
@@ -632,9 +636,6 @@ class CoordinatorRegistry(
             deliveries += delivery
             while (deliveries.size > MAX_DELIVERIES) {
                 deliveries.removeAt(0)
-            }
-            if (initialState == "queued") {
-                lastWakeAt[coord.id] = nowMs
             }
             delivery.id
         }
@@ -702,7 +703,6 @@ class CoordinatorRegistry(
             val cur = deliveries.firstOrNull { it.id == wakeId } ?: return "that wake no longer exists"
             if (cur.state == "acked") return "that wake was already read"
             replaceDelivery(cur.copy(state = "queued", lastError = "", stopped = false, sentWith = "", sentAt = "", runId = ""))
-            lastWakeAt[coord.id] = nowMillis()
         }
         send(listOf(wakeId to coord))
         return null
@@ -1731,19 +1731,22 @@ class CoordinatorRegistry(
         val byRobot = authorRole.equals(ChatService.ROBOT_ROLE, ignoreCase = true) || authorRole == ChatService.SOURCE_ROLE ||
             author in coordinators
         val created = mutableListOf<String>()
-        val toSend = mutableListOf<Pair<String, CoordinatorRecord>>()
+        val toSend = mutableListOf<Triple<String, CoordinatorRecord, Long>>()
         registryMutex.withLock {
             for (coordId in targets) {
                 val coord = coordinators[coordId] ?: continue
                 val open = waiting[coordId]
+                val unread = if (open == null && channel != WakeText.SETUP) unreadWake(coord, nowMs) else null
                 val refusal = when {
                     heldBack != null -> heldBack
                     !coord.enabled -> "$coordId is turned off"
-                    // With one open, it joins a wake that goes out anyway.
-                    coord.paused || !byRobot || open != null -> null
+                    // With one open or unread, it joins a wake that goes out anyway or already has.
+                    coord.paused || !byRobot || open != null || unread != null -> null
                     else -> WakeLimits.refusal(deliveries, coordId, budgetOf(coordId), nowMs)
                 }
-                val joins = open.takeIf { refusal == null && !coord.paused }
+                val canJoin = refusal == null && !coord.paused
+                val joins = open.takeIf { canJoin }
+                val sentWake = unread.takeIf { canJoin }
                 wakeSeq++
                 val delivery = WakeDelivery(
                     id = "w_$wakeSeq",
@@ -1752,14 +1755,16 @@ class CoordinatorRegistry(
                     seq = seq,
                     author = author,
                     preview = text.take(240),
-                    state = if (refusal != null) "failed" else if (coord.paused) "paused" else "queued",
+                    state = if (refusal != null) "failed" else if (coord.paused) "paused" else if (sentWake != null) "sent" else "queued",
                     createdAt = formatEpochMillisIso(nowMs),
                     text = text,
                     title = title,
                     owner = ownerWrote && authorRole.equals("owner", ignoreCase = true),
                     lastError = refusal ?: if (coord.paused) "$coordId is paused: it gets this when it is resumed" else "",
                     byRobot = byRobot,
-                    sentWith = joins.orEmpty(),
+                    sentWith = joins?.lead ?: sentWake?.id.orEmpty(),
+                    sentAt = if (sentWake != null) formatEpochMillisIso(nowMs) else "",
+                    runId = sentWake?.runId.orEmpty(),
                     stopped = refusal != null,
                     reason = reasons[coordId]?.tag.orEmpty(),
                     subscribed = reasons[coordId]?.subscribed == true,
@@ -1770,35 +1775,59 @@ class CoordinatorRegistry(
                 }
                 created += delivery.id
                 if (refusal != null) println("wake problem: ${delivery.id} for $coordId: $refusal")
-                if (refusal != null || coord.paused || joins != null) continue
-                if (nowMs - (lastWakeAt[coordId] ?: 0L) < batchMs) {
-                    waiting[coordId] = delivery.id
-                } else {
-                    lastWakeAt[coordId] = nowMs
-                }
-                toSend += delivery.id to coord
+                if (refusal != null || coord.paused || sentWake != null) continue
+                val since = joins?.sinceMs ?: nowMs
+                waiting[coordId] = OpenWake(joins?.lead ?: delivery.id, since, delivery.id)
+                // Someone is setting this robot up and waits for the result, so that goes out at once.
+                val wait = if (channel == WakeText.SETUP) 0L else minOf(quietMs, since + maxWaitMs - nowMs)
+                toSend += Triple(delivery.id, coord, wait.coerceAtLeast(0L))
             }
         }
         for (id in created) persistDelivery(id)
-        send(toSend)
+        awaitSends(
+            toSend.map { (id, coord, wait) ->
+                wakeScope.launch {
+                    delay(wait)
+                    closeWake(id, coord.id)?.let { sendWake(it, coord) }
+                }
+            },
+            WAKE_WAIT + (toSend.maxOfOrNull { it.third } ?: 0L).milliseconds,
+        )
+    }
+
+    /**
+     * The wake that [coord] was sent last, if it can still take another message: reading it returns everything that
+     * joined it. Only for Claude, where every wake is a run of its own and one that stays unread is noticed. After
+     * [joinMs] a new wake goes out, because the first may never have arrived. Call it while [registryMutex] is held.
+     */
+    private fun unreadWake(coord: CoordinatorRecord, nowMs: Long): WakeDelivery? {
+        if (!isClaude(coord)) return null
+        val last = deliveries.lastOrNull { it.coordinator == coord.id && it.sentWith.isEmpty() && it.sentAt.isNotBlank() } ?: return null
+        return last.takeIf { it.state == "sent" && (parseIsoTimestampMillis(it.sentAt) ?: 0L) > nowMs - joinMs }
+    }
+
+    /**
+     * The wake to send now that the wait after message [id] is over, or null when a newer message came: then the
+     * request of that one waits and sends it. A request must stay open for it, because the server may get no
+     * processor time without one.
+     */
+    private suspend fun closeWake(id: String, coordId: String): String? = registryMutex.withLock {
+        waiting[coordId]?.takeIf { it.newest == id }?.also { waiting.remove(coordId) }?.lead
     }
 
     /** Each wake on its own: a slow one holds up neither the others nor, for long, the post that caused it. */
     private suspend fun send(wakes: List<Pair<String, CoordinatorRecord>>) {
-        val sends = wakes.map { (id, coord) -> wakeScope.launch { sendWake(id, coord) } }
-        withContext(Dispatchers.Default) { withTimeoutOrNull(WAKE_WAIT) { sends.joinAll() } }
+        awaitSends(wakes.map { (id, coord) -> wakeScope.launch { sendWake(id, coord) } }, WAKE_WAIT)
+    }
+
+    private suspend fun awaitSends(sends: List<Job>, limit: Duration) {
+        withContext(Dispatchers.Default) { withTimeoutOrNull(limit) { sends.joinAll() } }
     }
 
     private suspend fun sendWake(wakeId: String, coord: CoordinatorRecord) {
-        val wait = registryMutex.withLock {
-            if (waiting[coord.id] == wakeId) (lastWakeAt[coord.id] ?: 0L) + batchMs - nowMillis() else 0L
-        }
-        if (wait > 0) delay(wait)
         val batch = registryMutex.withLock {
-            if (waiting[coord.id] == wakeId) {
-                waiting.remove(coord.id)
-                lastWakeAt[coord.id] = nowMillis()
-            }
+            // Sent again by hand while it was still collecting: nothing may join it any more.
+            if (waiting[coord.id]?.lead == wakeId) waiting.remove(coord.id)
             deliveries.filter { (it.id == wakeId || it.sentWith == wakeId && !isOld(it)) && it.state != "acked" && it.state != "skipped" }
         }
         // Paused, read or dismissed while it waited.
@@ -2375,7 +2404,7 @@ class CoordinatorRegistry(
         private val NOT_SENT = setOf("skipped", "paused")
         private const val MAX_DELIVERIES = 2_000
 
-        /** How long a post waits for its wakes to be sent. They go on after it. */
+        /** How long a post waits for its wakes to be sent, once they are due. They go on after it. */
         private val WAKE_WAIT = 8.seconds
         private const val ACK_WINDOW_MS = 2 * 60 * 1000L
         private const val HOUR_MS = 3_600_000L

@@ -83,14 +83,14 @@ class RobotConcurrencyTest {
 
     @Test
     fun everyCallDuringTheFirstLoadSeesTheSavedRobots() = runBlocking {
-        val robots = CoordinatorRegistry(firestore = savedState())
+        val robots = CoordinatorRegistry(firestore = savedState(), quietMs = 0)
         val seen = together(20) { robots.get("bot")?.id }
         assertEquals(List(20) { "bot" }, seen)
     }
 
     @Test
     fun aFailedLoadIsTriedAgainAndNeverReusesWakeIds() = runBlocking {
-        val robots = CoordinatorRegistry(firestore = savedState(failFirst = true))
+        val robots = CoordinatorRegistry(firestore = savedState(failFirst = true), quietMs = 0)
         assertEquals(true, runCatching { robots.list() }.isFailure)
         robots.onMessagePosted(
             ChannelRecord(id = "general", name = "general", kind = "channel", topic = "", public = true),
@@ -103,7 +103,7 @@ class RobotConcurrencyTest {
 
     @Test
     fun parallelRegistrationsAndMentionsAreAllKept() = runBlocking {
-        val robots = CoordinatorRegistry()
+        val robots = CoordinatorRegistry(quietMs = 0)
         val chat = ChatService(InMemoryChatStore())
         chat.addListener(robots)
         chat.createChannel("general", actorRole = "owner")

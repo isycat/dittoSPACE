@@ -246,7 +246,7 @@ class AiPersistenceTest {
         val ghMock = InMemoryGitHubMock(mapOf("config/coordinators.yaml" to yaml))
         val fsMock = InMemoryFirestoreMock()
 
-        val reg1 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        val reg1 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client(), quietMs = 0)
         assertNotNull(reg1.get("ds-ag"))
         reg1.pause("ds-ag", "maintenance")
         reg1.register(CoordinatorRecord(id = "ds-codex", project = "dittospace", runtime = "codex"))
@@ -254,7 +254,7 @@ class AiPersistenceTest {
         reg1.upsertCompanionDevice(CompanionDevice(id = "win-pc", label = "Remy PC", platform = "windows", lastSeen = "100"))
 
         // Cold start into a fresh CoordinatorRegistry
-        val reg2 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client())
+        val reg2 = CoordinatorRegistry(github = ghMock.client(), firestore = fsMock.client(), quietMs = 0)
         val ag = reg2.get("ds-ag")
         assertNotNull(ag)
         assertTrue(ag.paused)
@@ -280,14 +280,14 @@ class AiPersistenceTest {
         """.trimIndent()
         val access = InMemoryGitHubMock(mapOf("config/access.yaml" to yaml))
         val fsMock = InMemoryFirestoreMock()
-        CoordinatorRegistry(firestore = fsMock.client()).run {
+        CoordinatorRegistry(firestore = fsMock.client(), quietMs = 0).run {
             register(CoordinatorRecord(id = "open-1", project = "open", runtime = "codex"))
             register(CoordinatorRecord(id = "secret-1", project = "secret", runtime = "codex"))
         }
 
         access.down = true
         val ac = AccessControl(github = access.client())
-        val reg = CoordinatorRegistry(firestore = fsMock.client(), accessControl = ac)
+        val reg = CoordinatorRegistry(firestore = fsMock.client(), accessControl = ac, quietMs = 0)
         assertNotNull(reg.get("open-1"))
         access.down = false
         assertEquals(yaml, access.files["config/access.yaml"]?.second)
@@ -332,7 +332,7 @@ class AiPersistenceTest {
             put("address_id", buildJsonObject { put("stringValue", "new-thread") })
             put("paused", buildJsonObject { put("booleanValue", true) })
         }
-        val registry = CoordinatorRegistry(github = gh.client(), firestore = fs.client())
+        val registry = CoordinatorRegistry(github = gh.client(), firestore = fs.client(), quietMs = 0)
         assertEquals("", assertNotNull(registry.get("demo-codex")).runtime)
 
         slow.complete(Unit)
@@ -433,7 +433,7 @@ class AiPersistenceTest {
                 "config/runtimes.yaml" to "runtimes:\n  - id: helper-app\n    kind: other\n",
             ),
         )
-        val registry = CoordinatorRegistry(github = gh.client())
+        val registry = CoordinatorRegistry(github = gh.client(), quietMs = 0)
         assertEquals(listOf("examplecad-antigravity"), registry.list().map { it.id })
         assertTrue(registry.isApp("antigravity") && registry.isApp("helper-app"))
         assertTrue(!registry.isApp("examplecad-antigravity"))
@@ -443,7 +443,7 @@ class AiPersistenceTest {
     fun backlogMentionsEmitWakeDeliveriesForCreateUpdateAndComment() = runTest {
         val backlog = BacklogService(InMemoryBacklogStore())
         backlog.createProject("dittoSPACE", "DS")
-        val registry = CoordinatorRegistry()
+        val registry = CoordinatorRegistry(quietMs = 0)
         registry.register(CoordinatorRecord(id = "ds-ag", project = "dittospace", runtime = "antigravity"))
         registry.register(CoordinatorRecord(id = "ds-claude", project = "dittospace", runtime = "claude"))
         backlog.addListener(registry)

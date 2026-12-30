@@ -13,7 +13,7 @@ import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -70,8 +70,8 @@ class RobotWakeTest {
         nowMillis = { now },
     )
 
-    private fun robotTest(batchMs: Long = 0, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
-        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, batchMs = batchMs)
+    private fun robotTest(quietMs: Long = 0, maxWaitMs: Long = 60_000, joinMs: Long = 0, block: suspend ApplicationTestBuilder.(CoordinatorRegistry) -> Unit) = testApplication {
+        val robots = CoordinatorRegistry(nowMillis = { now }, chat = chat, claudeWakeStore = tasks, quietMs = quietMs, maxWaitMs = maxWaitMs, joinMs = joinMs)
         val plugin = AiServerPlugin(
             verifier = SessionVerifier { if (it == "erin") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null },
             mcpAuth = McpAuthenticator { it.removePrefix("tok:").takeIf { id -> id != it } },
@@ -336,35 +336,82 @@ class RobotWakeTest {
     }
 
     @Test
-    fun messagesRightAfterAWakeGoOutTogether() = robotTest(batchMs = 400) { robots ->
-        say(a, "@$b one")
+    fun messagesCloseTogetherGoOutAsOneWake() = robotTest(quietMs = 600) { robots ->
         withContext(Dispatchers.Default) {
-            coroutineScope { listOf("two", "three").map { async { say(a, "@$b $it") } }.forEach { it.await() } }
+            coroutineScope {
+                // Each one comes before the wait after the one before it is over.
+                for (n in 1..4) {
+                    launch { say(a, "@$b $n") }
+                    while (robots.listDeliveries().size < n) delay(10)
+                    delay(300)
+                    assertEquals(0, fired.size, "sent before it was quiet")
+                }
+            }
         }
-        assertEquals(2, fired.size, fired.toString())
-        assertTrue(fired.last().endsWith(" and 1 more"), fired.last())
-        val lead = robots.pendingFor(b).drop(1).single { it.sentWith.isEmpty() }
+        assertTrue(fired.single().endsWith(" and 3 more"), fired.single())
+        val lead = robots.pendingFor(b).single { it.sentWith.isEmpty() }
         val read = call(b, "inbox_read", "wake_id" to lead.id)
-        assertTrue("two" in read && "three" in read, read)
-        assertEquals(1, robots.pendingFor(b).size)
+        for (n in 1..4) assertTrue("@$b $n" in read, read)
+        assertTrue(robots.pendingFor(b).isEmpty())
+        say(a, "@$b later")
+        assertEquals(2, fired.size)
     }
 
     @Test
-    fun readingOneMessageOfAWaitingWakeStillSendsTheOthers() = robotTest(batchMs = 1_500) { robots ->
-        say(a, "@$b one")
+    fun aSteadyStreamCannotHoldAWakeBackForever() = robotTest(quietMs = 60_000, maxWaitMs = 1_000) { robots ->
+        withContext(Dispatchers.Default) {
+            coroutineScope {
+                launch { say(a, "@$b one") }
+                while (robots.listDeliveries().isEmpty()) delay(10)
+                now += 700 // of the longest wait, 300 are left
+                say(a, "@$b two")
+                assertEquals(1, fired.size, fired.toString())
+                assertTrue(fired.single().endsWith(" and 1 more"), fired.single())
+                coroutineContext.cancelChildren()
+            }
+        }
+    }
+
+    @Test
+    fun readingOneMessageOfAWaitingWakeStillSendsTheOthers() = robotTest(quietMs = 1_500) { robots ->
         withContext(Dispatchers.Default) {
             coroutineScope {
                 launch { say(a, "@$b two") }
-                while (robots.listDeliveries().size < 2) delay(10)
+                while (robots.listDeliveries().isEmpty()) delay(10)
                 launch { say(a, "@$b three") }
-                while (robots.listDeliveries().size < 3) delay(10)
-                call(b, "chat_read", "channel" to "alpha", "seq" to "2") // the message that leads the waiting wake
+                while (robots.listDeliveries().size < 2) delay(10)
+                call(b, "chat_read", "channel" to "alpha", "seq" to "1") // the message that leads the waiting wake
             }
         }
-        assertEquals(2, fired.size, fired.toString())
-        assertTrue("\"three\"" in fired.last() && " more" !in fired.last(), fired.last())
-        assertEquals(listOf("@$b one", "@$b three"), robots.pendingFor(b).map { it.text })
+        assertTrue("\"three\"" in fired.single() && " more" !in fired.single(), fired.single())
+        assertEquals(listOf("@$b three"), robots.pendingFor(b).map { it.text })
         assertTrue(robots.pendingFor(b).all { it.state == "sent" })
+    }
+
+    @Test
+    fun messagesJoinAWakeThatClaudeHasNotReadYet() = robotTest(joinMs = 120_000) { robots ->
+        say(a, "@$b one")
+        now += 60_000
+        assertTrue("woke $b" in say(a, "@$b two"))
+        assertEquals(1, fired.size)
+        val lead = robots.pendingFor(b).single { it.sentWith.isEmpty() }
+        val read = call(b, "inbox_read", "wake_id" to lead.id)
+        assertTrue("one" in read && "two" in read, read)
+        assertTrue(robots.pendingFor(b).isEmpty())
+        // It was read, so the next message needs a wake of its own.
+        say(a, "@$b three")
+        assertEquals(2, fired.size)
+    }
+
+    @Test
+    fun aWakeThatStaysUnreadTakesNoMoreMessages() = robotTest(joinMs = 120_000) { robots ->
+        say(a, "@$b one")
+        now += 121_000
+        say(a, "@$b two")
+        assertEquals(2, fired.size)
+        robots.pause(b, "testing")
+        say(a, "@$b three")
+        assertEquals("paused", robots.pendingFor(b).last().state)
     }
 
     @Test

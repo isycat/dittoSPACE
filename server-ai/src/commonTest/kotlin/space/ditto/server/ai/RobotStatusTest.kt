@@ -53,7 +53,7 @@ class RobotStatusTest {
     @Test
     fun cardsShowRealCoordinatorsUseAndWakes() = testApplication {
         val chat = ChatService(InMemoryChatStore())
-        val registry = CoordinatorRegistry(nowMillis = { now }, chat = chat)
+        val registry = CoordinatorRegistry(nowMillis = { now }, chat = chat, quietMs = 0)
         val plugin = AiServerPlugin(
             verifier = SessionVerifier { if (it == "erin") MemberPrincipal(Member(id = "erin", name = "Erin", role = "owner")) else null },
             mcpAuth = McpAuthenticator { it },
@@ -131,6 +131,6 @@ class RobotStatusTest {
         use.saveIfDue()
         assertEquals(0, writes)
         assertNull(use.ofApp("claude-1"))
-        assertTrue(runCatching { CoordinatorRegistry(firestore = fs, nowMillis = { now }).wakesWithin(1_000) }.isFailure)
+        assertTrue(runCatching { CoordinatorRegistry(firestore = fs, nowMillis = { now }, quietMs = 0).wakesWithin(1_000) }.isFailure)
     } }
 }
