@@ -96,7 +96,7 @@ class CodexCloudSender(
         when (watch.until(LOAD_MS, SHOWN_MS) { LOADED in it }) {
             Seen.YES -> d.wakeId in watch.screen
             Seen.READ -> true
-            else -> throw WakeFailed(cause(watch.screen) ?: UNSURE)
+            else -> d.wakeId in watch.screen || throw WakeFailed(cause(watch.screen) ?: UNSURE)
         }
     }
 
@@ -173,8 +173,11 @@ class CodexCloudSender(
         // Words of Codex's own screen, seen with 0.180 and in codex-rs/tui.
         const val WORKING = "Working ("
 
-        /** Before the name of the thread, once it has loaded. The empty field shows earlier. */
-        const val LOADED = "· ☁"
+        /**
+         * The start of the thread's directory in the cloud, below the text field once it has loaded. The empty field shows
+         * earlier, and the name of the thread only once it has one.
+         */
+        const val LOADED = "· /"
         const val EMPTY_FIELD = "Ask Codex to do anything"
         const val PENDING = "Messages to be submitted after next tool call"
         val QUEUED = listOf("Messages to be submitted at end of turn", "Queued follow-up inputs")

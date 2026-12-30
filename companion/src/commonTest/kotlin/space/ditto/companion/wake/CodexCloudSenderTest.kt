@@ -35,7 +35,7 @@ private class FakeTerminal(private val typed: FakeTerminal.(String) -> Unit) : T
 
 private const val THREAD = "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
 private const val FIELD = "› Ask Codex to do anything"
-private const val LOADED = "model · /workspace · ☁ a thread"
+private const val LOADED = "model high · /workspace"
 private const val WORKING = "• Working (12s • esc to interrupt)"
 
 class CodexCloudSenderTest {
@@ -164,6 +164,7 @@ class CodexCloudSenderTest {
             return sending.await().let { platform.started.size to it }
         }
         assertEquals(1 to Result.success(Unit), starts("› wake w_9 for demo-robot.", FIELD, LOADED))
+        assertEquals(1 to Result.success(Unit), starts("› wake w_9 for demo-robot.", FIELD), "without the line below the field")
         val (count, unsure) = starts("Loading", FIELD)
         assertEquals(1, count)
         assertTrue("may have arrived" in unsure.exceptionOrNull()?.message.orEmpty())
