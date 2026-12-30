@@ -60,9 +60,14 @@ import kotlin.concurrent.AtomicInt
 object WindowsProcesses : ProcessPlatform {
     private const val MAX_COMMAND = 32_000
 
-    override fun start(exe: String, args: List<String>, env: Map<String, String>): ChildProcess = memScoped {
+    internal fun commandLine(exe: String, args: List<String>): String {
         val command = (listOf(exe) + args).joinToString(" ", transform = ::quote)
         require(command.length < MAX_COMMAND) { "the text is too long for a command line" }
+        return command
+    }
+
+    override fun start(exe: String, args: List<String>, env: Map<String, String>): ChildProcess = memScoped {
+        val command = commandLine(exe, args)
 
         val inherit = alloc<SECURITY_ATTRIBUTES>()
         inherit.nLength = sizeOf<SECURITY_ATTRIBUTES>().toUInt()
@@ -183,6 +188,7 @@ private class WindowsProcess(
     private val received = Channel<String>(Channel.UNLIMITED)
     override val lines: ReceiveChannel<String> = received
     private val killed = AtomicInt(0)
+    private val inputClosed = AtomicInt(0)
     private val exit = CompletableDeferred<Int>()
 
     /** Completed by [kill], the last use of the process handle. */
@@ -242,9 +248,13 @@ private class WindowsProcess(
 
     override suspend fun exitCode(): Int = exit.await()
 
+    override fun closeInput() {
+        if (inputClosed.compareAndSet(0, 1)) CloseHandle(input)
+    }
+
     override fun kill() {
         if (!killed.compareAndSet(0, 1)) return
-        CloseHandle(input)
+        closeInput()
         TerminateProcess(process, 1u)
         released.complete(Unit)
     }

@@ -1,0 +1,117 @@
+headers = windows.h
+package = platform.conpty
+compilerOpts = -DUNICODE -D_UNICODE
+
+---
+#include <windows.h>
+
+/* A pseudo console: a terminal without a window. Looked up at run time, because it needs Windows 10 1809. */
+typedef void* DsPseudoConsole;
+typedef HRESULT (WINAPI *PFN_DsCreatePseudoConsole)(COORD, HANDLE, HANDLE, DWORD, DsPseudoConsole*);
+typedef void (WINAPI *PFN_DsClosePseudoConsole)(DsPseudoConsole);
+
+typedef struct {
+    HANDLE process;
+    HANDLE job;
+    HANDLE input;
+    HANDLE output;
+    DsPseudoConsole console;
+} DsTerminal;
+
+static PFN_DsClosePseudoConsole ds_terminal_closer(void) {
+    return (PFN_DsClosePseudoConsole)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ClosePseudoConsole");
+}
+
+/** Ends the program and everything it started. The output then ends, once it has been read. */
+static void ds_terminal_end(DsTerminal* t) {
+    if (t->job) TerminateJobObject(t->job, 1);
+    if (t->input) CloseHandle(t->input);
+    t->input = NULL;
+    /* On older Windows this waits until the output has been read. */
+    if (t->console) ds_terminal_closer()(t->console);
+    t->console = NULL;
+}
+
+/** Frees the rest. Only after ds_terminal_end, and when nothing reads the output any more. */
+static void ds_terminal_free(DsTerminal* t) {
+    if (t->output) CloseHandle(t->output);
+    if (t->process) CloseHandle(t->process);
+    if (t->job) CloseHandle(t->job);
+    ZeroMemory(t, sizeof(*t));
+}
+
+/** Starts a program in a pseudo console. Returns 0, or a Windows error code. The job ends the program when this app ends. */
+static DWORD ds_terminal_start(const wchar_t* exe, wchar_t* command, const wchar_t* dir, int columns, int rows, DsTerminal* t) {
+    ZeroMemory(t, sizeof(*t));
+    PFN_DsCreatePseudoConsole create =
+        (PFN_DsCreatePseudoConsole)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreatePseudoConsole");
+    if (!create || !ds_terminal_closer()) return ERROR_CALL_NOT_IMPLEMENTED;
+
+    HANDLE theirIn = NULL, theirOut = NULL;
+    if (!CreatePipe(&theirIn, &t->input, NULL, 0)) return GetLastError();
+    if (!CreatePipe(&t->output, &theirOut, NULL, 0)) {
+        DWORD error = GetLastError();
+        CloseHandle(theirIn);
+        ds_terminal_end(t);
+        ds_terminal_free(t);
+        return error;
+    }
+    COORD size;
+    size.X = (SHORT)columns;
+    size.Y = (SHORT)rows;
+    HRESULT made = create(size, theirIn, theirOut, 0, &t->console);
+    CloseHandle(theirIn);
+    CloseHandle(theirOut);
+    if (FAILED(made)) {
+        t->console = NULL;
+        ds_terminal_end(t);
+        ds_terminal_free(t);
+        return (DWORD)made;
+    }
+
+    DWORD error = 0;
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
+    BOOL listed = attributes && InitializeProcThreadAttributeList(attributes, 1, 0, &bytes);
+    t->job = CreateJobObjectW(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    ZeroMemory(&limits, sizeof(limits));
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!listed || !t->job
+        || !SetInformationJobObject(t->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
+        || !UpdateProcThreadAttribute(attributes, 0, 0x00020016 /* PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE */,
+                                      t->console, sizeof(t->console), NULL, NULL)) {
+        error = GetLastError();
+        if (!error) error = ERROR_NOT_ENOUGH_MEMORY;
+    } else {
+        STARTUPINFOEXW startup;
+        ZeroMemory(&startup, sizeof(startup));
+        startup.StartupInfo.cb = sizeof(startup);
+        /* Empty handles, or the program would take over this app's own if they are redirected. */
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.lpAttributeList = attributes;
+        PROCESS_INFORMATION info;
+        ZeroMemory(&info, sizeof(info));
+        if (!CreateProcessW(exe, command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, NULL, dir,
+                            &startup.StartupInfo, &info)) {
+            error = GetLastError();
+        } else {
+            t->process = info.hProcess;
+            if (!AssignProcessToJobObject(t->job, info.hProcess)) {
+                error = GetLastError();
+                TerminateProcess(info.hProcess, 1);
+            } else {
+                ResumeThread(info.hThread);
+            }
+            CloseHandle(info.hThread);
+        }
+    }
+    if (listed) DeleteProcThreadAttributeList(attributes);
+    if (attributes) HeapFree(GetProcessHeap(), 0, attributes);
+    if (error) {
+        ds_terminal_end(t);
+        ds_terminal_free(t);
+    }
+    return error;
+}

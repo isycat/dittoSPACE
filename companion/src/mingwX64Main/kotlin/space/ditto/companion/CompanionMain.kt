@@ -61,6 +61,7 @@ import platform.windows.WM_TIMER
 import platform.windows.WNDCLASSEXW
 import platform.windows.WPARAM
 import space.ditto.companion.wake.AntigravitySender
+import space.ditto.companion.wake.CodexCloudSender
 import space.ditto.companion.wake.CodexHook
 import space.ditto.companion.wake.CodexLocator
 import space.ditto.companion.wake.CodexSender
@@ -68,8 +69,10 @@ import space.ditto.companion.wake.DeliveryListener
 import space.ditto.companion.wake.WakeService
 import space.ditto.companion.wake.WakeTarget
 import space.ditto.companion.wake.WindowsProcesses
+import space.ditto.companion.wake.WindowsTerminals
 import space.ditto.server.core.configureCoreServer
 import space.ditto.server.core.createHttpClient
+import space.ditto.server.core.ensureDir
 import space.ditto.server.core.fileExists
 import space.ditto.server.core.getEnv
 import space.ditto.server.core.local.createLocalVaultRuntime
@@ -107,8 +110,9 @@ object CompanionApp : PreferencesCallbacks {
     private var firstVault: ServerProfile? = null
     private var firstVaultAttempt = 0uL
     private val restartScope = CoroutineScope(Dispatchers.IO)
+    private val wakeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wakes = WakeService(
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        scope = wakeScope,
         http = createHttpClient(),
         streamHttp = HttpClient(WinHttp) {
             expectSuccess = false
@@ -123,7 +127,15 @@ object CompanionApp : PreferencesCallbacks {
                 CodexLocator(WindowsProcesses) { config.ai.codex.exe }::find,
                 COMPANION_VERSION,
                 CompanionLogger::log,
+                wakeScope,
                 CodexHook(CompanionPaths.codexWakesDir()),
+            ),
+            "codex-cloud" to CodexCloudSender(
+                WindowsProcesses,
+                WindowsTerminals,
+                CodexLocator(WindowsProcesses) { config.ai.codex.exe }::find,
+                { CompanionPaths.emptyDir().also(::ensureDir) },
+                CompanionLogger::log,
             ),
             "antigravity-sidecar" to AntigravitySender(
                 WindowsProcesses,

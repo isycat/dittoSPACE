@@ -290,6 +290,9 @@ kotlin {
                 val wincred by creating {
                     defFile(project.file("src/nativeInterop/cinterop/wincred.def"))
                 }
+                val conpty by creating {
+                    defFile(project.file("src/nativeInterop/cinterop/conpty.def"))
+                }
                 val winui by creating {
                     defFile(project.file("src/nativeInterop/cinterop/winui.def"))
                 }

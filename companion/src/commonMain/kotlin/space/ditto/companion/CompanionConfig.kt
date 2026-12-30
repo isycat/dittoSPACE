@@ -160,6 +160,8 @@ object CompanionPaths {
     fun logFilePath(): String = "${logsDir()}${SEP}companion.log"
     fun defaultVaultDir(): String = "${rootDir()}${SEP}local-vault"
     fun activityDir(): String = "${rootDir()}${SEP}activity"
+    /** Stays empty: programs that look for a project where they start find none here. */
+    fun emptyDir(): String = "${rootDir()}${SEP}empty"
     fun codexWakesDir(): String = "${rootDir()}${SEP}codex-wakes"
     fun codexHooksPath(): String = (getEnv("CODEX_HOME")?.takeIf { it.isNotBlank() } ?: "${homeDir()}$SEP.codex") + "${SEP}hooks.json"
 }

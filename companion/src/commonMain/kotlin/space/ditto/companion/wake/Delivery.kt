@@ -51,9 +51,12 @@ internal fun JsonObject.obj(name: String): JsonObject? = get(name) as? JsonObjec
 class WakeFailed(message: String) : Exception(message)
 
 fun interface WakeSender {
-    /** Hands the wake to the robot's app. Throws [WakeFailed] with a reason the owner can act on. */
+    /**
+     * Hands the wake to the robot's app. Throws [WakeFailed] with a reason the owner can act on. Called for several wakes
+     * at once: a sender whose app takes one at a time keeps the order itself.
+     */
     suspend fun send(delivery: Delivery)
 
-    /** Drops a wake the robot has read from the app's queue. Does nothing when the app has no queue or it already ran. */
+    /** The robot has read the wake: drops it from the app's queue, or ends what still waits for it. May do nothing. */
     suspend fun withdraw(delivery: Delivery) = Unit
 }

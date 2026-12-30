@@ -58,10 +58,14 @@ private val AGENTS = listOf(
     AgentRow("dsp-coord", "Example Web", "Idle", "", "Last wake 10:02", "claude-2", "Wake task", true, 3, 12),
 )
 
+/** Its thread runs in the vendor's cloud, and a member's PC sends the wakes. */
+private const val CLOUD_THREAD = "Cloud thread"
+
 private fun routeLabel(route: String) = when (route) {
     "wake_task", "claude_wake_task", "claude-wake-task" -> "Wake task"
     "app_server", "codex_app_server", "codex-app-server" -> "App server"
     "tray", "agentapi", "antigravity_tray", "antigravity-sidecar" -> "Tray"
+    "codex-cloud", "antigravity-cloud" -> CLOUD_THREAD
     "" -> "—"
     else -> route.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
@@ -87,7 +91,7 @@ private fun Coord.toRow(): AgentRow {
         else -> null to null
     }
     return AgentRow(
-        id, project, label, tone, noteText, runtimeLabel, routeLabel(route), runtimeKind == "claude",
+        id, project, label, tone, noteText, runtimeLabel, routeLabel(route), runtimeKind == "claude" || route.endsWith("-cloud"),
         wakesLastHour, wakesLastDay,
         action = act, actionIcon = actIcon,
         paused = status == "paused", subscriptions = follows, live = true, claude = runtimeKind == "claude", runtimeId = runtime, wakeTrigger = wakeTrigger,
@@ -529,7 +533,7 @@ private fun AgentAside(a: AgentRow, canManage: Boolean, canDmRobot: Boolean, onP
         if (a.live) WakeFix(a)
         E("dl", "kv") {
             E("dt") { T("Runtime") }; E("dd") { T(a.runtime) }
-            E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.cloud) " · cloud" else " · this PC") }
+            E("dt") { T("Route") }; E("dd") { T(a.routeLabel + if (a.routeLabel == CLOUD_THREAD) " · woken through a PC" else if (a.cloud) " · cloud" else " · this PC") }
         }
         E("div") {
             E("div", "lab", "margin-bottom:8px") { T("Projects it joined") }

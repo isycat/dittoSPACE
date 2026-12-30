@@ -1,5 +1,7 @@
 package space.ditto.companion.wake
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import space.ditto.server.core.CoreJson
@@ -21,7 +23,11 @@ class AntigravitySender(
     private val hubs: () -> List<AntigravityHub> = { readHubs(home) },
     private val read: (String) -> String? = { readFileBytes(it)?.decodeToString() },
 ) : WakeSender {
-    override suspend fun send(delivery: Delivery) {
+    private val sending = Mutex()
+
+    override suspend fun send(delivery: Delivery) = sending.withLock { hand(delivery) }
+
+    private suspend fun hand(delivery: Delivery) {
         if (!CONVERSATION_ID.matches(delivery.session)) {
             throw WakeFailed("${delivery.coordinator} has no Antigravity conversation registered")
         }

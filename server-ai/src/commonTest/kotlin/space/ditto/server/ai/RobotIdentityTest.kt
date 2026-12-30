@@ -98,6 +98,27 @@ class RobotIdentityTest {
     }
 
     @Test
+    fun whereDecidesHowWakesReachAThread() = robotTest {
+        suspend fun register(where: String?, id: String?) = call("codex-local", "register", buildJsonObject {
+            put("coordinator", "alpha-codex")
+            where?.let { put("where", it) }
+            id?.let { put("address", address(it)) }
+        })
+        suspend fun stored() = robots.get("alpha-codex")!!.let { listOf(it.where, it.addressKind, it.addressId) }
+
+        assertRefused(register("cloud", null), "address.id")
+        assertEquals(listOf("local", "codex-app-server", "th_1"), stored())
+        val answer = register("cloud", "th_cloud")
+        assertEquals(listOf("cloud", "codex-cloud", "th_cloud"), stored())
+        assertTrue("no paired PC runs codex-local" in answer, answer)
+        register(null, null) // says nothing about it
+        assertEquals(listOf("cloud", "codex-cloud", "th_cloud"), stored())
+        assertRefused(register("local", null), "address.id")
+        assertTrue("wake_problem" !in register("local", "th_2"))
+        assertEquals(listOf("local", "codex-app-server", "th_2"), stored())
+    }
+
+    @Test
     fun registeringUnderARealNameKeepsWhatIsStored() = robotTest {
         robots.register(robots.get("alpha-claude-2")!!.copy(subscriptions = listOf("host"), addressKind = "claude-wake-task"))
         val before = robots.get("alpha-claude-2")

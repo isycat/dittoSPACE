@@ -751,5 +751,27 @@ class AiPersistenceTest {
         assertEquals(HttpStatusCode.NoContent, companionSays("withdrawn").status)
         assertEquals("done", state())
         assertEquals("acked", plugin.coordinators.findDelivery(codex.id)!!.state)
+
+        // A cloud thread is woken through the same PC, once the app there says that it can.
+        plugin.coordinators.register(
+            CoordinatorRecord(id = "examplecode-cloud", project = "examplecode", runtime = "antigravity", addressKind = "antigravity-cloud", addressId = "conv-1"),
+        )
+        chat.postMessage("examplecode", "erin", "@examplecode-cloud look", actorRole = "owner")
+        val tooOld = plugin.coordinators.pendingFor("examplecode-cloud").single()
+        assertEquals("failed", tooOld.state)
+        assertTrue("update it" in tooOld.lastError, tooOld.lastError)
+        assertNull(docs["deliveries/${tooOld.id}"])
+        client.post("/companion/presence") {
+            header(HttpHeaders.Authorization, "Bearer pc-id-tok")
+            contentType(ContentType.Application.Json)
+            setBody("""{"state":"online","version":"1","routes":["antigravity-sidecar","antigravity-cloud","made-up"]}""")
+        }
+        assertEquals(listOf("antigravity-sidecar", "antigravity-cloud"), plugin.coordinators.listCompanionDevices().single { it.id == "pc-test" }.routes)
+        chat.postMessage("examplecode", "erin", "@examplecode-cloud look again", actorRole = "owner")
+        val cloud = plugin.coordinators.pendingFor("examplecode-cloud").last()
+        assertEquals("antigravity-cloud", docs["deliveries/${cloud.id}"]!!["route"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
+        // Its program on the PC closes as soon as the robot has read the wake.
+        plugin.coordinators.confirmRead("examplecode-cloud", "examplecode")
+        assertEquals("read", docs["deliveries/${cloud.id}"]!!["state"]!!.jsonObject["stringValue"]!!.jsonPrimitive.content)
     }
 }

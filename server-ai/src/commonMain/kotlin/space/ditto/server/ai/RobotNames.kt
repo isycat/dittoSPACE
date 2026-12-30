@@ -15,11 +15,19 @@ internal object RobotNames {
     fun defaultId(project: String, app: String): String =
         "$project-${app.removeSuffix("-local")}".lowercase().replace(UNSAFE, "-").trim('-')
 
-    /** How wakes reach a coordinator on [app]. */
-    fun route(app: String): String = when {
+    /** Wakes for these go through the app on a member's PC, which uses the vendor's own program and sign-in there. */
+    const val CODEX_LOCAL = "codex-app-server"
+    const val CODEX_CLOUD = "codex-cloud"
+    const val ANTIGRAVITY_LOCAL = "antigravity-sidecar"
+    const val ANTIGRAVITY_CLOUD = "antigravity-cloud"
+    val PC_ROUTES = setOf(CODEX_LOCAL, CODEX_CLOUD, ANTIGRAVITY_LOCAL, ANTIGRAVITY_CLOUD)
+    val CLOUD_ROUTES = setOf(CODEX_CLOUD, ANTIGRAVITY_CLOUD)
+
+    /** How wakes reach a coordinator on [app] whose thread runs on a PC, or in the vendor's cloud when [cloud]. */
+    fun route(app: String, cloud: Boolean = false): String = when {
         app.startsWith("claude") -> "claude-wake-task"
-        app.startsWith("codex") -> "codex-app-server"
-        app.startsWith("antigravity") -> "antigravity-sidecar"
+        app.startsWith("codex") -> if (cloud) CODEX_CLOUD else CODEX_LOCAL
+        app.startsWith("antigravity") -> if (cloud) ANTIGRAVITY_CLOUD else ANTIGRAVITY_LOCAL
         else -> ""
     }
 }

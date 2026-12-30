@@ -1,7 +1,17 @@
 package space.ditto.companion.wake
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -78,41 +88,156 @@ class CodexConnection(private val process: ChildProcess) {
 }
 
 /**
- * Wakes a robot in its own Codex thread. With the Codex app's server reachable, the text joins the running turn or
- * starts one. Otherwise it goes on the thread's queue, which the Codex app runs when that thread is open and its turn
- * has ended, and [CodexHook] tells a turn that is still running. The thread
- * is never loaded here: that would lock the owner's Codex app out of it.
+ * Wakes a robot in its own Codex thread on this PC, the first way that works:
+ * 1. With the Codex app's server reachable, the text joins the running turn or starts one.
+ * 2. When nothing has the thread open, `codex exec resume` runs one turn with the text and ends. Codex lets one program
+ *    at a time have a thread, so the owner's app cannot open it during that turn, and can right after.
+ * 3. Otherwise the text goes on the thread's queue, which the app runs when the turn has ended, and [CodexHook] tells a
+ *    turn that is still running.
+ *
+ * A wake that comes while our own turn runs waits here, not on the queue: `codex exec` takes the next message off the
+ * queue when its turn ends and then closes, which would cut that message off. [CodexHook] tells the running turn, and a
+ * wake that is still unread when the turn ends starts the next one.
  */
 class CodexSender(
     private val processes: ProcessPlatform,
     private val exe: suspend () -> String?,
     private val version: String,
     private val log: (String) -> Unit,
+    /** Where a started turn is watched until it ends. */
+    private val scope: CoroutineScope,
     /** Reaches a running turn. Null leaves wakes to the queue alone. */
     private val hook: CodexHook? = null,
 ) : WakeSender {
+    /** One wake at a time goes to Codex. */
+    private val sending = Mutex()
+
+    /** Guards [turns] and [waiting]. */
+    private val state = Mutex()
+
+    /** Threads in which this app runs a turn now. Completed when the turn has ended. */
+    private val turns = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    /** Wakes that wait for one of [turns]. Completed when the robot has read the wake. */
+    private val waiting = mutableMapOf<String, CompletableDeferred<Unit>>()
+
     override suspend fun send(delivery: Delivery) {
         if (delivery.session.isBlank()) throw WakeFailed("${delivery.coordinator} has no Codex thread registered")
-        val codex = exe() ?: throw WakeFailed("Codex was not found on this PC")
-        connected(codex, listOf("app-server", "proxy"), PROXY_MS) { if (!direct(it, delivery)) enqueue(it, delivery) }
-            ?: connected(codex, listOf("app-server"), START_MS) { enqueue(it, delivery) }
-            ?: throw WakeFailed("Codex did not start")
+        while (true) {
+            val turn = sending.withLock {
+                state.withLock { turns[delivery.session] } ?: return hand(delivery)
+            }
+            if (readBefore(turn, delivery)) return
+        }
     }
+
+    private suspend fun hand(delivery: Delivery) {
+        val codex = exe() ?: throw WakeFailed("Codex was not found on this PC")
+        if (connected(codex, listOf("app-server", "proxy"), PROXY_MS) { direct(it, delivery) } == true) return
+        val free = connected(codex, listOf("app-server"), START_MS) { queueIsEmpty(it, delivery) } ?: throw WakeFailed("Codex did not start")
+        if (free && runTurn(codex, delivery)) return
+        connected(codex, listOf("app-server"), START_MS) { enqueue(it, delivery) } ?: throw WakeFailed("Codex did not start")
+    }
+
+    /** Waits until the robot has read wake [d] (true) or the running [turn] has ended (false). */
+    private suspend fun readBefore(turn: CompletableDeferred<Unit>, d: Delivery): Boolean {
+        val read = CompletableDeferred<Unit>()
+        state.withLock { waiting[d.wakeId] = read }
+        hook?.leave(d)
+        try {
+            return select {
+                read.onAwait { true }
+                turn.onAwait { false }
+            }
+        } finally {
+            withContext(NonCancellable) { state.withLock { waiting.remove(d.wakeId) } }
+            hook?.remove(d)
+        }
+    }
+
+    /**
+     * Starts one turn with the text of [d], and returns once Codex says that it runs. False when Codex did not start it,
+     * most often because the owner's app has the thread open.
+     */
+    private suspend fun runTurn(codex: String, d: Delivery): Boolean {
+        if (!THREAD_ID.matches(d.session)) return false
+        val process = try {
+            processes.start(codex, listOf("exec", "resume", "--json", "--skip-git-repo-check", "--", d.session, d.digest))
+        } catch (e: Exception) {
+            log("codex exec: ${e.message}")
+            return false
+        }
+        var started = false
+        try {
+            process.closeInput()
+            started = withTimeoutOrNull(START_MS) {
+                for (line in process.lines) if (eventType(line) == "turn.started") return@withTimeoutOrNull true
+                false
+            } == true
+            if (!started) return false
+            val ended = CompletableDeferred<Unit>()
+            state.withLock { turns[d.session] = ended }
+            scope.launch(start = CoroutineStart.ATOMIC) {
+                try {
+                    // Read to the end, because a full pipe would stop the turn. It holds the robot's words: never log it.
+                    var last = ""
+                    for (line in process.lines) eventType(line)?.let { last = it }
+                    log("wakes: ${d.wakeId} for ${d.coordinator}: its turn ended${if (last == "turn.completed") "" else " early"}")
+                } finally {
+                    process.kill()
+                    withContext(NonCancellable) { state.withLock { turns.remove(d.session) } }
+                    ended.complete(Unit)
+                }
+            }
+            return true
+        } finally {
+            if (!started) {
+                process.kill()
+                log("codex exec: the thread of ${d.coordinator} is in use; using its queue")
+            }
+        }
+    }
+
+    private fun eventType(line: String): String? =
+        runCatching { (CoreJson.parseToJsonElement(line) as JsonObject)["type"]?.jsonPrimitive?.contentOrNull }.getOrNull()
 
     override suspend fun withdraw(delivery: Delivery) {
         if (delivery.session.isBlank()) return
         hook?.remove(delivery)
-        val codex = exe() ?: throw WakeFailed("Codex was not found on this PC")
-        connected(codex, listOf("app-server"), START_MS) { connection ->
-            queued(connection, delivery)?.let { id ->
-                connection.call("thread/queue/delete") {
-                    put("threadId", delivery.session)
-                    put("queuedSubmissionId", id)
-                }
-                log("wakes: ${delivery.wakeId} for ${delivery.coordinator}: read, taken off the queue")
-            }
-            true
-        } ?: throw WakeFailed("Codex did not start")
+        if (state.withLock { waiting[delivery.wakeId] }?.complete(Unit) != null) return
+        sending.withLock {
+            val codex = exe() ?: throw WakeFailed("Codex was not found on this PC")
+            connected(codex, listOf("app-server"), START_MS) { connection ->
+                if (dequeue(connection, delivery)) log("wakes: ${delivery.wakeId} for ${delivery.coordinator}: read, taken off the queue")
+                true
+            } ?: throw WakeFailed("Codex did not start")
+        }
+    }
+
+    /** Takes wake [d] off the thread's queue. False when it was not on it. */
+    private suspend fun dequeue(codex: CodexConnection, d: Delivery): Boolean {
+        val id = queued(codex, d) ?: return false
+        codex.call("thread/queue/delete") {
+            put("threadId", d.session)
+            put("queuedSubmissionId", id)
+        }
+        return true
+    }
+
+    /**
+     * True when nothing waits on the thread's queue. A copy of [d] from an earlier try is taken off first, so that it
+     * cannot run twice.
+     */
+    private suspend fun queueIsEmpty(codex: CodexConnection, d: Delivery): Boolean = try {
+        dequeue(codex, d)
+        val page = codex.call("thread/queue/list") {
+            put("threadId", d.session)
+            put("limit", 1)
+        }
+        (page["data"] as? JsonArray)?.isEmpty() == true
+    } catch (e: CodexError) {
+        log("codex: ${e.message}")
+        false
     }
 
     /** Runs [use] on a new connection and closes it. Null when no connection could be made. */
@@ -224,5 +349,6 @@ class CodexSender(
         const val PROXY_MS = 5_000L
         const val START_MS = 60_000L
         const val CALL_MS = 60_000L
+        val THREAD_ID = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
     }
 }

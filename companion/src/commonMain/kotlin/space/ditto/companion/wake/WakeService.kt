@@ -13,12 +13,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import space.ditto.companion.CompanionConfig
 import space.ditto.server.core.currentEpochMillis
@@ -63,9 +63,6 @@ class WakeService(
 
     @Volatile
     private var paused = false
-
-    /** Each app gets one wake at a time, so a slow app does not hold up the other. */
-    private val locks = senders.mapValues { Mutex() }
 
     fun syncWith(config: CompanionConfig, paired: Boolean) {
         paused = config.ai.paused
@@ -132,7 +129,7 @@ class WakeService(
             d.digest.isBlank() -> "the wake has no text"
             age == null || age > MAX_AGE_MS -> "the PC was off or offline for more than a day after this was sent"
             else -> try {
-                locks.getValue(d.route).withLock { senders.getValue(d.route).send(d) }
+                senders.getValue(d.route).send(d)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -146,7 +143,7 @@ class WakeService(
 
     /** False when the app could not be asked. The server keeps the request, so it is done when this app next starts. */
     internal suspend fun withdraw(d: Delivery): Boolean = try {
-        locks.getValue(d.route).withLock { senders.getValue(d.route).withdraw(d) }
+        senders.getValue(d.route).withdraw(d)
         true
     } catch (e: CancellationException) {
         throw e
@@ -171,6 +168,8 @@ class WakeService(
         put("state", if (paused) "paused" else "online")
         put("version", version)
         putJsonObject("quiet") { put("on", false) }
+        // The server sends nothing by a way that this version does not know.
+        putJsonArray("routes") { senders.keys.forEach { add(it) } }
     }
 
     private suspend fun report(target: WakeTarget, session: FirebaseSession, path: String, body: JsonObject) {

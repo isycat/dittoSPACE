@@ -63,6 +63,8 @@ data class CompanionDevice(
     val platform: String = "",
     @SerialName("last_seen") val lastSeen: String = "",
     val online: Boolean = true,
+    /** The ways to wake a robot that the dittoSPACE app on it knows. Older versions don't say. */
+    val routes: List<String> = emptyList(),
 )
 
 @Serializable
@@ -81,6 +83,7 @@ private data class PresenceReq(
     val quiet: QuietReq? = null,
     val runtimes: Map<String, String> = emptyMap(),
     @SerialName("last_error") val lastError: String = "",
+    val routes: List<String> = emptyList(),
 )
 
 @Serializable
@@ -323,6 +326,7 @@ class CompanionRoutes(
                         quietReason = SecurityValidators.safeHeaderValue(req.quiet?.reason.orEmpty()),
                         runtimes = req.runtimes,
                         lastError = SecurityValidators.safeHeaderValue(req.lastError),
+                        routes = req.routes,
                     )
                     call.respondJson(HttpStatusCode.NoContent, "")
                     return@post
@@ -400,6 +404,7 @@ class CompanionRoutes(
                             quietReason = SecurityValidators.safeHeaderValue(p.quiet?.reason.orEmpty()),
                             runtimes = p.runtimes,
                             lastError = SecurityValidators.safeHeaderValue(p.lastError),
+                            routes = p.routes,
                         )
                     }
                     call.respondJson(HttpStatusCode.NoContent, "")

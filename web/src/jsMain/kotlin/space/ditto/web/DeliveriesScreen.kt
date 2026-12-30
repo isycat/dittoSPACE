@@ -59,7 +59,8 @@ private fun Wake.toDelivery(): Delivery {
 
 private fun routeName(r: String) = when (r) {
     "wake_task", "claude_wake_task" -> "Wake task"; "app_server", "codex_app_server" -> "App server"
-    "tray", "agentapi", "antigravity_tray" -> "Tray"; "" -> "—"; else -> r.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    "tray", "agentapi", "antigravity_tray" -> "Tray"
+    "codex-cloud", "antigravity-cloud" -> "Cloud thread"; "" -> "—"; else -> r.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
 /** Above SAMPLE, whose deliveries read it. */

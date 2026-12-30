@@ -903,13 +903,19 @@ class McpHandler(
         }
         require(target.isEmpty() || trigger.isNotEmpty() || knownTask.isNotEmpty()) { "address.trigger is missing: which wake task is this about?" }
         val version = if (prompt.isEmpty()) "" else ClaudeWakeSetup.versionOf(prompt, id)
+        val where = strArg(args, "where").trim().lowercase()
+        // A thread on a PC and one in the vendor's cloud are woken in different ways, and a thread id belongs to one of them.
+        val route = if (!isApp) "" else RobotNames.route(connectionId, cloud = where == "cloud")
+        val addressKind = if (where.isEmpty() || route.isEmpty() || route == "claude-wake-task") base.addressKind.ifBlank { route } else route
+        val moved = (addressKind in RobotNames.CLOUD_ROUTES) != (base.addressKind in RobotNames.CLOUD_ROUTES)
+        require(!moved || addressId.isNotEmpty()) { "where: $where decides how wakes reach your thread, so send that thread's id as address.id in the same call" }
         val rec = coordinators.register(
             base.copy(
                 project = project.ifEmpty { base.project },
                 // An app never chooses its runtime: that is what decides who may act as this coordinator.
                 runtime = if (isApp) connectionId else base.runtime.ifBlank { strArg(args, "runtime").ifBlank { "mcp" } },
-                where = strArg(args, "where").ifBlank { base.where },
-                addressKind = base.addressKind.ifBlank { if (isApp) RobotNames.route(connectionId) else "" },
+                where = where.ifEmpty { base.where },
+                addressKind = addressKind,
                 addressId = addressId.ifEmpty { base.addressId },
                 // Another task has another prompt.
                 wakeDirect = base.wakeDirect && delivery != "text" && version != ClaudeWakeSetup.VERSION && (sameTask || knownTask.isEmpty()),
@@ -922,7 +928,11 @@ class McpHandler(
             ),
         )
         coordinators.lastUse.coordinator(rec.id)
-        if (!isApp || RobotNames.route(connectionId) != "claude-wake-task") return CoreJson.encodeToString(rec)
+        if (!isApp || RobotNames.route(connectionId) != "claude-wake-task") {
+            val problem = coordinators.cloudWakeProblem(rec) ?: return CoreJson.encodeToString(rec)
+            val fields = CoreJson.encodeToJsonElement(CoordinatorRecord.serializer(), rec).jsonObject
+            return CoreJson.encodeToString(JsonObject(fields + ("wake_problem" to JsonPrimitive("Tell your owner in one line: $problem"))))
+        }
         val sent = version.isNotEmpty() && target.isNotEmpty()
         if (sent && ClaudeWakeSetup.isCurrent(rec) && coordinators.wakeTaskOf(rec).refused) coordinators.retryRefused(rec.id)
         val setup = ClaudeWakeSetup.next(rec, coordinators.wakeTaskOf(rec), publicOrigin, sent) +
@@ -2440,10 +2450,10 @@ class McpHandler(
                         put("type", "string")
                         put("description", "Project id or name. Leave coordinator empty to get this app's coordinator of it.")
                     })
-                    put("where", buildJsonObject { put("type", "string"); put("description", "cloud or local") })
+                    put("where", buildJsonObject { put("type", "string"); put("description", "Where your thread runs: cloud (a Claude project, a Codex cloud thread, an Antigravity cloud conversation) or local (an app on a PC). It decides how wakes reach you.") })
                     put("address", buildJsonObject {
                         put("type", "object")
-                        put("description", "Your claude.ai project, Codex thread or Antigravity conversation.")
+                        put("description", "Your claude.ai project, Codex thread or Antigravity conversation. For Codex and Antigravity, id is that thread's or conversation's own id.")
                         put("properties", buildJsonObject {
                             for (k in listOf("kind", "id", "name", "trigger")) {
                                 put(k, buildJsonObject { put("type", "string") })

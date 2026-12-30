@@ -387,6 +387,8 @@ class CoordinatorRegistry(
                     devId,
                     CompanionDevice(id = devId, label = name, name = name, platform = "", lastSeen = normalizeTimestamp(lastSeen), online = online),
                 )
+                val routes = (presObj?.get("routes") as? JsonArray)?.map { it.jsonPrimitive.content }.orEmpty()
+                companionDevices.update(devId) { it?.copy(routes = routes) }
             }
         }
 
@@ -926,6 +928,7 @@ class CoordinatorRegistry(
         quietReason: String,
         runtimes: Map<String, String>,
         lastError: String,
+        routes: List<String> = emptyList(),
     ) {
         ensureLoaded()
         val safeId = SecurityValidators.safePathSegment(deviceId.trim()) ?: return
@@ -938,6 +941,7 @@ class CoordinatorRegistry(
                 platform = existing?.platform.orEmpty(),
                 lastSeen = nowIso,
                 online = state == "online",
+                routes = routes.filter { it in RobotNames.PC_ROUTES },
             )
         }
         val fs = firestore ?: return
@@ -964,6 +968,7 @@ class CoordinatorRegistry(
                     )
                     put("runtimes", rtObj)
                     put("last_error", lastError.take(500))
+                    put("routes", JsonArray(routes.filter { it in RobotNames.PC_ROUTES }.map(::JsonPrimitive)))
                     put("at", nowIso)
                 },
             )
@@ -1225,7 +1230,7 @@ class CoordinatorRegistry(
         val safeId = SecurityValidators.safePathSegment(device.id.trim())
             ?: throw IllegalArgumentException("invalid device id")
         val normalized = device.copy(id = safeId)
-        companionDevices[safeId] = normalized
+        companionDevices.update(safeId) { normalized.copy(routes = normalized.routes.ifEmpty { it?.routes.orEmpty() }) }
         val fs = firestore
         if (fs != null) {
             val fields = buildJsonObject {
@@ -1935,10 +1940,10 @@ class CoordinatorRegistry(
 
     private fun resolveCompanionRoute(coord: CoordinatorRecord): String {
         val kind = coord.addressKind.trim().lowercase()
-        if (kind == "antigravity-sidecar" || kind == "codex-app-server") return kind
+        if (kind in RobotNames.PC_ROUTES) return kind
         return when (coord.runtime.trim().lowercase()) {
-            "antigravity" -> "antigravity-sidecar"
-            "codex-local" -> "codex-app-server"
+            "antigravity" -> RobotNames.ANTIGRAVITY_LOCAL
+            "codex-local" -> RobotNames.CODEX_LOCAL
             else -> ""
         }
     }
@@ -1953,11 +1958,25 @@ class CoordinatorRegistry(
             WakeText.fenced(wakeId, batch.map { WakeText.row(it, wakeId, WakeText.SHORT_TEXT) })
     }
 
+    /**
+     * Why wakes cannot reach [coord]'s cloud thread, or null. They go through a PC on which its owner is signed in to the
+     * vendor's program. An older dittoSPACE app there would leave them lying without a word.
+     */
+    fun cloudWakeProblem(coord: CoordinatorRecord): String? {
+        val route = resolveCompanionRoute(coord)
+        if (route !in RobotNames.CLOUD_ROUTES) return null
+        val device = resolveDeviceForRuntime(coord.runtime)
+            ?: return "wakes for cloud threads go through a PC, and no paired PC runs ${coord.runtime}"
+        if (companionDevices[device]?.routes?.contains(route) == true) return null
+        return "the dittoSPACE app on $device cannot wake ${coord.runtime} cloud threads: update it if there is a newer version, and turn its AI features on"
+    }
+
     /** Hands the wake to the app on the PC. Returns why it cannot, or null. */
     private suspend fun mirrorCompanionDelivery(batch: List<WakeDelivery>, wakeId: String, coord: CoordinatorRecord): String? {
         val fs = firestore ?: return null
         val route = resolveCompanionRoute(coord)
         if (route.isEmpty()) return "there is no way to wake a robot on ${coord.runtime.ifBlank { "an unknown app" }}"
+        cloudWakeProblem(coord)?.let { return it }
         val device = resolveDeviceForRuntime(coord.runtime)
             ?: return "no paired PC runs ${coord.runtime}"
         val now = nowMillis()
@@ -1985,14 +2004,16 @@ class CoordinatorRegistry(
     }
 
     /**
-     * Asks the companion to take wake [wakeId] off the Codex thread's queue once nothing in it is unread.
+     * Tells the companion once nothing in wake [wakeId] is unread, so that it takes it off the Codex thread's queue.
      * Codex would otherwise still show it as waiting, and run it later although it was read.
      */
     private suspend fun withdrawFromApp(wakeId: String) {
         val lead = findDelivery(wakeId) ?: return
         val coord = coordinators[lead.coordinator] ?: return
-        // Codex is the only app with a queue. A wake that joined another or was stopped was never handed over.
-        if (resolveCompanionRoute(coord) != "codex-app-server" || lead.stopped || lead.sentWith.isNotEmpty()) return
+        // Codex on a PC keeps a queue, and a cloud thread's program stays open until the wake has arrived. A wake that
+        // joined another or was stopped was never handed over.
+        val route = resolveCompanionRoute(coord)
+        if (route != RobotNames.CODEX_LOCAL && route !in RobotNames.CLOUD_ROUTES || lead.stopped || lead.sentWith.isNotEmpty()) return
         if ((sentWith(wakeId) + lead).any(::isUnconfirmed)) return
         updateCompanionDeliveryState(wakeId, "read")
     }
@@ -2155,7 +2176,7 @@ class CoordinatorRegistry(
                             put("runtime", c.runtime)
                             put("runtime_kind", rtKind)
                             put("runtime_label", runtimes[c.runtime]?.label?.ifBlank { null } ?: c.runtime)
-                            put("route", RobotNames.route(c.runtime).ifBlank { c.where })
+                            put("route", (if (rtKind == "claude") "" else resolveCompanionRoute(c)).ifBlank { RobotNames.route(c.runtime) }.ifBlank { c.where })
                             put("where", c.where)
                             put("address_kind", c.addressKind)
                             put("address_id", c.addressId)

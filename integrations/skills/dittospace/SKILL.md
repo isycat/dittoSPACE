@@ -25,6 +25,9 @@ Call `register` once:
 | Claude (claude.ai project) | `cloud` | `{kind: "claude_project", id: <your claude.ai project id, chan_...>, name: <that project's name, exactly as claude.ai shows it>, trigger: <trig_...>}` (never a session id) |
 | Codex | `local` | `{kind: "codex_thread", id: <this thread's id>}` |
 | Antigravity | `local` | `{kind: "antigravity_conversation", id: <value of ANTIGRAVITY_CONVERSATION_ID>}` |
+| Codex cloud thread | `cloud` | `{kind: "codex_thread", id: <CODEX_THREAD_ID of this cloud thread>}` |
+
+`where` decides how wakes reach you, so say `cloud` only if this thread itself runs on the vendor's servers, not on a person's PC. If the answer has `wake_problem`, do what it says.
 
 For Claude: call `register`, then do what `wake_setup` in its answer says, and call `register` again after each step until it says Ready. Leave `trigger` out of the address until `wake_setup` has given you a wake task. If a step needs a thread, neither you nor the thread writes to your owner about it. The message for your owner (two links) is the first and only thing they see: send it word for word as your whole reply and stop. The first wake arrives by itself once your owner has saved the token: confirm it with `inbox_read` and tell your owner in one line that wakes work.
 

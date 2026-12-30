@@ -10,7 +10,10 @@ import space.ditto.companion.CompanionConfig
 import space.ditto.companion.FirebasePublicConfig
 import space.ditto.companion.ServerProfile
 import space.ditto.server.core.CoreJson
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -28,7 +31,7 @@ private fun wake(session: String = "thread-1", route: String = "codex-app-server
     created = "2026-12-22T10:00:00Z",
 )
 
-private class FakeProcess(private val answer: (String) -> String?) : ChildProcess {
+internal class FakeProcess(private val answer: (String) -> String?) : ChildProcess {
     override val lines = Channel<String>(Channel.UNLIMITED)
     val written = mutableListOf<String>()
     var killed = false
@@ -38,6 +41,8 @@ private class FakeProcess(private val answer: (String) -> String?) : ChildProces
         answer(line)?.let { lines.trySend(it) }
     }
 
+    override fun closeInput() = Unit
+
     override suspend fun exitCode(): Int = 0
 
     override fun kill() {
@@ -46,7 +51,7 @@ private class FakeProcess(private val answer: (String) -> String?) : ChildProces
     }
 }
 
-private class FakePlatform(val alive: Set<Int> = emptySet(), val make: (List<String>) -> FakeProcess) : ProcessPlatform {
+internal class FakePlatform(val alive: Set<Int> = emptySet(), val make: (List<String>) -> FakeProcess) : ProcessPlatform {
     val started = mutableListOf<Triple<String, List<String>, Map<String, String>>>()
     val processes = mutableListOf<FakeProcess>()
 
@@ -71,6 +76,11 @@ private fun codex(results: Map<String, String?>) = FakeProcess { line ->
 }
 
 private fun FakeProcess.methods() = written.mapNotNull { (CoreJson.parseToJsonElement(it) as JsonObject)["method"]?.jsonPrimitive?.contentOrNull }
+
+/** A `codex exec` that does not start a turn: the owner's app has the thread open. */
+private fun refused() = FakeProcess { null }.also { it.lines.close() }
+
+private const val EMPTY = """{"data":[]}"""
 
 class WakeDeliveryTest {
     @Test
@@ -108,24 +118,27 @@ class WakeDeliveryTest {
     @Test
     fun codexGetsTheWakeOnTheThreadsQueueWhenItsAppServerIsNotReachable() = runTest {
         val platform = FakePlatform { args ->
-            if ("proxy" in args) {
-                FakeProcess { null }.also { it.lines.close() }
+            if ("proxy" in args || "exec" in args) {
+                refused()
             } else {
-                codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""", "thread/queue/add" to "{}"))
+                codex(mapOf("initialize" to "{}", "thread/queue/list" to EMPTY, "thread/queue/add" to "{}"))
             }
         }
-        CodexSender(platform, { "codex.exe" }, "1", {}).send(wake())
-        assertEquals(listOf("initialize", "initialized", "thread/queue/list", "thread/queue/add"), platform.processes[1].methods())
-        assertTrue("wake text" in platform.processes[1].written.last())
+        CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake())
+        assertEquals(listOf("proxy", "app-server", "exec", "app-server"), platform.started.map { (_, args) -> if ("proxy" in args) "proxy" else args.first() })
+        assertEquals(listOf("initialize", "initialized", "thread/queue/list", "thread/queue/add"), platform.processes.last().methods())
+        assertTrue("wake text" in platform.processes.last().written.last())
         assertTrue(platform.processes.all { it.killed })
     }
 
     @Test
     fun aWakeAlreadyOnTheQueueIsNotAddedAgain() = runTest {
-        val platform = FakePlatform {
+        // It cannot be taken off either, so it stays where it is.
+        val platform = FakePlatform { args ->
+            if ("exec" in args) error("must not run it a second time")
             codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[{"id":"q","clientUserMessageId":"w_9"}]}"""))
         }
-        CodexSender(platform, { "codex.exe" }, "1", {}).send(wake())
+        CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake())
         assertTrue("thread/queue/add" !in platform.processes.flatMap { it.methods() })
     }
 
@@ -137,7 +150,7 @@ class WakeDeliveryTest {
             "thread/queue/delete" to """{"deleted":true}""",
         )
         val platform = FakePlatform { codex(answers) }
-        val sender = CodexSender(platform, { "codex.exe" }, "1", {})
+        val sender = CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope)
         sender.withdraw(wake())
         val process = platform.processes.single()
         assertEquals("thread/queue/delete", process.methods().last())
@@ -153,7 +166,7 @@ class WakeDeliveryTest {
         val dir = "build/test-codex-wakes"
         val hook = CodexHook(dir)
         val answers = mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""", "thread/queue/add" to "{}")
-        val sender = CodexSender(FakePlatform { codex(answers) }, { "codex.exe" }, "1", {}, hook)
+        val sender = CodexSender(FakePlatform { if ("exec" in it) refused() else codex(answers) }, { "codex.exe" }, "1", {}, backgroundScope, hook)
         fun event(name: String, session: String = "thread-1", more: String = "") =
             hook.answer("""{"hook_event_name":"$name","session_id":"$session","tool_response":"å"$more}""")
 
@@ -183,8 +196,8 @@ class WakeDeliveryTest {
     @Test
     fun aWakeCodexRefusedIsNotToldByTheHook() = runTest {
         val hook = CodexHook("build/test-codex-wakes-refused")
-        val platform = FakePlatform { codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[]}""")) }
-        assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, hook).send(wake()) }
+        val platform = FakePlatform { if ("exec" in it) refused() else codex(mapOf("initialize" to "{}", "thread/queue/list" to EMPTY)) }
+        assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope, hook).send(wake()) }
         assertNull(hook.answer("""{"hook_event_name":"PostToolUse","session_id":"thread-1"}"""))
     }
 
@@ -209,17 +222,98 @@ class WakeDeliveryTest {
         val platform = FakePlatform {
             codex(mapOf("initialize" to "{}", "thread/turns/list" to """{"data":[{"id":"t1","status":"inProgress"}]}""", "turn/steer" to "{}"))
         }
-        CodexSender(platform, { "codex.exe" }, "1", {}).send(wake())
+        CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake())
         assertEquals("turn/steer", platform.processes.single().methods().last())
+    }
+
+    /** A thread that no app has open: `codex exec` runs one turn at a time in it, until the test ends that turn. */
+    private class FreeThread {
+        val turns = mutableListOf<FakeProcess>()
+        var running = 0
+        val platform = FakePlatform { args ->
+            when {
+                "proxy" in args -> refused()
+                "exec" !in args -> codex(mapOf("initialize" to "{}", "thread/queue/list" to EMPTY))
+                else -> FakeProcess { null }.also {
+                    check(running++ == 0) { "two programs in one thread" }
+                    it.lines.trySend("""{"type":"thread.started","thread_id":"thread-1"}""")
+                    it.lines.trySend("""{"type":"turn.started"}""")
+                    turns += it
+                }
+            }
+        }
+
+        fun end(turn: Int) {
+            running--
+            turns[turn].lines.trySend("""{"type":"turn.completed"}""")
+            turns[turn].lines.close()
+        }
+
+        fun texts() = platform.started.filter { "exec" in it.second }.map { it.second.last() }
+    }
+
+    @Test
+    fun aFreeThreadGetsOneShortTurn() = runTest {
+        val thread = FreeThread()
+        val log = mutableListOf<String>()
+        val sender = CodexSender(thread.platform, { "codex.exe" }, "1", log::add, backgroundScope)
+        val text = "a & b | c\nsecond line"
+        sender.send(wake(text = text))
+        assertEquals(
+            listOf("exec", "resume", "--json", "--skip-git-repo-check", "--", "thread-1", text),
+            thread.platform.started.last().second,
+        )
+        assertFalse(thread.turns.single().killed)
+        thread.end(0)
+        runCurrent()
+        assertTrue(thread.turns.single().killed)
+        assertTrue(log.none { "second line" in it }, log.toString())
+    }
+
+    @Test
+    fun aWakeDuringOurOwnTurnIsToldByTheHookAndRunsAfterItOnlyWhenUnread() = runTest {
+        val thread = FreeThread()
+        val hook = CodexHook("build/test-codex-wakes-own-turn")
+        val sender = CodexSender(thread.platform, { "codex.exe" }, "1", {}, backgroundScope, hook)
+        sender.send(wake(text = "first"))
+        val read = wake(text = "read meanwhile").copy(wakeId = "w_10")
+        val unread = wake(text = "unread").copy(wakeId = "w_11")
+        val sending = listOf(async { sender.send(read) }, async { sender.send(unread) })
+        runCurrent()
+        val told = assertNotNull(hook.answer("""{"hook_event_name":"PostToolUse","session_id":"thread-1"}"""))
+        assertTrue("w_10" in told && "w_11" in told, told)
+
+        sender.withdraw(read)
+        runCurrent()
+        assertEquals(listOf(true, false), sending.map { it.isCompleted })
+        assertEquals(listOf("first"), thread.texts())
+        thread.end(0)
+        sending.forEach { it.await() }
+        assertEquals(listOf("first", "unread"), thread.texts())
+        assertNull(hook.answer("""{"hook_event_name":"PostToolUse","session_id":"thread-1"}"""))
+    }
+
+    @Test
+    fun aThreadWithSomethingOnItsQueueGetsNoTurnOfOurs() = runTest {
+        // `codex exec` would take that message off the queue and close before it is done.
+        val platform = FakePlatform { args ->
+            when {
+                "proxy" in args -> refused()
+                "exec" in args -> error("must not run")
+                else -> codex(mapOf("initialize" to "{}", "thread/queue/list" to """{"data":[{"id":"q1"}]}""", "thread/queue/add" to "{}"))
+            }
+        }
+        CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake())
+        assertEquals("thread/queue/add", platform.processes.last().methods().last())
     }
 
     @Test
     fun aRefusedCodexWakeSaysWhy() = runTest {
         val platform = FakePlatform { codex(mapOf("initialize" to "{}")) }
-        val failure = assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}).send(wake()) }
+        val failure = assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake()) }
         assertTrue("thread/queue/list" in failure.message.orEmpty(), failure.message)
-        assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}).send(wake(session = "")) }
-        assertFailsWith<WakeFailed> { CodexSender(platform, { null }, "1", {}).send(wake()) }
+        assertFailsWith<WakeFailed> { CodexSender(platform, { "codex.exe" }, "1", {}, backgroundScope).send(wake(session = "")) }
+        assertFailsWith<WakeFailed> { CodexSender(platform, { null }, "1", {}, backgroundScope).send(wake()) }
     }
 
     @Test
