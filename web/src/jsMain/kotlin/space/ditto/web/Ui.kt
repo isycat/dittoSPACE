@@ -148,6 +148,11 @@ private fun applyChatPath(p: String) {
                 if (st != null || flt != null) {
                     BacklogPrefs.applyUrlFilter(st, flt)
                 }
+                // "Submit item" on the public site. The address is cleaned, so a reload doesn't ask again.
+                if (view == "items" && params.get("new") == "1") {
+                    Ui.newItem = true
+                    window.history.replaceState(null, "", window.location.pathname)
+                }
             }
         }
     }

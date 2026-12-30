@@ -152,8 +152,16 @@ object Session {
         }
         Config.firestoreEmulatorHost?.let { connectFirestoreEmulator(db, it, Config.firestoreEmulatorPort) }
         onAuthStateChanged(auth) { user ->
-            if (user == null) state = SessionState.SignedOut else scope.launch { check(user) }
+            if (user == null) {
+                noteSignedIn(false)
+                state = SessionState.SignedOut
+            } else scope.launch { check(user) }
         }
+    }
+
+    /** Read by the public site's pages, which are the same for everybody, to show "Submit item" in this browser. */
+    private fun noteSignedIn(yes: Boolean) {
+        runCatching { if (yes) window.localStorage.setItem("ds-signed-in", "1") else window.localStorage.removeItem("ds-signed-in") }
     }
 
     fun signIn(provider: String) {
@@ -221,6 +229,7 @@ object Session {
                     val serverRole = if (body != null) body.role as? String else null
                     val serverMid = if (body != null) body.id as? String else null
                     val guest = body != null && body.guest == true
+                    noteSignedIn(true)
                     next?.let { window.location.replace(it); return }
                     val claimsStale = claims.member != true ||
                         (serverRole != null && claims.role != serverRole) ||
@@ -231,7 +240,10 @@ object Session {
                     state = if (fresh.member == true) SessionState.Member(user, (fresh.role as String?) ?: "contributor", fresh.mid as String?, guest)
                     else SessionState.Failed("Signed in, but the member claim did not arrive. Reload to try again.")
                 }
-                403 -> state = SessionState.NotMember(user)
+                403 -> {
+                    noteSignedIn(false)
+                    state = SessionState.NotMember(user)
+                }
                 429 -> {
                     val body: dynamic = runCatching { res.json().await() }.getOrNull()
                     state = if (body?.error == "no_new_accounts") SessionState.NoNewAccounts(user)

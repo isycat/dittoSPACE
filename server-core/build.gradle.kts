@@ -14,6 +14,7 @@ kotlin {
             api(project(":shared-core"))
             api(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.atomicfu)
+            implementation(libs.jetbrains.markdown)
             api(libs.kotlinx.serialization.json)
             api(libs.ktor.server.core)
             api(libs.ktor.server.cio)

@@ -108,6 +108,7 @@ Apache License 2.0
 
 Kotlin standard library, kotlinx.coroutines, kotlinx.serialization, atomicfu (JetBrains s.r.o. and contributors)
 Ktor (JetBrains s.r.o. and contributors)
+JetBrains Markdown (JetBrains s.r.o. and contributors)
 Compose runtime and Compose HTML (JetBrains s.r.o., The Android Open Source Project)
 Material Symbols (Google LLC)
 Gradle wrapper (the original authors)

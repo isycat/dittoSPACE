@@ -28,6 +28,8 @@ data class ProjectDto(
     @SerialName("icon_url") val iconUrl: String = "",
     @SerialName("icon_emoji") val iconEmoji: String = "",
     val private: Boolean = false,
+    /** Shown on the public site, to anybody without signing in. A private or deleted project never is, whatever this says. */
+    @SerialName("public_site") val publicSite: Boolean = false,
     /** Project lifecycle status: presets (planning, active, paused, done, archived, cancelled) or any custom value (e.g. Idea, Parked, Retired). */
     val status: String = "active",
     /** Optional per-project custom metadata/links (e.g. `azure_devops: https://...`) surfaced as user-togglable columns on Overview. */

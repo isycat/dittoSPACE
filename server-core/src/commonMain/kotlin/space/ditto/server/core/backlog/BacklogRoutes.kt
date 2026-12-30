@@ -71,7 +71,11 @@ private data class PatchProjectReq(
     val description: String? = null,
     val tags: List<String>? = null,
     @SerialName("roadmap_enabled") val roadmapEnabled: Boolean? = null,
+    @SerialName("public_site") val publicSite: Boolean? = null,
 )
+
+@Serializable
+private data class PublicReq(@SerialName("public") val isPublic: Boolean)
 
 @Serializable
 private data class CreateItemReq(
@@ -302,7 +306,7 @@ class BacklogRoutes(
                     val id = call.parameters["id"].orEmpty()
                     val req = decode<PatchProjectReq>(call)
                     val scope = id.trim().lowercase().takeIf { it.isNotEmpty() }
-                    val wantsVisibility = req.private != null
+                    val wantsVisibility = req.private != null || req.publicSite != null
                     val wantsIcon = req.icon != null || req.iconKind != null || req.iconValue != null
                     val wantsOther = req.name != null || req.repos != null || req.trackedBranches != null || req.trackedTags != null || req.prMergeCloses != null ||
                         req.status != null || req.customFields != null ||
@@ -317,6 +321,9 @@ class BacklogRoutes(
                         accessControl.require(p.member.id, p.member.role, Permission.PROJECTS_WRITE, project = scope)
                     }
                     val existing = findProject(id) ?: throw BacklogException("not_found", "project $id not found")
+                    if (req.publicSite == true && (req.private ?: existing.private)) {
+                        throw BacklogException("invalid", "a private project can't be on the public site")
+                    }
                     if (req.private != null) {
                         accessControl.setProjectPrivate(existing.id, req.private, p.member.id)
                     }
@@ -341,6 +348,8 @@ class BacklogRoutes(
                             description = req.description,
                             tags = req.tags,
                             roadmapEnabled = req.roadmapEnabled,
+                            // A project that stops being private goes on the public site only when that is asked for too.
+                            publicSite = if (existing.private || req.private == true) req.publicSite == true && req.private == false else req.publicSite,
                         )
                     } else {
                         existing
@@ -579,6 +588,20 @@ class BacklogRoutes(
                         actorRole = p.member.role,
                         version = req.version,
                     )
+                    call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
+                }
+            }
+        }
+
+        routing.post("/api/items/{project}/{id}/public") {
+            call.requireMember(verifier) { p ->
+                runBacklog(call) {
+                    val project = call.parameters["project"].orEmpty()
+                    requireProjectAccess(p, project)
+                    val req = decode<PublicReq>(call)
+                    accessControl.require(p.member.id, p.member.role, Permission.ITEMS_PUBLISH, project = project)
+                    val id = itemsFor(p).getItem(project, call.parameters["id"].orEmpty()).id
+                    val item = service.setItemPublic(project, id, req.isPublic, actorId = p.member.id, actorRole = p.member.role)
                     call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(item))
                 }
             }

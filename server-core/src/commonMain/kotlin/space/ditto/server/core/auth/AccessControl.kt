@@ -103,6 +103,9 @@ enum class Permission {
     ITEMS_WRITE,
     ITEMS_DELETE,
     ITEMS_PREFIX_WRITE,
+
+    /** Mark an item public, so that anybody can read its title, state and description on the public site. */
+    ITEMS_PUBLISH,
     WIKI_READ_PUBLIC,
     WIKI_READ_PRIVATE,
     WIKI_WRITE,

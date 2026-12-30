@@ -439,6 +439,17 @@ Each project has a wiki space, and `_shared` is for pages about everything.
 - **History:** the git commits of a page's file, also those from before a move, with who made them and what changed in the text, title, type, status and tags. The commit names the member in `Wiki-Author` and the address before a move in `Wiki-Moved-From`. A local vault has no git, so it keeps the last 50 versions of each page in `.dittospace-local/wiki-history`. Who can only read public pages sees only the versions from while the page was public.
 - **Restoring:** an older version is saved as a new one, so nothing is lost. A deleted page can be restored at its address.
 
+### 2.10.1 Public site
+
+`/public` is for anybody, without signing in: the projects that were put there, each with its roadmap, its wiki pages under `public/` and the items that were made public. Code: `publicsite/` in `server-core`. A local vault has none.
+- **Off by default.** `public_site: true` in `projects.yaml`, set by somebody with `PROJECTS_VISIBILITY`. A private or deleted project is never on it, and making a project private switches it off for good, so it doesn't come back by itself later. `/public-preview/<project>` shows the same people what it would look like, and `GET /api/projects/<id>/public-site` counts what would show.
+- **Items** need the mark `public: true`, set with `POST /api/items/<project>/<id>/public {"public":true}` by somebody with `ITEMS_PUBLISH` (owners only, no MCP tool). An item that waits for approval can't have it. Shown are id, title, text and state (Planned, In progress, Done), never comments, people, tags or links, nor the old `## Log` at the end of a text. Dropped items are not shown. Later changes to a public item's text show too.
+- **Roadmap:** titles, sections, states, dates and public items. No descriptions and no counts, because they tell of items that are not public.
+- **Everything else is the same "Page not found"**: unknown, private, switched off and not public can't be told apart. A link to such a page, item or person is plain text, as it was written.
+- **Pictures** open only while a public page or item shows them. Pictures from other sites are links.
+- **Readmes:** `/public/<project>/roadmap.svg` is the roadmap as one picture without scripts, for `[![Roadmap](…/public/<project>/roadmap.svg)](…/public/<project>/roadmap)`.
+- **Cost:** no cookie is read, so an answer is the same for everybody. Firebase Hosting keeps it for 5 minutes and browsers for one, and the server makes a page at most every 30 seconds, from memory, without reading Firestore. So what is taken off can still show for about 5 minutes, pictures for an hour. The "Submit item" button is always in the page and shown by a small script when this browser is signed in.
+
 ### 2.11 Chat (persistent, modelled on Slack)
 
 Chat logs stay forever, and Slack is the model for chat.
@@ -606,6 +617,8 @@ Roles are sets of permissions in `config/access.yaml`, changed in Settings. A pe
 - **Contributor** does the ordinary work: items, comments, wiki, chat. New people get this role unless another one is picked under "Add member", which offers only the roles that the person adding them may give (`grantable_roles` in `GET /api/access`). It was called `member` until DS-105. Files, sign-ins and open pages with the old name keep working, and a saved file gets the new name with its next change.
 - **Visitor** is anybody from outside. They read the projects, items and roadmaps that are not private and the wiki pages under `public/`, and they send in items, which wait for approval. They see their own waiting items and nobody else's.
 - **Default** is for somebody without a role of their own.
+
+`ITEMS_PUBLISH` (make an item public, §2.10.1) is in no role but the owner's.
 
 `CHANNELS_POST_PRIVATE` (write in the private channels and direct messages one is in) and `REACTIONS_WRITE` came with the visitor role. Roles saved before have both.
 
@@ -1122,6 +1135,7 @@ From day one (plan).
 | Automatic stop | None. |
 | Request caps | bodies: webhook 2 MB, `/mcp` 2 MB, uploads 10 MB |
 | People from outside | limits for one person and for all together (§3.6) |
+| Public site | answered by the web host's cache and the server's memory (§2.10.1) |
 | Cheap rejects | HMAC and token checks from memory, before any Firestore read |
 | No streams from Go | browsers and companion use Firestore listeners (review E9) |
 | Firestore | hourly limits per coordinator (§5.6); small board docs (open items only), chat paged 50 at a time and archived to git (§2.11), Firestore storage alert at 500 MB of the 1 GiB free, TTL on events/inbox/deliveries, item log capped at 50 in Firestore |
@@ -1153,6 +1167,8 @@ From day one (plan).
 | `/api/import/commit` | session cookie, owner | commit a stored import dry run |
 | `/img/<id>` | cookie or bearer | image proxy |
 | `/items/<id>.md` | cookie or bearer | raw markdown for robots |
+| `/public`, `/public/<project>/…` | none | public site (§2.10.1) |
+| `/public-preview/<project>/…` | session cookie, `PROJECTS_VISIBILITY` | the same before it is switched on |
 | `/mcp` | OAuth access token or static token | MCP (stateless JSON) |
 | `/.well-known/*`, `/oauth/*` | public | OAuth 2.1 server |
 | `/pair`, `/pair/token` | sign-in / one-time code | companion pairing |

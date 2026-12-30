@@ -591,6 +591,7 @@ class GitHubBacklogStore(
                 createdBy = createdBy,
                 updatedAt = updated,
                 approved = ItemRecord.readApproved(obj.str("approved"), createdBy, state, tags),
+                isPublic = obj.str("public") == "true",
                 linkedProject = obj.str("linked_project") ?: "",
                 boardDescription = obj.str("description") ?: "",
             )
@@ -789,11 +790,14 @@ class GitHubBacklogStore(
             val frontRawTitle = (front["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val frontTitle = if (frontRawTitle.isBlank() && !frontKind.equals("project", ignoreCase = true)) id else frontRawTitle
             val frontLinkedProject = front.str("linked_project") ?: ""
+            val isPublic = front.str("public") == "true"
             val approved = ItemRecord.readApproved(front.str("approved"), frontCreatedBy, frontState, tags)
             cacheStub(key) { existing ->
                 existing?.copy(
                     // Older board rows do not say it.
                     approved = existing.approved && approved,
+                    // Only when both say so: a mark that was just taken off must not come back.
+                    isPublic = existing.isPublic && isPublic,
                     createdBy = existing.createdBy.ifBlank { frontCreatedBy },
                     createdAt = existing.createdAt.ifBlank { frontCreatedAt },
                     updatedAt = existing.updatedAt.ifBlank { frontUpdatedAt },
@@ -825,6 +829,7 @@ class GitHubBacklogStore(
                     createdAt = frontCreatedAt,
                     updatedAt = frontUpdatedAt,
                     approved = approved,
+                    isPublic = isPublic,
                     linkedProject = frontLinkedProject,
                 )
             }
@@ -1138,13 +1143,14 @@ class GitHubBacklogStore(
 
     private fun buildBoardRowJson(item: ItemRecord, prevRow: JsonObject? = null): JsonObject = buildJsonObject {
         prevRow?.forEach { (k, v) ->
-            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at" && k != "held" && k != "linked_project" && k != "description") put(k, v)
+            if (k != "roadmap" && k != "deadline" && k != "rank" && k != "state_changed_at" && k != "held" && k != "linked_project" && k != "description" && k != "public") put(k, v)
         }
         put("id", item.id)
         put("title", item.title)
         put("kind", item.kind)
         put("state", item.state)
         put("approved", item.approved)
+        if (item.isPublic) put("public", true)
         if ((item.project to item.id) in held) put("held", true)
         put("priority", normalizePriority(item.priority))
         if (item.createdBy.isNotBlank()) put("reporter", item.createdBy)
@@ -1352,6 +1358,7 @@ class GitHubBacklogStore(
             if (item.phaseHistory.isNotEmpty()) put("phase_history", buildJsonArray { item.phaseHistory.forEach { add(JsonPrimitive(it)) } })
             put("aliases", buildJsonArray { item.aliases.forEach { add(JsonPrimitive(it)) } })
             put("approved", item.approved)
+            if (item.isPublic) put("public", true)
             put("assignees", buildJsonArray { item.assignees.forEach { add(JsonPrimitive(it)) } })
             put("tags", buildJsonArray { item.tags.forEach { add(JsonPrimitive(it)) } })
             put("enum_tags", buildJsonObject { item.enumTags.forEach { (k, v) -> put(k, v) } })
@@ -1633,6 +1640,7 @@ class GitHubBacklogStore(
                             description = description,
                             tags = allTags,
                             roadmapEnabled = roadmapEnabled,
+                            publicSite = m["public_site"]?.trim()?.equals("true", ignoreCase = true) ?: false,
                             deletedAt = m["deleted_at"].orEmpty().trim(),
                             deletedBy = m["deleted_by"].orEmpty().trim(),
                         ),
@@ -1818,6 +1826,7 @@ class GitHubBacklogStore(
                     if (project.shared) appendLine("    shared: true")
                     if (project.private) appendLine("    private: true")
                     if (!project.roadmapEnabled) appendLine("    roadmap_enabled: false")
+                    if (project.publicSite) appendLine("    public_site: true")
                     if (project.deletedAt.isNotBlank()) {
                         appendLine("    deleted_at: ${yamlQuoteIfNeeded(project.deletedAt)}")
                         appendLine("    deleted_by: ${yamlQuoteIfNeeded(project.deletedBy)}")
@@ -1905,6 +1914,7 @@ class GitHubBacklogStore(
             setScalarProp("status", if (project.status.isBlank() || project.status == "active") null else yamlQuoteIfNeeded(project.status))
             if (project.private) setScalarProp("private", "true") else setScalarProp("private", null)
             if (!project.roadmapEnabled) setScalarProp("roadmap_enabled", "false") else setScalarProp("roadmap_enabled", null)
+            setScalarProp("public_site", if (project.publicSite) "true" else null)
             setScalarProp("deleted_at", project.deletedAt.ifBlank { null }?.let(::yamlQuoteIfNeeded))
             setScalarProp("deleted_by", project.deletedAt.ifBlank { null }?.let { yamlQuoteIfNeeded(project.deletedBy) })
             setScalarProp("pr_merge_closes", if (project.prMergeCloses) "true" else null)
@@ -2113,6 +2123,7 @@ class GitHubBacklogStore(
             if (!item.approved || !ItemRecord.readApproved(null, item.createdBy, item.state, item.tags)) {
                 appendLine("approved: ${item.approved}")
             }
+            if (item.isPublic) appendLine("public: true")
             val safeCreatedBy = sanitizeFrontmatterScalar(item.createdBy)
             if (safeCreatedBy.isNotBlank()) appendLine("created_by: ${yamlQuoteIfNeeded(safeCreatedBy)}")
             val safeCreatedAt = sanitizeFrontmatterScalar(normalizeTimestamp(item.createdAt))
@@ -2152,7 +2163,7 @@ class GitHubBacklogStore(
 
         /** Front matter keys that [parseItemMarkdown] reads. `links` and `reactions` are read by [ItemFileParts]. */
         private val FRONT_KEYS = setOf(
-            "id", "project", "title", "kind", "linked_project", "state", "priority", "roadmap", "deadline", "due", "rank", "aliases", "approved",
+            "id", "project", "title", "kind", "linked_project", "state", "priority", "roadmap", "deadline", "due", "rank", "aliases", "approved", "public",
             "created_by", "reporter", "created_at", "created", "updated_at", "updated", "completed_at", "state_changed_at",
             "phase_history", "assignees", "tags", "enum_tags",
         )
@@ -2277,6 +2288,7 @@ class GitHubBacklogStore(
                 extraFront = extraFront,
                 sha = sha,
                 approved = "approved" !in blockLists && ItemRecord.readApproved(scalar("approved"), createdBy, state, tags),
+                isPublic = scalar("public").equals("true", ignoreCase = true),
                 createdBy = createdBy,
                 createdAt = normalizeTimestamp(scalar("created_at").ifBlank { scalar("created") }),
                 updatedAt = normalizeTimestamp(scalar("updated_at").ifBlank { scalar("updated") }),

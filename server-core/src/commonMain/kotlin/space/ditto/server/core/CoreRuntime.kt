@@ -53,6 +53,8 @@ import space.ditto.server.core.profile.InMemoryProfileStore
 import space.ditto.server.core.profile.PersonalDataLog
 import space.ditto.server.core.profile.PrivacyFacts
 import space.ditto.server.core.profile.ProfileRoutes
+import space.ditto.server.core.publicsite.PublicRoutes
+import space.ditto.server.core.publicsite.PublicSite
 import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.subscriptions.FirestoreSubscriptionStore
 import space.ditto.server.core.subscriptions.InMemorySubscriptionStore
@@ -108,6 +110,10 @@ class CoreRuntime(
         dataRepoSetupRoutes?.install(routing)
         overviewRoutes.install(routing)
         phaseTimeRoutes.install(routing)
+        // A server on somebody's own computer has no strangers to show anything to.
+        if (!config.localhostOnly) {
+            PublicRoutes(PublicSite(backlog, roadmap, wiki, accessControl, publicOrigin), verifier, accessControl, backlog, imageStore, outsideLimits).install(routing)
+        }
     }
 
     companion object {
@@ -276,6 +282,12 @@ class CoreRuntime(
                 accessControl = accessControl,
                 roadmapSubPrefixResolver = { project, slug -> roadmapService.subPrefixFor(project, slug) },
             )
+            accessControl.addOnProjectAccessChangedListener { changed ->
+                // So that it does not come back to the public site when it stops being private one day.
+                for (proj in backlogService.listProjects()) {
+                    if (proj.publicSite && proj.id.lowercase() in changed && accessControl.isProjectPrivate(proj.id, proj.private)) backlogService.updateProject(proj.id, publicSite = false)
+                }
+            }
             val projectPrivateResolver: suspend (String) -> Boolean = { projId ->
                 val dtoPriv = runCatching { backlogService.listProjects().firstOrNull { it.id.equals(projId, ignoreCase = true) }?.private == true }
                     .getOrDefault(true) // not known yet: treat it as private

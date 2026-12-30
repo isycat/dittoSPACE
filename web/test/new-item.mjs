@@ -81,6 +81,18 @@ for (const [screen, size] of Object.entries(SCREENS)) for (const { page: [path, 
   failed ||= problems.length > 0;
   console.log(problems.length ? `FAILED ${name}: ${problems.join("; ")}` : `ok ${name}`);
 }
+{
+  // "Submit item" on the public site leads here.
+  const problems = await inTab(chrome, SCREENS.desktop, async ({ run, shows, open, problems }) => {
+    await open(`${site.origin}/p/${project}/items?new=1`);
+    await shows("Cancel");
+    if (!(await run(`!!document.querySelector(".newitem-foot")`))) problems.push("the new item dialog is not open");
+    const at = await run("location.pathname + location.search");
+    if (at !== `/p/${project}/items`) problems.push(`the address stays ${at}, so a reload would open the dialog again`);
+  });
+  failed ||= problems.length > 0;
+  console.log(problems.length ? `FAILED submit item: ${problems.join("; ")}` : "ok submit item");
+}
 await chrome.stop();
 site.stop();
 process.exit(failed ? 1 : 0);

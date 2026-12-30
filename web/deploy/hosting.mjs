@@ -83,6 +83,11 @@ const commonSecHeaders = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
 };
 
+// The public site is the same for everybody, so the host's cache answers for the server. The server sends the same headers
+// (PublicRoutes.kt); they are repeated here because the "**" rule would take their place.
+const publicCsp = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const publicPages = (glob, cache) => ({ glob, headers: { "Cache-Control": cache, "Content-Security-Policy": publicCsp, ...commonSecHeaders } });
+
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const version = await call("POST", `sites/${SITE}/versions`, {
   config: {
@@ -126,11 +131,15 @@ const version = await call("POST", `sites/${SITE}/versions`, {
           ...commonSecHeaders,
         },
       },
+      publicPages("/public", "public, max-age=60, s-maxage=300"),
+      publicPages("/public/**", "public, max-age=60, s-maxage=300"),
+      publicPages("/public/*/img/**", "public, max-age=3600, s-maxage=3600"),
+      { glob: "/public-preview/**", headers: { ...publicPages("", "private, no-store").headers, "X-Robots-Tag": "noindex, nofollow, noarchive" } },
     ],
     // The last rewrite serves the app on its clean URLs (/chat, /p/<project>/board), so a reload works.
     rewrites: [
       // /oauth, /.well-known and /mcp: MCP connect and sign-in on this domain, so the approve page sees __session.
-      ...["/api/**", "/companion/**", "/events/**", "/github/**", "/img/**", "/items/**", "/pair", "/pair/**", "/oauth/**", "/.well-known/**", "/mcp", "/mcp/**"].map((glob) => ({ glob, run: RUN })),
+      ...["/api/**", "/companion/**", "/events/**", "/github/**", "/img/**", "/items/**", "/pair", "/pair/**", "/oauth/**", "/.well-known/**", "/mcp", "/mcp/**", "/public", "/public/**", "/public-preview/**"].map((glob) => ({ glob, run: RUN })),
       { glob: "**", path: "/index.html" },
     ],
   },

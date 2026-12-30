@@ -59,6 +59,7 @@ private fun hostedSections(facts: PrivacyFacts): List<Pair<String, List<String>>
     "Who sees it" to listOfNotNull(
         "People here see your name, handle, role, status and picture, and what you write in the projects and channels they can open. Visitors don't see other visitors' names and pictures, only the handle on what they wrote.",
         "Owners, and others who may manage people, can also see and change how you sign in. That is written to a log which only owners can read. The log also says who added, removed, restored or deleted somebody, who got an account by signing in, and who downloaded their own data. It holds handles and times, never the details themselves.",
+        "Anybody on the internet can read what the owners put on the public site: a project's name, icon and description, its roadmap, its public wiki pages, and the items that were made public. Those items show no comments and no names, but the texts are shown as they were written. A public roadmap can also be shown as a picture on other sites.",
         "Google processes your sign-in.".takeIf { !facts.googleCloud },
         "Google processes your sign-in, and hosts the database with accounts, profiles and messages.".takeIf { facts.googleCloud },
         "GitHub hosts the repository with items, comments and wiki pages. They name people by handle. An account that was set up in that repository, such as the first owner's, is stored there with its email.".takeIf { facts.github },
@@ -72,6 +73,7 @@ private fun hostedSections(facts: PrivacyFacts): List<Pair<String, List<String>>
     "How long it is kept" to listOfNotNull(
         "Your account and profile: until you or an owner deletes the account. If you are only removed, you can't sign in any more, but both are kept until somebody deletes them for good.",
         "What you wrote: until it is deleted. It stays under your handle when your account is deleted, and nobody else can get that handle.",
+        "What is taken off the public site is gone there within minutes. Copies that others made, such as search engines or GitHub's copy of a picture, are not ours to delete.",
         "Deleted or changed items and wiki pages stay in the history of the repository on GitHub.".takeIf { facts.github },
         "The record at Firebase Authentication stays when your account here is deleted, because other apps can use the same one.",
         "The log of who opened or changed sign-in details: no end date.",

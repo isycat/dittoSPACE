@@ -71,6 +71,8 @@ data class ItemRecord(
     val reactions: Map<String, Map<String, List<String>>> = emptyMap(),
     val sha: String = "v1",
     val approved: Boolean = true,
+    /** On the public site, for anybody to read. Never while it is unapproved. */
+    @SerialName("public") val isPublic: Boolean = false,
     @SerialName("created_by") val createdBy: String = "",
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
@@ -434,6 +436,7 @@ class BacklogService(
         description: String? = null,
         tags: List<String>? = null,
         roadmapEnabled: Boolean? = null,
+        publicSite: Boolean? = null,
     ): ProjectDto {
         val updated = changing(id) {
             val existing = store.getProject(id)
@@ -477,6 +480,8 @@ class BacklogService(
                 description = nextDescription,
                 tags = nextTags,
                 roadmapEnabled = roadmapEnabled ?: existing.roadmapEnabled,
+                // What was made private does not come back to the public site by itself.
+                publicSite = (publicSite ?: existing.publicSite) && !(private ?: existing.private),
             )
             store.saveProject(next)
             next
@@ -807,6 +812,21 @@ class BacklogService(
         if (next !== cur) notify("updated", next, actorId, actorRole = actorRole)
         return next
     }
+
+    /** Puts an item on the public site, or takes it off. Nobody is told: nothing about the work changed. */
+    suspend fun setItemPublic(project: String, id: String, isPublic: Boolean, actorId: String, actorRole: String): ItemRecord {
+        accessControl.require(actorId, actorRole, Permission.ITEMS_PUBLISH, project = project)
+        return changing(project) {
+            val cur = getItem(project, id)
+            if (cur.isPublic == isPublic) return@changing cur
+            if (isPublic && !cur.approved) throw BacklogException("invalid", "${cur.id} waits for approval and can't be public")
+            val now = formatEpochMillisIso(nowMillis())
+            cur.copy(isPublic = isPublic, sha = "v-$now-${cur.comments.size}", updatedAt = now).also { store.saveItem(it) }
+        }
+    }
+
+    /** What anybody may read, as it is listed, which can be without its text. */
+    suspend fun publicItems(project: String): List<ItemRecord> = storedItems(project).filter { it.isPublic && it.approved }
 
     /** An unapproved item for the person who reviews it. */
     suspend fun itemForReview(project: String, id: String, actorId: String, actorRole: String): ItemRecord {
