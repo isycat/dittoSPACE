@@ -44,7 +44,9 @@ import platform.windows.FindClose
 import platform.windows.FindFirstFileW
 import platform.windows.FindNextFileW
 import platform.windows.GWLP_WNDPROC
+import platform.windows.GetClientRect
 import platform.windows.GetCursorPos
+import platform.windows.GetDC
 import platform.windows.DRIVE_REMOTE
 import platform.windows.GetDriveTypeW
 import platform.windows.GetFileAttributesW
@@ -69,7 +71,9 @@ import platform.windows.LPARAM
 import platform.windows.LRESULT
 import platform.windows.MoveWindow
 import platform.windows.POINT
+import platform.windows.RECT
 import platform.windows.RegisterClassExW
+import platform.windows.ReleaseDC
 import platform.windows.SYSTEMTIME
 import platform.windows.SendMessageW
 import platform.windows.SetBkColor
@@ -921,7 +925,21 @@ object DirectoryPickerDialog {
             }
         }
         val orig = origEditProc
-        return if (orig != null) CallWindowProcW(orig, edit, msg, wParam, lParam) else DefWindowProcW(edit, msg, wParam, lParam)
+        val result = if (orig != null) CallWindowProcW(orig, edit, msg, wParam, lParam) else DefWindowProcW(edit, msg, wParam, lParam)
+        if (msg.toInt() == WM_PAINT && edit == editSearch) drawSearchHint(edit)
+        return result
+    }
+
+    /** The field is a window of its own, so its hint has to be drawn in it: whatever the dialog draws there is covered. */
+    private fun drawSearchHint(edit: HWND): Unit = memScoped {
+        if (GetFocus() == edit || readEdit(edit).isNotEmpty()) return
+        val rc = alloc<RECT>()
+        GetClientRect(edit, rc.ptr)
+        val dc = GetDC(edit) ?: return
+        val c = GfxCanvas(dc, currentDpi)
+        c.drawText("Search this directory", rc.left, rc.top, rc.right, rc.bottom, GdiTheme.onSurfaceVariant, GdiTheme.fontBody(currentDpi))
+        c.close()
+        ReleaseDC(edit, dc)
     }
 
     internal fun isOpenForTest(): Boolean = dialogHwnd != null
@@ -942,6 +960,7 @@ object DirectoryPickerDialog {
     internal fun selectForTest(path: String?) { selectedPath = path }
     internal fun editPathForTest(): HWND? = editPath
     internal fun editSearchForTest(): HWND? = editSearch
+    internal fun hitsForTest(): List<RectHit> = hits
     internal fun refreshHitsForTest() { dialogHwnd?.let { paint(it) } }
 
     internal fun handleMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
@@ -971,6 +990,7 @@ object DirectoryPickerDialog {
                 val id = wParam.toInt() and 0xFFFF
                 val notify = (wParam.toInt() shr 16) and 0xFFFF
                 if (notify == EN_SETFOCUS || notify == EN_KILLFOCUS) {
+                    if (id == ID_SEARCH_EDIT) InvalidateRect(editSearch, null, 1)
                     InvalidateRect(h, null, 0)
                 } else if (notify == EN_CHANGE && id == ID_SEARCH_EDIT) {
                     searchQuery = readEdit(editSearch)
@@ -1189,7 +1209,7 @@ object DirectoryPickerDialog {
                 else -> null
             }
             if (bg != null) c.drawRoundRect(x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, c.sf(10f), bg)
-            val tint = if (!enabled) GdiTheme.outline else if (active || hoveredId == id) GdiTheme.onSurface else GdiTheme.onSurfaceVariant
+            val tint = if (!enabled) GdiTheme.outline else if (active) GdiTheme.onSelected else if (hoveredId == id) GdiTheme.onSurface else GdiTheme.onSurfaceVariant
             c.drawIcon(icon, x + toolIconOff, toolBtnY + toolIconOff, c.sf(20f), tint)
             out += RectHit(
                 x, toolBtnY, x + toolBtnSz, toolBtnY + toolBtnSz, id,
@@ -1201,10 +1221,10 @@ object DirectoryPickerDialog {
         val canBack = backStack.isNotEmpty()
         val canFwd = forwardStack.isNotEmpty()
         val canUp = DirectoryPickerModel.parentOf(currentDir) != null
-        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack, "Back", "No previous folder") {
+        toolIcon(c.s(12), "fp:back", MaterialIcons.ARROW_BACK, canBack, "Back", "No previous directory") {
             goBack()
         }
-        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd, "Forward", "No next folder") {
+        toolIcon(c.s(12 + TOOL_BTN_STEP_DP), "fp:fwd", MaterialIcons.ARROW_FORWARD, canFwd, "Forward", "No next directory") {
             goForward()
         }
         toolIcon(c.s(12 + 2 * TOOL_BTN_STEP_DP), "fp:up", MaterialIcons.ARROW_UPWARD, canUp, "Up (Backspace)", "Already at drive root") {
@@ -1227,12 +1247,9 @@ object DirectoryPickerDialog {
 
         c.drawField(searchL, toolTop, searchR, toolTop + c.s(FIELD_DP), GdiTheme.field, focused = focus == editSearch)
         c.drawIcon(MaterialIcons.SEARCH, searchL + c.sf(10f), fieldIconY, c.sf(16f), GdiTheme.onSurfaceVariant)
-        if (searchQuery.isEmpty() && focus != editSearch) {
-            c.drawText("Search this directory", searchL + c.s(32), toolTop, searchR - c.s(8), toolTop + c.s(FIELD_DP), GdiTheme.outline, GdiTheme.fontBody(dpi))
-        }
 
         val rightX = searchR + c.s(8)
-        toolIcon(rightX, "fp:newdir", MaterialIcons.CREATE_NEW_FOLDER, true, "New folder", active = creatingDir) {
+        toolIcon(rightX, "fp:newdir", MaterialIcons.CREATE_NEW_FOLDER, true, "New directory", active = creatingDir) {
             creatingDir = !creatingDir
             errorText = null
             editNewDir?.let {
@@ -1279,9 +1296,10 @@ object DirectoryPickerDialog {
             if (isCur || hoveredId == pid) {
                 c.drawRoundRect(c.s(10), py, placesW - c.s(10), py + placeRowH, c.sf(10f), if (isCur) GdiTheme.selected else GdiTheme.hover)
             }
-            c.drawIcon(pl.icon, c.sf(18f), py + (placeRowH - c.sf(16f)) / 2f, c.sf(16f), if (isCur) GdiTheme.onSurface else GdiTheme.onSurfaceVariant)
-            c.drawText(pl.label, c.s(40), py, placesW - c.s(14), py + placeRowH, GdiTheme.onSurface, GdiTheme.fontBody(dpi), DT_LEFT or DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX)
-            out += RectHit(c.s(10), py, placesW - c.s(10), py + placeRowH, pid) { navigateTo(pl.path) }
+            c.drawIcon(pl.icon, c.sf(18f), py + (placeRowH - c.sf(16f)) / 2f, c.sf(16f), if (isCur) GdiTheme.onSelected else GdiTheme.onSurfaceVariant)
+            c.drawText(pl.label, c.s(40), py, placesW - c.s(14), py + placeRowH, if (isCur) GdiTheme.onSelected else GdiTheme.onSurface, GdiTheme.fontBody(dpi), DT_LEFT or DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX)
+            val cutLabel = c.tipIfCut(pl.label, GdiTheme.fontBody(dpi), placesW - c.s(14) - c.s(40))
+            out += RectHit(c.s(10), py, placesW - c.s(10), py + placeRowH, pid, tip = cutLabel) { navigateTo(pl.path) }
             py += placeRowH + c.s(2)
         }
 
@@ -1355,21 +1373,26 @@ object DirectoryPickerDialog {
                     isHov -> GdiTheme.hover
                     else -> GdiTheme.surfaceContainer
                 }
-                // TabularList: 12dp corners on picked rows (and list ends), 4dp between unpicked rows.
-                val rad = if (isPicked || visibleEntries.size == 1) c.sf(12f) else c.sf(6f)
-                c.drawRoundRect(colL, ry, colR, ry + rowH, rad, bg)
+                // A picked row has large corners, and so have the two ends of the list.
+                val roundTop = isPicked || i == 0
+                val roundBottom = isPicked || i == visibleEntries.lastIndex
+                c.drawRoundRect(colL, ry, colR, ry + rowH, if (roundTop || roundBottom) c.sf(12f) else c.sf(6f), bg)
+                if (roundTop != roundBottom) {
+                    val mid = ry + rowH / 2
+                    c.drawRoundRect(colL, if (roundTop) mid else ry, colR, if (roundTop) ry + rowH else mid, c.sf(6f), bg)
+                }
                 val iconTint = when {
-                    isPicked -> GdiTheme.onSurface
-                    e.isDir -> GdiTheme.onSurfaceVariant
+                    isPicked -> GdiTheme.onSelected
+                    e.isDir -> GdiTheme.primary
                     else -> GdiTheme.outline
                 }
                 val nameTint = when {
-                    isPicked -> GdiTheme.onSurface
+                    isPicked -> GdiTheme.onSelected
                     e.isDir -> GdiTheme.onSurface
                     else -> GdiTheme.outline
                 }
                 val metaTint = when {
-                    isPicked -> GdiTheme.onSurface
+                    isPicked -> GdiTheme.onSelected
                     e.isDir -> GdiTheme.onSurfaceVariant
                     else -> GdiTheme.outline
                 }
@@ -1397,8 +1420,11 @@ object DirectoryPickerDialog {
                         DT_RIGHT or DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX,
                     )
                 }
-                if (e.isDir) {
-                    out += RectHit(colL, ry, colR, ry + rowH, rid) {
+                val cutName = c.tipIfCut(e.name, GdiTheme.fontBody(dpi), dateL - c.s(8) - colL - c.s(34))
+                if (!e.isDir) {
+                    if (cutName != null) out += RectHit(colL, ry, colR, ry + rowH, rid, tip = cutName)
+                } else {
+                    out += RectHit(colL, ry, colR, ry + rowH, rid, tip = cutName) {
                         selectedPath = e.fullPath
                         errorText = null
                         dialogHwnd?.let { SetFocus(it) }
@@ -1429,6 +1455,10 @@ object DirectoryPickerDialog {
             statusTint, GdiTheme.fontSmall(dpi),
             DT_LEFT or DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX,
         )
+
+        c.tipIfCut(status, GdiTheme.fontSmall(dpi), cancelL - c.s(16) - c.s(20))?.let {
+            out += RectHit(c.s(20), btnY, cancelL - c.s(16), btnY + btnH, "fp:status", tip = it)
+        }
 
         out.firstOrNull { it.id == tipId }?.let { hit ->
             hit.tip?.let { c.drawTooltip(it, maxOf(hit.left, tipX), hit.bottom + c.s(4), w - c.s(8), h - c.s(8)) }

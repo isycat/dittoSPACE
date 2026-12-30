@@ -98,24 +98,6 @@ class UiRenderTest {
         pixels.toSet().size
     }
 
-    private fun bmpFile(pixels: IntArray, w: Int, h: Int): ByteArray {
-        val out = ByteArray(54 + pixels.size * 4)
-        fun le(at: Int, v: Int, n: Int = 4) {
-            for (i in 0 until n) out[at + i] = (v ushr (8 * i)).toByte()
-        }
-        out[0] = 'B'.code.toByte()
-        out[1] = 'M'.code.toByte()
-        le(2, out.size)
-        le(10, 54)
-        le(14, 40)
-        le(18, w)
-        le(22, -h)
-        le(26, 1, 2)
-        le(28, 32, 2)
-        for (i in pixels.indices) le(54 + i * 4, pixels[i])
-        return out
-    }
-
     private fun renderPanel(name: String, list: List<TrayEntry>, dpi: Int, hovered: Int = -1, open: Int = -1) {
         val w = TrayPopupWindow.widthPx(list, dpi)
         val (h, bounds) = TrayPopupWindow.computeLayout(list, dpi)
@@ -132,6 +114,7 @@ class UiRenderTest {
         for (dpi in listOf(96, 144)) {
             renderPanel("popup", main, dpi, open = quiet)
             renderPanel("popup-paused", menu(config.copy(ai = config.ai.copy(paused = true))), dpi, hovered = 0)
+            renderPanel("popup-servers", menu(config.copy(showServersInTray = true)), dpi)
             renderPanel("popup-no-server", menu(config.copy(activeServerId = "", aiEnabled = false)), dpi)
             renderPanel("flyout-quiet", (main[quiet] as TrayEntry.Row).submenu, dpi, hovered = 2)
             renderPanel("flyout-apps", (main[apps] as TrayEntry.Row).submenu, dpi)
@@ -181,4 +164,23 @@ class UiRenderTest {
             render("prefs-general-open", w, h, dpi) { PreferencesWindow.drawPreview(it, w, h, callbacks, PrefsPage.GENERAL, true) }
         }
     }
+}
+
+/** A 32-bit .bmp file, its rows from the top down. */
+internal fun bmpFile(pixels: IntArray, w: Int, h: Int): ByteArray {
+    val out = ByteArray(54 + pixels.size * 4)
+    fun le(at: Int, v: Int, n: Int = 4) {
+        for (i in 0 until n) out[at + i] = (v ushr (8 * i)).toByte()
+    }
+    out[0] = 'B'.code.toByte()
+    out[1] = 'M'.code.toByte()
+    le(2, out.size)
+    le(10, 54)
+    le(14, 40)
+    le(18, w)
+    le(22, -h)
+    le(26, 1, 2)
+    le(28, 32, 2)
+    for (i in pixels.indices) le(54 + i * 4, pixels[i])
+    return out
 }

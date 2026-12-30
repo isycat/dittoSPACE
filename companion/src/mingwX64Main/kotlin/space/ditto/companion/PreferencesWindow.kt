@@ -11,6 +11,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.wcstr
+import platform.windows.COLORREF
 import platform.windows.CreateWindowExW
 import platform.windows.DefWindowProcW
 import platform.windows.DestroyWindow
@@ -20,6 +21,7 @@ import platform.windows.DT_NOPREFIX
 import platform.windows.DT_WORDBREAK
 import platform.windows.GetCursorPos
 import platform.windows.GetModuleHandleW
+import platform.windows.HFONT
 import platform.windows.HICON
 import platform.windows.HWND
 import platform.windows.ICON_BIG
@@ -155,6 +157,7 @@ object PreferencesWindow {
     internal fun hwndForTest(): HWND? = hwnd
     internal fun pageForTest(): PrefsPage = currentPage
     internal fun hoveredIdForTest(): String? = hoveredId
+    internal fun litOptionForTest(): Int = dropdownHighlight
     internal fun isServerListOpenForTest(): Boolean = activeDropdownOpen
 
     /** What can be pointed at now, drawn afresh. */
@@ -212,6 +215,13 @@ object PreferencesWindow {
         }
     }
 
+    /** A row of the open picker goes dark when the pointer moves off it to something that is not a row. */
+    private fun unlightOption(nextId: String?) {
+        if (hoveredId.isOption() && !nextId.isOption()) dropdownHighlight = -1
+    }
+
+    private fun String?.isOption(): Boolean = this != null && startsWith("general:dd_opt:")
+
     internal fun handleMessage(h: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM): LRESULT {
         when (msg.toInt()) {
             WM_ERASEBKGND -> return 1
@@ -266,12 +276,13 @@ object PreferencesWindow {
                 val y = ((lParam.toInt() shr 16) and 0xFFFF).toShort().toInt()
                 val hit = hits.lastOrNull { it.contains(x, y) }
                 val nextId = hit?.id
-                if (activeDropdownOpen && nextId != null && nextId.startsWith("general:dd_opt:")) {
+                if (activeDropdownOpen && nextId != null && nextId.isOption()) {
                     val opts = dropdownOptions()
                     val sid = nextId.removePrefix("general:dd_opt:")
                     dropdownHighlight = opts.indexOfFirst { it.first == sid }
                 }
                 if (nextId != hoveredId) {
+                    unlightOption(nextId)
                     hoveredId = nextId
                     tipId = null
                     if (hit?.tip != null) SetTimer(h, TIP_TIMER, TIP_DELAY_MS, null) else KillTimer(h, TIP_TIMER)
@@ -365,6 +376,7 @@ object PreferencesWindow {
                 KillTimer(h, TIP_TIMER)
                 tipId = null
                 if (hoveredId != null) {
+                    unlightOption(null)
                     hoveredId = null
                     InvalidateRect(h, null, 0)
                 }
@@ -435,7 +447,7 @@ object PreferencesWindow {
                 c.drawRoundRect(c.s(12), ry, railW - c.s(12), ry + rowH, c.sf(8f), if (sel) GdiTheme.selected else GdiTheme.hover)
             }
             c.drawIcon(pageIcon(page), c.sf(21f), ry + (rowH - c.sf(18f)) / 2f, c.sf(18f), GdiTheme.onSurfaceVariant)
-            c.drawText(page.title, c.s(48), ry, railW - c.s(16), ry + rowH, GdiTheme.onSurface, GdiTheme.fontMedium(dpi))
+            c.drawText(page.title, c.s(48), ry, railW - c.s(16), ry + rowH, if (sel) GdiTheme.onSelected else GdiTheme.onSurface, GdiTheme.fontMedium(dpi))
             outHits += RectHit(c.s(12), ry, railW - c.s(12), ry + rowH, hid) {
                 currentPage = page
                 activeDropdownOpen = false
@@ -476,8 +488,15 @@ object PreferencesWindow {
     private fun drawName(c: GfxCanvas, l: Int, y: Int, name: String, tip: String?, outHits: MutableList<RectHit>): Int {
         val ctl = l + c.s(NAME_W_DP)
         c.drawText(name, l, y, ctl - c.s(12), y + c.s(CONTROL_DP), GdiTheme.onSurface, GdiTheme.fontBody(c.dpi))
-        if (tip != null) outHits += RectHit(l, y, ctl - c.s(12), y + c.s(CONTROL_DP), "name:$name", tip)
+        val shown = tip ?: c.tipIfCut(name, GdiTheme.fontBody(c.dpi), ctl - c.s(12) - l)
+        if (shown != null) outHits += RectHit(l, y, ctl - c.s(12), y + c.s(CONTROL_DP), "name:$name", shown)
         return ctl
+    }
+
+    /** Text that gets a tooltip with all of it when it doesn't fit. */
+    private fun drawCut(c: GfxCanvas, id: String, text: String, l: Int, t: Int, r: Int, b: Int, color: COLORREF, font: HFONT?, outHits: MutableList<RectHit>) {
+        c.drawText(text, l, t, r, b, color, font)
+        c.tipIfCut(text, font, r - l)?.let { outHits += RectHit(l, t, r, b, id, it) }
     }
 
     private fun drawSwitchRow(
@@ -536,9 +555,11 @@ object PreferencesWindow {
         val pickB = y + c.s(CONTROL_DP)
         val pickId = "general:active_dd"
         c.drawField(ctl, y, pickR, pickB, GdiTheme.field, focused = activeDropdownOpen)
-        c.drawText(active?.let(::serverLabel) ?: none, ctl + c.s(8), y, pickR - c.s(28), pickB, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
+        val picked = active?.let(::serverLabel) ?: none
+        c.drawText(picked, ctl + c.s(8), y, pickR - c.s(28), pickB, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
         c.drawChevronDown(pickR - c.sf(15f), (y + pickB) / 2f, c.sf(10f), GdiTheme.onSurfaceVariant)
-        outHits += RectHit(ctl, y, pickR, pickB, pickId) {
+        val pickTip = c.tipIfCut(picked, GdiTheme.fontBody(dpi), pickR - c.s(28) - ctl - c.s(8))
+        outHits += RectHit(ctl, y, pickR, pickB, pickId, tip = pickTip) {
             activeDropdownOpen = !activeDropdownOpen
             dropdownHighlight = if (activeDropdownOpen) {
                 dropdownOptions().indexOfFirst { it.first == cfg.activeServerId }
@@ -586,7 +607,7 @@ object PreferencesWindow {
             val urlL = text + c.s(16)
             val url = active.browserUrl()
             val urlR = minOf(urlL + c.measureText(url, GdiTheme.fontBody(dpi)) + c.s(2), r - openW - manageW - c.s(8))
-            c.drawText(url, urlL, y, urlR, y + c.s(BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi))
+            drawCut(c, "cut:url", url, urlL, y, urlR, y + c.s(BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi), outHits)
             x = drawButton(c, urlR + c.s(8), y, "general:open_browser", "Open in browser", outHits, icon = MaterialIcons.OPEN_IN_NEW) { cb.openActiveServer() } + c.s(8)
         }
         drawButton(c, x, y, "general:manage_servers", "Manage servers", outHits) {
@@ -601,7 +622,7 @@ object PreferencesWindow {
             else -> null
         }
         if (detail != null) {
-            c.drawText(detail, text, y, r, y + c.s(18), if (error != null) GdiTheme.error else GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi))
+            drawCut(c, "cut:detail", detail, text, y, r, y + c.s(18), if (error != null) GdiTheme.error else GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi), outHits)
             y += c.s(20)
         } else {
             y += c.s(12)
@@ -610,7 +631,7 @@ object PreferencesWindow {
         drawName(c, l, y + c.s((BUTTON_DP - CONTROL_DP) / 2), "Settings & logs directory", null, outHits)
         val dir = CompanionPaths.rootDir()
         val dirR = minOf(text + c.measureText(dir, GdiTheme.fontBody(dpi)) + c.s(2), r - c.buttonWidth("Open logs dir", icon = true) - c.s(8))
-        c.drawText(dir, text, y, dirR, y + c.s(BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi))
+        drawCut(c, "cut:dir", dir, text, y, dirR, y + c.s(BUTTON_DP), GdiTheme.onSurfaceVariant, GdiTheme.fontBody(dpi), outHits)
         drawButton(c, dirR + c.s(8), y, "general:open_logs", "Open logs dir", outHits, icon = MaterialIcons.FOLDER_OPEN) { cb.openLogsDir() }
 
         if (!activeDropdownOpen) return
@@ -636,11 +657,11 @@ object PreferencesWindow {
             }
             val labelL = ctl + pad + c.s(12)
             val labelR = if (sel) pickR - pad - c.s(36) else pickR - pad - c.s(12)
-            c.drawText(label, labelL, oy, labelR, oy + itemH, GdiTheme.onSurface, GdiTheme.fontBody(dpi))
+            c.drawText(label, labelL, oy, labelR, oy + itemH, if (sel) GdiTheme.onSelected else GdiTheme.onSurface, GdiTheme.fontBody(dpi))
             if (sel) {
-                c.drawCheckmark(pickR - pad - c.s(18) + c.sf(0f), oy + itemH / 2f, c.sf(12f), GdiTheme.onSurface)
+                c.drawCheckmark(pickR - pad - c.s(18) + c.sf(0f), oy + itemH / 2f, c.sf(12f), GdiTheme.onSelected)
             }
-            outHits += RectHit(ctl + pad, oy, pickR - pad, oy + itemH, oid) {
+            outHits += RectHit(ctl + pad, oy, pickR - pad, oy + itemH, oid, tip = c.tipIfCut(label, GdiTheme.fontBody(dpi), labelR - labelL)) {
                 activeDropdownOpen = false
                 dropdownHighlight = -1
                 cb.updateConfig { it.copy(activeServerId = sid) }
@@ -721,7 +742,7 @@ object PreferencesWindow {
                 val chipW = c.measureText("Active", GdiTheme.fontChip(dpi)) + c.s(16)
                 useL = editL - c.s(10) - chipW
                 val chipT = y + (cardH - c.s(20)) / 2
-                c.drawChip(useL, chipT, "Active", if (hoveredId == actId) GdiTheme.surfaceHighest else GdiTheme.selected, GdiTheme.onSurface)
+                c.drawChip(useL, chipT, "Active", if (hoveredId == actId) GdiTheme.surfaceHighest else GdiTheme.selected, GdiTheme.onSelected)
                 outHits += RectHit(useL, chipT, useL + chipW, chipT + c.s(20), actId, tip = "Click to have no active server", onClick = use)
             } else {
                 useL = editL - c.s(10) - c.buttonWidth("Use")
@@ -734,7 +755,7 @@ object PreferencesWindow {
             val chipW = c.measureText(kindLabel, GdiTheme.fontChip(dpi)) + c.s(16)
             val name = srv.name.ifBlank { srv.id }
             val nameR = minOf(textL + c.measureText(name, GdiTheme.fontBold(dpi)) + c.s(2), textR - chipW - c.s(8))
-            c.drawText(name, textL, y + c.s(9), nameR, y + c.s(29), GdiTheme.onSurface, GdiTheme.fontBold(dpi))
+            drawCut(c, "cut:name:${srv.id}", name, textL, y + c.s(9), nameR, y + c.s(29), GdiTheme.onSurface, GdiTheme.fontBold(dpi), outHits)
             c.drawChip(nameR + c.s(6), y + c.s(9), kindLabel, GdiTheme.surfaceHighest, GdiTheme.onSurfaceVariant)
             val sub = if (isLocal) {
                 val on = listOfNotNull(
@@ -746,7 +767,7 @@ object PreferencesWindow {
             } else {
                 srv.url
             }
-            c.drawText(sub, textL, y + c.s(30), textR, y + c.s(47), GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi))
+            drawCut(c, "cut:sub:${srv.id}", sub, textL, y + c.s(30), textR, y + c.s(47), GdiTheme.onSurfaceVariant, GdiTheme.fontMicro(dpi), outHits)
 
             y += cardH + c.s(8)
         }

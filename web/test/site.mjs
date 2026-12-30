@@ -51,6 +51,14 @@ export async function startChrome() {
   const profile = mkdtempSync(join(tmpdir(), "pages-"));
   const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", ["--headless=new", "--no-sandbox", "--no-first-run", "--no-proxy-server", "--disable-gpu",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const removeProfile = () => {
+    // Chrome's helper processes can still write there for a moment.
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.error(`${profile} is left over: ${e.message}`); }
+  };
+  // Also when a test ends without `stop`: an error, a time limit or Ctrl+C.
+  const cleanUp = () => { chrome.kill(); removeProfile(); };
+  process.once("exit", cleanUp);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
   const address = await new Promise((resolve, reject) => {
     let text = "";
     chrome.on("error", (e) => reject(new Error(`Chrome did not start (${e.message}); set CHROME_BIN`)));
@@ -76,11 +84,8 @@ export async function startChrome() {
     const ended = new Promise((resolve) => chrome.on("exit", resolve));
     chrome.kill();
     await ended;
-    // Chrome's helper processes can still write there for a moment.
-    for (let tries = 10; ; tries--) {
-      try { return rmSync(profile, { recursive: true, force: true }); } catch (e) { if (!tries) return console.error(`${profile} is left over: ${e.message}`); }
-      await sleep(200);
-    }
+    process.off("exit", cleanUp);
+    removeProfile();
   };
   return { send, stop, problemsOf };
 }

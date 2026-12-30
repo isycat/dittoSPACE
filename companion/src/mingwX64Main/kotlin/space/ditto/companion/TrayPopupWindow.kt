@@ -677,6 +677,7 @@ object TrayPopupWindow {
                         e.checked || open -> c.drawRoundRect(rowL, top, rowR, bot, rowRadius, GdiTheme.selected)
                         i == hovered -> c.drawRoundRect(rowL, top, rowR, bot, rowRadius, GdiTheme.hover)
                     }
+                    val fg = if (e.checked || open) GdiTheme.onSelected else GdiTheme.onSurface
                     var labelL = textL
                     val path = iconPath(e.icon)
                     if (path != null) {
@@ -687,7 +688,7 @@ object TrayPopupWindow {
                     // Right elements first (submenu arrow, right label, checkmark), so the label is cut before them.
                     var labelR = textR
                     if (e.hasSubmenu) {
-                        c.drawIcon(MaterialIcons.ARROW_RIGHT, textR - icon, cy - icon / 2f, icon, GdiTheme.onSurface)
+                        c.drawIcon(MaterialIcons.ARROW_RIGHT, textR - icon, cy - icon / 2f, icon, fg)
                         labelR -= c.s(ICON_DP + GAP_DP)
                     }
                     if (e.right.isNotEmpty()) {
@@ -697,10 +698,10 @@ object TrayPopupWindow {
                         labelR = rightL - c.s(12)
                     }
                     if (e.checked) {
-                        c.drawCheckmark(labelR - icon / 2f, cy, c.sf(12f), GdiTheme.onSurface)
+                        c.drawCheckmark(labelR - icon / 2f, cy, c.sf(12f), fg)
                         labelR -= c.s(ICON_DP + GAP_DP)
                     }
-                    c.drawText(e.label, labelL, top, labelR + c.s(1), bot, if (e.danger) GdiTheme.error else GdiTheme.onSurface, GdiTheme.fontBody(dpi))
+                    c.drawText(e.label, labelL, top, labelR + c.s(1), bot, if (e.danger) GdiTheme.error else fg, GdiTheme.fontBody(dpi))
                 }
             }
         }

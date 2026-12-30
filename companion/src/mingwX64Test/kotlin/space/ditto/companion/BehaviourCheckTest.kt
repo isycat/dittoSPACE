@@ -1,37 +1,53 @@
 package space.ditto.companion
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.wcstr
+import platform.windows.BITMAPINFO
+import platform.windows.BITMAPINFOHEADER
 import platform.windows.CREATE_ALWAYS
 import platform.windows.CloseHandle
+import platform.windows.CreateCompatibleBitmap
+import platform.windows.CreateCompatibleDC
 import platform.windows.CreateDesktopW
 import platform.windows.CreateDirectoryW
 import platform.windows.CreateFileW
+import platform.windows.DIB_RGB_COLORS
+import platform.windows.DeleteDC
 import platform.windows.DeleteFileW
+import platform.windows.DeleteObject
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.GENERIC_ALL
 import platform.windows.GENERIC_WRITE
 import platform.windows.GetCurrentProcessId
+import platform.windows.GetDC
+import platform.windows.GetDIBits
 import platform.windows.GetFocus
+import platform.windows.GetFullPathNameW
 import platform.windows.GetLongPathNameW
 import platform.windows.GetTempPathW
+import platform.windows.GetWindowRect
+import platform.windows.HWND
 import platform.windows.INVALID_HANDLE_VALUE
+import platform.windows.IsWindowVisible
+import platform.windows.PrintWindow
+import platform.windows.RECT
+import platform.windows.ReleaseDC
 import platform.windows.RemoveDirectoryW
-import platform.windows.WCHARVar
-import platform.winui.ds_create_shortcut
+import platform.windows.SelectObject
 import platform.windows.SendMessageW
 import platform.windows.SetFocus
 import platform.windows.SetThreadDesktop
 import platform.windows.SetWindowTextW
+import platform.windows.Sleep
+import platform.windows.UpdateWindow
 import platform.windows.VK_BACK
 import platform.windows.VK_DOWN
 import platform.windows.VK_ESCAPE
@@ -40,12 +56,26 @@ import platform.windows.VK_RETURN
 import platform.windows.VK_RIGHT
 import platform.windows.VK_TAB
 import platform.windows.VK_UP
+import platform.windows.WCHARVar
 import platform.windows.WM_CHAR
 import platform.windows.WM_CLOSE
 import platform.windows.WM_KEYDOWN
 import platform.windows.WM_LBUTTONUP
+import platform.windows.WM_MOUSELEAVE
 import platform.windows.WM_MOUSEMOVE
 import platform.windows.WM_SYSKEYDOWN
+import platform.winui.ds_create_shortcut
+import space.ditto.server.core.deleteFile
+import space.ditto.server.core.ensureDir
+import space.ditto.server.core.getEnv
+import space.ditto.server.core.writeFileBytes
+import kotlin.math.roundToInt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The windows open on a desktop that is never shown, so that they take no focus from whoever sits at this computer. */
 @OptIn(ExperimentalForeignApi::class)
@@ -263,10 +293,10 @@ class BehaviourCheckTest {
             DirectoryPickerDialog.refreshHitsForTest()
 
             // Line 38: Every toolbar icon button has a tooltip (including disabled ones explaining why).
-            assertEquals("No previous folder", DirectoryPickerDialog.hitTipForTest("fp:back"))
-            assertEquals("No next folder", DirectoryPickerDialog.hitTipForTest("fp:fwd"))
+            assertEquals("No previous directory", DirectoryPickerDialog.hitTipForTest("fp:back"))
+            assertEquals("No next directory", DirectoryPickerDialog.hitTipForTest("fp:fwd"))
             assertEquals("Up (Backspace)", DirectoryPickerDialog.hitTipForTest("fp:up"))
-            assertEquals("New folder", DirectoryPickerDialog.hitTipForTest("fp:newdir"))
+            assertEquals("New directory", DirectoryPickerDialog.hitTipForTest("fp:newdir"))
             assertEquals("Show hidden files", DirectoryPickerDialog.hitTipForTest("fp:hidden"))
             assertEquals("Refresh", DirectoryPickerDialog.hitTipForTest("fp:refresh"))
 
@@ -371,6 +401,17 @@ class BehaviourCheckTest {
                     checked += hit.id
                 }
 
+                // A row lights up under the pointer, and goes dark when the pointer moves off the rows or out of the window.
+                for (leave in listOf<() -> Unit>({ send(WM_MOUSEMOVE, picker) }, { SendMessageW(h, WM_MOUSELEAVE.toUInt(), 0u, 0) })) {
+                    PreferencesWindow.hitsForTest()
+                    send(WM_LBUTTONUP, picker)
+                    send(WM_MOUSEMOVE, PreferencesWindow.hitsForTest().last { it.id.startsWith("general:dd_opt:") })
+                    assertEquals(cfg.servers.size, PreferencesWindow.litOptionForTest(), "The row under the pointer lights up")
+                    leave()
+                    assertEquals(-1, PreferencesWindow.litOptionForTest(), "No row stays lit after the pointer left it")
+                    send(WM_LBUTTONUP, picker)
+                }
+
                 // The list's own rows still work.
                 PreferencesWindow.hitsForTest()
                 send(WM_LBUTTONUP, picker)
@@ -383,6 +424,104 @@ class BehaviourCheckTest {
         }
         val expected = setOf("general:tray_servers", "general:manage_servers", "general:open_logs", "rail:servers")
         assertEquals(emptySet(), expected - checked, "These were never beside the open list")
+    }
+
+    /** Writes a picture of the real window, its fields and its title bar when `DS_PREVIEW_DIR` is set. */
+    private fun picture(h: HWND, name: String): Unit = memScoped {
+        val dir = getEnv("DS_PREVIEW_DIR")?.takeIf { it.isNotBlank() } ?: return
+        UpdateWindow(h)
+        Sleep(200u) // until Windows has put the new content on the window
+        val rc = alloc<RECT>()
+        GetWindowRect(h, rc.ptr)
+        val w = rc.right - rc.left
+        val height = rc.bottom - rc.top
+        val screen = GetDC(null)
+        val dc = CreateCompatibleDC(screen)
+        val bmp = CreateCompatibleBitmap(screen, w, height)
+        val old = SelectObject(dc, bmp)
+        PrintWindow(h, dc, 2u) // PW_RENDERFULLCONTENT
+        SelectObject(dc, old)
+        val info = alloc<BITMAPINFO>()
+        info.bmiHeader.biSize = sizeOf<BITMAPINFOHEADER>().toUInt()
+        info.bmiHeader.biWidth = w
+        info.bmiHeader.biHeight = -height
+        info.bmiHeader.biPlanes = 1u
+        info.bmiHeader.biBitCount = 32u
+        val pixels = IntArray(w * height)
+        pixels.usePinned { GetDIBits(dc, bmp, 0u, height.toUInt(), it.addressOf(0), info.ptr, DIB_RGB_COLORS.toUInt()) }
+        DeleteObject(bmp)
+        DeleteDC(dc)
+        ReleaseDC(null, screen)
+        ensureDir(dir)
+        writeFileBytes("$dir\\$name.bmp", bmpFile(pixels, w, height))
+    }
+
+    @Test
+    fun directoryPickerHasTheSizesOfTheDesign() {
+        val root = "build/tmp/ds-picker-${GetCurrentProcessId()}"
+        val names = listOf("archive", "notes", "recipes")
+        val long = "a file with a very long name ".repeat(5).trim() + ".txt"
+        ensureDir(root)
+        names.forEach { ensureDir("$root/$it") }
+        writeFileBytes("$root/readme.md", ByteArray(2000))
+        writeFileBytes("$root/$long", ByteArray(10))
+        val full = memScoped {
+            val buf = allocArray<WCHARVar>(1024)
+            GetFullPathNameW(root, 1024u, buf, null)
+            buf.toKString()
+        }
+        DirectoryPickerDialog.open(null, full) {}
+        try {
+            val h = assertNotNull(DirectoryPickerDialog.hwndForTest())
+            DirectoryPickerDialog.selectForTest("$full\\notes")
+            DirectoryPickerDialog.refreshHitsForTest()
+            picture(h, "window-picker")
+            val scale = WindowsPlatform.getWindowDpi(h) / 96f
+            val hits = DirectoryPickerDialog.hitsForTest()
+            fun height(id: String) = hits.single { it.id == id }.let { it.bottom - it.top }
+            for (id in listOf("fp:back", "fp:newdir", "fp:cancel", "fp:choose")) assertEquals((40 * scale).roundToInt(), height(id), id)
+            assertEquals((32 * scale).roundToInt(), height("fp:row:0"), "A row is 32 high")
+            assertEquals((34 * scale).roundToInt(), hits.single { it.id == "fp:row:1" }.top - hits.single { it.id == "fp:row:0" }.top, "Rows are 2 apart")
+            val cut = hits.single { it.tip == long }
+            assertNull(cut.onClick, "A file can't be chosen")
+        } finally {
+            DirectoryPickerDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
+            deleteFile("$root/readme.md")
+            deleteFile("$root/$long")
+            names.forEach { RemoveDirectoryW("$root/$it") }
+            RemoveDirectoryW(root)
+        }
+    }
+
+    @Test
+    fun firstRunWaitsForTheVaultAndShowsWhyItDidNotStart() {
+        val vault = ServerProfile(id = "", name = "Local Vault", kind = ServerKind.LOCAL, vaultDir = "C:\\vault", port = 18470)
+        val saved = mutableListOf<ServerProfile>()
+        var cancelled = false
+        ServerEditorDialog.open(null, vault, isNew = true, firstRun = true, onCancel = { cancelled = true }) { saved += it }
+        try {
+            val h = assertNotNull(ServerEditorDialog.hwndForTest())
+            val name = assertNotNull(ServerEditorDialog.editNameForTest())
+            picture(h, "window-first-run")
+            keyDown(name, VK_RETURN)
+            assertEquals(listOf(true to false), saved.map { it.mcpEnabled to it.aiEnabled }, "MCP is on and AI management off at first")
+            assertTrue(ServerEditorDialog.isOpenForTest(), "The window waits for the server")
+            assertEquals(0, IsWindowVisible(name), "The fields give way to the spinner")
+            picture(h, "window-first-run-waiting")
+            keyDown(h, VK_RETURN)
+            assertEquals(1, saved.size, "Enter does nothing while it waits")
+
+            ServerEditorDialog.startFailed("No answer on port 18470. Try another port.")
+            assertTrue(IsWindowVisible(name) != 0, "The fields are back")
+            picture(h, "window-first-run-failed")
+            keyDown(name, VK_RETURN)
+            assertEquals(2, saved.size)
+            ServerEditorDialog.finish()
+            assertFalse(ServerEditorDialog.isOpenForTest(), "The window closes when the server answers")
+            assertFalse(cancelled)
+        } finally {
+            ServerEditorDialog.hwndForTest()?.let { SendMessageW(it, WM_CLOSE.toUInt(), 0u, 0) }
+        }
     }
 
     @Test

@@ -23,6 +23,7 @@ import platform.windows.DeleteObject
 import platform.windows.DrawTextW
 import platform.windows.DT_CALCRECT
 import platform.windows.DT_CENTER
+import platform.windows.DT_EDITCONTROL
 import platform.windows.DT_END_ELLIPSIS
 import platform.windows.DT_LEFT
 import platform.windows.DT_NOPREFIX
@@ -85,6 +86,8 @@ object GdiTheme {
     val surfaceHigh: COLORREF = rgb(0x24, 0x23, 0x30)
     val surfaceHighest: COLORREF = rgb(0x2B, 0x2A, 0x3A)
     val selected: COLORREF = rgb(0x4A, 0x3A, 0x6E)
+    /** Text and check marks on [selected]. */
+    val onSelected: COLORREF = rgb(0xE4, 0xDD, 0xFF)
     /** The ground of a switch that is off, and other fills that are not a selection. */
     val track: COLORREF = rgb(0x37, 0x36, 0x4B)
     val onSurface: COLORREF = rgb(0xEC, 0xEB, 0xF5)
@@ -244,13 +247,13 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         MaterialIcons.draw(g, pathData, x, y, size, GdiTheme.toArgb(color))
     }
 
-    fun drawCheckmark(cx: Float, cy: Float, size: Float, color: COLORREF) {
+    fun drawCheckmark(cx: Float, cy: Float, size: Float, color: COLORREF, strokeW: Float = maxOf(1.4f, size * 0.11f)) {
         val pts = floatArrayOf(
             cx - size * 0.36f, cy + size * 0.02f,
             cx - size * 0.10f, cy + size * 0.28f,
             cx + size * 0.38f, cy - size * 0.26f,
         )
-        drawPolyline(pts, color, maxOf(1.4f, size * 0.11f))
+        drawPolyline(pts, color, strokeW)
     }
 
     fun drawChevronDown(cx: Float, cy: Float, size: Float, color: COLORREF) {
@@ -307,7 +310,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         val inset = sf(1f).roundToInt()
         if (checked) {
             drawRoundRect(x + inset, y + inset, x + size - inset, y + size - inset, sf(4f), if (hovered) GdiTheme.primaryHover else GdiTheme.primary)
-            drawCheckmark(x + size / 2f, y + size / 2f, sf(12f), GdiTheme.onPrimary)
+            drawCheckmark(x + size / 2f, y + size / 2f, sf(12f), GdiTheme.onPrimary, sf(2f))
         } else {
             ensureGfx()?.let {
                 ds_gfx_stroke_round_rect(
@@ -404,7 +407,7 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
             }
             drawText(
                 label, sl, t, sr, b,
-                if (i == selected) GdiTheme.onSurface else GdiTheme.onSurfaceVariant,
+                if (i == selected) GdiTheme.onSelected else GdiTheme.onSurfaceVariant,
                 GdiTheme.fontMedium(dpi),
                 DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX,
             )
@@ -421,25 +424,28 @@ class GfxCanvas(val hdc: HDC, val dpi: Int) {
         val h: Int
         if (w > limit) {
             w = limit
-            h = measureHeight(text, font, limit)
+            h = measureHeight(text, font, limit, DT_EDITCONTROL)
         } else {
             h = s(16)
         }
         val l = minOf(x, maxR - w - pad * 2).coerceAtLeast(0)
         val t = if (y + h + s(12) > maxB) y - h - s(12) - s(32) else y
         drawRoundRect(l, t, l + w + pad * 2, t + h + s(12), sf(8f), GdiTheme.surfaceHighest)
-        drawText(text, l + pad, t + s(6), l + pad + w, t + s(6) + h, GdiTheme.onSurface, font, DT_LEFT or DT_WORDBREAK or DT_NOPREFIX)
+        drawText(text, l + pad, t + s(6), l + pad + w, t + s(6) + h, GdiTheme.onSurface, font, DT_LEFT or DT_WORDBREAK or DT_EDITCONTROL or DT_NOPREFIX)
     }
 
-    /** Height of [text] when it wraps at [width]. */
-    fun measureHeight(text: String, font: HFONT?, width: Int): Int = memScoped {
+    /** Height of [text] when it wraps at [width]. With DT_EDITCONTROL in [flags], a long path wraps inside its words too. */
+    fun measureHeight(text: String, font: HFONT?, width: Int, flags: Int = 0): Int = memScoped {
         val rc = alloc<RECT>()
         rc.right = width
         val oldFont = if (font != null) SelectObject(hdc, font) else null
-        DrawTextW(hdc, text, -1, rc.ptr, (DT_LEFT or DT_WORDBREAK or DT_NOPREFIX or DT_CALCRECT).toUInt())
+        DrawTextW(hdc, text, -1, rc.ptr, (DT_LEFT or DT_WORDBREAK or DT_NOPREFIX or DT_CALCRECT or flags).toUInt())
         if (oldFont != null) SelectObject(hdc, oldFont)
         rc.bottom
     }
+
+    /** [text] when it is wider than [width], for a tooltip that shows all of it. */
+    fun tipIfCut(text: String, font: HFONT?, width: Int): String? = text.takeIf { measureText(it, font) > width }
 
     /** Width of [text] in device pixels. */
     fun measureText(text: String, font: HFONT?): Int = memScoped {
