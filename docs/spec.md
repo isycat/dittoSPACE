@@ -447,8 +447,12 @@ Each project has a wiki space, and `_shared` is for pages about everything.
 - **Roadmap:** titles, sections, states, dates and public items. No descriptions and no counts, because they tell of items that are not public.
 - **Everything else is the same "Page not found"**: unknown, private, switched off and not public can't be told apart. A link to such a page, item or person is plain text, as it was written.
 - **Pictures** open only while a public page or item shows them. Pictures from other sites are links.
-- **Readmes:** `/public/<project>/roadmap.svg` is the roadmap as one picture without scripts, for `[![Roadmap](…/public/<project>/roadmap.svg)](…/public/<project>/roadmap)`.
-- **Cost:** no cookie is read, so an answer is the same for everybody. Firebase Hosting keeps it for 5 minutes and browsers for one, and the server makes a page at most every 30 seconds, from memory, without reading Firestore. So what is taken off can still show for about 5 minutes, pictures for an hour. The "Submit item" button is always in the page and shown by a small script when this browser is signed in.
+- **Project page:** the first 8 roadmap entries that aren't done, those in progress first, the public wiki pages, and public items that belong to none of these entries. When every entry is done, the 8 done last.
+- **Look:** the website's stylesheets plus `css/public.css`. A name such as `dataHub`, small letters and then a capital or digit, is written in two weights.
+- **Logo:** `logo: config/logos/<file>` in `projects.yaml`, a transparent png, webp or svg of at most 1 MB under `config/`. It stands in the bar and large on the project's page. Without one the icon stands there. The cards on `/public` always show the icon.
+- **Readmes:** `/public/<project>/roadmap-dark.svg` and `roadmap-light.svg` are the same entries as one picture without scripts. Settings › Projects › Roadmap picture copies the HTML for a readme.
+- **On the website:** the switch is in Settings › Projects and asks first, with the numbers and a link to the preview. An item's menu has "Show on the public site" for who may, while its project is on the site.
+- **Cost:** no cookie is read, so an answer is the same for everybody. Firebase Hosting keeps it for 5 minutes and browsers for one, and the server makes a page at most every 30 seconds, from memory, without reading Firestore. So what is taken off, pictures too, can still show for about 5 minutes. The "Submit item" button is always in the page. A small script shows it in a browser of somebody who may send items to that project: the website leaves the ids of these projects in the browser (`ds-submit`).
 
 ### 2.11 Chat (persistent, modelled on Slack)
 

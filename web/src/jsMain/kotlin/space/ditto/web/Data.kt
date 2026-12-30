@@ -59,6 +59,8 @@ interface DataSource {
     suspend fun delete(itemId: String)
     /** Approves a waiting report (it moves to Backlog) or dismisses it (it moves to Dropped). */
     suspend fun review(project: String, itemId: String, approve: Boolean, version: String = "")
+    /** Shows the item on the public site, or takes it off. */
+    suspend fun setPublic(project: String, itemId: String, public: Boolean)
     /** Everything a robot would get for a waiting report, and the version that approving it covers. */
     suspend fun loadReview(project: String, itemId: String): ReviewCopy
 }
@@ -239,6 +241,11 @@ object FirestoreData : DataSource {
     override suspend fun review(project: String, itemId: String, approve: Boolean, version: String) {
         api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json("version" to version))
         if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
+    }
+
+    override suspend fun setPublic(project: String, itemId: String, public: Boolean) {
+        api("POST", "/api/items/$project/$itemId/public", json("public" to public))
+        refresh(itemId)
     }
 
     override suspend fun delete(itemId: String) {
@@ -429,6 +436,12 @@ object RestData : DataSource {
     override suspend fun review(project: String, itemId: String, approve: Boolean, version: String) {
         api("POST", "/api/items/$project/$itemId/${if (approve) "approve" else "dismiss"}", json("version" to version))
         if (itemListeners[itemId].orEmpty().isNotEmpty()) refresh(itemId)
+        refreshBoards(project)
+    }
+
+    override suspend fun setPublic(project: String, itemId: String, public: Boolean) {
+        api("POST", "/api/items/$project/$itemId/public", json("public" to public))
+        refresh(itemId)
         refreshBoards(project)
     }
 

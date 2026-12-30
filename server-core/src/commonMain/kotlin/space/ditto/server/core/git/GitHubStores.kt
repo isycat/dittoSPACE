@@ -373,6 +373,9 @@ class GitHubBacklogStore(
     private val projectPrefixes = SharedMap<String, List<String>>()
     private val projectIconPaths = SharedMap<String, String>()
     private val iconCache = SharedMap<String, Pair<ByteArray, String>>()
+
+    /** By path. */
+    private val logoCache = SharedMap<String, Pair<ByteArray, String>>()
     private val items = SharedMap<Pair<String, String>, ItemRecord>()
     private val stubItems = SharedSet<Pair<String, String>>()
     private val knownItemPaths = SharedMap<Pair<String, String>, String>()
@@ -484,6 +487,7 @@ class GitHubBacklogStore(
         projectIconPaths.replaceAll(parsedList.filter { it.iconRepoPath.isNotBlank() }.associate { it.dto.id to it.iconRepoPath })
         projects.replaceAll(parsedList.associate { it.dto.id to it.dto } + unsaved)
         iconCache.clear()
+        logoCache.clear()
         projectsLoaded = true
         // Pre-warm small project icons in parallel and inline <= 32KB as data: URLs to avoid N separate fetches.
         coroutineScope {
@@ -1554,6 +1558,14 @@ class GitHubBacklogStore(
         return pair
     }
 
+    override suspend fun getProjectLogo(projectId: String): Pair<ByteArray, String>? {
+        ensureProjectsLoaded()
+        val path = projects[projectId]?.logo?.takeIf { it.isNotEmpty() } ?: return null
+        logoCache[path]?.let { return it }
+        val bytes = runCatching { gh.getFileBytes(path) }.getOrNull()?.takeIf { it.size <= BacklogService.LOGO_BYTES } ?: return null
+        return (bytes to mimeForIconPath(path)).also { logoCache[path] = it }
+    }
+
     data class ParsedProject(
         val dto: ProjectDto,
         val prefixes: List<String>,
@@ -1635,6 +1647,7 @@ class GitHubBacklogStore(
                             iconImage = iconImage,
                             iconUrl = iconUrl,
                             iconEmoji = iconEmoji,
+                            logo = BacklogService.logoPath(m["logo"].orEmpty()),
                             status = status,
                             customFields = customFields.toMap(),
                             description = description,
@@ -1831,6 +1844,7 @@ class GitHubBacklogStore(
                         appendLine("    deleted_at: ${yamlQuoteIfNeeded(project.deletedAt)}")
                         appendLine("    deleted_by: ${yamlQuoteIfNeeded(project.deletedBy)}")
                     }
+                    if (project.logo.isNotEmpty()) appendLine("    logo: ${yamlQuoteIfNeeded(project.logo)}")
                     if (project.icon.isNotBlank()) appendLine("    icon: ${yamlQuoteIfNeeded(project.icon)}")
                     if (project.customFields.isNotEmpty()) {
                         appendLine("    custom_fields:")

@@ -758,6 +758,7 @@ private fun ListView(rows: List<BoardRow>, filter: Filter, me: String?, done: Bo
 private fun itemMenu(r: BoardRow, data: DataSource): List<MenuItem> = listOfNotNull(
     if (Permissions.can("ITEMS_WRITE", Config.project)) MenuItem("edit", "Edit") { Ui.editItem = r.id; Ui.openItem(r.id) } else null,
     MenuItem("link", "Copy link") { Hotkeys.copyLink(r.id) },
+    publicSiteMenuItem(Config.project, r.id, r.isPublic, r.approved, r.state, data, kotlinx.coroutines.MainScope()),
     if (Permissions.can("ITEMS_DELETE", Config.project)) MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
         confirmDeleteItem(r.id, r.displayTitle(), data)
     } else null,

@@ -106,6 +106,7 @@ private val PERM_LABELS = mapOf(
     "ITEMS_READ_UNAPPROVED" to "Read unapproved items",
     "ITEMS_WRITE" to "Edit items",
     "ITEMS_DELETE" to "Delete items",
+    "ITEMS_PUBLISH" to "Show items on the public site",
     "ITEMS_PREFIX_WRITE" to "Change item prefix",
     "ROADMAP_WRITE" to "Edit roadmap",
     "WIKI_READ_PUBLIC" to "Public wiki",
@@ -1588,7 +1589,7 @@ private fun Projects(
                                                 Dlg.confirm(
                                                     title = if (targetPrivate) "Make ${p.name} private?" else "Make ${p.name} public?",
                                                     body = if (targetPrivate) {
-                                                        "Only owners, its robots and the people you add can open it, its items, chat and wiki."
+                                                        "Only owners, its robots and the people you add can open it, its items, chat and wiki." + if (p.publicSite) " $LEAVES_PUBLIC_SITE" else ""
                                                     } else {
                                                         "Everyone who signs in here can open it, its items, chat and wiki, as far as their role allows."
                                                     },
@@ -1653,6 +1654,9 @@ private fun Projects(
                                         }
                                     }
                                 }
+
+                                // 2c. Public site
+                                PublicSiteRows(p, effName, isPrivate, effRoadmap, onReload)
 
                                 // 3. Description
                                 ProjectDescriptionRow(

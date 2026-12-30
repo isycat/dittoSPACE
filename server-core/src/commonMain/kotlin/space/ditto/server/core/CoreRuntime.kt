@@ -94,6 +94,8 @@ class CoreRuntime(
     val subscriptions: SubscriptionService,
     private val publicOrigin: String = "",
     private val outsideLimits: OutsideLimits = OutsideLimits(),
+    /** The privacy page names somebody to write to, so the public site links to it. */
+    private val publicPrivacy: Boolean = false,
 ) {
     fun installCoreRoutes(routing: Routing) {
         sessionHandler?.install(routing)
@@ -112,7 +114,7 @@ class CoreRuntime(
         phaseTimeRoutes.install(routing)
         // A server on somebody's own computer has no strangers to show anything to.
         if (!config.localhostOnly) {
-            PublicRoutes(PublicSite(backlog, roadmap, wiki, accessControl, publicOrigin), verifier, accessControl, backlog, imageStore, outsideLimits).install(routing)
+            PublicRoutes(PublicSite(backlog, roadmap, wiki, accessControl, publicOrigin), verifier, accessControl, backlog, imageStore, outsideLimits, privacy = publicPrivacy).install(routing)
         }
     }
 
@@ -484,6 +486,7 @@ class CoreRuntime(
                 ),
                 publicOrigin = publicUrl,
                 outsideLimits = outsideLimits,
+                publicPrivacy = privacyContact.isNotBlank(),
             )
         }
     }

@@ -27,6 +27,8 @@ data class ProjectDto(
     @SerialName("icon_image") val iconImage: String = "",
     @SerialName("icon_url") val iconUrl: String = "",
     @SerialName("icon_emoji") val iconEmoji: String = "",
+    /** A logo without a background, for the public site: the path of a png, webp or svg file in the data repo, as in `config/logos/web.svg`. */
+    val logo: String = "",
     val private: Boolean = false,
     /** Shown on the public site, to anybody without signing in. A private or deleted project never is, whatever this says. */
     @SerialName("public_site") val publicSite: Boolean = false,

@@ -38,6 +38,8 @@ data class BoardRow(
     val linkedProject: String = "",
     val description: String = "",
     val approved: Boolean = true,
+    /** Marked for the public site. */
+    val isPublic: Boolean = false,
 ) {
     /** Waits for approval. That says nothing about its state. */
     val waits: Boolean get() = invalid == null && !approved
@@ -98,6 +100,8 @@ data class Item(
     val deadline: String = "",
     val linkedProject: String = "",
     val approved: Boolean = true,
+    /** Marked for the public site. */
+    val isPublic: Boolean = false,
 )
 
 private fun str(v: dynamic, default: String = ""): String = if (v == null || v == undefined) default else v.toString()
@@ -149,6 +153,7 @@ fun parseBoardRow(r: dynamic): BoardRow =
             linkedProject = str(r.linked_project).trim().lowercase(),
             description = str(r.description),
             approved = r.approved != false,
+            isPublic = r["public"] == true,
         )
 
 fun parsePeople(d: dynamic): Map<String, Person> {
@@ -432,6 +437,7 @@ fun parseApiItem(d: dynamic): Item {
         deadline = str(f.deadline, str(f.due, str(d.deadline))),
         linkedProject = str(f.linked_project, str(d.linked_project)).trim().lowercase(),
         approved = (f.approved ?: d.approved) != false,
+        isPublic = (f["public"] ?: d["public"]) == true,
     )
 }
 

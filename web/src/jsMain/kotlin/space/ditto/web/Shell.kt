@@ -144,6 +144,7 @@ fun Workspace(s: SessionState.Member) {
     }
 
     CompositionLocalProvider(LocalPeople provides people, LocalData provides data) {
+        NoteSubmitProjects()
         Shell(s, board)
         Palette(board)
         KeysSheet()

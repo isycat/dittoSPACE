@@ -24,6 +24,7 @@ data class ProjectInfo(
     val trackedTags: List<String> = emptyList(),
     val prMergeCloses: Boolean = false,
     val roadmapEnabled: Boolean = true,
+    val publicSite: Boolean = false,
 )
 
 val PROJECT_STATUS_PRESETS: List<Pair<String, String>> = listOf(
@@ -118,6 +119,7 @@ object Projects {
                     trackedTags = (p.tracked_tags as? Array<dynamic>)?.mapNotNull { it as? String }.orEmpty(),
                     prMergeCloses = p.pr_merge_closes == true,
                     roadmapEnabled = p.roadmap_enabled != false,
+                    publicSite = p.public_site == true,
                 )
             }.filter { it.id.isNotEmpty() }
             val current = list.firstOrNull { it.id == Config.project }

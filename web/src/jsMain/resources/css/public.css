@@ -1,0 +1,129 @@
+/* The public site. Loaded after font, tokens, app, web and parts.css; only what those don't have. */
+body.pub { height: auto; overflow: auto; }
+html:has(> .pub) { height: auto; }
+.pub .top { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: 0 24px; gap: 10px; }
+.pub .top .mark.logo { width: 40px; height: 40px; }
+.pub .proj { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--ink); font-size: 16px; line-height: 22px; font-weight: 600; text-decoration: none; }
+.pub .viewseg { margin-left: 14px; }
+.pub .top .btn { --ctl: 40px; margin-left: auto; font-size: 14px; line-height: 20px; }
+.pub main { max-width: 1128px; margin: 0 auto; padding: 8px 24px 64px; }
+.pub main.wide { max-width: 1328px; }
+/* The ground of a project card on the board */
+.pub .tc.tc-project { cursor: inherit; border-radius: 22px; }
+.pubcols { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 32px; align-items: start; }
+.pubcols section + section { margin-top: 32px; }
+.pubcols h2 { font-size: 20px; line-height: 26px; margin: 0 0 12px; }
+.pub .ilist > .it { min-height: 48px; padding: 6px 16px 6px 12px; grid-template-columns: 24px minmax(0, 1fr) auto; }
+.pub .ilist > .it .side { font-size: 13px; }
+.pub .ilist > .it .ttl { font-weight: 500; align-self: center; margin: 0; }
+.pub .st { display: inline-grid; color: var(--mut); } .pub .st.wip { color: var(--pri); } .pub .st.done { color: var(--ok); }
+.pub .more { margin-top: 10px; }
+.pub h1.pt { font-size: 32px; line-height: 40px; margin: 16px 0 20px; }
+.pub .rmlist { max-width: none; gap: 28px; }
+.pub .rmsec { gap: 8px; } .pub .rmsec > .subhead { margin-bottom: 2px; }
+.pub .rmentry { padding: 14px 16px; gap: 12px; } .pub .rmentry > :not(.rmtop) { margin-left: 0; }
+.pub .rmtop { gap: 12px; min-height: 28px; } .pub .rmtop .rmtitle { flex: 1; }
+.pub .rmtop .word { color: var(--mut); font-size: 13px; line-height: 18px; white-space: nowrap; }
+.pub .rmitems { margin: 0; animation: none; }
+.pub .rmitems > .it { min-height: 40px; padding: 4px 12px; }
+.pub .wiki { margin-top: 16px; gap: 40px; } .pub .wside { top: 80px; background: var(--card); padding: 8px; }
+.pub .wnode { min-height: 36px; padding-right: 12px; }
+.pub .wcols { grid-template-columns: minmax(0, 720px) 200px; gap: 48px; }
+.pub .wpage { padding: 0; } .pub .wtoc { top: 88px; }
+.pub .wtitle { font-size: 36px; line-height: 44px; margin-bottom: 20px; font-weight: 600; }
+.pub .mdx { font-size: 16px; line-height: 26px; }
+.pub .itempg { max-width: 764px; margin: 24px auto 0; }
+.pub .itempg h1 { font-size: 32px; line-height: 40px; margin: 0; }
+.pub .itempg .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin: 14px 0 28px; font-size: 14px; line-height: 20px; color: var(--mut); }
+.pub .itempg .facts > * { display: inline-flex; align-items: center; gap: 6px; }
+.pubgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; }
+.pub footer { max-width: 1128px; margin: 0 auto; padding: 0 24px 24px; } .pub footer a { color: var(--mut); font-size: 13px; }
+.pub .pages { display: none; }
+@media (max-width: 899px) { .pubcols { grid-template-columns: minmax(0, 1fr); gap: 32px; } .pub .wcols { grid-template-columns: minmax(0, 1fr); } .pub .wtoc { display: none; } }
+@media (max-width: 799px) {
+  .pub .wiki { display: block; } .pub .wside { display: none; }
+  .pub .pages { display: block; margin: 0 0 20px; border-radius: 12px; background: var(--card); }
+  .pub .pages summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; font-size: 14px; font-weight: 500; cursor: pointer; list-style: none; }
+  .pub .pages summary .ico:last-child { margin-left: auto; color: var(--mut); }
+}
+@media (max-width: 599px) {
+  .pub .top { padding: 0 8px 0 12px; height: 56px; flex-wrap: nowrap; }
+  .pub .top .viewseg { display: none; } .pub .top .btn { width: 40px; padding: 0; } .pub .top .btn .word { display: none; } .pub .top .btn .i { margin: 0 !important; }
+  .pub .top > .mark.logo { display: grid !important; }
+  .pub main { padding: 4px 16px 40px; } .pub footer { padding: 0 16px 24px; }
+  .pub .st { align-self: start; margin-top: 1px; } .pub .ilist > .it { align-items: start; padding: 8px 14px 8px 12px; } .pub .ilist > .it:not(:has(.side)) { align-items: center; }
+  .pub .phoneseg { display: flex; margin: 0 0 16px; } .pub .phoneseg > * { flex: 1; min-height: 46px; }
+  .pub h1.pt { font-size: 28px; line-height: 36px; margin: 8px 0 16px; }
+  .pub .ilist > .it { min-height: 52px; } .pub .ilist > .it .side { grid-row: 2; grid-column: 2; width: auto; justify-content: flex-start; gap: 12px; }
+  .pub .rmtop { flex-wrap: wrap; } .pub .rmtop .word { flex-basis: 100%; padding-left: 32px; margin-top: -8px; }
+  .pub .wtitle { font-size: 28px; line-height: 36px; }
+  .pub .itempg { margin-top: 8px; } .pub .itempg h1 { font-size: 26px; line-height: 34px; }
+}
+@media (min-width: 600px) { .pub .phoneseg { display: none; } }
+@media (min-width: 600px) { .pub .ilist > .it .side { grid-row: 1; } }
+@media (max-width: 599px) { .pub .ilist > .it:not(:has(.side)) .st { align-self: center; margin: 0; } }
+/* A name of two parts, as in dataHub: the small letters 400, the rest 700 in primary. */
+.pub .pname { font-weight: 400; font-variation-settings: "wdth" 112; letter-spacing: -.01em; color: var(--ink); }
+.pub .pname b { font-size: inherit; line-height: inherit; font-weight: 700; color: var(--pri); }
+/* Logos without a tile. The app's own bracket mark is an svg with more room around it. */
+.pub .mark.clear { background: none; border: 0; box-shadow: none; border-radius: 0; overflow: visible; }
+.pub .mark.clear img { width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+.pub .mark.clear > svg { width: 116%; height: 116%; margin: -8%; }
+.pub .top .mark.clear { width: 24px; height: 24px; }
+
+/* Project cards on /public: icon with its tile and name on one line, the description below. */
+.pubgrid .tc { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: center; align-content: start; padding: 20px; color: var(--ink); text-decoration: none !important; }
+.pubgrid .mark { width: 36px; height: 36px; font-size: 16px; }
+.pubgrid h2 { font-size: 22px; line-height: 28px; margin: 0; }
+.pubgrid p { grid-column: 1 / -1; margin: 0; font-size: 14px; line-height: 20px; color: var(--mut); text-wrap: pretty; }
+
+/* The project page's head: light behind the bar and the head that fades into the page. No card, no edge. */
+.pub:has(.pubhero) { position: relative; isolation: isolate; }
+.pub:has(.pubhero) .top { background: none; position: relative; }
+.pub:has(.pubhero) .seg { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.pub .glow { position: absolute; inset: 0 0 auto; height: 620px; z-index: -1; overflow: hidden; pointer-events: none;
+  background:
+    radial-gradient(ellipse 40% 70% at 88% 20%, color-mix(in srgb, #7b5cff 22%, transparent), transparent),
+    radial-gradient(ellipse 62% 88% at 34% 26%, color-mix(in srgb, #7b5cff 36%, transparent), transparent), var(--bg);
+  -webkit-mask-image: linear-gradient(#000 38%, transparent); mask-image: linear-gradient(#000 38%, transparent); }
+/* The project's own logo as light, so every project has its own colours. */
+.pub .glow img { position: absolute; left: max(-90px, calc(50% - 700px)); top: -20px; width: 600px; height: 520px; filter: blur(96px) saturate(1.5); opacity: .6; }
+.pub .pubhero { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 48px; align-items: center; padding: 56px 0 64px; }
+.pub .pubhero .art { width: 232px; height: 232px; object-fit: contain; filter: drop-shadow(0 28px 48px rgba(10, 4, 34, .55)); }
+.pub .pubhero h1 { display: flex; align-items: center; gap: 22px; font-size: 84px; line-height: 92px; }
+.pub .pubhero .pname { letter-spacing: -.03em; }
+.pub .pubhero h1 .mark { display: none; width: 60px; height: 60px; font-size: 28px; flex: none; }
+.pub .pubhero p { margin-top: 22px; font-size: 20px; line-height: 31px; max-width: 560px; color: color-mix(in srgb, var(--ink) 82%, var(--mut)); }
+/* No transparent logo: no .art, the icon stands before the name. */
+.pub .pubhero:not(:has(.art)) { display: block; } .pub .pubhero:not(:has(.art)) h1 .mark { display: grid; }
+[data-theme="light"] .pub .glow { background:
+    radial-gradient(ellipse 34% 62% at 92% 52%, color-mix(in srgb, #7b5cff 16%, transparent), transparent),
+    radial-gradient(ellipse 56% 84% at 60% 22%, color-mix(in srgb, #7b5cff 24%, transparent), transparent); }
+[data-theme="light"] .pub .glow img { display: none; }
+[data-theme="light"] .pub .pubhero .art { filter: drop-shadow(0 20px 36px rgba(72, 46, 150, .22)); }
+@media (max-width: 899px) {
+  .pub .pubhero { display: block; } .pub .pubhero .art { display: none; } .pub .pubhero h1 .mark { display: grid; }
+  .pub .pubhero h1 { font-size: 64px; line-height: 72px; }
+  .pub .glow img { left: auto; right: -6%; top: -40px; }
+}
+@media (max-width: 599px) {
+  .pub .pubhero { padding: 28px 0 44px; }
+  .pub .pubhero h1 { gap: 14px; font-size: min(48px, 12.4vw); line-height: 56px; } .pub .pubhero h1 .mark { width: 56px; height: 56px; }
+  .pub .pubhero p { margin-top: 14px; font-size: 17px; line-height: 26px; }
+  .pub .glow { height: 520px;
+    background:
+      radial-gradient(ellipse 34% 62% at 92% 52%, color-mix(in srgb, #7b5cff 24%, transparent), transparent),
+      radial-gradient(ellipse 56% 84% at 60% 22%, color-mix(in srgb, #7b5cff 40%, transparent), transparent), var(--bg); }
+  .pub .glow img { width: 340px; height: 320px; right: -90px; top: 20px; filter: blur(64px) saturate(1.5); }
+}
+
+/* "Submit item" is in every page, and public.js shows it when this browser may send items to the project. */
+.pub .submit { display: none; }
+.may-submit .pub .submit { display: inline-flex; }
+.pub .rmentry, .pub .rmsec, .pub .mdx :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: 80px; }
+.pub .pages .wside { display: flex; position: static; transform: none; visibility: visible; box-shadow: none; width: auto; max-height: none; padding: 0 8px 8px; }
+.pub .mdx.breaks :is(p, li) { white-space: pre-line; }
+.pub .mdx .center { text-align: center; } .pub .mdx .right { text-align: right; }
+.pub .mdx img { max-width: 100%; height: auto; }
+.pub .pubcols.one { grid-template-columns: minmax(0, 1fr); }
+.pub .pubhero .mark { line-height: 1; } .pub .pubhero .mark:not(.clear, .pic) { font-size: 28px; }

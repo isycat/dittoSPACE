@@ -250,6 +250,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                                         space.ditto.web.ui.MenuItem("link", "Copy link") {
                                             Hotkeys.copyLink(item.id)
                                         },
+                                        publicSiteMenuItem(item.project.ifBlank { Config.project }, item.id, item.isPublic, item.approved, item.state, data, scope),
                                         if (canDelete) space.ditto.web.ui.MenuItem("delete", "Delete item", danger = true, dividerBefore = true) {
                                             confirmDeleteItem(item.id, resolvedTitle, data) { if (inModal) Ui.closeItem() else Ui.navigate(Route.Backlog.path) }
                                         } else null,
@@ -262,6 +263,7 @@ private fun ItemDetail(live: Item, me: String?, inModal: Boolean = false) {
                 Div({ classes("row", "wrap"); style { property("gap", "6px 14px"); property("align-items", "center") } }) {
                     if (!canWrite) StatePill(item.state, big = true)
                     else StateMenu(item.state) { st -> write { data.setState(item.id, st, me ?: ""); Ui.toast("Status set to ${stateInfo(st).label}") } }
+                    if (onPublicSite(item.project.ifBlank { Config.project }, item.isPublic, item.state)) Span({ classes("pill") }) { Text("Public site") }
                     if (isProject && item.linkedProject.isNotBlank()) {
                         A(withBasePath("/p/${item.linkedProject}/board"), {
                             classes("btn", "sm", "tonal", "proj-open-link")

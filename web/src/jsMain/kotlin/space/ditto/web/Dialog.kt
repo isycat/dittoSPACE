@@ -50,17 +50,19 @@ object Dlg {
     )
     class Spec(
         val title: String, val body: String?, val fields: List<Field>, val ok: String, val okIcon: String?, val danger: Boolean,
+        /** What the question is about, to look at before answering. Opens in a new tab. */
+        val look: String? = null,
         val run: suspend (Map<String, String>) -> Unit,
     )
 
     var cur: Spec? by mutableStateOf(null)
 
-    fun confirm(title: String, body: String, ok: String, danger: Boolean = true, run: suspend () -> Unit) {
-        cur = Spec(title, body, emptyList(), ok, null, danger) { run() }
+    fun confirm(title: String, body: String, ok: String, danger: Boolean = true, look: String? = null, run: suspend () -> Unit) {
+        cur = Spec(title, body, emptyList(), ok, null, danger, look) { run() }
     }
 
     fun form(title: String, fields: List<Field>, ok: String, body: String? = null, okIcon: String? = null, danger: Boolean = false, run: suspend (Map<String, String>) -> Unit) {
-        cur = Spec(title, body, fields, ok, okIcon, danger, run)
+        cur = Spec(title, body, fields, ok, okIcon, danger, run = run)
     }
 
     fun close(): Boolean { if (cur == null) return false; cur = null; return true }
@@ -204,6 +206,7 @@ private fun DialogBody(s: Dlg.Spec) {
             err?.let { E("div", "banner err", attrs = mapOf("role" to "alert")) { Icon("error"); E("span") { T(it) } } }
         }
         E("div", "dlgfoot") {
+            s.look?.let { E("a", "btn txt look", attrs = mapOf("href" to it, "target" to "_blank", "rel" to "noopener")) { Icon("open_in_new", "s"); T("Look at it first") } }
             E("button", "btn out", onClick = { if (!busy) Dlg.cur = null }) { T("Cancel") }
             E("button", "btn" + (if (s.danger) " danger" else "") + if (!ready()) " dis" else "",
                 title = when {

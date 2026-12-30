@@ -240,6 +240,11 @@ object SampleData : DataSource {
         changed(itemId)
     }
 
+    override suspend fun setPublic(project: String, itemId: String, public: Boolean) {
+        items[itemId] = (items[itemId] ?: return).copy(isPublic = public)
+        changed(itemId)
+    }
+
     override suspend fun delete(itemId: String) {
         items.remove(itemId)
         changed(itemId)

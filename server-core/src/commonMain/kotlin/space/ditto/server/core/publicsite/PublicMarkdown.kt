@@ -53,9 +53,9 @@ object PublicMarkdown {
     private object Alert : GeneratingProvider {
         override fun processNode(visitor: HtmlGenerator.HtmlGeneratingVisitor, text: String, node: ASTNode) {
             val kind = ALERT.find(node.getTextInNode(text))?.groupValues?.get(1)?.lowercase() ?: "note"
-            visitor.consumeHtml("<blockquote class=\"$kind\">")
+            visitor.consumeHtml("<div class=\"$kind\">")
             node.children.forEach { it.accept(visitor) }
-            visitor.consumeHtml("</blockquote>")
+            visitor.consumeHtml("</div>")
         }
     }
 
@@ -149,10 +149,11 @@ object PublicMarkdown {
                 }
                 "code" -> push("code", attributes["class"]?.takeIf(LANGUAGE::matches)?.let { " class=\"$it\"" }.orEmpty())
                 "ol" -> push("ol", attributes["start"]?.takeIf { s -> s.length <= 9 && s.all(Char::isDigit) }?.let { " start=\"$it\"" }.orEmpty())
-                "blockquote" -> {
+                "li" -> push("li", if ("task-list-item" in attributes["class"].orEmpty()) " class=\"mdtask\"" else "")
+                "div" -> {
                     val kind = attributes["class"]?.takeIf { it in ALERT_KINDS }
-                    push("blockquote", if (kind == null) "" else " class=\"alert $kind\"")
-                    if (kind != null) out.append("<p class=\"alert-title\">").append(kind.replaceFirstChar { it.uppercase() }).append("</p>")
+                    push("div", if (kind == null) "" else " class=\"mdalert $kind\"")
+                    if (kind != null) out.append("<p class=\"mdalert-title\">").append(kind.replaceFirstChar { it.uppercase() }).append("</p>")
                 }
                 "th", "td" -> push(rawName, attributes["align"]?.takeIf { it in ALIGNMENTS }?.let { " class=\"$it\"" }.orEmpty())
                 "h1", "h2", "h3", "h4", "h5", "h6" -> {
@@ -216,8 +217,8 @@ object PublicMarkdown {
     private val ALIGNMENTS = setOf("left", "center", "right")
     private val NO_REFERENCES = setOf("a", "code", "pre", "kbd")
     private val SIMPLE_TAGS = setOf(
-        "p", "ul", "li", "pre", "em", "strong", "del", "table", "thead", "tbody", "tr", "kbd", "sub", "sup",
-        "details", "summary", "b", "i", "u", "s", "ins", "mark", "div",
+        "p", "ul", "blockquote", "pre", "em", "strong", "del", "table", "thead", "tbody", "tr", "kbd", "sub", "sup",
+        "details", "summary", "b", "i", "u", "s", "ins", "mark",
     )
 }
 

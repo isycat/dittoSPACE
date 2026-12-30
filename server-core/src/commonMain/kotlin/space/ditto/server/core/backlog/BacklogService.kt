@@ -181,6 +181,9 @@ interface BacklogStore {
         return finalItem
     }
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = null
+
+    /** The file that [ProjectDto.logo] names. */
+    suspend fun getProjectLogo(projectId: String): Pair<ByteArray, String>? = null
 }
 
 internal fun Collection<ProjectDto>.deletedIds(): Set<String> =
@@ -351,6 +354,8 @@ class BacklogService(
     }
 
     suspend fun getProjectIcon(projectId: String): Pair<ByteArray, String>? = store.getProjectIcon(projectId)
+
+    suspend fun getProjectLogo(projectId: String): Pair<ByteArray, String>? = store.getProjectLogo(projectId)
 
     suspend fun createProject(
         name: String,
@@ -1313,6 +1318,12 @@ class BacklogService(
                 .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u2028\\u2029]+"), " ")
                 .trim()
                 .take(2000)
+
+        const val LOGO_BYTES = 1024 * 1024
+        private val LOGO_PATH = Regex("config/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:\\.[A-Za-z0-9_-]+)*\\.(?:png|webp|svg)")
+
+        /** [raw] when it names a picture under `config/`, else nothing: whatever it names can be read by anybody. */
+        fun logoPath(raw: String): String = raw.trim().takeIf(LOGO_PATH::matches).orEmpty()
 
         /**
          * Normalizes project-level tags: trims each tag, strips control chars, drops blanks,

@@ -25,10 +25,10 @@ class PublicMarkdownTest {
     fun ordinaryMarkdownIsShown() {
         assertContains(html("a **b** `c` ~~d~~"), "<strong>b</strong> <code>c</code>")
         assertContains(html("| a | b |\n|---|--:|\n| 1 | 2 |"), "<table>")
-        assertContains(html("- [x] done\n- [ ] open"), "type=\"checkbox\" disabled checked")
+        assertContains(html("- [x] done\n- [ ] open"), "<li class=\"mdtask\"><input type=\"checkbox\" disabled checked")
         assertContains(html("# One\n\n# One"), "<h1 id=\"one-1\">")
         assertContains(html("```kotlin\nval a = 1 < 2\n```"), "1 &lt; 2")
-        assertContains(html("> [!NOTE]\n> Mind this"), "class=\"alert note\"")
+        assertContains(html("> [!NOTE]\n> Mind this"), "class=\"mdalert note\"")
     }
 
     @Test
@@ -66,10 +66,11 @@ class PublicMarkdownTest {
     @Test
     fun theReadmePictureIsOneWholeFile() {
         val entries = (1..12).map { PublicEntry("Entry $it <&\"'\u0001", if (it < 3) PublicState.DONE else PublicState.PLANNED, "", "2026-01-0$it".take(10), emptyList()) }
-        val svg = RoadmapPicture.draw("A <b> & c", listOf(PublicSection("Next", entries)))
+        val svg = RoadmapPicture.draw("A <b> & c", listOf(PublicSection("Next", entries)), dark = true)
         assertContains(svg, "A &lt;b&gt; &amp; c")
-        assertContains(svg, "+ 4 more")
+        assertContains(svg, "+ 2 more")
         assertFalse(Regex("<b>|\u0001|href|<image|<script|url\\(").containsMatchIn(svg))
-        assertEquals(1, Regex("<svg").findAll(svg).count())
+        assertEquals(8, Regex("<text x=\"54\"[^>]*font-size=\"15\"").findAll(svg).count())
+        assertContains(svg, "height=\"408\"")
     }
 }

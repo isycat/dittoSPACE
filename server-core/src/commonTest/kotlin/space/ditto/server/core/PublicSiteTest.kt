@@ -24,6 +24,7 @@ import space.ditto.server.core.auth.Permission
 import space.ditto.server.core.auth.SessionVerifier
 import space.ditto.server.core.backlog.BacklogRoutes
 import space.ditto.server.core.backlog.BacklogService
+import space.ditto.server.core.backlog.BacklogStore
 import space.ditto.server.core.backlog.InMemoryBacklogStore
 import space.ditto.server.core.backlog.RoadmapService
 import space.ditto.server.core.git.GitHubBacklogStore
@@ -103,7 +104,7 @@ class PublicSiteTest {
         w.block(client)
     }
 
-    private val allPages = listOf("", "/alpha", "/alpha/wiki", "/alpha/wiki/guide", "/alpha/wiki/more/deep", "/alpha/roadmap", "/alpha/roadmap.svg")
+    private val allPages = listOf("", "/alpha", "/alpha/wiki", "/alpha/wiki/guide", "/alpha/wiki/more/deep", "/alpha/roadmap", "/alpha/roadmap-dark.svg")
 
     @Test
     fun pagesShowWhatIsPublicAndNothingElse() = world { client ->
@@ -116,8 +117,8 @@ class PublicSiteTest {
         }
         val home = client.get("/public/alpha").bodyAsText()
         assertContains(home, "First release")
-        assertContains(home, "Make it fast")
-        assertContains(home, "In progress")
+        assertContains(client.get("/public/alpha/roadmap").bodyAsText(), "Make it fast")
+        assertFalse("Make it fast" in home, "It is in the roadmap, under its entry")
         assertContains(home, "href=\"/public/alpha/wiki/guide\"")
 
         val guide = client.get("/public/alpha/wiki/guide").bodyAsText()
@@ -140,7 +141,7 @@ class PublicSiteTest {
         backlog.updateProject("gone", publicSite = true)
         backlog.deleteProject("gone", "erin")
         val hidden = listOf(
-            "/beta-secret", "/beta-secret/roadmap", "/beta-secret/roadmap.svg", "/gone", "/alpha/items/$secret", "/alpha/items/$dropped", "/alpha/items/$waiting", "/alpha/items/AL-999",
+            "/beta-secret", "/beta-secret/roadmap", "/beta-secret/roadmap-dark.svg", "/gone", "/alpha/items/$secret", "/alpha/items/$dropped", "/alpha/items/$waiting", "/alpha/items/AL-999",
             "/alpha/items", "/alpha/wiki/private-plan", "/alpha/wiki/publicity", "/alpha/wiki/../private-plan", "/alpha/wiki/%2E%2E/private-plan", "/alpha/wiki/more", "/alpha/wiki/nope",
             "/alpha/img/$otherPicture", "/alpha/img/nope.png", "/alpha/icon", "/alpha/other", "/_shared", "/_shared/wiki",
         )
@@ -176,7 +177,7 @@ class PublicSiteTest {
         assertEquals(HttpStatusCode.OK, status("/alpha/roadmap"))
         backlog.updateProject("alpha", roadmapEnabled = false)
         assertEquals(HttpStatusCode.NotFound, status("/alpha/roadmap"))
-        assertEquals(HttpStatusCode.NotFound, status("/alpha/roadmap.svg"))
+        assertEquals(HttpStatusCode.NotFound, status("/alpha/roadmap-dark.svg"))
 
         assertEquals(HttpStatusCode.OK, status("/alpha/wiki/guide"))
         wiki.deletePage("alpha", "public/guide", "erin")
@@ -250,5 +251,32 @@ class PublicSiteTest {
         assertContains(file, "\npublic: true\n")
         assertTrue(GitHubBacklogStore.parseItemMarkdown("alpha", w.public, "s", file).isPublic)
         assertFalse(GitHubBacklogStore.parseItemMarkdown("alpha", w.public, "s", file.replace("public: true\n", "")).isPublic)
+    }
+
+    @Test
+    fun aLogoIsShownOnlyFromItsOwnDirectory() = runTest {
+        val yaml = "projects:\n  - id: alpha\n    name: Alpha\n    logo: config/logos/alpha.svg\n    public_site: true\n"
+        val project = GitHubBacklogStore.parseProjectsYaml(yaml).single().dto
+        assertEquals("config/logos/alpha.svg", project.logo)
+        for (bad in listOf("config/access.yaml", "../config/a.svg", "config/../wiki/a.svg", "config/a.svg.yaml", "wiki/alpha/a.png", "/config/a.png", "config//a.png")) {
+            assertEquals("", BacklogService.logoPath(bad), bad)
+        }
+        val store = object : BacklogStore by InMemoryBacklogStore() {
+            override suspend fun listProjects() = listOf(project.copy(iconImage = "x"), project.copy(id = "beta", name = "dataHub", logo = ""))
+            override suspend fun getProjectLogo(projectId: String) = png to "image/svg+xml"
+        }
+        testApplication {
+            val access = AccessControl()
+            val backlog = BacklogService(store, accessControl = access)
+            val site = PublicSite(backlog, RoadmapService(), WikiService(InMemoryWikiStore()), access, "https://example.test")
+            application { routing { PublicRoutes(site, verifier, access, backlog, images = InMemoryImageStore(), limits = OutsideLimits(), privacy = true).install(this) } }
+            val logo = client.get("/public/alpha/logo")
+            assertEquals(HttpStatusCode.OK, logo.status)
+            assertContains(logo.headers["Content-Security-Policy"].orEmpty(), "sandbox")
+            assertEquals(HttpStatusCode.NotFound, client.get("/public/beta/logo").status)
+            val home = client.get("/public/alpha").bodyAsText()
+            assertContains(home, "<img class=\"art\" alt=\"\" src=\"/public/alpha/logo\">")
+            assertContains(home, "<footer><a href=\"/privacy\">Privacy</a></footer>")
+        }
     }
 }

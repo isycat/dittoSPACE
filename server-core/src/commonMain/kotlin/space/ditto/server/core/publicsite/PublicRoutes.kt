@@ -45,6 +45,8 @@ class PublicRoutes(
     private val backlog: BacklogService,
     private val images: ImageStore,
     private val limits: OutsideLimits,
+    /** Whether the privacy page names somebody to write to. */
+    private val privacy: Boolean = false,
 ) {
     private class Visit(val call: ApplicationCall, val preview: Boolean) {
         val appBase = if (call.request.local.uri.startsWith("/space/")) "/space" else ""
@@ -52,8 +54,10 @@ class PublicRoutes(
     }
 
     fun install(routing: Routing) {
-        routing.get("/public/site.css") { call.asset(PUBLIC_CSS, ContentType.Text.CSS) }
-        routing.get("/public/site.js") { call.asset(PUBLIC_JS, ContentType.Text.JavaScript) }
+        routing.get("/public/site.js") {
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+            call.respondText(PUBLIC_JS, ContentType.Text.JavaScript.withParameter("charset", "utf-8"))
+        }
         routing.get("/public") { Visit(call, preview = false).answer(emptyList()) }
         for (root in listOf("public", "public-preview")) {
             routing.get("/$root/{path...}") {
@@ -79,17 +83,13 @@ class PublicRoutes(
         }
     }
 
-    private suspend fun ApplicationCall.asset(text: String, type: ContentType) {
-        response.header(HttpHeaders.CacheControl, "public, max-age=86400")
-        respondText(text, type.withParameter("charset", "utf-8"))
-    }
-
     private suspend fun Visit.answer(path: List<String>) {
-        call.response.header("Content-Security-Policy", PUBLIC_CONTENT_SECURITY_POLICY)
+        val picture = path.size == 2 && path[1] in MARKS
+        call.response.header("Content-Security-Policy", if (picture) MARK_CONTENT_SECURITY_POLICY else PUBLIC_CONTENT_SECURITY_POLICY)
         if (preview) call.response.header("X-Robots-Tag", "noindex")
         try {
             if (!accessControl.isSavedConfigRead()) return unavailable()
-            if (!preview && path.isEmpty()) return send("projects") { PublicPages(site, base, appBase, preview).projects() }
+            if (!preview && path.isEmpty()) return send("projects") { PublicPages(site, base, appBase, preview, privacy).projects() }
             val project = path.firstOrNull()?.let { site.project(it, preview) }
             if (project == null || preview && !mayPreview(project)) return notFound()
             project(project, path.drop(1))
@@ -109,7 +109,7 @@ class PublicRoutes(
     }
 
     private suspend fun Visit.project(project: ProjectDto, rest: List<String>) {
-        val pages = PublicPages(site, base, appBase, preview)
+        val pages = PublicPages(site, base, appBase, preview, privacy)
         val key = project.id + "/" + rest.joinToString("/")
         when {
             rest.isEmpty() -> send(key) { pages.project(project) }
@@ -117,11 +117,12 @@ class PublicRoutes(
                 if (site.sections(project) == null) return notFound()
                 send(key) { pages.roadmap(project).orEmpty() }
             }
-            rest == listOf("roadmap.svg") -> {
+            rest == listOf("roadmap-dark.svg") || rest == listOf("roadmap-light.svg") -> {
                 val sections = site.sections(project) ?: return notFound()
-                send(key, ContentType.Image.SVG) { RoadmapPicture.draw(project.name, sections) }
+                send(key, ContentType.Image.SVG) { RoadmapPicture.draw(project.name, sections, dark = "dark" in rest[0]) }
             }
-            rest == listOf("icon") -> icon(project)
+            rest == listOf("icon") -> mark(if (project.iconImage.isBlank()) null else backlog.getProjectIcon(project.id))
+            rest == listOf("logo") -> mark(if (project.logo.isEmpty()) null else backlog.getProjectLogo(project.id))
             rest.first() == "wiki" -> {
                 val path = rest.drop(1).joinToString("/")
                 val places = site.places(project)
@@ -139,7 +140,7 @@ class PublicRoutes(
 
     private suspend fun Visit.send(key: String, type: ContentType = ContentType.Text.Html, make: suspend () -> String) {
         val body = if (preview) PublicBody(make(), "", 0) else site.cached("$base $key", make)
-        keepFor(seconds = 60, shared = 300)
+        keep()
         if (!preview) {
             call.response.header(HttpHeaders.ETag, body.etag)
             if (call.request.headers[HttpHeaders.IfNoneMatch]?.removePrefix("W/") == body.etag) return call.respondText("", status = HttpStatusCode.NotModified)
@@ -147,14 +148,17 @@ class PublicRoutes(
         call.respondText(body.text, type.withParameter("charset", "utf-8"))
     }
 
-    /** [seconds] in a browser and [shared] at the web host. What is taken off the site is gone from there after that time. */
-    private fun Visit.keepFor(seconds: Int, shared: Int) {
-        call.response.header(HttpHeaders.CacheControl, if (preview) "private, no-store" else "public, max-age=$seconds, s-maxage=$shared")
+    /**
+     * A minute in a browser and five at the web host. The website says so when something is taken off the site
+     * (PublicSiteAdmin.kt), so it is the same for pages and pictures.
+     */
+    private fun Visit.keep() {
+        call.response.header(HttpHeaders.CacheControl, if (preview) "private, no-store" else "public, max-age=60, s-maxage=300")
     }
 
     private suspend fun Visit.notFound() {
-        keepFor(seconds = 0, shared = 60)
-        val html = PublicPages(site, base, appBase, preview = false).notFound()
+        call.response.header(HttpHeaders.CacheControl, if (preview) "private, no-store" else "public, max-age=0, s-maxage=60")
+        val html = PublicPages(site, "$appBase/public", appBase, preview = false, privacy).notFound()
         call.respondText(html, ContentType.Text.Html.withParameter("charset", "utf-8"), HttpStatusCode.NotFound)
     }
 
@@ -164,10 +168,11 @@ class PublicRoutes(
         call.respondText("Please try again in a moment.\n", ContentType.Text.Plain, HttpStatusCode.ServiceUnavailable)
     }
 
-    private suspend fun Visit.icon(project: ProjectDto) {
-        val icon = (if (project.iconImage.isBlank()) null else backlog.getProjectIcon(project.id)) ?: return notFound()
-        keepFor(seconds = 3600, shared = 3600)
-        call.respondBytes(icon.first, ContentType.parse(icon.second))
+    /** A project's icon or logo. */
+    private suspend fun Visit.mark(picture: Pair<ByteArray, String>?) {
+        if (picture == null) return notFound()
+        keep()
+        call.respondBytes(picture.first, ContentType.parse(picture.second))
     }
 
     private suspend fun Visit.picture(project: ProjectDto, name: String) {
@@ -177,7 +182,14 @@ class PublicRoutes(
         val type = first.contentType.substringBefore(';').trim().lowercase()
         if (!SecurityValidators.isAllowedImageMime(type)) return notFound()
         limits.download("the public site", first.total)
-        keepFor(seconds = 3600, shared = 3600)
+        keep()
         call.respondStored(images, path, first, ContentType.parse(type))
+    }
+
+    private companion object {
+        val MARKS = setOf("icon", "logo")
+
+        /** An svg that somebody opens by itself is a page of its own. */
+        const val MARK_CONTENT_SECURITY_POLICY = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
     }
 }

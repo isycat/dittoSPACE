@@ -25,7 +25,10 @@ enum class PublicState(val label: String) { PLANNED("Planned"), ACTIVE("In progr
 class PublicItem(val id: String, val title: String, val state: PublicState, val roadmap: String, val updatedAt: String)
 
 /** A roadmap entry as anybody may read it. Its description and progress are the team's: they tell of items that aren't public. */
-class PublicEntry(val title: String, val state: PublicState, val target: String, val doneAt: String, val items: List<PublicItem>)
+class PublicEntry(val title: String, val state: PublicState, val target: String, val doneAt: String, val items: List<PublicItem>, slug: String = "") {
+    /** For links to it. The slug itself can still hold an older title. */
+    val anchor: String = "e-" + shortHash(slug).take(8)
+}
 class PublicSection(val name: String, val entries: List<PublicEntry>)
 
 /** A place in the public wiki. [path] is without the leading `public/`. Without a [page] it only holds pages. */
@@ -95,10 +98,10 @@ class PublicSite(
                 "done" -> PublicState.DONE
                 else -> return@mapNotNull null
             }
-            e.section to PublicEntry(e.title, state, e.target, e.doneAt.take(10), items[e.slug].orEmpty())
+            e.section to PublicEntry(e.title, state, e.target, e.doneAt.take(10), items[e.slug].orEmpty(), e.slug)
         }
         if (entries.isEmpty()) return null
-        return entries.groupBy({ it.first }, { it.second }).map { (name, list) -> PublicSection(name, list) }
+        return entries.groupBy({ it.first }, { it.second }).map { (name, list) -> PublicSection(name, list.sortedBy { it.state == PublicState.DONE }) }
     }
 
     /** The pages under `public/` in the order of the wiki, each with the places above it. */
@@ -190,6 +193,17 @@ class PublicSite(
     }
 
     companion object {
+        /** How many entries the project's page and the readme picture show. */
+        private const val FIRST_ENTRIES = 8
+
+        /** What comes next on the roadmap, and how many more there are. When all is done, what was done last. */
+        fun next(sections: List<PublicSection>): Pair<List<PublicEntry>, Int> {
+            val all = sections.flatMap { it.entries }
+            val open = all.filter { it.state != PublicState.DONE }.sortedBy { it.state != PublicState.ACTIVE }
+            val list = open.ifEmpty { all.sortedByDescending { it.doneAt } }
+            return list.take(FIRST_ENTRIES) to (list.size - FIRST_ENTRIES).coerceAtLeast(0)
+        }
+
         private const val KEEP_MILLIS = 30_000L
         private val ORDER = listOf(PublicState.ACTIVE, PublicState.PLANNED, PublicState.DONE)
         private val PICTURE = Regex("(?<![\\w/.:-])/img/(\\d{4}-[0-9a-f]{32}\\.(?:png|jpg|jpeg|webp|gif))\\b")

@@ -133,7 +133,7 @@ const version = await call("POST", `sites/${SITE}/versions`, {
       },
       publicPages("/public", "public, max-age=60, s-maxage=300"),
       publicPages("/public/**", "public, max-age=60, s-maxage=300"),
-      publicPages("/public/*/img/**", "public, max-age=3600, s-maxage=3600"),
+      ...["logo", "icon"].map((mark) => ({ glob: `/public/*/${mark}`, headers: { ...publicPages("", "public, max-age=60, s-maxage=300").headers, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'" } })),
       { glob: "/public-preview/**", headers: { ...publicPages("", "private, no-store").headers, "X-Robots-Tag": "noindex, nofollow, noarchive" } },
     ],
     // The last rewrite serves the app on its clean URLs (/chat, /p/<project>/board), so a reload works.

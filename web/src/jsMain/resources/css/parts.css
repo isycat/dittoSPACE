@@ -359,6 +359,11 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-plab { width: 200px; flex: none; font-size: 13px; line-height: 16px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-pval { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 0; }
 .set-pval.col { align-items: stretch; gap: 0; }
+.set-site .set-pval { justify-content: flex-end; }
+.set-switch-only { display: flex; align-items: center; height: 32px; padding: 0 0 0 8px; border: 0; background: none; cursor: pointer; border-radius: 9px; }
+.set-switch-only[aria-disabled=true] { cursor: default; } .set-switch-only[aria-disabled=true] > .switch { opacity: .38; }
+.set-switch-only:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+.dlgfoot .look { margin-right: auto; margin-left: -12px; }
 .set-ptext { padding-left: 8px; font-size: 13px; line-height: 18px; color: var(--ink); overflow-wrap: anywhere; }
 .set-ptext.mut { color: var(--mut); }
 
@@ -428,6 +433,8 @@ button.set-wb:focus-visible { outline: 2px solid var(--pri); outline-offset: -2p
   .set-prow.set-prow-top > .set-plab { padding-top: 0; }
   .set-plab { width: auto; }
   .set-pval { width: 100%; flex: none; }
+  .set-prow.set-site { flex-direction: row; align-items: center; } .set-site .set-pval { width: auto; flex: 1; }
+  .dlgfoot:has(.look) { flex-wrap: wrap; } .dlgfoot .look { flex-basis: 100%; }
   .inp.pick.set-pick.prop,
   .set-pick-wrap.prop,
   .inp.set-inp.prop { width: 100%; flex: 1 1 auto; }
