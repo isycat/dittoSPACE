@@ -36,5 +36,6 @@ A build of your own never updates itself. To run only the local server, without 
 ## Send a change
 
 - Open pull requests against `dev`.
+- A pull request that belongs to an item in a dittoSPACE names it in its title, like `CAD-12`. If you have write access, the item links to it, and moves to review once the pull request is not a draft.
 - Keep credentials, private addresses and real names out of code, tests and screenshots. Use `example.com` and made-up names.
 - Your contribution is licensed under the GNU Affero General Public License v3.0, like the rest of the project.
