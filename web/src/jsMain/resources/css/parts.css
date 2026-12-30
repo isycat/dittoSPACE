@@ -276,6 +276,7 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-sh h2 { margin: 0 auto 0 0; font-size: 22px; line-height: 28px; font-weight: 600; font-variation-settings: "wdth" 110; color: var(--ink); }
 .snav-compact-body .set-sh > h2 { display: none; }
 .snav-compact-body .set-sh:not(:has(> :not(h2))) { display: none; }
+.snav-compact-body .set-sh > .set-ib:last-child { margin-left: auto; }
 
 /* ItemList: straight on the window ground, no outer card */
 .set-list { display: flex; flex-direction: column; gap: 2px; }
@@ -367,6 +368,22 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 .set-ib:disabled { opacity: .38; cursor: default; }
 .set-ib .i { width: 16px; height: 16px; }
 .set-ib.rm .i { width: 14px; height: 14px; }
+
+/* Workspace buttons */
+.set-wb { flex: 1 1 0; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 8px; text-align: left; font: inherit; color: inherit; }
+.set-wb .i { width: 16px; height: 16px; color: var(--mut); }
+.set-wb > .set-name { flex: 0 1 auto; min-width: 40px; }
+.set-wb > .set-val { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.set-piece:has(> .set-row > button.set-wb):hover { background: linear-gradient(var(--hov), var(--hov)), var(--raised); }
+button.set-wb:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; border-radius: 6px; }
+.set-switch { width: 100%; text-align: left; cursor: pointer; padding-right: 12px; }
+.set-switch:hover { background: var(--hov); }
+.set-switch:focus-visible { outline: 2px solid var(--pri); outline-offset: -2px; }
+.switch { position: relative; flex: none; width: 32px; height: 18px; border-radius: 9px; background: var(--track); transition: background .15s; }
+.switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--mut); transition: transform .32s var(--spring), background .15s; }
+[aria-checked=true] > .switch { background: var(--pri); }
+[aria-checked=true] > .switch::after { transform: translateX(14px); background: var(--on-pri); }
+.iconpick { display: flex; flex-wrap: wrap; gap: 2px; }
 
 /* Undo toast */
 .snack.undo-snack { display: inline-flex; align-items: center; gap: 14px; padding: 10px 12px 10px 18px; z-index: 95; }

@@ -183,6 +183,7 @@ fun OverviewRobotsCell(projectId: String) {
 
 /**
  * Global Overview screen:
+ * - The workspace's own buttons, when there are any
  * - Projects M3 expandable grid (Project · Priority · Status · In progress · Blocked · Open · plugin/custom columns)
  * - Needs you / Last 24 hours
  * - Bottom left: "Coming up" (deadlines) · Bottom right: "Completed (last 14 days)"
@@ -428,6 +429,7 @@ private fun LiveOverview(o: Overview, coords: List<Coord>, hasAiPlugin: Boolean,
 
     CompositionLocalProvider(LocalOverviewCoords provides coordsByProj) {
         E("div", "col", "gap:16px") {
+            o.buttons?.let { WorkspaceButtonsRow(it, onReload) }
             // Primary Projects card
             LiveProjects(o, coordsByProj, onReload)
 

@@ -114,6 +114,11 @@ export const people = [
 ];
 export const board = withOddValues({ rows: items, counts: { open: 7, done: 1 } });
 
+const buttons = { sha: "b1", buttons: [
+  { name: "Handbook", url: "https://example.org/handbook", icon: "menu_book" }, { name: "Team calendar", url: "https://calendar.example.org", icon: "" },
+  { name: "Support inbox", url: "mailto:help@example.org", icon: "inbox" }, { name: "Time in phase", url: "/activity", icon: "no_such_icon" },
+] };
+
 const announcements = [
   { id: "a1", author: "alex", kind: "alert", text: "Stop pushing until the check is green.", item: "CAD-142", ack_required: true, recipients: ["corin", "cad-coord"], groups: [], counts: { sent: 2, read: 1, acked: 1, skipped: 0 }, at: ago(120) },
   { id: "a2", author: "alex", kind: "message", text: "The number field has a new name.", recipients: ["corin"], counts: { sent: 1, read: 1 }, at: ago(5000) },
@@ -204,15 +209,16 @@ const ANSWERS = [
     coordinators: { total: 3, by_status: { working: 1, idle: 1, paused: 1 } }, deliveries_last_24h: { acked: 18, failed: 1 },
     items: { open: 62, by_project: { examplecad: 16, exampleide: 15 }, by_state: { ready: 20 } }, by_project_state: Object.fromEntries(projects.map((p) => [p.id, counts])),
     high_priority_feed: items.slice(1, 4), coming_up: [items[2]], completed_14d: [items[7]], completed_14d_total: 1,
-    project_priority_items: { examplecad: items.slice(1, 4) }, today: day(0), waiting_approval: [items[1]], waiting_approval_total: 1,
+    project_priority_items: { examplecad: items.slice(1, 4) }, today: day(0), waiting_approval: [items[1]], waiting_approval_total: 1, workspace_buttons: buttons,
   })],
+  ["overview/buttons", () => buttons],
   ["items", () => ({ items })],
   [/^items\/[^/]+\/[^/]+\/review$/, () => ({ version: "v7", item: { ...items[1], body_md: markdown } })],
   [/^items\/[^/]+\/([^/]+)$/, (id) => detail(board.rows.find((row) => row.id === id) ?? items[3])],
   [/^roadmap\//, () => ({
     project, sections: ["Now", "Next"], unlinked: {}, no_entry: 3,
     entries: [["panels", "Panels fold and dock", "Now", "active"], ["touch", "Touch and pen", "Next", "planned"]].map(([slug, title, section, state]) => ({
-      slug, title, section, state, goal: "Every panel can fold.", progress: { done: 4, open: 3, total: 7, by_state: { in_progress: 1, ready: 2, "[ui, app]": 1 } }, items: items.slice(2, 5),
+      slug, title, section, state, body_md: slug === "panels" ? "Every panel can **fold**.\n\n## Log\n- c0 · 2026-01-02T03:04:05Z · alex · created" : "", progress: { done: 4, open: 3, total: 7, by_state: { in_progress: 1, ready: 2, "[ui, app]": 1 } }, items: items.slice(2, 5),
     })),
   })],
   ["wiki/spaces", () => ({ spaces: [{ id: project, name: "Example CAD", pages: 5 }, { id: "_shared", name: "Shared", shared: true, pages: 4 }] })],

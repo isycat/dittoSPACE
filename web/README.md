@@ -60,6 +60,8 @@ and checks what is saved, also with an older server.
 
 `node web/test/settings.mjs` edits, removes and restores a person and a project in Settings, sets what its repositories do there, and checks that nobody without the permissions is offered it.
 
+`node web/test/buttons.mjs` adds, changes, moves, removes and hides workspace buttons in Settings and on Overview, and edits a roadmap entry's description.
+
 `node web/test/visitor.mjs` opens the pages as a visitor, who may only read and send in items, and checks that nothing else is offered. A new action goes in there too.
 
 `node web/test/edit.mjs` ticks boxes in an item's description, and edits an item, the laws and a wiki page in the Live editor, and checks what is saved.

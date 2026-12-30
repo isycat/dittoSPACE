@@ -15,14 +15,14 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Serves the website. `api(method, path, body, query)` gives the answer to a request, or null for HTTP 404. */
+/** Serves the website. `api(method, path, body, query)` gives the answer to a request, or null for HTTP 404. With `refused` in it, that is the HTTP status. */
 async function answerRequest(config, api, req, res) {
   const url = new URL(req.url, "http://localhost");
   const send = (status, type, body) => { res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" }); res.end(body); };
   if (url.pathname === "/config.js") return send(200, TYPES[".js"], `window.DITTOSPACE_CONFIG = ${JSON.stringify({ project, projectName: "Example CAD", ...config })};`);
   if (url.pathname.startsWith("/api/")) {
     const data = await api(req.method, url.pathname.slice("/api/".length), await new Response(req).text(), url.searchParams);
-    return send(data ? 200 : 404, TYPES[".json"], JSON.stringify(data ?? { error: "not_found" }));
+    return send(data ? data.refused ?? 200 : 404, TYPES[".json"], JSON.stringify(data ?? { error: "not_found" }));
   }
   const file = normalize(join(root, decodeURIComponent(url.pathname)));
   try {

@@ -44,12 +44,15 @@ private val sections get() = listOf(
     "s-people" to ("group" to "People"),
     "s-roles" to ("key" to "Roles"),
     "s-projects" to ("folder" to "Projects"),
+    "s-buttons" to ("link" to "Workspace buttons"),
     "s-devices" to ("computer" to "Devices"),
     "s-apps" to ("apps" to "Apps"),
     if (Config.local) "s-files" to ("folder" to "Files") else "s-github" to ("hub" to "GitHub"),
 ).filter { (id, _) ->
     when (id) {
         "s-devices" -> showDevices
+        // They are the team's own, so people from outside have none.
+        "s-buttons" -> !Permissions.lacks("ITEMS_CREATE_APPROVED")
         else -> true
     }
 }
@@ -183,12 +186,6 @@ private fun actorDisplayLabel(id: String, person: Person?): String = when {
     else -> "${person.name} (@$id)"
 }
 
-private data class UndoNotice(
-    val id: Int,
-    val message: String,
-    val onUndo: suspend () -> Unit,
-)
-
 private data class PersonRow(
     val actorId: String,
     val person: Person?,
@@ -297,25 +294,9 @@ fun SettingsScreen() {
     var current by remember { mutableStateOf("s-people") }
     var compactSection by remember { mutableStateOf<String?>(null) }
     var accessTick by remember { mutableStateOf(0) }
-    var undoNotice by remember { mutableStateOf<UndoNotice?>(null) }
-    var undoSeq by remember { mutableStateOf(0) }
-    var undoing by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val undo = remember { UndoOffer() }
     val clickLockUntil = remember { doubleArrayOf(0.0) }
     val access = useApi("/api/access", accessTick, ::parseAccessPolicy)
-
-    fun showUndo(message: String, onUndo: suspend () -> Unit) {
-        undoSeq++
-        undoNotice = UndoNotice(undoSeq, message, onUndo)
-    }
-
-    DisposableEffect(undoNotice?.id) {
-        val id = undoNotice?.id ?: return@DisposableEffect onDispose { }
-        val timer = window.setTimeout({
-            if (undoNotice?.id == id && !undoing) undoNotice = null
-        }, 6000)
-        onDispose { window.clearTimeout(timer) }
-    }
 
     DisposableEffect(showDevices, Config.local, compactSection) {
         val pageEl = document.querySelector(".page") as? HTMLElement
@@ -367,9 +348,10 @@ fun SettingsScreen() {
     @Composable
     fun renderSection(id: String) {
         when (id) {
-            "s-people" -> People(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
-            "s-roles" -> Roles(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
-            "s-projects" -> Projects(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = { msg, undo -> showUndo(msg, undo) })
+            "s-people" -> People(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = undo::show)
+            "s-roles" -> Roles(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = undo::show)
+            "s-projects" -> Projects(access, onReload = { accessTick++; Permissions.invalidate() }, onUndo = undo::show)
+            "s-buttons" -> WorkspaceButtonsSettings(undo)
             "s-devices" -> if (showDevices) Devices()
             "s-apps" -> Apps()
             "s-files" -> if (Config.local) VaultFiles()
@@ -429,34 +411,7 @@ fun SettingsScreen() {
         }
     }
 
-    val notice = undoNotice
-    if (notice != null) {
-        E("div", "snack on undo-snack", attrs = mapOf("role" to "status", "aria-live" to "polite")) {
-            E("span", "undo-msg") { T(notice.message) }
-            E(
-                "button",
-                "undo-btn",
-                attrs = buildMap {
-                    put("type", "button")
-                    if (undoing) put("disabled", "")
-                },
-                onClick = {
-                    if (undoing) return@E
-                    undoing = true
-                    scope.launch {
-                        try {
-                            notice.onUndo()
-                            if (undoNotice?.id == notice.id) undoNotice = null
-                        } catch (e: Throwable) {
-                            Ui.toast("Could not undo: ${e.message}")
-                        } finally {
-                            undoing = false
-                        }
-                    }
-                },
-            ) { T(if (undoing) "Undoing…" else "Undo") }
-        }
-    }
+    UndoSnack(undo)
 }
 
 @Composable

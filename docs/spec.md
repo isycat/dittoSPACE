@@ -104,6 +104,7 @@ config/
   limits.yaml          # budgets, caps, timeouts
   tags.yaml            # enum tag keys and values (§2.12)
   groups.yaml          # saved recipient groups for announcements (§2.9)
+  buttons.yaml         # workspace buttons at the top of Overview
 items/
   examplecad/CAD-142.md
   examplecode/CODE-57.md
@@ -269,6 +270,8 @@ agents:
 ```
 
 `config/tags.yaml`: enum tag keys and values (§2.12).
+
+`config/buttons.yaml`: the workspace buttons, at most 24, in order: `name`, `url` and an optional `icon`. Empty until an admin adds some. Members read them (`GET /api/overview/buttons`), admins change them (`PUT`, with `base_sha`); visitors never get them. Each person can hide them on their own Overview.
 
 `config/limits.yaml`: ack timeout, working timeout, body caps, chat message caps, image caps. Values listed where each rule is defined below.
 

@@ -817,6 +817,7 @@ a.at { text-decoration: none; }
 .rmbar > i.done { background: var(--ok); } .rmbar > i.wip { background: var(--pri); } .rmbar > i.blocked { background: var(--err); }
 .rmbar > i.rest { flex-grow: 1; background: var(--track); }
 .rmcount { font-variant-numeric: tabular-nums; } .rmcount .warnt { color: var(--warn); }
+.rmbody { max-width: 700px; margin: 4px 0; font-size: 14px; line-height: 20px; color: var(--ink); overflow-x: auto; animation: rmin .3s var(--spring); }
 .rmitems { margin: 4px 0 0; animation: rmin .3s var(--spring); }
 .rmitems > .it { grid-template-columns: 24px minmax(0, 1fr) auto; min-height: 40px; padding: 0 12px; gap: 0 10px; background: var(--sc); border-radius: 4px; } .rmitems .ttl { font-weight: 400; } .rmitems .chip { min-height: 24px; }
 .rmitems > .it:first-child, .rmitems > :not(.it) + .it { border-top-left-radius: 12px; border-top-right-radius: 12px; }
@@ -1103,6 +1104,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
 /* Draggable Overview Columns popover */
 .ov-cols-pop { right: 0; top: 38px; width: 256px; max-height: 440px; overflow-y: auto; z-index: 60; }
 .ov-col-ic { display: inline-grid; place-items: center; color: var(--mut); flex: none; }
+
+/* The workspace's own buttons: one row, and what doesn't fit stands in the menu at its end */
+.wbtns { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.wbtns > .btn { flex: none; max-width: 100%; min-height: 40px; padding: 0 18px; border-radius: 8px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.wbtns > .btn > .ico:first-child .i { width: 20px; height: 20px; }
+.wbtns > .btn > .ell { min-width: 0; }
+.wbtns > .over { position: absolute; left: 0; top: 0; visibility: hidden; }
+.wbtns > .wbmore { position: relative; flex: none; width: 40px; padding: 0; }
+.wbtns > .wbmore > .ico:first-child .i { margin: 0; }
+@media (max-width: 599px) { .wbtns > .btn::after { content: ""; position: absolute; inset: -4px 0; } }
 
 /* Icon-only Robots cell (:web-ai) */
 .ov-robots { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }

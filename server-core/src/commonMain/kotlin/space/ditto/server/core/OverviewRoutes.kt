@@ -55,6 +55,7 @@ class OverviewRoutes(
     private val accessControl: AccessControl = AccessControl(),
     private val firestore: FirestoreClient? = null,
     private val nowMillis: () -> Long = ::currentEpochMillis,
+    private val buttons: WorkspaceButtonsService = WorkspaceButtonsService(accessControl = accessControl),
 ) {
     private val contributors = SharedList<OverviewContributor>()
 
@@ -63,6 +64,7 @@ class OverviewRoutes(
     }
 
     fun install(routing: Routing) {
+        buttons.install(routing, verifier)
         routing.get("/api/overview") {
             call.requireMember(verifier) { p ->
                 if (!accessControl.requireOrRespond(call, p.member.id, p.member.role, Permission.OVERVIEW_READ)) {
@@ -74,6 +76,7 @@ class OverviewRoutes(
                 if (accessControl.can(p.member.id, p.member.role, Permission.ROBOTS_READ)) {
                     for (c in contributors) extra.putAll(c.contribute())
                 }
+                val workspaceButtons = buttons.forOverview(p.member.id, p.member.role)
                 val byProjectObj = buildJsonObject { snap.byProject.forEach { (k, v) -> put(k, v) } }
                 val byStateObj = buildJsonObject { snap.byState.forEach { (k, v) -> put(k, v) } }
                 val byProjectStateObj = buildJsonObject {
@@ -117,6 +120,7 @@ class OverviewRoutes(
                         snap.waitingApproval.take(WAITING_APPROVAL_LIMIT).forEach { add(encodeOverviewItem(it, snap.todayEpochDays)) }
                     })
                     put("waiting_approval_total", snap.waitingApproval.size)
+                    workspaceButtons?.let { put("workspace_buttons", it) }
                     put("today", formatEpochMillisDate(nowMillis()))
                     put("items", buildJsonObject {
                         put("open", snap.openTotal)

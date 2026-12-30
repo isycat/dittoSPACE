@@ -14,6 +14,7 @@ import space.ditto.server.core.CoreServerConfig
 import space.ditto.server.core.OverviewRoutes
 import space.ditto.server.core.PhaseTimeRoutes
 import space.ditto.server.core.SharedMap
+import space.ditto.server.core.WorkspaceButtonsService
 import space.ditto.server.core.auth.AccessControl
 import space.ditto.server.core.auth.Member
 import space.ditto.server.core.auth.MemberPrincipal
@@ -840,7 +841,12 @@ fun createLocalVaultRuntime(
             accessControl = accessControl,
             http = http,
         ),
-        overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = null),
+        overviewRoutes = OverviewRoutes(
+            verifier,
+            backlogService,
+            accessControl = accessControl,
+            buttons = WorkspaceButtonsService(localVaultDir = cleanVault, accessControl = accessControl),
+        ),
         accessControl = accessControl,
         imageStore = imageStore,
         phaseTimeRoutes = PhaseTimeRoutes(verifier, backlogService, accessControl),

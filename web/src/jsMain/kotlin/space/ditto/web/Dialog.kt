@@ -35,6 +35,8 @@ object Dlg {
         val required: Boolean = true, val mono: Boolean = false,
         /** With [options]: toggle chips of which one is picked. */
         val chips: Boolean = false,
+        /** With [options]: their keys are symbols, shown instead of the labels. */
+        val icons: Boolean = false,
         /** Values offered while typing; anything else can be typed too. */
         val suggest: List<String> = emptyList(),
         /** Under its label over the whole width, for a long text. */
@@ -134,6 +136,13 @@ private fun DialogBody(s: Dlg.Spec) {
                                         vals = vals + (f.key to next.joinToString(","))
                                     }) { if (k in picked) Icon("check", "s"); E("span", "ell") { T(label) } }
                                 }
+                            }
+                        }
+                        f.options != null && f.icons -> E("div", "iconpick", attrs = mapOf("role" to "group", "aria-label" to f.label)) {
+                            f.options.forEach { (k, label) ->
+                                E("button", "ib" + if (k == v) " on" else "", attrs = mapOf("type" to "button", "aria-label" to label, "aria-pressed" to (k == v).toString()) + tipAttrs(label), onClick = {
+                                    vals = vals + (f.key to k); err = null
+                                }) { Icon(k.ifEmpty { "block" }) }
                             }
                         }
                         f.options != null && f.chips -> E("div", "row wrap", "gap:6px;min-width:0", attrs = mapOf("role" to "group", "aria-label" to f.label)) {

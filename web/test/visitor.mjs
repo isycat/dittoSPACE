@@ -22,7 +22,7 @@ const PAGES = {
   wiki: { path: `${p}/wiki/design/panels`, shows: "What stays visible", controls: { editing: button("Edit") } },
   "new item": { path: "/", shows: "STEP export drops part names", click: css(".top-create"), controls: { "an epic": css('.newitem [aria-label="Epic"]'), "a state": css('.newitem [aria-label^="State"]'), "a priority": css('.newitem [aria-label="Priority"]') } },
   chat: { path: "/chat/design", shows: "Round for buttons, square for values?", visitorShows: "", controls: { "the message box": css(".send [contenteditable]"), reacting: css('.msgtools [title="Add reaction"]'), replying: css('.msgtools [title="Reply in thread"]'), "a reaction to press": css(".msg .rx button:not(.fixed)"), "a new channel or message": css('.rooms [title="New message"]') } },
-  settings: { path: "/settings", shows: "Corin", controls: { "changing a role": css('[aria-label="Role for Corin"]') } },
+  settings: { path: "/settings", shows: "Corin", controls: { "changing a role": css('[aria-label="Role for Corin"]'), "the workspace's buttons": css("#s-buttons") } },
 };
 
 const chrome = await startChrome();
@@ -32,7 +32,7 @@ try {
     const api = async (method, path) => {
       if (method !== "GET") return { ok: true };
       // The server refuses these.
-      if (who === "visitor" && /^(coordinators|runtimes|deliveries|lawbook|devices|chat|announcements|github)\b/.test(path)) return null;
+      if (who === "visitor" && /^(coordinators|runtimes|deliveries|lawbook|devices|chat|announcements|github|overview\/buttons)\b/.test(path)) return null;
       const data = structuredClone(answer(path));
       if (who === "visitor" && path === "access") Object.assign(data, { actor: "corin", role: "visitor", permissions: VISITOR });
       if (who === "visitor" && path === "me") Object.assign(data, { id: "corin", name: "Corin", role: "visitor" });

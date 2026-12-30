@@ -20,6 +20,7 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import space.ditto.web.ui.Drop
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.Md
 import space.ditto.web.ui.StateIcon
 import space.ditto.web.ui.rowMenu
 import space.ditto.web.ui.sortByDragging
@@ -38,9 +39,20 @@ class RoadmapEntry(
     val sha: String, val progress: RoadmapProgress, val items: List<RoadmapItem>, val invalid: String?,
     val doneLinks: List<RoadmapLink> = emptyList(),
     val subPrefix: String = "",
+    /** Null when the server did not send it. */
+    val body: String? = null,
 ) {
-    fun inSection(name: String) = RoadmapEntry(slug, title, name, state, target, doneAt, sha, progress, items, invalid, doneLinks, subPrefix)
+    fun inSection(name: String) = RoadmapEntry(slug, title, name, state, target, doneAt, sha, progress, items, invalid, doneLinks, subPrefix, body)
+
+    /** Where the log starts that older entries carry at the end of their text. It is kept, but isn't part of the description. */
+    private val logAt = body?.let { OLD_LOG_RE.find(it)?.range?.first ?: it.length } ?: 0
+    val description: String get() = body.orEmpty().take(logAt).trim()
+
+    fun bodyWith(description: String): String =
+        listOf(description.trim(), body.orEmpty().drop(logAt).trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
 }
+
+private val OLD_LOG_RE = Regex("(^|\\n)## Log\\s*\\n(?=- c\\d+ · )")
 class RoadmapData(val project: String, val sections: List<String>, val entries: List<RoadmapEntry>, val unlinked: Map<String, Int>, val noEntry: Int)
 
 private fun str(v: dynamic): String = (v as? String) ?: ""
@@ -69,7 +81,7 @@ private fun parseEntry(d: dynamic): RoadmapEntry {
     val dls = (d.done_links as? Array<dynamic>)?.map(::parseLink).orEmpty()
     return RoadmapEntry(str(d.slug), str(d.title), str(d.section), str(d.state), str(d.target), str(d.done_at), str(d.sha),
         RoadmapProgress((p?.done as? Int) ?: 0, (p?.open as? Int) ?: 0, (p?.total as? Int) ?: 0, bs), items, d.invalid as? String,
-        dls, str(d.sub_prefix).trim().uppercase())
+        dls, str(d.sub_prefix).trim().uppercase(), d.body_md as? String)
 }
 
 internal fun parseRoadmapData(d: dynamic): RoadmapData = parseRoadmap(d)
@@ -240,6 +252,7 @@ fun RoadmapScreen(project: String, board: BoardState, s: SessionState.Member) {
                 invalid = entry.invalid,
                 doneLinks = entry.doneLinks,
                 subPrefix = entry.subPrefix,
+                body = entry.body,
             )
         }
         RoadmapData(rawData.project, rawData.sections, matchedEntries, rawData.unlinked, rawData.noEntry)
@@ -365,6 +378,9 @@ private fun EntryCard(e: RoadmapEntry, doneView: Boolean, d: RoadmapData, canWri
                 }
             }
         }
+        if (open && e.description.isNotEmpty()) {
+            Div({ classes("rmbody") }) { Md(remember(e.description) { Markdown.toHtml(e.description) }) }
+        }
         if (open) Div({ classes("ilist", "rmitems") }) {
             if (e.items.isEmpty()) P({ classes("small", "mut"); style { property("margin", "6px 12px") } }) {
                 Text("Link items from an item's Roadmap field, or with task_set_fields roadmap=${e.slug}.")
@@ -425,7 +441,7 @@ private fun entryFields(e: RoadmapEntry?, d: RoadmapData?): List<Dlg.Field> = li
         mono = true,
     ),
     Dlg.Field("target", "Target", e?.target.orEmpty(), "Version or date, e.g. 0.9", required = false),
-    Dlg.Field("body", "What it delivers", "", "What this delivers, in plain words. Done when …", multiline = true, markdown = true, wide = true, required = false),
+    Dlg.Field("body", "What it delivers", e?.description.orEmpty(), "What this delivers, in plain words. Done when …", multiline = true, markdown = true, wide = true, required = false),
 )
 
 private fun newEntry() {
@@ -442,10 +458,13 @@ private fun newEntry() {
 }
 
 private fun editEntry(e: RoadmapEntry, d: RoadmapData) {
-    // The body isn't in the list; editing it here would wipe it, so only the short fields are edited from the list.
-    Dlg.form("Edit roadmap entry", entryFields(e, d).dropLast(1), "Save") { v ->
+    // An unknown description must not be offered as an empty one: saving would wipe it.
+    val fields = entryFields(e, d).filter { it.key != "body" || e.body != null }
+    Dlg.form("Edit roadmap entry", fields, "Save") { v ->
         val body = json("title" to v["title"], "section" to v["section"], "target" to v["target"])
         body["sub_prefix"] = v["sub_prefix"].orEmpty().trim().uppercase()
+        val description = v["body"]
+        if (description != null && description != e.description) body["body_md"] = e.bodyWith(description)
         Roadmaps.patch(e, body)
     }
 }

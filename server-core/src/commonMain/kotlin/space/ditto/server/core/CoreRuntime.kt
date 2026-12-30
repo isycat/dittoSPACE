@@ -379,7 +379,13 @@ class CoreRuntime(
             } else {
                 null
             }
-            val overviewRoutes = OverviewRoutes(verifier, backlogService, accessControl = accessControl, firestore = fs)
+            val overviewRoutes = OverviewRoutes(
+                verifier,
+                backlogService,
+                accessControl = accessControl,
+                firestore = fs,
+                buttons = WorkspaceButtonsService(github = ghClient, accessControl = accessControl),
+            )
 
             return CoreRuntime(
                 config = cfg,

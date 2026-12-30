@@ -119,6 +119,8 @@ data class Overview(
     val today: String = "",
     val waitingApproval: List<OverviewItem> = emptyList(),
     val waitingApprovalTotal: Int = 0,
+    /** Null when the server does not know them, or does not show them to this person. */
+    val buttons: SavedButtons? = null,
 )
 
 data class PhaseStat(
@@ -259,6 +261,7 @@ fun parseOverview(o: dynamic) = Overview(
     today = s(o.today),
     waitingApproval = (o.waiting_approval as Array<dynamic>?)?.map(::parseOverviewItem) ?: emptyList(),
     waitingApprovalTotal = n(o.waiting_approval_total),
+    buttons = if (o.workspace_buttons == null) null else parseWorkspaceButtons(o.workspace_buttons),
 )
 
 fun parsePhaseTime(o: dynamic): PhaseTimeData {
