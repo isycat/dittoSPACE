@@ -42,6 +42,7 @@ Code, images and the companion exe hold no owner data: no repo names, GCP or Fir
 | `DS_OWNER_ID`, `DS_OWNER_NAME`, `DS_OWNER_GOOGLE` | the first owner. The only member until the data repo has a `config/members.yaml`; `/github/setup` writes it | env |
 | `DS_DATA_APP_SECRET`, `DS_EVENTS_APP_SECRET` | `projects/<project>/secrets/<name>`. The server saves the GitHub Apps that the owner makes from its pages there | env |
 | `DS_SEARCH_ENGINES` | `false`. Search engines and other crawlers are asked to stay away unless this is `true` | env, `search_engines` in `deploy.yaml` |
+| `DS_PRIVACY_CONTACT` | `Example Ltd (privacy@example.com)`. Who runs the site, shown at `/privacy`. While it is empty that page leaves it out, and the sign-in page has no link to it | env, `privacy_contact` in `deploy.yaml` |
 | Budget: amount, currency | 50 USD | the Google Cloud budget; it only sends warnings (§10) |
 | GitHub App ids, private keys, webhook secrets | two apps (§7) | Secret Manager |
 
@@ -304,6 +305,7 @@ All writes are by the backend (Admin SDK). Clients only read.
 | `sys/auth` | static token hashes, revoked grant ids, encrypted wake-task fire URLs + tokens | backend | none |
 | `event_sources/{name}` | `description`, SHA-256 of the secret, `last_event_at`, `packages` with their last 10 versions (§2.11) | backend | none |
 | `channel_subscriptions/{channel}` | what the channel follows: source, package, `snapshots`, `mention`, who subscribed | backend | none |
+| `personal_data_log/{month}` | `month` (`2026-12`), `entries` {key: `time\|who\|action\|whose\|what`}. See §3.7 | backend | none |
 | `announcements/{id}` (+ `receipts`) | see §2.9 | members | 90 days |
 | `sys/people` | people directory derived from members + coordinators (§2.8) | members | none |
 
@@ -635,6 +637,16 @@ A new permission is out of their reach until it is added to `WITHOUT_TRUST`. Add
 | Read deliveries | ✓ | ✓ | — | own device | — |
 | Ack deliveries, set presence/quiet | — | — | — | own device | — |
 | Create events | — | — | — | — | trusted authors wake; others triage |
+
+### 3.7 Privacy
+
+- **Notice:** `GET /api/privacy`, shown at `/privacy` without signing in. `PrivacyNotice.kt` holds the text. Every sentence says what the code does, so change it together with what is stored, who can read it and how long it is kept. The sign-in page, "Not on the member list" and the feedback page link there once `DS_PRIVACY_CONTACT` is set, the profile always does.
+- **Own data:** `GET /api/me/export` and `DELETE /api/me`, in the profile under "Data & privacy".
+- **Log** of who opened or changed somebody's sign-in details (`PersonalDataLog.kt`), and who added, removed, restored or deleted a person or downloaded their own data. Only owners read it, in Settings at the end of People (`GET /api/personal-data-log`, `?before=<month>` for the newest month before that one). There is no MCP tool for it, and the Firestore rules let no browser read it.
+  - An entry holds handles, the time and the names of changed fields, never the values. What people change in their own profile is not in it, nor are roles, whose changes are in the data repo's history.
+  - An entry costs one write and no read. Reading a month costs one read, and only happens when an owner unfolds the log. Opening the same person's details again within 10 minutes adds nothing.
+  - Sign-in details are not shown while the log can't be written. A change that was made already is kept, and the server's own log says that the entry is missing.
+  - A local vault has one person and no log.
 
 ---
 

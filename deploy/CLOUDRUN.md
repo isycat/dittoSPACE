@@ -81,6 +81,8 @@ Change `terraform.tfvars` and run `tofu apply` again. It shows what will change 
 - **Robots:** `ai_enabled = true`. Turning it off again deletes nothing. How to connect them is in the main README, under "Connect your apps".
 - **Search engines:** `search_engines = true`. Until then every answer carries `X-Robots-Tag: noindex` and `robots.txt` asks
   crawlers to stay away. Well-behaved bots follow that, but it is not access control: sign-in decides what a visitor can read.
+- **Privacy page:** `privacy_contact = "Example Ltd (privacy@example.com)"`. The page at `/privacy` then says who runs the site, and
+  the sign-in page links to it. Everybody can read it. Set it before you let other people in.
 
 OpenTofu puts back what you change by hand in Google's console, so make changes in the file.
 

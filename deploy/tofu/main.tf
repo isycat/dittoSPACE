@@ -234,6 +234,7 @@ resource "google_cloud_run_v2_service" "server" {
           DS_AUTH_PROVIDERS      = var.github_sign_in ? "google,github" : "google"
           DS_AI_ENABLED          = tostring(var.ai_enabled)
           DS_SEARCH_ENGINES      = tostring(var.search_engines)
+          DS_PRIVACY_CONTACT     = var.privacy_contact
           DS_UPDATE_GCS          = "${google_storage_bucket.files.name}/companion-releases/"
         }, var.ai_enabled ? { DS_WAKE_SECRET = "projects/${var.project}/secrets/dittospace-wake-tokens" } : {}, var.extra_settings)
         content {

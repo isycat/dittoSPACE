@@ -32,7 +32,7 @@ The first two systems warn you because the downloads have no code signing certif
 
 The server runs in your own Google Cloud project, and sleeps when nobody uses it. [OpenTofu](https://opentofu.org) creates everything it needs from the files in `deploy/tofu/`: fill in one file, run `tofu apply`, and open the link it prints. [deploy/CLOUDRUN.md](deploy/CLOUDRUN.md) has the steps. Your team's tasks and wiki are kept in a private GitHub repository of your own.
 
-Search engines and other crawlers are asked to stay away, unless you set `search_engines`.
+Search engines and other crawlers are asked to stay away, unless you set `search_engines`. Set `privacy_contact` too: it says who runs the site on its privacy page, which the sign-in page then links to.
 
 ### Before you put it online
 

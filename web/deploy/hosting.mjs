@@ -43,7 +43,7 @@ const app = await call("GET", `https://firebase.googleapis.com/v1beta1/projects/
 const config = {
   firebase: { apiKey: app.apiKey, authDomain: app.authDomain, projectId: app.projectId },
   database: need("firestore_db"), providers: (settings.auth_providers || "google").split(/[\s,;]+/).filter(Boolean),
-  project: need("default_project"), projectName: need("default_project_name"),
+  project: need("default_project"), projectName: need("default_project_name"), privacy: !!settings.privacy_contact,
 };
 const files = new Map(); // path -> gzipped content
 for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {

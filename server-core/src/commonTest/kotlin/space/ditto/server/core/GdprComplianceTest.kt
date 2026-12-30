@@ -104,16 +104,8 @@ class GdprComplianceTest {
         )
         application { routing { routes.install(this) } }
 
-        // Public privacy notice requires no login and discloses Firebase sign-in retention + retired handles
-        val privacyResp = client.get("/api/privacy")
-        assertEquals(HttpStatusCode.OK, privacyResp.status)
-        val privacyBody = privacyResp.bodyAsText()
-        assertContains(privacyBody, "dittoSPACE")
-        assertContains(privacyBody, "/api/me/export")
-        assertContains(privacyBody, "DELETE /api/me")
-        assertContains(privacyBody, "Firebase Authentication")
-        assertContains(privacyBody, "shared with other apps")
-        assertContains(privacyBody, "retires your handle")
+        // The notice needs no login. What it says is in PersonalDataLogTest.
+        assertEquals(HttpStatusCode.OK, client.get("/api/privacy").status)
 
         // Export requires authentication
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/me/export").status)

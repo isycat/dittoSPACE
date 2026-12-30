@@ -532,6 +532,10 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                     Text("Submitting as ")
                                     Span({ classes("mono") }) { Text("@${r.actor}") }
                                     Text(if (r.preApproved) " · Pre-approved for ${editedProject.ifBlank { r.project }}" else " · Pending approval")
+                                    if (Config.privacy) {
+                                        Text(" · ")
+                                        A(Route.Privacy.path, { classes("linkbtn"); attr("target", "_blank"); attr("rel", "noopener") }) { Text("Privacy") }
+                                    }
                                 }
                                 Span({ classes("pill", if (r.preApproved) "ok" else "warn") }) {
                                     Text(if (r.preApproved) "Pre-approved" else "Needs approval")
@@ -540,6 +544,10 @@ fun ReportSubmitScreen(token: String, sessionState: SessionState) {
                                 Icon("person")
                                 Span({ classes("grow", "small") }) {
                                     Text("Submitting anonymously · Pending approval")
+                                    if (Config.privacy) {
+                                        Text(" · ")
+                                        A(Route.Privacy.path, { classes("linkbtn"); attr("target", "_blank"); attr("rel", "noopener") }) { Text("Privacy") }
+                                    }
                                 }
                                 Div({ classes("row", "wrap"); style { property("gap", "4px") } }) {
                                     val busy = Session.busy

@@ -312,6 +312,7 @@ body.dragging, body.dragging * { cursor: grabbing; user-select: none !important;
 
 /* Action button 10px below list */
 .set-gone { margin-top: 10px; }
+.set-log .set-row > .grow { padding: 9px 0; min-width: 0; overflow-wrap: anywhere; }
 .set-gone-row { min-height: 48px; padding: 4px 6px 4px 12px; }
 .set-gone-who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .set-gone-who > * { flex: none; max-width: 100%; }

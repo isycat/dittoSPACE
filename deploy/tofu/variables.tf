@@ -63,6 +63,12 @@ variable "search_engines" {
   description = "true lets search engines list the site."
 }
 
+variable "privacy_contact" {
+  type        = string
+  default     = ""
+  description = "Who runs this site and how to reach them, such as \"Example Ltd (privacy@example.com)\". Everybody can read it at /privacy, without signing in. The sign-in page links there once this is set."
+}
+
 variable "github_sign_in" {
   type        = bool
   default     = false

@@ -42,6 +42,7 @@ import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.StoredObject
 import space.ditto.server.core.listFilesRecursive
 import space.ditto.server.core.profile.MemberProfile
+import space.ditto.server.core.profile.PrivacyFacts
 import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.profile.ProfileStore
 import space.ditto.server.core.readFileBytes
@@ -805,6 +806,7 @@ fun createLocalVaultRuntime(
             store = profileStore,
             images = LocalVaultImageStore(cleanVault),
             handles = owner,
+            privacy = PrivacyFacts(local = true),
             accessControl = accessControl,
             chat = chatService,
             backlog = backlogService,

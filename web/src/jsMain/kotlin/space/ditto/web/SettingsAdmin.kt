@@ -6,12 +6,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlin.js.Date
 import kotlin.js.json
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.dom.Button
 import space.ditto.web.ui.E
 import space.ditto.web.ui.Icon
+import space.ditto.web.ui.LocalPeople
 import space.ditto.web.ui.T
+import space.ditto.web.ui.tipAttrs
 
 /** Editing, removing and restoring people, and deleting and restoring projects, in Settings. */
 
@@ -191,6 +194,103 @@ private fun GoneList(
                         },
                     ) { T("Restore") }
                     more(g)
+                }
+            }
+        }
+    }
+}
+
+private class DataLogRow(val at: String, val by: String, val action: String, val person: String, val fields: List<String>)
+
+private class DataLogPart(val month: String, val rows: List<DataLogRow>)
+
+private suspend fun readDataLog(before: String?): DataLogPart {
+    val d = api("GET", "/api/personal-data-log" + if (before == null) "" else "?before=${enc(before)}")
+    return DataLogPart(
+        (d.month as? String).orEmpty(),
+        (d.entries as? Array<dynamic>).orEmpty().map { e ->
+            DataLogRow(
+                (e.at as? String).orEmpty(), (e.by as? String).orEmpty(), (e.action as? String).orEmpty(), (e.person as? String).orEmpty(),
+                (e.fields as? Array<String>).orEmpty().toList(),
+            )
+        },
+    )
+}
+
+private fun DataLogRow.says(name: (String) -> String): String {
+    val own = by.equals(person, ignoreCase = true)
+    val whose = if (own) "their own" else "${name(person)}'s"
+    val done = when (action) {
+        "opened" -> "opened $whose sign-in details"
+        "added" -> "added ${name(person)}"
+        "changed" -> "changed $whose " + fields.map {
+            when (it) { "google" -> "Google email"; "github" -> "GitHub user id"; else -> it }
+        }.ifEmpty { listOf("details") }.joinToString(" and ")
+        "removed" -> "removed ${name(person)}"
+        "restored" -> "restored ${name(person)}"
+        "erased" -> if (own) "deleted their own account" else "deleted ${name(person)} for good"
+        "downloaded" -> "downloaded $whose data"
+        else -> "$action ${name(person)}"
+    }
+    return "${name(by)} $done"
+}
+
+/** Who opened or changed people's sign-in details, for owners. Reading it costs, so nothing is loaded while it is closed. */
+@Composable
+internal fun PersonalDataLogList() {
+    val scope = rememberCoroutineScope()
+    val people = LocalPeople.current
+    var open by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf(emptyList<DataLogRow>()) }
+    /** The oldest month that was read, or null when there is nothing before it. */
+    var oldest by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf("") }
+
+    fun load(before: String?) {
+        if (busy) return
+        busy = true
+        note = ""
+        scope.launch {
+            try {
+                val part = readDataLog(before)
+                rows = if (before == null) part.rows else rows + part.rows
+                oldest = part.month.ifEmpty { null }
+                if (oldest == null) note = if (rows.isEmpty()) "Nothing yet." else "Nothing older."
+            } catch (e: Throwable) {
+                note = "The log could not be loaded: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    E("div", "set-list set-gone set-log") {
+        E("div", "set-piece") {
+            Button({
+                classes("set-row", "set-proj-head")
+                attr("type", "button")
+                attr("aria-expanded", open.toString())
+                onClick {
+                    open = !open
+                    if (open) load(null)
+                }
+            }) {
+                Icon("history", "s")
+                E("span", "set-name") { E("span", "set-name-main") { T("Personal data log") } }
+            }
+            if (open) {
+                rows.forEach { r ->
+                    E("div", "set-row") {
+                        E("span", "grow") { T(r.says { id -> people[id]?.name?.ifBlank { null } ?: "@$id" }) }
+                        E("span", "set-val", attrs = tipAttrs(Date(parseTimestampMillis(r.at)).toLocaleString())) { T(ago(r.at)) }
+                    }
+                }
+                if (note.isNotEmpty() || (busy && rows.isEmpty())) E("div", "set-row mut") { T(note.ifEmpty { "Loading…" }) }
+                oldest?.let { month ->
+                    E("div", "set-row") {
+                        E("button", "linkbtn", attrs = buildMap { put("type", "button"); if (busy) put("disabled", "") }, onClick = { load(month) }) { T("Show older") }
+                    }
                 }
             }
         }

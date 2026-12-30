@@ -151,7 +151,7 @@ fun ChatScreen(s: SessionState.Member) {
         if (view == "announcements") AnnounceView(s)
         else if (view != null) InboxView(view, chans) else E("section", "thread") {
             E("header") {
-                E("button", "ib only-c", "margin-left:-8px", title = "Leave chat", onClick = { Ui.leaveChat() }) { Icon("arrow_back") }
+                E("button", "ib only-c", "margin-left:-8px", title = "Leave chat", onClick = { Ui.back() }) { Icon("arrow_back") }
                 E("span", "hide-c", "display:inline-grid") { if (ch.kind == "channel") Icon("tag") else Avatar(ch.members.firstOrNull { it != me } ?: me, "s") }
                 E("div", "grow chtitle", "min-width:0", onClick = { ChatUi.rooms = true }) {
                     E("h3") { if (ch.kind == "channel") E("span", "only-c", "color:var(--mut)") { T("#") }; T(ch.name); E("span", "only-c chev") { Icon("expand_more") } }

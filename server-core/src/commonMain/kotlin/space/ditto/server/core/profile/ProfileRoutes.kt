@@ -88,6 +88,8 @@ private data class DeleteMeRequest(@SerialName("confirm_handle") val confirmHand
 
 private val MEMBER_HANDLE_RE = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
 
+private val MONTH_RE = Regex("^[0-9]{4}-[0-9]{2}$")
+
 private const val MAX_PICTURE_BYTES = 256 * 1024
 
 /** How many items a data export reads at a time. */
@@ -111,7 +113,8 @@ class InMemoryProfileStore : ProfileStore {
 
 /**
  * Core member profile endpoints (`GET /api/me`, `PATCH /api/me`, `DELETE /api/me`, `GET /api/me/export`,
- * `GET /api/members`, `POST /api/members`, `DELETE /api/members/{id}`, `POST /api/me/avatar`, `GET /api/privacy`).
+ * `GET /api/members`, `POST /api/members`, `DELETE /api/members/{id}`, `POST /api/me/avatar`, `GET /api/privacy`,
+ * `GET /api/personal-data-log`).
  */
 @OptIn(ExperimentalEncodingApi::class)
 class ProfileRoutes(
@@ -135,25 +138,15 @@ class ProfileRoutes(
     private val chat: ChatService? = null,
     /** Optional backlog service used for GDPR data export (DS-98). */
     private val backlog: BacklogService? = null,
+    /** Null where only one person uses the server. */
+    private val dataLog: PersonalDataLog? = null,
+    private val privacy: PrivacyFacts = PrivacyFacts(),
     private val nowMillis: () -> Long = ::currentEpochMillis,
 ) {
     fun install(routing: Routing) {
         routing.get("/api/privacy") {
-            val notice = buildJsonObject {
-                put("product", "dittoSPACE")
-                put("storage", buildJsonObject {
-                    put("personal_data", "Runtime database only (profiles, sign-in emails/identities, chat read cursors). Never committed to the workspace git data repository for regular members.")
-                    put("sign_in_provider", "Sign-in uses Firebase Authentication (Google/GitHub), which may be shared with other apps in the same Firebase project.")
-                    put("workspace_content", "Backlog items, comments, wiki pages, and roadmap entries reference only @handles (never emails or sign-in credentials). Handles of removed people are permanently retired so nobody else can reuse them. When an owner removes somebody, their account can no longer sign in, but its record, profile and picture are kept until an owner restores it or deletes it for good.")
-                    put("cookies", "One HttpOnly Secure session cookie (__session, 14-day lifetime) for authentication. No analytics, advertising, or third-party tracking cookies.")
-                })
-                put("rights", buildJsonObject {
-                    put("access_and_portability", "GET /api/me/export downloads a JSON copy of your account, profile, and authored messages/items/comments.")
-                    put("erasure", "DELETE /api/me permanently deletes your dittoSPACE account record, profile, uploaded avatar, chat read cursors, access role entry, dittoSPACE sign-in claims, and session cookie, and retires your handle so nobody else can reuse it. Your underlying Firebase Authentication sign-in record (email, display name) is not deleted because the Firebase project may be shared with other apps.")
-                })
-            }
             call.response.header(HttpHeaders.CacheControl, "public, max-age=300")
-            call.respondJson(HttpStatusCode.OK, CoreJson.encodeToString(notice))
+            call.respondJson(HttpStatusCode.OK, privacyNotice(privacy).toString())
         }
 
         routing.get("/api/me") {
@@ -254,6 +247,7 @@ class ProfileRoutes(
                     put("backlog_items", buildJsonArray { authoredItems.forEach(::add) })
                     put("backlog_comments", buildJsonArray { authoredComments.forEach(::add) })
                 }
+                dataLog?.addDone(m.id, DataAction.DOWNLOADED, m.id)
                 val safeId = SecurityValidators.safePathSegment(m.id) ?: "member"
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 call.response.header(
@@ -401,9 +395,10 @@ class ProfileRoutes(
         }
 
         if (images != null) installPictures(routing, images)
+        dataLog?.let { installDataLog(routing, it) }
 
         val people = if (memberAdmin != null && accessControl != null) {
-            MemberAdminRoutes(verifier, membersProvider, store, memberAdmin, accessControl).also { it.install(routing) }
+            MemberAdminRoutes(verifier, membersProvider, store, memberAdmin, accessControl, dataLog).also { it.install(routing) }
         } else {
             null
         }
@@ -542,6 +537,7 @@ class ProfileRoutes(
                     call.respondJson(HttpStatusCode.InternalServerError, """{"error":{"code":"save_failed","message":"$msg"}}""")
                     return@requireMember
                 }
+                dataLog?.addDone(principal.member.id, DataAction.ADDED, created.id)
                 val out = buildJsonObject {
                     put("member", buildMemberView(created, store.getProfile(created.id)))
                 }
@@ -627,6 +623,39 @@ class ProfileRoutes(
         }
     }
 
+    private fun installDataLog(routing: Routing, log: PersonalDataLog) {
+        routing.get("/api/personal-data-log") {
+            call.requireMember(verifier) { principal ->
+                if (!isOwner(principal.member)) {
+                    call.respondRefusal(MemberRefusal(HttpStatusCode.Forbidden, "forbidden", "Only owners can read this log."))
+                    return@requireMember
+                }
+                val before = call.request.queryParameters["before"]
+                if (before != null && !MONTH_RE.matches(before)) {
+                    call.respondRefusal(MemberRefusal(HttpStatusCode.BadRequest, "bad_month", "Give a month such as 2026-01."))
+                    return@requireMember
+                }
+                val month = log.newest(before)
+                val out = buildJsonObject {
+                    put("month", month?.month.orEmpty())
+                    put("entries", buildJsonArray {
+                        for (e in month?.entries.orEmpty()) {
+                            add(buildJsonObject {
+                                put("at", e.at)
+                                put("by", e.by)
+                                put("action", e.action)
+                                put("person", e.person)
+                                if (e.fields.isNotEmpty()) put("fields", buildJsonArray { e.fields.forEach { add(JsonPrimitive(it)) } })
+                            })
+                        }
+                    })
+                }
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respondJson(HttpStatusCode.OK, out.toString())
+            }
+        }
+    }
+
     /** Null when it was deleted meanwhile. */
     private suspend fun fullItem(items: BacklogService, row: ItemRecord): ItemRecord? = try {
         items.getItem(row.project, row.id)
@@ -656,6 +685,7 @@ class ProfileRoutes(
     ): Boolean {
         val removed = handler(memberId, authorId)
         if (!removed) return false
+        dataLog?.addDone(authorId, DataAction.ERASED, memberId)
         val profile = runCatching { store.getProfile(memberId) }.getOrNull()
         erase("picture") { deletePicture(memberId, profile?.avatarHash.orEmpty()) }
         erase("profile") { store.deleteProfile(memberId) }

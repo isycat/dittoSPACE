@@ -236,7 +236,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
             }
             UserMenu(s)
         }
-        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki" }) }) {
+        Main({ classes("page"); if (route == Route.Later("chat")) classes("flush"); attr("data-screen", when (route) { is Route.Item -> "item"; is Route.ReportSubmit -> "report"; Route.Board -> "board"; Route.Backlog -> "backlog"; Route.Roadmap -> "roadmap"; is Route.Later -> route.name; is Route.Wiki -> "wiki"; Route.Privacy -> "privacy" }) }) {
             if (route.needsProject() && Config.project.isEmpty()) Div({ classes("card", "empty", "first-run") }) {
                 if (!Projects.loaded) {
                     Span({ classes("mut") }) { Text("Loading…") }
@@ -261,6 +261,7 @@ private fun Shell(s: SessionState.Member, board: BoardState) {
                 is Route.Item -> ItemScreen(route.id, s)
                 is Route.ReportSubmit -> ReportSubmitScreen(route.token, s)
                 is Route.Wiki -> WikiScreen(route)
+                Route.Privacy -> PrivacyScreen()
                 is Route.Later -> when (route.name) {
                     "overview" -> OverviewScreen()
                     "activity", "flow" -> FlowScreen()

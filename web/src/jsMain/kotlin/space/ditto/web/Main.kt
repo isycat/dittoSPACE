@@ -41,6 +41,10 @@ fun App() {
         space.ditto.web.ui.MenuLayer()
         return
     }
+    if (Ui.route == Route.Privacy) {
+        PrivacyScreen()
+        return
+    }
     when (val s = Session.state) {
         SessionState.Loading, is SessionState.Checking -> Splash()
         SessionState.SignedOut -> SignIn(null)
@@ -79,7 +83,7 @@ private fun Card(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Brand() {
+internal fun Brand() {
     Div({ classes("row"); style { property("gap", "14px"); property("margin-bottom", "28px") } }) {
         Span({ classes("mark", "logo", "lg") }) { RawHtml(LOGO_SVG) }
         Wordmark("30px")
@@ -115,6 +119,7 @@ private fun SignIn(error: String?, fixUrl: String? = null) {
                 }
             }
         }
+        PrivacyLink()
     }
 }
 
@@ -139,5 +144,6 @@ private fun NotMember(s: SessionState.NotMember) {
             Text(". Ask the owner to add this account.")
         }
         Button({ classes("btn", "out"); onClick { Session.signOutNow() } }) { Text("Sign out") }
+        PrivacyLink()
     }
 }

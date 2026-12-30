@@ -45,7 +45,11 @@ import space.ditto.server.core.images.GcsImageStore
 import space.ditto.server.core.images.ImageStore
 import space.ditto.server.core.images.ImagesRoutes
 import space.ditto.server.core.images.InMemoryImageStore
+import space.ditto.server.core.profile.FirestorePersonalDataLogStore
+import space.ditto.server.core.profile.InMemoryPersonalDataLogStore
 import space.ditto.server.core.profile.InMemoryProfileStore
+import space.ditto.server.core.profile.PersonalDataLog
+import space.ditto.server.core.profile.PrivacyFacts
 import space.ditto.server.core.profile.ProfileRoutes
 import space.ditto.server.core.reports.BugReportRoutes
 import space.ditto.server.core.subscriptions.FirestoreSubscriptionStore
@@ -291,6 +295,7 @@ class CoreRuntime(
                 }
             }
 
+            val privacyContact = env("DS_PRIVACY_CONTACT").trim()
             val cfg = CoreServerConfig(
                 host = host,
                 port = port,
@@ -308,6 +313,7 @@ class CoreRuntime(
                         .filter { it.isNotEmpty() },
                     board = env("DS_BOARD"),
                     boardName = env("DS_BOARD_NAME"),
+                    privacy = privacyContact.isNotEmpty(),
                 ),
             )
 
@@ -405,6 +411,13 @@ class CoreRuntime(
                     memberAdmin = memberAdmin,
                     chat = chatService,
                     backlog = backlogService,
+                    dataLog = PersonalDataLog(if (fs != null) FirestorePersonalDataLogStore(fs) else InMemoryPersonalDataLogStore()),
+                    privacy = PrivacyFacts(
+                        contact = privacyContact,
+                        googleCloud = fs != null,
+                        github = ghClient != null,
+                        robots = envFlag("DS_AI_ENABLED"),
+                    ),
                 ),
                 chat = chatService,
                 chatExtensions = chatExtensions,

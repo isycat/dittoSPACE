@@ -26,6 +26,7 @@ data class ClientConfigPayload(
     val project: String = "",
     val projectName: String = "",
     val local: Boolean = false,
+    val privacy: Boolean = false,
 )
 
 data class ClientConfig(
@@ -37,6 +38,8 @@ data class ClientConfig(
     val board: String = "",
     val boardName: String = "",
     val local: Boolean = false,
+    /** Whether the notice at `/privacy` names who runs this server. Until then the sign-in page has no link to it. */
+    val privacy: Boolean = false,
 ) {
     fun toScriptBytes(): ByteArray {
         val payload = ClientConfigPayload(
@@ -46,6 +49,7 @@ data class ClientConfig(
             project = board,
             projectName = boardName,
             local = local,
+            privacy = privacy,
         )
         return ("window.DITTOSPACE_CONFIG = " + CoreJson.encodeToString(payload) + ";\n").encodeToByteArray()
     }

@@ -250,6 +250,7 @@ fun ProfileDialog(s: SessionState.Member) {
                         else "Your personal sign-in details stay in runtime storage, never in the workspace repo.",
                     )
                 }
+                E("a", "linkbtn small", href = Route.Privacy.path, attrs = mapOf("target" to "_blank", "rel" to "noopener")) { T("What is stored, and who sees it") }
                 E("div", "row wrap", "gap:8px;margin-top:4px") {
                     E(
                         "a",

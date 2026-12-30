@@ -3,6 +3,14 @@
 .raw, .ico { display: contents; }
 .center { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
 .card.signin { width: min(100%, 440px); padding: 32px; border-radius: 32px; }
+.privacylink { display: flex; align-items: center; width: fit-content; min-height: 40px; margin: 13px 0 -11px; font-size: 13px; line-height: 18px; color: var(--mut); text-decoration: none; }
+.privacylink:hover { color: var(--ink); }
+:where([data-touch]) .privacylink { min-height: 48px; margin: 9px 0 -15px; }
+/* A card taller than the window starts at its top. */
+.bare.privacy { align-items: safe center; }
+.privacy .card.signin { width: min(100%, 764px); }
+.privacy h2 { font-size: 16px; line-height: 24px; font-weight: 500; margin: 24px 0 4px; }
+.privacy p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .big-kind { width: 56px; height: 56px; border-radius: 18px; margin-bottom: 20px; display: inline-grid; place-items: center; }
 .card.empty { display: grid; place-items: center; align-content: center; gap: 14px; min-height: 160px; }
 .card.empty p { margin: 0; }

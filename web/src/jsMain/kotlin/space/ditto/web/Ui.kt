@@ -50,6 +50,8 @@ sealed interface Route {
     data class Item(val id: String) : Route { override val path get() = withBasePath("/p/${ItemHome.of(id)}/items/$id") }
     /** Browser review & submit page for a feedback sent from an app (/report/{token}). */
     data class ReportSubmit(val token: String) : Route { override val path get() = withBasePath("/report/$token") }
+    /** What is stored about people, readable without signing in. */
+    data object Privacy : Route { override val path get() = withBasePath("/privacy") }
     /** The other top-level screens (overview, chat, coordinators, deliveries, settings). */
     data class Later(val name: String) : Route { override val path get() = withBasePath(if (name == "overview") "/" else "/$name") }
     /** Per-project wiki: /p/{project}/wiki[/{a}/{b}], plus /wiki/shared[/{a}/{b}] for cross-project pages. */
@@ -67,7 +69,7 @@ val LATER = listOf("overview", "activity", "flow", "chat", "coordinators", "lawb
 /** Paths the app owns; anything else (/api, /companion, /img, /items/{id}.md) is left to the browser. */
 fun isAppPath(p: String): Boolean {
     val first = stripBasePath(p).trim('/').substringBefore('/')
-    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki" || first == "report"
+    return first.isEmpty() || first == "p" || first in LATER || first == "agents" || first == "announce" || first == "announcements" || first == "roadmap" || first == "wiki" || first == "report" || first == "privacy"
 }
 
 fun parseRoute(path: String): Route {
@@ -88,6 +90,7 @@ fun parseRoute(path: String): Route {
         "announce", "announcements" -> Route.Later("chat")
         "wiki" -> Route.Wiki(parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.lowercase(), parts.drop(2).filter { it.isNotBlank() }.joinToString("/").lowercase())
         "report" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.ReportSubmit(it) } ?: Route.Later("overview")
+        "privacy" -> Route.Privacy
         in LATER -> Route.Later(parts.first())
         "item" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { Route.Item(it) } ?: Route.Backlog
         else -> Route.Later("overview")
@@ -193,8 +196,8 @@ object Ui {
     /** History entries this page pushed itself; 0 means Back would leave the app, so "leave chat" goes to Overview. */
     private var pushes = 0
 
-    /** Leaves chat to wherever you came from, or to Overview when chat was the first page. */
-    fun leaveChat() {
+    /** Goes to wherever you came from, or to Overview when this was the first page. */
+    fun back() {
         if (pushes > 0) window.history.back() else navigate(Route.Later("overview").path)
     }
     /** Index of the keyboard-focused row in the current list or board (j/k). */

@@ -582,6 +582,7 @@ private fun People(
             }
         }
         if (!Config.local && Permissions.can("MEMBERS_REMOVE")) RemovedPeople(PeopleChanges.rev, peopleChanged)
+        if (!Config.local && Permissions.can("ADMIN")) PersonalDataLogList()
         if (canAddMember) {
             E("p", "small mut", "margin:8px 0 0") {
                 T("Members and personal sign-in details are kept in runtime storage, never committed to the workspace repo.")

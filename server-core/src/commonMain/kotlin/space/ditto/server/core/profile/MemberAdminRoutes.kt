@@ -90,6 +90,7 @@ class MemberAdminRoutes(
     private val profiles: ProfileStore,
     private val admin: MemberAdmin,
     private val accessControl: AccessControl,
+    private val dataLog: PersonalDataLog? = null,
 ) {
     suspend fun mayEdit(caller: Member, target: Member): Boolean = mayChange(caller, target, Permission.MEMBERS_WRITE)
 
@@ -107,6 +108,13 @@ class MemberAdminRoutes(
         routing.get("/api/members/{id}") {
             answering { caller ->
                 val target = target(caller, call, Permission.MEMBERS_WRITE)
+                try {
+                    dataLog?.add(caller.id, DataAction.OPENED, target.id)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    println("personal data log: opened not written, ${e::class.simpleName}")
+                    throw MemberRefusal(HttpStatusCode.ServiceUnavailable, "not_logged", "This can't be opened now, because the log of who opens it can't be written. Try again in a moment.")
+                }
                 call.respondJson(HttpStatusCode.OK, details(target).toString())
             }
         }
@@ -143,6 +151,12 @@ class MemberAdminRoutes(
                     // The name they gave themselves would hide the new one.
                     val profile = profiles.getProfile(target.id)
                     if (name != shown && profile.name.isNotEmpty()) profiles.saveProfile(target.id, profile.copy(name = ""))
+                    val changed = buildList {
+                        if (name != shown) add("name")
+                        if (next.google != target.google) add("google")
+                        if (next.githubId != target.githubId) add("github")
+                    }
+                    dataLog?.addDone(caller.id, DataAction.CHANGED, target.id, changed)
                 }
                 call.respondJson(HttpStatusCode.OK, details(next).toString())
             }
@@ -155,6 +169,7 @@ class MemberAdminRoutes(
                     throw MemberRefusal(HttpStatusCode.Conflict, "owner_protected", "Owners can't be removed. Give them another role first.")
                 }
                 if (!admin.remove(target.id, caller.id)) throw inConfig(target)
+                dataLog?.addDone(caller.id, DataAction.REMOVED, target.id)
                 try {
                     accessControl.removeActor(target.id, caller.id)
                 } catch (e: Exception) {
@@ -193,6 +208,7 @@ class MemberAdminRoutes(
                 if (!mayRestore(caller, removed)) throw outranked(removed.member)
                 admin.restore(removed.member.id, caller.id)
                     ?: throw MemberRefusal(HttpStatusCode.NotFound, "not_found", "Nobody removed is called @$id.")
+                dataLog?.addDone(caller.id, DataAction.RESTORED, removed.member.id)
                 call.respondJson(HttpStatusCode.OK, """{"restored":true}""")
             }
         }

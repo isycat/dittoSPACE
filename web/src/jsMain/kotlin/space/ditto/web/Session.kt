@@ -49,6 +49,8 @@ object Config {
     val demoApi: Boolean = c.demoApi == true
     /** Localhost-only companion vault mode: real local REST backend on 127.0.0.1 with no sign-in or Firebase. */
     val local: Boolean = c.local == true
+    /** The notice at /privacy names who runs this server, so pages for people who haven't signed in link to it. */
+    val privacy: Boolean = c.privacy == true
     /** Web URL of the data repo (for "Open file" on items that fail to parse); from the served config, never a literal. */
     val dataRepoUrl: String? = c.dataRepoUrl as String?
     /** Backend https origin, for the companion pairing link. Defaults to this page's origin (the backend serves the app). */
