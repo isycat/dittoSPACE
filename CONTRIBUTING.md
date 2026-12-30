@@ -26,10 +26,11 @@ With JDK 21. The web app comes first, because it is built into the program:
 ./gradlew :web:jsBrowserDistribution
 ./gradlew :companion:linkReleaseExecutableMingwX64   # on Windows: companion/build/bin/mingwX64/releaseExecutable/dittospace-companion.exe
 ./gradlew :companion:packMacos                       # on a Mac: companion/build/release/dittospace-companion-macos-arm64.zip
-./gradlew :companion:packLinux                       # on Linux: companion/build/release/dittospace-companion-linux-x64.tar.gz
+./gradlew :companion:packLinuxX64                    # on Linux: companion/build/release/dittospace-companion-linux-x64.tar.gz
+./gradlew :companion:packLinuxArm64                  # on Linux x64, for ARM: companion/build/release/dittospace-companion-linux-arm64.tar.gz
 ```
 
-A release tag builds, signs and publishes all three (`.github/workflows/deploy.yml`). To only check that they build, run the workflow "Companion" by hand.
+A release tag builds, signs and publishes them all (`.github/workflows/deploy.yml`). To only check that they build, run the workflow "Companion" by hand.
 
 A build of your own never updates itself. To run only the local server, without the tray icon, add `--serve-local`.
 

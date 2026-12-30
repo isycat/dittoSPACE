@@ -99,6 +99,30 @@ val generateEmbeddedWeb by tasks.registering {
     }
 }
 
+val generatedPreferencesDir = layout.buildDirectory.dir("generated/embeddedPreferences/kotlin")
+
+/** The Preferences page of Linux and macOS. */
+val generateEmbeddedPreferences by tasks.registering {
+    val pages = layout.projectDirectory.dir("src/preferences")
+    inputs.dir(pages)
+    outputs.dir(generatedPreferencesDir)
+    doLast {
+        val b64 = Base64.getEncoder()
+        val files = pages.asFile.listFiles()!!.sortedBy { it.name }.joinToString("\n") { file ->
+            // In pieces, because one string constant holds at most 65535 bytes.
+            val text = b64.encodeToString(file.readBytes()).chunked(16_000).joinToString(" +\n            ") { "\"$it\"" }
+            "        \"/${file.name}\" to\n            $text,"
+        }
+        val out = generatedPreferencesDir.get().file("space/ditto/companion/EmbeddedPreferences.kt").asFile
+        out.parentFile.mkdirs()
+        out.writeText(
+            "package space.ditto.companion\n\nimport kotlin.io.encoding.Base64\n\n" +
+                "object EmbeddedPreferences {\n    private val files = mapOf(\n$files\n    )\n\n" +
+                "    fun read(path: String): ByteArray = Base64.decode(files.getValue(path))\n}\n",
+        )
+    }
+}
+
 val generatedIconsDir = layout.buildDirectory.dir("generated/embeddedIcons/kotlin")
 
 val generateEmbeddedIcons by tasks.registering {
@@ -293,11 +317,11 @@ kotlin {
         }
     }
 
-    linuxX64 {
-        compilations.getByName("main").cinterops.create("spawn") {
+    for (target in listOf(linuxX64(), linuxArm64())) {
+        target.compilations.getByName("main").cinterops.create("spawn") {
             defFile(project.file("src/nativeInterop/cinterop/spawn.def"))
         }
-        binaries {
+        target.binaries {
             executable {
                 entryPoint = "space.ditto.companion.main"
                 baseName = "dittospace-companion"
@@ -336,11 +360,13 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
-        // Shared as source, because the two systems have different types behind the same POSIX names.
-        listOf("linuxX64", "macosArm64").forEach { target ->
+        // Shared as source, because the systems have different types behind the same POSIX names.
+        listOf("linuxX64", "linuxArm64", "macosArm64").forEach { target ->
             getByName("${target}Main").kotlin.srcDir("src/posixMain/kotlin")
+            getByName("${target}Main").kotlin.srcDir(generatedPreferencesDir)
             getByName("${target}Test").kotlin.srcDir("src/posixTest/kotlin")
         }
+        getByName("linuxArm64Main").kotlin.srcDir("src/linuxX64Main/kotlin")
         val mingwX64Main by getting {
             dependencies {
                 implementation(libs.ktor.client.winhttp)
@@ -351,7 +377,7 @@ kotlin {
 
 tasks.configureEach {
     if (name.startsWith("compileKotlin") || name.startsWith("compileTestKotlin")) {
-        dependsOn(generateEmbeddedWeb, generateEmbeddedIcons, generateBuildInfo)
+        dependsOn(generateEmbeddedWeb, generateEmbeddedIcons, generateEmbeddedPreferences, generateBuildInfo)
     }
     if (name.startsWith("link") && name.contains("ExecutableMingwX64")) {
         dependsOn(compileWindowsIconRes)
@@ -360,17 +386,19 @@ tasks.configureEach {
 
 val releaseDir = layout.buildDirectory.dir("release")
 
-/** The Linux download. A tar.gz, because a plain download would lose the right to be executed. */
-val packLinux by tasks.registering(Tar::class) {
-    group = "distribution"
-    dependsOn("linkReleaseExecutableLinuxX64")
-    from(layout.buildDirectory.file("bin/linuxX64/releaseExecutable/dittospace-companion.kexe")) {
-        rename { "dittospace-companion" }
-        filePermissions { unix("755") }
+/** The Linux downloads. A tar.gz, because a plain download would lose the right to be executed. */
+for ((target, processor) in listOf("linuxX64" to "x64", "linuxArm64" to "arm64")) {
+    tasks.register<Tar>("pack" + target.replaceFirstChar(Char::uppercase)) {
+        group = "distribution"
+        dependsOn("linkReleaseExecutable" + target.replaceFirstChar(Char::uppercase))
+        from(layout.buildDirectory.file("bin/$target/releaseExecutable/dittospace-companion.kexe")) {
+            rename { "dittospace-companion" }
+            filePermissions { unix("755") }
+        }
+        compression = Compression.GZIP
+        archiveFileName = "dittospace-companion-linux-$processor.tar.gz"
+        destinationDirectory = releaseDir
     }
-    compression = Compression.GZIP
-    archiveFileName = "dittospace-companion-linux-x64.tar.gz"
-    destinationDirectory = releaseDir
 }
 
 /**

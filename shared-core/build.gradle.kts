@@ -8,6 +8,7 @@ kotlin {
         browser()
     }
     linuxX64()
+    linuxArm64()
     macosArm64()
     mingwX64()
 

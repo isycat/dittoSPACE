@@ -550,7 +550,7 @@ object PreferencesWindow {
         var y = drawHeading(c, l, c.s(20), r, "General")
 
         val none = "None (no active server)"
-        val ctl = drawName(c, l, y, "Active server", "Double-click the tray icon to open it. Pick None to stay offline.", outHits)
+        val ctl = drawName(c, l, y, "Active server", "The server that dittoSPACE opens. Pick None to stay offline.", outHits)
         val pickR = minOf(r, ctl + c.s(PICKER_W_DP))
         val pickB = y + c.s(CONTROL_DP)
         val pickId = "general:active_dd"

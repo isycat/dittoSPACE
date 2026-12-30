@@ -1,7 +1,5 @@
 package space.ditto.companion
 
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.ByteVar
@@ -296,65 +294,7 @@ object WindowsPlatform {
 
             val pixels = bitsPtr.value?.reinterpret<UIntVar>()
             if (pixels != null) {
-                fun packArgb(a: Int, red: Int, green: Int, blue: Int): UInt =
-                    (((a.coerceIn(0, 255) shl 24) or ((red.coerceIn(0, 255)) shl 16) or ((green.coerceIn(0, 255)) shl 8) or (blue.coerceIn(0, 255)))).toUInt()
-
-                fun blendOver(dst: UInt, srcR: Int, srcG: Int, srcB: Int, alpha: Float): UInt {
-                    val a = alpha.coerceIn(0f, 1f)
-                    if (a <= 0.001f) return dst
-                    val dRaw = dst.toInt()
-                    val da = ((dRaw ushr 24) and 0xFF) / 255f
-                    val dr = (dRaw ushr 16) and 0xFF
-                    val dg = (dRaw ushr 8) and 0xFF
-                    val db = dRaw and 0xFF
-                    val outA = a + da * (1f - a)
-                    if (outA <= 0.001f) return 0u
-                    val or = ((srcR * a + dr * da * (1f - a)) / outA).roundToInt()
-                    val og = ((srcG * a + dg * da * (1f - a)) / outA).roundToInt()
-                    val ob = ((srcB * a + db * da * (1f - a)) / outA).roundToInt()
-                    return packArgb((outA * 255f).roundToInt(), or, og, ob)
-                }
-
-                val src = if (tile) EmbeddedAppIcons.appTile64 else EmbeddedAppIcons.trayMark64
-                val srcSz = EmbeddedAppIcons.SIZE
-                fun readSrc(sx: Int, sy: Int): UInt {
-                    val off = (sy.coerceIn(0, srcSz - 1) * srcSz + sx.coerceIn(0, srcSz - 1)) * 4
-                    val b0 = src[off].toInt() and 0xFF
-                    val b1 = src[off + 1].toInt() and 0xFF
-                    val b2 = src[off + 2].toInt() and 0xFF
-                    val b3 = src[off + 3].toInt() and 0xFF
-                    return (b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)).toUInt()
-                }
-                for (y in 0 until size) {
-                    val sy = if (size == srcSz) y else (y * srcSz) / size
-                    for (x in 0 until size) {
-                        val sx = if (size == srcSz) x else (x * srcSz) / size
-                        pixels[y * size + x] = readSrc(sx, sy)
-                    }
-                }
-
-                // Anti-aliased status dot badge in bottom-right corner
-                if (dotRgb != null) {
-                    val dr = size * 0.20f
-                    val ringW = maxOf(1.5f, size * 0.055f)
-                    val cx = size - dr - 1.5f
-                    val cy = size - dr - 1.5f
-                    val dR = (dotRgb ushr 16) and 0xFF
-                    val dG = (dotRgb ushr 8) and 0xFF
-                    val dB = dotRgb and 0xFF
-                    for (y in 0 until size) {
-                        for (x in 0 until size) {
-                            val d = sqrt((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy))
-                            val ringCov = (0.5f - (d - (dr + ringW * 0.4f))).coerceIn(0f, 1f)
-                            if (ringCov > 0f) {
-                                val dotCov = (0.5f - (d - (dr - ringW * 0.5f))).coerceIn(0f, 1f)
-                                var c = blendOver(pixels[y * size + x], 0x14, 0x14, 0x1C, ringCov)
-                                c = blendOver(c, dR, dG, dB, dotCov)
-                                pixels[y * size + x] = c
-                            }
-                        }
-                    }
-                }
+                appIconPixels(size, dotRgb, tile).forEachIndexed { i, pixel -> pixels[i] = pixel.toUInt() }
             }
 
             val hMask = CreateBitmap(size, size, 1u, 1u, null)

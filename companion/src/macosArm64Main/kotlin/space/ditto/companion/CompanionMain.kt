@@ -8,8 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import platform.AppKit.NSAlert
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSApplicationDelegateProtocol
@@ -32,159 +30,94 @@ import platform.Foundation.NSURL
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
-import space.ditto.server.core.currentEpochMillis
-import space.ditto.server.core.ensureDir
 
-/** The menu bar app: the same menu as the Windows tray icon, without what macOS has no window for yet. */
+/** The menu bar app: the same menu as the Windows tray icon. */
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
-private class MenuBarApp(private val lock: SingleInstance) : NSObject(), NSApplicationDelegateProtocol, NSMenuDelegateProtocol {
-    private var config = CompanionConfigStore.load()
-    private val localServer = LocalServerManager()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private class MenuBarApp(private val lock: SingleInstance, private val quietly: Boolean) :
+    NSObject(), NSApplicationDelegateProtocol, NSMenuDelegateProtocol {
     private var statusItem: NSStatusItem? = null
-    private var restarting = false
+    private val core: CompanionCore = CompanionCore(
+        MacDesktop(lock, showChange = ::showTooltip, stop = ::stopCore),
+        CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    )
 
-    /** The action of each menu item, by its tag. */
-    private val actions = mutableListOf<TrayAction>()
+    /** What each menu item does, by its tag. */
+    private var rows = emptyList<NativeMenuRow>()
 
     override fun applicationDidFinishLaunching(notification: NSNotification) {
         val item = NSStatusBar.systemStatusBar.statusItemWithLength(NSVariableStatusItemLength)
         item.button?.image = menuBarIcon()
-        item.button?.toolTip = "dittoSPACE"
         item.menu = NSMenu().also { it.delegate = this }
         statusItem = item
-        if (config.servers.isEmpty()) startFirstVault() else localServer.syncWith(config.activeServer())
+        core.start(quietly)
     }
 
     /** Opening the app again while it runs. */
     override fun applicationShouldHandleReopen(sender: NSApplication, hasVisibleWindows: Boolean): Boolean {
-        openActiveServer()
+        core.openActiveServer()
         return false
     }
 
-    override fun applicationWillTerminate(notification: NSNotification) = localServer.stop()
+    override fun applicationWillTerminate(notification: NSNotification) = stopCore()
 
+    private fun stopCore() = core.stop()
+
+    private fun showTooltip() {
+        statusItem?.button?.toolTip = core.tooltip()
+    }
+
+    /** The menu is made anew each time it opens. */
     override fun menuNeedsUpdate(menu: NSMenu) {
         menu.removeAllItems()
         menu.setAutoenablesItems(false)
-        actions.clear()
-        val entries = TrayMenuBuilder.build(
-            // Wakes are only on Windows so far. Without a Preferences window, the menu is the only place to switch servers.
-            config = config.copy(aiEnabled = false, showServersInTray = config.servers.size > 1),
-            localServerRunning = localServer.isRunning(),
-            localServerError = localServer.lastError,
-            paired = false,
-            nowEpochMs = currentEpochMillis(),
-            formatClock = { "" },
-        )
-        for (entry in entries) when (entry) {
-            is TrayEntry.Header -> {
-                menu.addItem(item(entry.title, entry.action.takeIf { entry.clickable }))
-                menu.addItem(item(entry.subtitle, null))
-            }
-            TrayEntry.Separator -> menu.addItem(NSMenuItem.separatorItem())
-            is TrayEntry.Row -> if (entry.action != TrayAction.OpenPreferences) {
-                menu.addItem(item(entry.label, entry.action).also { if (entry.checked) it.setState(NSControlStateValueOn) })
-            }
-        }
+        rows = core.menu()
+        rows.forEachIndexed { i, row -> menu.addItem(if (row.isSeparator) NSMenuItem.separatorItem() else item(row, i)) }
     }
 
-    private fun item(title: String, action: TrayAction?): NSMenuItem {
-        val item = NSMenuItem(title = title, action = if (action == null) null else NSSelectorFromString("choose:"), keyEquivalent = "")
-        item.enabled = action != null && !restarting
-        if (action != null) {
-            item.target = this
-            item.setTag(actions.size.toLong())
-            actions += action
-        }
+    private fun item(row: NativeMenuRow, index: Int): NSMenuItem {
+        val item = NSMenuItem(title = row.label, action = if (row.action == null) null else NSSelectorFromString("choose:"), keyEquivalent = "")
+        item.enabled = row.action != null
+        item.setTag(index.toLong())
+        if (row.action != null) item.target = this
+        if (row.checked) item.setState(NSControlStateValueOn)
         return item
     }
 
     @ObjCAction
     fun choose(sender: NSMenuItem) {
-        when (val action = actions.getOrNull(sender.tag.toInt())) {
-            TrayAction.OpenActiveServer -> openActiveServer()
-            is TrayAction.SelectServer -> {
-                config = config.copy(activeServerId = action.serverId)
-                CompanionConfigStore.save(config)
-                localServer.syncWith(config.activeServer())
-            }
-            TrayAction.OpenLogs -> {
-                ensureDir(CompanionPaths.logsDir())
-                NSWorkspace.sharedWorkspace.openURL(NSURL.fileURLWithPath(CompanionPaths.logsDir()))
-            }
-            TrayAction.Restart -> restart()
-            TrayAction.Quit -> NSApplication.sharedApplication.terminate(null)
-            else -> {}
-        }
+        rows.getOrNull(sender.tag.toInt())?.action?.let(core::choose)
+    }
+}
+
+private class MacDesktop(private val lock: SingleInstance, private val showChange: () -> Unit, private val stop: () -> Unit) : Desktop {
+    override val system = "macos"
+    override val hasMenu = true
+
+    override fun onMain(block: () -> Unit) = dispatch_async(dispatch_get_main_queue(), block)
+
+    override fun open(target: String) {
+        val url = if (target.startsWith('/')) NSURL.fileURLWithPath(target) else NSURL.URLWithString(target)
+        url?.let { NSWorkspace.sharedWorkspace.openURL(it) }
     }
 
-    private fun openActiveServer() {
-        val server = config.activeServer() ?: return
-        localServer.syncWith(server)
-        NSURL.URLWithString(server.browserUrl())?.let { NSWorkspace.sharedWorkspace.openURL(it) }
+    override fun setStartup(on: Boolean): String? = LoginItem().set(on, currentApp())
+
+    override fun changed() = showChange()
+
+    override suspend fun update(): UpdateOutcome {
+        val app = currentApp() ?: return UpdateOutcome.Failed("not started from the installed dittoSPACE app.")
+        return checkAndInstallUpdate { installMacUpdate(app, it) }
     }
 
-    /** Saved only once its server answers. */
-    private fun startFirstVault() {
-        val vault = firstVault()
-        localServer.syncWith(vault)
-        scope.launch {
-            val up = localServer.lastError == null && waitUntilUp(vault.browserUrl(), SERVER_WAIT_MILLIS)
-            onMain {
-                if (up) {
-                    config = config.copy(servers = listOf(vault), activeServerId = vault.id)
-                    CompanionConfigStore.save(config)
-                    openActiveServer()
-                } else {
-                    CompanionLogger.log("first run: no answer from ${vault.browserUrl()}, ${localServer.lastError ?: "timed out"}")
-                    NSApplication.sharedApplication.activateIgnoringOtherApps(true)
-                    NSAlert().apply {
-                        messageText = "dittoSPACE could not start"
-                        informativeText = "No answer on port ${vault.port}. Close the app that uses it and open dittoSPACE again."
-                    }.runModal()
-                    NSApplication.sharedApplication.terminate(null)
-                }
-            }
-        }
-    }
-
-    /** Installs a newer build if there is one, then starts again. Tells the user if the update check fails. */
-    private fun restart() {
-        if (restarting) return
-        restarting = true
+    override fun quit(startAgain: Boolean) {
         val app = currentApp()
-        scope.launch {
-            val outcome = if (app == null) {
-                UpdateOutcome.Failed("not started from the installed dittoSPACE app.")
-            } else {
-                checkAndInstallUpdate { installMacUpdate(app, it) }
-            }
-            CompanionLogger.log("update: ${outcome.logLine}")
-            onMain {
-                if (outcome is UpdateOutcome.Failed) {
-                    NSApplication.sharedApplication.activateIgnoringOtherApps(true)
-                    val alert = NSAlert().apply {
-                        messageText = "Update could not be installed"
-                        informativeText = "dittoSPACE could not check for or install an update:\n${outcome.reason}\n\nRestart with the current build anyway?"
-                        addButtonWithTitle("Restart anyway")
-                        addButtonWithTitle("Cancel")
-                    }
-                    // First button ("Restart anyway") is NSAlertFirstButtonReturn = 1000L.
-                    if (alert.runModal() != 1000L) {
-                        restarting = false
-                        return@onMain
-                    }
-                }
-                localServer.stop()
-                lock.release()
-                if (app != null) runProgram(listOf("open", "-n", app, "--args", "--restarted"), wait = false)
-                NSApplication.sharedApplication.terminate(null)
-            }
+        if (startAgain && app != null) {
+            stop()
+            lock.release()
+            runProgram(listOf("open", "-n", app, "--args", "--restarted", BACKGROUND), wait = false)
         }
+        NSApplication.sharedApplication.terminate(null)
     }
-
-    private fun onMain(block: () -> Unit) = dispatch_async(dispatch_get_main_queue(), block)
 }
 
 /** The two brackets, on a 128 grid like the Windows icon. A template image, so that macOS colors it. */
@@ -214,7 +147,7 @@ fun main(args: Array<String>) {
     CompanionLogger.log("dittoSPACE companion $COMPANION_VERSION build $COMPANION_BUILD starting")
     val app = NSApplication.sharedApplication
     app.setActivationPolicy(NSApplicationActivationPolicy.NSApplicationActivationPolicyAccessory)
-    val delegate = MenuBarApp(lock)
+    val delegate = MenuBarApp(lock, quietly = BACKGROUND in args)
     app.delegate = delegate
     app.run()
 }

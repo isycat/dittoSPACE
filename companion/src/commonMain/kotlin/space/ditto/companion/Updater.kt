@@ -14,6 +14,7 @@ import kotlinx.io.readByteArray
 import space.ditto.server.core.createHttpClient
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.io.encoding.Base64
+import kotlin.native.CpuArchitecture
 import kotlin.native.OsFamily
 import kotlin.native.Platform
 
@@ -22,7 +23,7 @@ import kotlin.native.Platform
 val UPDATE_PLATFORM: String = when (Platform.osFamily) {
     OsFamily.WINDOWS -> "windows-amd64"
     OsFamily.MACOSX -> "macos-arm64"
-    else -> "linux-amd64"
+    else -> if (Platform.cpuArchitecture == CpuArchitecture.ARM64) "linux-arm64" else "linux-amd64"
 }
 const val GITHUB_RELEASES_DOWNLOAD_URL = "https://github.com/isycat/dittoSPACE/releases/latest/download"
 

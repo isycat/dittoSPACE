@@ -316,7 +316,7 @@ jobs:
           pattern: companion-*
           merge-multiple: true
           path: release
-      - name: Sign the three files
+      - name: Sign the files
         env:
           COMPANION_RELEASE_KEY: ${{ secrets.COMPANION_RELEASE_KEY }}
           PUBLIC_KEY: ${{ needs.companion-key.outputs.public }}
@@ -324,7 +324,8 @@ jobs:
           java tools/release-sign/ReleaseSign.java sign "$(git rev-parse --short=7 HEAD)" "$(git log -1 --format=%ct)" "$PUBLIC_KEY" release/latest.json \
             windows-amd64 release/dittospace-companion.exe \
             macos-arm64 release/dittospace-companion-macos-arm64.zip \
-            linux-amd64 release/dittospace-companion-linux-x64.tar.gz <<< "$COMPANION_RELEASE_KEY"
+            linux-amd64 release/dittospace-companion-linux-x64.tar.gz \
+            linux-arm64 release/dittospace-companion-linux-arm64.tar.gz <<< "$COMPANION_RELEASE_KEY"
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -338,6 +339,7 @@ jobs:
             echo "| Windows | dittospace-companion.exe |"
             echo "| macOS, Apple silicon | dittospace-companion-macos-arm64.zip |"
             echo "| Linux, x64 | dittospace-companion-linux-x64.tar.gz |"
+            echo "| Linux, ARM | dittospace-companion-linux-arm64.tar.gz |"
             echo
             echo "[How to start it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#try-it-on-your-computer). Windows and macOS may warn you, because the files have no code signing certificate. SHA-256:"
             echo '```'

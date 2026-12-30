@@ -15,18 +15,20 @@ This needs no account, no cloud and no sign-in. Everything stays in a directory 
 
 **Windows:** download [dittospace-companion.exe](../../releases/latest/download/dittospace-companion.exe) and run it. It asks where to keep your work: leave it at **Local vault** and press **Save**. dittoSPACE opens in your browser, and stays in the system tray, next to the clock. Double-click the icon to open it again. To stop, click the icon and choose **Quit**.
 
-**macOS** (Apple silicon): download [dittospace-companion-macos-arm64.zip](../../releases/latest/download/dittospace-companion-macos-arm64.zip), open it, move **dittoSPACE** to Applications and start it from there. macOS stops it the first time: open **System Settings › Privacy & Security** and press **Open Anyway**. dittoSPACE opens in your browser, and stays in the menu bar. To open it again or to quit, click its icon there.
+**macOS** (Apple silicon): download [dittospace-companion-macos-arm64.zip](../../releases/latest/download/dittospace-companion-macos-arm64.zip), open it, move **dittoSPACE** to Applications and start it from there. macOS stops it the first time: open **System Settings › Privacy & Security** and press **Open Anyway**. Your browser then asks where to keep your work, as on Windows. dittoSPACE stays in the menu bar. To open it again or to quit, click its icon there.
 
-**Linux** (x64): this downloads and starts it, and opens dittoSPACE in your browser. It runs until you press Ctrl+C.
+**Linux** (x64): this downloads and starts it. Your browser then asks where to keep your work, as on Windows.
 
 ```sh
 curl -L https://github.com/isycat/dittoSPACE/releases/latest/download/dittospace-companion-linux-x64.tar.gz | tar -xz
 ./dittospace-companion
 ```
 
-Your tasks, wiki and settings are files in `.dittospace/local-vault` in your home directory.
+On an ARM computer, write `arm64` instead of `x64`. dittoSPACE stays in the system tray. It also adds itself to your app menu, which opens it again: on a desktop without a tray, such as plain GNOME, right-click it there for **Preferences**, **Restart** and **Quit**. On a computer without a screen it makes the local vault by itself, and stops with `./dittospace-companion --quit`.
 
-The first two systems warn you because the downloads have no code signing certificate. Updates are signed with a key that is built into the companion, and it installs nothing else: choose **Restart** in its menu, or run `./dittospace-companion --update` on Linux. On macOS and Linux the companion only runs a local vault so far: it has no Preferences window, no connections to robot apps, and on Linux no tray icon. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
+Your tasks, wiki and settings are files in `.dittospace/local-vault` in your home directory. **Preferences** in the menu changes the directory, adds the address of a team's server, or starts dittoSPACE when you sign in to your computer.
+
+Windows and macOS warn you because the downloads have no code signing certificate. Updates are signed with a key that is built into the companion, and it installs nothing else: choose **Restart** in its menu. On macOS and Linux the companion has no connections to robot apps. [CONTRIBUTING.md](CONTRIBUTING.md#build-the-companion) tells how to build it yourself.
 
 ## Host it for your team
 

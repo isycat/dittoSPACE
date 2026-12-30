@@ -1,9 +1,22 @@
 package = platform.spawn
 ---
+#include <fcntl.h>
+#include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/** Keeps a program that outlives this one, such as a browser, from holding on to this one's ports and files. */
+static void ds_close_inherited(void) {
+    const long close_range_call = 436; // the same number on every processor
+    if (syscall(close_range_call, 3U, ~0U, 0U) == 0) return;
+    for (int fd = 3; fd < 4096; fd++) close(fd);
+}
 
 /** Runs a program without a shell. Waits and returns its exit code, or lets it go on by itself and returns 0. -1: failed. */
 static int ds_spawn(char *const argv[], int wait_for_it) {
@@ -14,11 +27,28 @@ static int ds_spawn(char *const argv[], int wait_for_it) {
             setsid();
             pid_t grandchild = fork();
             if (grandchild != 0) _exit(grandchild < 0 ? 127 : 0);
+            int nothing = open("/dev/null", O_RDWR);
+            if (nothing >= 0) for (int fd = 0; fd < 3; fd++) dup2(nothing, fd);
         }
+        ds_close_inherited();
         execvp(argv[0], argv);
         _exit(127);
     }
     int status = 0;
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
     return WEXITSTATUS(status);
+}
+
+/** Connects to a unix socket and returns it, or -1. A name in the abstract namespace has no file. */
+static int ds_unix_connect(const char *name, int is_abstract) {
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    size_t length = strlen(name);
+    if (length + 1 >= sizeof(address.sun_path)) return -1;
+    memcpy(address.sun_path + (is_abstract ? 1 : 0), name, length);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    socklen_t size = offsetof(struct sockaddr_un, sun_path) + length + 1;
+    if (connect(fd, (struct sockaddr *) &address, size) == 0) return fd;
+    close(fd);
+    return -1;
 }

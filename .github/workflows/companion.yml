@@ -36,8 +36,13 @@ jobs:
             file: companion/build/release/dittospace-companion-macos-arm64.zip
           - system: linux
             runner: ubuntu-latest
-            tasks: :companion:linuxX64Test :companion:packLinux
+            tasks: :companion:linuxX64Test :companion:packLinuxX64
             file: companion/build/release/dittospace-companion-linux-x64.tar.gz
+          # Kotlin/Native builds for ARM on an x64 machine only, so the job below starts this one.
+          - system: linux-arm64
+            runner: ubuntu-latest
+            tasks: :companion:packLinuxArm64
+            file: companion/build/release/dittospace-companion-linux-arm64.tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -87,7 +92,7 @@ jobs:
           ./gradlew --no-daemon --console=plain --init-script deploy/maven-mirror.init.gradle.kts \
             "$web" $TASKS "-PreleasePublicKey=$PUBLIC_KEY" "-PreleaseVersion=$version"
       - name: Start the packed program
-        if: matrix.system != 'windows'
+        if: matrix.system == 'macos' || matrix.system == 'linux'
         env:
           FILE: ${{ matrix.file }}
         run: |
@@ -97,6 +102,9 @@ jobs:
             ditto -x -k "$FILE" "$RUNNER_TEMP/app"
             codesign --verify --deep --strict "$RUNNER_TEMP/app/dittoSPACE.app"
             program="$RUNNER_TEMP/app/dittoSPACE.app/Contents/MacOS/dittospace-companion"
+            # Without a server it asks where to keep the work, and nobody is here to answer.
+            mkdir -p "$HOME/.dittospace"
+            echo '{"version":2,"active_server":"local-vault","servers":[{"id":"local-vault","name":"Local Vault","kind":"LOCAL","vault_dir":"'"$HOME"'/vault","port":18470}]}' > "$HOME/.dittospace/companion.json"
           else
             tar -xzf "$FILE" -C "$RUNNER_TEMP/app"
             program="$RUNNER_TEMP/app/dittospace-companion"
@@ -111,3 +119,23 @@ jobs:
           path: ${{ matrix.file }}
           if-no-files-found: error
           retention-days: 1
+
+  start-linux-arm64:
+    name: start linux-arm64
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: companion-linux-arm64
+      - name: Start the packed program
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          tar -xzf dittospace-companion-linux-arm64.tar.gz
+          ./dittospace-companion &
+          curl -sS --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:18470/ | grep -q app.js
+          kill -0 $!
+          ./dittospace-companion --quit
+          wait $!

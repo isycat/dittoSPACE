@@ -10,7 +10,9 @@ import kotlinx.cinterop.set
 import kotlinx.cinterop.toKString
 import platform.posix.PATH_MAX
 import platform.posix.readlink
+import platform.posix.stat
 import platform.spawn.ds_spawn
+import space.ditto.server.core.getEnv
 
 /** Runs a program without a shell and returns its exit code. With [wait] false it goes on by itself. */
 @OptIn(ExperimentalForeignApi::class)
@@ -29,3 +31,15 @@ fun currentExecutablePath(): String = memScoped {
 
 fun installLinuxUpdate(program: String, archive: ByteArray) =
     replaceInstalled(program, "dittospace-companion", archive) { file, dir -> runProgram(listOf("tar", "-xzf", file, "-C", dir)) }
+
+/** The directories in which this system shows the drives that are connected. */
+fun driveParents(): List<String> {
+    val user = getEnv("USER").orEmpty()
+    return if (user.isEmpty()) listOf("/mnt") else listOf("/media/$user", "/run/media/$user", "/mnt")
+}
+
+/** Only macOS has files that stand for another one. Links are seen everywhere. */
+fun aliasTarget(@Suppress("UNUSED_PARAMETER") path: String): String? = null
+
+@OptIn(ExperimentalForeignApi::class)
+fun modifiedSeconds(info: stat): Long = info.st_mtim.tv_sec

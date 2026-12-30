@@ -194,12 +194,7 @@ object CompanionApp : PreferencesCallbacks {
             syncCodexHook()
 
             iconApp = WindowsPlatform.createAppIcon(64, null, tile = true)
-            stateIcons = mapOf(
-                TrayBadge.QUIET to 0xC7BEF5,
-                TrayBadge.PAUSED to 0xF2C14E,
-                TrayBadge.OFFLINE to 0x7E7C96,
-                TrayBadge.PROBLEM to 0xF2B8B5,
-            ).mapValues { (_, dot) -> WindowsPlatform.createAppIcon(64, dot, tile = true) }
+            stateIcons = TrayBadge.entries.filter { it.dotRgb != null }.associateWith { WindowsPlatform.createAppIcon(64, it.dotRgb, tile = true) }
 
             createTrayHost()
             addTrayIcon()
