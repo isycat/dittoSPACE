@@ -17,8 +17,11 @@ import platform.windows.BI_RGB
 import platform.windows.CreateCompatibleDC
 import platform.windows.CreateDIBSection
 import platform.windows.DIB_RGB_COLORS
+import platform.windows.DI_NORMAL
 import platform.windows.DeleteDC
 import platform.windows.DeleteObject
+import platform.windows.DestroyIcon
+import platform.windows.DrawIconEx
 import platform.windows.GdiFlush
 import platform.windows.SelectObject
 import space.ditto.server.core.ensureDir
@@ -119,6 +122,22 @@ class UiRenderTest {
             renderPanel("flyout-quiet", (main[quiet] as TrayEntry.Row).submenu, dpi, hovered = 2)
             renderPanel("flyout-apps", (main[apps] as TrayEntry.Row).submenu, dpi)
         }
+    }
+
+    /** The taskbar icon: running, and with the dots for quiet, paused, no active server and a problem. */
+    @Test
+    fun taskbarIconsDiffer() {
+        val dots = listOf(null, 0xC7BEF5, 0xF2C14E, 0x7E7C96, 0xF2B8B5)
+        val colours = render("taskbar-icons", 40 * dots.size, 40, 96) { c ->
+            c.fillBox(0, 0, 40 * dots.size, 40, GdiTheme.surface)
+            c.flushGfx()
+            dots.forEachIndexed { i, dot ->
+                val icon = checkNotNull(WindowsPlatform.createAppIcon(64, dot, tile = true))
+                DrawIconEx(c.hdc, 40 * i + 4, 4, icon, 32, 32, 0u, null, DI_NORMAL.toUInt())
+                DestroyIcon(icon)
+            }
+        }
+        assertTrue(colours > dots.size, "The icons drew only $colours colours")
     }
 
     @Test
